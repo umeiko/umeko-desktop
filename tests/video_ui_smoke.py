@@ -120,27 +120,42 @@ def run():
                 if backend.pendingApproval:
                     approvals.append(dict(backend.pendingApproval))
                     backend.respondApproval(approved)
+
+            def open_video_settings():
+                window.setProperty('page', 'settings')
+                window.setProperty('settingsTab', 0)
+                if not find(window, 'multimodalSettings').isVisible():
+                    assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+                until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
+                category = find(window, 'multimodalCategory_video')
+                if category.isVisible():
+                    assert QMetaObject.invokeMethod(category, 'clicked')
+                until(lambda: find(window, 'videoGenerationModel').isVisible(), lambda: str(warnings))
+                QCoreApplication.processEvents()
+
             backend.approvalChanged.connect(approve)
             try:
                 workspace = profile / 'workspace'
                 workspace.mkdir()
                 backend.store.data['workspace'] = str(workspace)
                 backend._view.workspace = str(workspace)
-                assert backend.saveProvider('', 'Test provider', 'openai',
+                assert backend.saveProvider('', 'Chat LLM', 'openai',
                     f'http://127.0.0.1:{server.server_port}/v1', 'local-test-key', json.dumps([{
                         'upstream': 'test-video-model', 'alias': 'test-video-model',
                         'reasoningLevels': [], 'reasoningLevelsAuto': False,
                         'reasoningFormat': 'openai', 'reasoningFormatAuto': False}]))
-                provider = backend.store.data['providers'][0]
+                backend.store.data['providers'][0]['proxy'] = {'mode': 'direct', 'url': ''}
+                assert backend.saveCustomMultimodalProvider('video', json.dumps({
+                    'name': 'Test provider', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-video-model', 'key': 'local-test-key'}))
+                provider = next(p for p in backend.store.data['providers'] if p['api'] == 'video')
                 provider['proxy'] = {'mode': 'direct', 'url': ''}
                 backend.changed.emit()
                 window.resize(1320, 2000)
-                window.setProperty('page', 'settings')
-                window.setProperty('settingsTab', 0)
-                QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
-                until(lambda: find(window, 'videoGenerationSettings').isVisible(), lambda: str(warnings))
-                QMetaObject.invokeMethod(find(window, 'videoGenerationProvider'), 'activated', Q_ARG(int, 1))
-                QMetaObject.invokeMethod(find(window, 'videoGenerationModel'), 'activated', Q_ARG(int, 1))
+                open_video_settings()
+                picker = find(window, 'videoGenerationModel')
+                assert picker.property('count') == 2
+                assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
                 find(window, 'videoGenerationSeconds').setProperty('text', '8')
                 find(window, 'videoGenerationSize').setProperty('text', '1280x720')
                 QMetaObject.invokeMethod(find(window, 'saveMultimodalSettings'), 'clicked')
@@ -151,13 +166,8 @@ def run():
                 images = ROOT / 'docs/images'
                 for language in ('zh', 'en'):
                     backend.setLanguage(language)
-                    window.setProperty('page', 'settings')
-                    if not find(window, 'multimodalSettings').isVisible():
-                        QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
-                    until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
-                    QCoreApplication.processEvents()
-                    assert find(window, 'videoGenerationProvider').property('displayText') == 'Test provider'
-                    assert find(window, 'videoGenerationModel').property('displayText') == 'test-video-model'
+                    open_video_settings()
+                    assert find(window, 'videoGenerationModel').property('displayText') == 'test-video-model · Test provider'
                     if capture:
                         screenshot(window, images / f'multimodal-models-{language}.png')
                     window.setProperty('page', 'chat')

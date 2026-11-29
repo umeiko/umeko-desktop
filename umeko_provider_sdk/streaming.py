@@ -95,7 +95,11 @@ def response_events(response):
         read = getattr(response, 'read1', response.read)
         while part := read(8192):
             yield part
-    yield from iter_sse(chunks())
+    mark_event = getattr(response, 'mark_event', None)
+    for event in iter_sse(chunks()):
+        if event is not None and mark_event is not None:
+            mark_event()
+        yield event
 
 
 class _Thinking:
@@ -154,7 +158,8 @@ def normalize_openai_events(events):
             raw = raw or {}
             delta = {key: value for key, value in raw.items() if key not in ('content', 'reasoning', 'reasoning_text', 'reasoning_content', 'tool_calls', 'function_call')}
             reason = raw.get('reasoning_content') or raw.get('reasoning') or raw.get('reasoning_text') or ''
-            finish = finish_reason(choice.get('finish_reason') or choice.get('stop_reason'))
+            # Providers such as vLLM use stop_reason for a token ID or stop string.
+            finish = finish_reason(choice.get('finish_reason'))
             parser = thoughts.setdefault(index, _Thinking())
             text, tagged = parser.feed(raw.get('content') or '', final=bool(full or finish))
             if text or (full and raw.get('content') is not None):

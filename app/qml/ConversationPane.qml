@@ -21,10 +21,12 @@ Item {
     property bool initialized: false
     property bool layoutDirty: false
     property bool released: false
+    property bool officeMode: false
     property bool busy: false
     property bool running: false
     property string toolStatus: ""
     property var turnStatus: ({})
+    property var turnStatusOverride: null
     property alias view: conversation
     property alias selection: chatSelection
     // While a newly activated pane positions its rows it stays transparent
@@ -1077,7 +1079,7 @@ Item {
                 objectName: pane.current ? "turnStatus" : ""
                 x: 33
                 y: 8
-                status: pane.turnStatus
+                status: pane.turnStatusOverride === null ? pane.turnStatus : pane.turnStatusOverride
             }
         }
         delegate: Item {
@@ -1126,19 +1128,24 @@ Item {
                 return true;
             }
             function applyHeight(value, expanded) {
-                if (!(value > 0) || pane.released)
+                if (!(value > 0) || !pane || pane.released || !pane.messageModel)
                     return;
+                const model = pane.messageModel;
+                const row = index;
                 if (shown && y < conversation.contentY && !conversation.followTail
                         && Math.abs(value - measuredHeight) > 0.5)
                     conversation.keepAnchor(() => { measuredHeight = value; });
                 else
                     measuredHeight = value;
+                // Relayout can synchronously detach this delegate or move it to another row.
+                if (!pane || pane.released || pane.messageModel !== model || !rowShell || rowShell.index !== row)
+                    return;
                 // Expanded blocks are still expanded while their pane is
                 // retained. A rebuilt delegate starts collapsed.
                 if (expanded)
-                    pane.messageModel.invalidateHeight(index);
+                    model.invalidateHeight(row);
                 else
-                    pane.messageModel.recordHeight(index, value);
+                    model.recordHeight(row, value);
             }
             readonly property bool bodyLoaded: (laidOut && bodyLoader.item !== null && bodyLoader.status === Loader.Ready) || !!modelData._loadError
             readonly property bool bodyReady: shown && bodyLoader.item !== null && bodyLoader.status === Loader.Ready
@@ -1191,7 +1198,9 @@ Item {
                     property int index: rowShell.index
                     readonly property bool compactionNotice: modelData.customType === "umeko-compaction"
                     readonly property bool dshInterruptionNotice: modelData.customType === "umeko-dsh-interruption"
-                    readonly property bool statusNotice: compactionNotice || dshInterruptionNotice
+                    readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
+                    readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
+                    readonly property bool statusNotice: compactionNotice || dshInterruptionNotice || gatewayContinuationNotice || networkRetryNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
@@ -1252,6 +1261,17 @@ Item {
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
                             }
+                            Text {
+                                objectName: "partialIncompleteNotice_" + messageRow.index
+                                visible: !!modelData.partialIncomplete
+                                width: parent.width
+                                text: I18n.t("已保留中断前的部分回复（未完成）")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: Theme.muted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(11, visible, chatSelection)
+                            }
                             Loader {
                                 id: userBody
                                 width: parent.width
@@ -1278,16 +1298,31 @@ Item {
                         }
                     }
                     Loader {
-                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (modelData.diagnosticId || "").length > 0
+                        readonly property bool showDetails: (modelData.diagnosticId || "").length > 0
+                        readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
+                        active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue)
                         visible: active
                         x: 33
-                        sourceComponent: ActionButton {
-                            objectName: (pane.messagePrefix ? pane.messagePrefix + "RequestDetails_" : "requestDetails_") + messageRow.index
-                            selectionController: chatSelection
-                            text: I18n.t("查看请求与返回")
-                            glyph: "code"
-                            quiet: true
-                            onClicked: backend.showRequestDetails(modelData.diagnosticId)
+                        sourceComponent: Row {
+                            spacing: 8
+                            ActionButton {
+                                objectName: (pane.messagePrefix ? pane.messagePrefix + "RequestDetails_" : "requestDetails_") + messageRow.index
+                                visible: (modelData.diagnosticId || "").length > 0
+                                selectionController: chatSelection
+                                text: I18n.t("查看请求与返回")
+                                glyph: "code"
+                                quiet: true
+                                onClicked: backend.showRequestDetails(modelData.diagnosticId)
+                            }
+                            ActionButton {
+                                objectName: "stagedContinue_" + messageRow.index
+                                visible: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
+                                selectionController: chatSelection
+                                text: I18n.t("分阶段继续")
+                                glyph: "layers"
+                                primary: true
+                                onClicked: backend.continueInStages()
+                            }
                         }
                     }
                     Text {
@@ -1409,6 +1444,39 @@ Item {
                             onContinued: pane.controller.send(I18n.t("继续刚才未完成的回答，从中断处接着输出，不要重复已有内容。"))
                         }
                     }
+                    Loader {
+                        active: !modelData._loading && (messageRow.gatewayContinuationNotice || messageRow.networkRetryNotice)
+                        visible: active
+                        x: 33
+                        sourceComponent: Row {
+                            objectName: messageRow.gatewayContinuationNotice ? "gatewayContinuationTag" : "networkRetryActivity"
+                            spacing: 8
+                            Glyph {
+                                name: "refresh-cw"
+                                color: Theme.muted
+                                width: Theme.icon(14)
+                                height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Loader {
+                                sourceComponent: messageRow.networkRetryNotice ? retryLabel : resumedLabel
+                                Component {
+                                    id: retryLabel
+                                    NetworkRetry { retryState: modelData.networkRetry || ({}) }
+                                }
+                                Component {
+                                    id: resumedLabel
+                                    Text {
+                                        objectName: "gatewayContinuationText"
+                                        text: I18n.t("网关超时，已自动接续")
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(13)
+                                        color: Theme.muted
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Item {
                         objectName: "messageActions_" + messageRow.index
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
@@ -1453,7 +1521,7 @@ Item {
                     Loader {
                         id: closingMascot
                         readonly property string mascotName: pane.messagePrefix === "subagent" ? "subagentReplyMascot_" + messageRow.index : "replyEndMascot_" + messageRow.index
-                        readonly property bool eligible: pane.controller.sessionBackend !== "dsh" && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
+                        readonly property bool eligible: !pane.officeMode && pane.controller.sessionBackend !== "dsh" && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
                         property bool created: false
                         objectName: active ? "" : mascotName
                         width: Character.id === "doubao" ? Theme.icon(72) : 56

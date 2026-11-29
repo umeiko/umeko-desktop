@@ -40,11 +40,10 @@ class VideoJobFailed(ProviderError):
 
 
 def capabilities(provider):
-    if provider.get('api') == 'image':
-        return ['image']
-    if provider.get('api') == 'openai':
-        return ['image', 'speech', 'video']
-    return provider.get('generationCapabilities', []) if provider.get('api') == 'plugin' else []
+    api = provider.get('api')
+    if api in ('image', 'speech', 'video'):
+        return [api]
+    return provider.get('generationCapabilities', []) if api == 'plugin' else []
 
 
 def selection(data, kind):
@@ -57,15 +56,15 @@ def selection(data, kind):
     model = settings.get('model', '').strip()
     if not model:
         raise ValueError('请先配置生成模型 ID')
-    if provider.get('api') in ('openai', 'image') and not provider.get('key'):
+    if provider.get('api') in ('image', 'speech', 'video') and not provider.get('key'):
         raise ValueError('请先配置供应商 API Key')
-    if provider.get('api') in ('openai', 'image'):
+    if provider.get('api') in ('image', 'speech', 'video'):
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))
     if provider.get('api') == 'image':
         from .image_providers import profile
         profile(provider, model)
-    if kind == 'speech' and not settings.get('voice', '').strip():
+    if kind == 'speech' and provider.get('api') != 'plugin' and not settings.get('voice', '').strip():
         raise ValueError('请先配置语音 voice')
     return provider, model, settings
 
@@ -371,7 +370,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
     elif kind == 'speech':
         if options.get('format', 'mp3') not in FORMATS:
             raise ValueError('不支持此音频格式')
-        if not isinstance(options.get('voice'), str) or not options['voice'].strip():
+        voice = options.get('voice', '')
+        if not isinstance(voice, str) or (provider.get('api') != 'plugin' and not voice.strip()):
             raise ValueError('请先配置语音 voice')
         speed = options.get('speed', 1)
         if type(speed) not in (int, float) or not .25 <= speed <= 4:

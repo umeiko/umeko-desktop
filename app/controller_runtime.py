@@ -1,9 +1,12 @@
 """Route native Pi events to their owning session, independently of the view."""
-from .pi_capabilities import merge_resources,from_legacy
+from .model_groups import GROUP_MODEL, GROUP_PROVIDER
+from .pi_capabilities import merge_resources, from_legacy, without_remote_workspace_tools
 import copy
+import json
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -11,7 +14,7 @@ from PySide6.QtCore import QProcess, QTimer
 
 from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
-from .transcripts import tool_view, compaction_view, compaction_status
+from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .model_reasoning import reconcile_effort
 
@@ -20,10 +23,19 @@ STOP_RECEIPT_DEADLINE_MS = 2750
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
 
 
+def _clear_network_activity(record):
+    start = record.network_activity_start
+    if start is not None:
+        record.messages[start:] = [row for row in record.messages[start:]
+                                   if not row.get('networkActivityTemporary')]
+        record.network_activity_start = None
+    return start
+
+
 class PiControllerMixin:
     def _turn_status(self, record):
         """Execution is live only in this process; terminal UI metadata survives reopening."""
-        if record.busy and record.action in ('prompt', 'widget-notify') and record.prompt_started is not None:
+        if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
             elapsed = max(0, time.monotonic() - record.prompt_started)
             state = getattr(record, 'stop_state', '')
             return {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
@@ -39,7 +51,7 @@ class PiControllerMixin:
         return {'state': state}
 
     def _finish_turn(self, record, failed=False):
-        if record.action not in ('prompt', 'widget-notify') or record.prompt_started is None:
+        if record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') or record.prompt_started is None:
             return
         stop_state = getattr(record, 'stop_state', '')
         state = stop_state if stop_state in STOP_TERMINAL.values() else 'stopped' if record.cancelled else 'failed' if failed or record.failed else 'finished'
@@ -84,6 +96,7 @@ class PiControllerMixin:
                 record.context_usage = {}
                 self._reconcile_reasoning(record)
         self._pool.invalidate()
+        self._repair_model_group_selection(self._view)
         self.contextUsageChanged.emit()
 
     def _skills_widget_changed(self,record=None):
@@ -97,6 +110,13 @@ class PiControllerMixin:
                 self._pool.retire(current)
         self.contextUsageChanged.emit()
         self.changed.emit()
+
+    def _remote_workspace_tools_changed(self):
+        self._pool.invalidate()
+        if not self.store.data['desktop']['remoteWorkspaceEnabled']:
+            for record in self._pool.records.values():
+                self._update_pi_resources(record, record.resources)
+        self._desktop_plugins.sessionChanged.emit()
 
     def _merge_native_sessions(self, native):
         native = [row for row in native if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
@@ -152,7 +172,7 @@ class PiControllerMixin:
         record.file = info.get("file") or record.file
         record.title = info.get("title") or record.title
         workspace = info.get('workspace')
-        if self._ungrouped_import(record.id, workspace, record.workspace):
+        if not record.cowork and self._ungrouped_import(record.id, workspace, record.workspace):
             record.workspace = ''
         elif workspace:
             record.workspace = workspace
@@ -161,6 +181,9 @@ class PiControllerMixin:
             metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
             self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
+        if record.draft_model_roles:
+            self.store.data["sessionMeta"][record.id].setdefault("modelRoles", record.draft_model_roles)
+            record.draft_model_roles = {}
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -170,6 +193,8 @@ class PiControllerMixin:
         row = next((s for s in self._sessions if s["id"] == record.id), None)
         values = {"id": record.id, "file": record.file, "workspace": record.workspace, "title": record.title,
             "model": record.model, "provider": record.provider}
+        if record.cowork:
+            values["cowork"] = record.cowork
         if row is None:
             self._sessions.insert(0, values)
         else:
@@ -200,7 +225,8 @@ class PiControllerMixin:
             self._pool.retire(record)
 
     def _pi_command_payload(self, record, action, **values):
-        return {"type": action, "model": record.model or self.store.data["selectedModel"],
+        roles = self.model_roles_for(record) if not record.global_agent else {}
+        return {"type": action, "model": record.model or self.store.data["selectedModel"], "modelRoles": roles,
                 "reasoningEffort": record.reasoning_effort, **values,
                 "systemPromptEnabled": self._desktop_plugins.system_prompt_enabled(record),
                 "widgetPrompts": self._desktop_plugins.prompt_sources(record)}
@@ -212,7 +238,9 @@ class PiControllerMixin:
         default_cwd = self.store.default_workspace
         default_cwd.mkdir(exist_ok=True)
         agent = self.store.data["agent"]
+        sandbox = getattr(self, 'windowsSandbox', None)
         from .generation import generation_config
+        from .remote_environments import network_config
         action = payload["type"]
         payload.update(gateway=f"http://127.0.0.1:{self.private_server.port}/", token=self.private_token,
             workspace=record.workspace, defaultCwd=str(default_cwd),
@@ -226,22 +254,52 @@ class PiControllerMixin:
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
+            windowsSandbox=sandbox.policy() if sandbox is not None else {"enabled": False},
             dangerousAllowed=action not in ("warm", "fork", "navigate", "new") and self._dangerous_allowed(record),
             dataDir=str(self.store.directory),
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
-            generation=generation_config(self.store.data),
+            generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
+            remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             mcpEnv=self._mcp_environment(record.workspace), webview=webview_configuration(self.store.data.get('desktop')), loopReview=True)
+        remote_workspace = self._remote_project_for_workspace(record.workspace)
+        if remote_workspace:
+            Path(record.workspace).mkdir(parents=True, exist_ok=True)
+            payload['remoteWorkspace'] = remote_workspace
+        if ('--remote-environments-smoke' in sys.argv or '--remote-workdir-smoke' in sys.argv) and os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            ssh_command = os.environ.get('UMEKO_TEST_SSH_COMMAND')
+            if ssh_command:
+                payload['remoteTestSshCommand'] = json.loads(ssh_command)
+        if record.provider == GROUP_PROVIDER or record.global_agent or GROUP_MODEL in payload.get("modelRoles", {}).values():
+            group = self.gateway.model_group_descriptor()
+            if group is None and record.provider == GROUP_PROVIDER:
+                raise RuntimeError("模型组没有可用模型")
+            if group is not None:
+                payload["models"].append(group)
         if plugin_policy:
             payload.update(pluginSessionPolicy=plugin_policy,
                 permissionMode=plugin_policy['mode'], dangerousAllowed=False,
                 models=[model for model in payload['models'] if model['id'] == plugin_policy['model']])
         if record.global_agent:
             service=self._desktop_plugins.global_agents
-            payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(service.root/"sessions"/record.global_agent),
+            directory = service.root / "sessions" / record.global_agent
+            if record.bus_task:
+                directory = directory / record.bus_task
+                # The bridge generates its handbook at startup. Concurrent
+                # members on Windows must not replace the same output files.
+                payload["docsDir"] = str(directory / "agent-docs")
+            payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
                 petReminderBinding=service.m._pet.assistant.reminder_binding_for(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
+        if record.cowork:
+            payload.update(self._cowork.runtime_config(record, agent))
+            if record.initial_title and not record.file:
+                payload['initialSessionTitle'] = record.initial_title
+        if record.terminal_owned:
+            payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+        if getattr(self, '_session_group', None):
+            payload.update(self._session_group.runtime_config(record))
         self._pool.start(record, node_executable(), bridge, payload)
 
     def _write_first_warm_command(self, record, payload):
@@ -255,9 +313,13 @@ class PiControllerMixin:
             self.toast.emit('会话数据正在删除，请稍后再试')
             return False
         record = record or self._view
+        if not record.global_agent:
+            self._repair_model_group_selection(record)
         from .plugin_sessions import apply_session_policy
         if action == 'widget-notify' and record.cancelled:
-            return False
+            data = values.get('notification', {}).get('data', {})
+            if not (data.get('groupChat') is True and data.get('source') == 'user'):
+                return False
         try:
             plugin_policy = apply_session_policy(self, record)
         except (OSError, ValueError) as error:
@@ -279,11 +341,11 @@ class PiControllerMixin:
         record.action, record.failed, record.cancelled = action, False, False
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
-        record.prompt_started = time.monotonic() if action in ('prompt','widget-notify') else None
-        record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify") else "working"
+        record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
+        record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
-        record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在生成" if record.phase == "running" else "正在处理"
+        record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
         payload = self._pi_command_payload(record, action, **values)
         try:
             if record.process:
@@ -311,9 +373,12 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False):
-        record = self._view
+    def _send(self, text, steering=False, *, terminal_record=None, hold=False):
+        record = terminal_record or self._view
+        if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
+            return False
         text = text.strip()
+        attachments = record.attachments if terminal_record is None else []
         self._last_send_error = ""
         if self._kernel_busy:
             self._last_send_error = "Pi 内核检查或更新正在进行；完成后即可再次发送消息。"
@@ -326,19 +391,33 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
-        if (not text and not record.attachments) or (record.busy and record.phase != "running"):
+        if (not text and not attachments) or (record.busy and record.phase != "running"):
             return False
         if record.busy and getattr(record, 'stop_token', ''):
-            if record.prompt_after_stop is not None:
+            if terminal_record is not None or record.prompt_after_stop is not None:
                 return False
             record.prompt_after_stop = (text, steering)
             return True
         if not record.busy:
+            if not record.subagents_active and terminal_record is None and record.terminal_owned and not record.terminal_clients:
+                record.terminal_owned = False
+                record.stale = bool(record.process)
             self._apply_pending_selection(record)
-        images = [{"type": "image", "data": item["data"], "mimeType": item["mime"]} for item in record.attachments if item["kind"] == "image"]
-        model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
-        attachments = record.attachments
-        if images and not self.gateway.supports_vision(model, provider) and not self._can_analyze_attachments(model, provider):
+        images = [] if self._cowork.image_paths_only(record) else [
+            {"type": "image", "data": item["data"], "mimeType": item["mime"]}
+            for item in attachments if item["kind"] == "image"
+        ]
+        self._repair_model_group_selection(record)
+        if terminal_record is not None:
+            provider, model = record.pending_selection or (record.provider, record.model)
+            vision_enabled = False
+        elif record.provider == GROUP_PROVIDER:
+            model, provider = record.model, record.provider
+            vision_enabled = bool(images and "image" in (self.gateway.model_group_descriptor() or {}).get("input", ()))
+        else:
+            model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
+            vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
+        if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
             images = []
             vision = self._auxiliary_vision()
             if not (vision['model'] and vision['toolEnabled']):
@@ -346,20 +425,31 @@ class PiControllerMixin:
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         text = attachment_prompt(text, attachments)
         if record.phase == "running":
+            if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
+                return False
             if record.task_attempt:
                 self._task_records.input_files(record, attachments)
-            self._write_pi({"type": "steer" if steering else "follow-up", "text": text, "images": images,
-                "model": model, "reasoningEffort": reconcile_effort(record.reasoning_effort, self._reasoning_levels())}, record)
-            record.attachments, record.draft = [], ""
-            self.attachmentsChanged.emit()
-            self.editorText.emit("")
+            effort = record.reasoning_effort
+            if terminal_record is not None and record.pending_reasoning_effort is not None:
+                effort = record.pending_reasoning_effort
+            else:
+                effort = reconcile_effort(effort, self._reasoning_levels(record))
+            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
+                "modelRoles": self.model_roles_for(record),
+                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
+            if terminal_record is None:
+                record.attachments, record.draft = [], ""
+                self.attachmentsChanged.emit()
+                self.editorText.emit("")
             return True
         if record.prepared_task and not self._task_records.start(record, attachments):
             return False
-        record.model, record.provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
+        if terminal_record is not None and not model:
+            return False
+        record.model, record.provider = model, provider
         if not record.id:
             record.id = "pending-" + record.key
-        if not record.messages and not record.transcript:
+        if not record.messages and not record.transcript and not record.initial_title:
             record.title = " ".join(text.split())[:28]
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
@@ -367,19 +457,22 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if self._command_pi("prompt", text=text, images=images, **tracking):
-            record.attachments, record.draft = [], ""
-            self.attachmentsChanged.emit()
-            self.editorText.emit("")
-            self._save_session()
+        if terminal_record is not None and text.startswith("/"):
+            tracking["literalSlash"] = True
+        if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
+            if terminal_record is None:
+                record.attachments, record.draft = [], ""
+                self.attachmentsChanged.emit()
+                self.editorText.emit("")
+            self._save_session(record)
             self.transcriptChanged.emit()
             return True
         if record.task_attempt:
             self._task_records.finish(record, "failed", "Pi 未能启动尝试")
         return False
 
-    def _request_compaction(self):
-        record = self._view
+    def _request_compaction(self, record=None, instructions=None):
+        record = record or self._view
         if self._kernel_busy:
             self.toast.emit("请等待 Pi 内核操作结束 / Wait for the Pi runtime operation to finish")
             return False
@@ -388,7 +481,7 @@ class PiControllerMixin:
             return False
         if record.busy:
             return False
-        if not self._command_pi("compact", record=record):
+        if not self._command_pi("compact", record=record, customInstructions=instructions or None):
             return False
         return True
 
@@ -421,6 +514,8 @@ class PiControllerMixin:
 
     def _update_pi_resources(self, record, resources):
         resources = merge_resources(record.resources, resources, record.pi_capabilities)
+        if not self.store.data['desktop']['remoteWorkspaceEnabled']:
+            resources = without_remote_workspace_tools(resources)
         if resources != record.resources:
             record.resources = resources
             record.body_dirty = True
@@ -431,12 +526,20 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'windows_sandbox_prepare':
+            self.windowsSandbox.prepare_for_command()
+            return
+        if kind == 'remote_environment_state':
+            self._remote_environments.observe(record.key, event)
+            return
+        if kind == 'exit':
+            self._remote_environments.disconnect(record.key)
         if kind == 'ready' and event.get('warm'):
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
             if command:
-                record.phase = 'running' if record.action in ('prompt', 'compact', 'widget-notify') else 'working'
-                record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在生成' if record.phase == 'running' else '正在处理'
+                record.phase = 'running' if record.action in ('prompt', 'compact', 'widget-notify', 'resume-model', 'staged-continue') else 'working'
+                record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
                 if visible:
                     self.chatChanged.emit()
@@ -489,8 +592,17 @@ class PiControllerMixin:
             self._pool.trim()
             return
         if kind == 'umeko_request':
-            result = self._umeko_control.execute({'operation': event.get('operation'), 'arguments': event.get('arguments', {})}, record)
-            self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
+            if record.cowork and not self._cowork.allows_desktop_control(record):
+                self._write_pi({"type": "umeko_response", "id": event.get("id"),
+                                "result": {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}}, record)
+                return
+            def respond(result):
+                self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
+
+            request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
+            result = self._umeko_control.execute(request, record, reply=respond)
+            if result is not None:
+                respond(result)
             return
         transcript = False
         dirty = max(0, len(record.messages) - 2)
@@ -517,8 +629,8 @@ class PiControllerMixin:
         elif kind == "ready":
             record.ready = True
             self._subagents.process_ready(record)
-            record.phase = "running" if record.action in ("prompt", "compact", "widget-notify") else "working"
-            record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在生成" if record.phase == "running" else "正在处理"
+            record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
+            record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
             if event.get("session"):
                 self._record_info(record, event["session"])
         elif kind == "session":
@@ -526,8 +638,9 @@ class PiControllerMixin:
         elif kind == "active_model":
             # Queued sends start at their own request boundary, after the old reply.
             desired = record.pending_selection or (record.provider, record.model)
-            provider, _ = self.gateway.resolve(event["model"])
-            record.provider, record.model = provider["id"], event["model"]
+            model = event["model"]
+            provider = GROUP_PROVIDER if model == GROUP_MODEL else self.gateway.resolve(model)[0]["id"]
+            record.provider, record.model = provider, model
             record.pending_selection = desired if desired != (record.provider, record.model) else None
             record.context_usage = {}
             if visible:
@@ -541,6 +654,8 @@ class PiControllerMixin:
             record.tail_characters += len(event['text'])
             transcript = True
         elif kind == "user_start":
+            if (start := _clear_network_activity(record)) is not None:
+                dirty, transcript = min(dirty, start), True
             text = event["text"]
             if record.optimistic_user:
                 record.optimistic_user = False
@@ -574,6 +689,8 @@ class PiControllerMixin:
         elif kind == "queue_returned":
             self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])])
         elif kind == "compaction_event":
+            if event.get("mode") == "auto" and event.get("state") == "success":
+                record.auto_compaction_serial += 1
             row = compaction_view({"type": "custom", "customType": "umeko-compaction",
                 "data": event, "id": event.get("entryId"), "timestamp": event.get("timestamp")})
             if row:
@@ -589,6 +706,8 @@ class PiControllerMixin:
                 record.tool_status = "正在压缩上下文" if record.compaction_running else ""
                 transcript = True
         elif kind == "message" and event.get("role") == "assistant":
+            if (start := _clear_network_activity(record)) is not None:
+                dirty, transcript = min(dirty, start), True
             if event.get('error') or event.get('stopReason') == 'error': record.failed = True
             # Steering aborts one assistant response before continuing the turn.
             # Only an explicit desktop stop marks the whole turn cancelled.
@@ -622,13 +741,20 @@ class PiControllerMixin:
                 if isinstance(event.get("args"), dict):
                     tool["arguments"] = dict(event["args"])
             tool["state"] = event["state"]
+            if event['name'] in ('image_gen', 'voice_gen'):
+                if event['state'] != 'running':
+                    tool.pop('generationPending', None)
+                elif event.get('generationPending') is True and not record.cancelled:
+                    tool['generationPending'] = True
+            if event['name'] == 'apply_patch' and event['state'] == 'done':
+                tool['patchFiles'] = patch_files(event.get('patchFiles'))
             if isinstance(event.get('video'), dict):
                 tool['video'] = dict(event['video'])
             if event['name'] == 'analyze_image' and isinstance(event.get('args'), dict):
                 tool['arguments'] = dict(event['args'])
             if event.get("media"):
                 tool["media"] = event["media"]
-                if visible and self.store.data['desktop']['autoOpenSubmissions'] and event.get('name')=='submit_to_chatbox' and event.get('state')=='done':
+                if visible and not record.cowork and self.store.data['desktop']['autoOpenSubmissions'] and event.get('name')=='submit_to_chatbox' and event.get('state')=='done':
                     for item in event['media']:
                         if item.get('kind')=='web':
                             if self.store.data['desktop']['webDisplay']=='external' or (self.webviewAvailable and item.get('presentation')=='webview'):
@@ -641,10 +767,43 @@ class PiControllerMixin:
                 tool["result"] = event["result"]
             transcript = True
         elif kind == "network_retry":
-            record.network_retry = event if event.get("active") else {}
+            record.network_retry = event if event.get("active") and not record.cancelled else {}
             if visible:
                 self.retryChanged.emit()
-            return
+            start = record.network_activity_start
+            retry_row = start is not None and start < len(record.messages) and record.messages[start].get('customType') == 'umeko-network-retry'
+            if record.network_retry:
+                if not retry_row:
+                    if (cleared := _clear_network_activity(record)) is not None:
+                        dirty = min(dirty, cleared)
+                    start = record.network_activity_start = len(record.messages)
+                    record.messages.append({'role': 'notice', 'text': '', 'error': False,
+                                            'customType': 'umeko-network-retry', 'networkActivityTemporary': True})
+                record.messages[start]['networkRetry'] = record.network_retry
+                dirty, transcript = min(dirty, start), True
+            elif retry_row:
+                _clear_network_activity(record)
+                dirty, transcript = min(dirty, start), True
+            else:
+                return
+        elif kind == "gateway_continuation":
+            if record.cancelled:
+                return
+            if (start := _clear_network_activity(record)) is not None:
+                dirty = min(dirty, start)
+            start = len(record.messages)
+            if record.messages:
+                last = record.messages[-1]
+                if last.get('role') == 'assistant' and not last.get('tools') and (
+                        (last.get('entryId') and last['entryId'] == event.get('targetId')) or
+                        (last.get('timestamp') and last['timestamp'] == event.get('timestamp'))):
+                    last['partialIncomplete'] = bool(last.get('text'))
+                    last['networkActivityTemporary'] = True
+                    start -= 1
+            record.network_activity_start = start
+            record.messages.append({'role': 'notice', 'text': '', 'error': False,
+                                    'customType': 'umeko-gateway-continuation', 'networkActivityTemporary': True})
+            dirty, transcript = min(dirty, start), True
         elif kind == "status":
             record.tool_status = event["text"]
         elif kind == "notice":
@@ -707,21 +866,31 @@ class PiControllerMixin:
             if visible:
                 self.contextUsageChanged.emit()
             projects_before = len(self.store.data["projects"])
-            if not record.global_agent: self._merge_native_sessions(event["sessions"])
+            if not record.global_agent and not record.cowork: self._merge_native_sessions(event["sessions"])
             # A stale list captured by another process must not overwrite a live view.
             for live in self._pool.records.values():
                 if live.id and (live.file or live.messages):
                     self._index_record(live)
             self.store.save()
-            self._save_session()
+            if record.cowork:
+                self.store.save_sessions(self._sessions)
+            else:
+                self._save_session()
             if len(self.store.data["projects"]) != projects_before:
                 self.changed.emit()
             transcript = True
         elif kind in ("done", "exit"):
+            if (start := _clear_network_activity(record)) is not None:
+                dirty, transcript = min(dirty, start), True
             # Pi alone writes JSONL. Resolve an unfinished live transition here;
             # cold readers derive the same failure from its missing terminal entry.
             for index, row in enumerate(record.messages):
                 resolved = compaction_status(row)
+                if any(tool.get('generationPending') for tool in resolved.get('tools', ())):
+                    resolved = {**resolved, 'tools': [
+                        {**{key: value for key, value in tool.items() if key != 'generationPending'}, 'state': 'error'}
+                        if tool.get('generationPending') else tool for tool in resolved['tools']
+                    ]}
                 if resolved is not row:
                     record.messages[index] = resolved
                     dirty = min(dirty, index)
@@ -771,7 +940,7 @@ class PiControllerMixin:
                         transcript = True
                     if visible:
                         self.toast.emit(message)
-            if was_busy and not record.global_agent and record.action == "prompt" and not record.cancelled and record.id:
+            if was_busy and not record.global_agent and record.action in ("prompt", "staged-continue") and not record.cancelled and record.id:
                 self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = not (visible and self._chat_visible)
                 self.store.save()
                 self.taskFinished.emit(record.id, record.title, kind == 'done' and not record.failed, long_running)
@@ -798,14 +967,20 @@ class PiControllerMixin:
         if transcript and visible:
             self.transcriptChanged.emit()
 
-    def _stop(self):
-        record = self._view
+    def _stop(self, record=None):
+        record = record or self._view
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}
             self.retryChanged.emit()
+            if (start := _clear_network_activity(record)) is not None:
+                record.body_dirty = True
+                previous = record.projection_dirty_from
+                record.projection_dirty_from = min(start, previous) if previous is not None else start
+                if record is self._view:
+                    self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
             record.approval = {}
             self.approvalChanged.emit()

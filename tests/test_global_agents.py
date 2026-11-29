@@ -3,8 +3,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-from PySide6.QtCore import QObject, QCoreApplication
+from PySide6.QtCore import QObject, QCoreApplication, QUrl
 from app.global_agents import GlobalAgents
+from app.group_chat import open_attachment
 from app.pi_sessions import SessionState, PiSessionPool
 
 class Backend(QObject):
@@ -26,15 +27,94 @@ class GlobalAgentTests(unittest.TestCase):
     def tearDown(self):self.g.close();self.temp.cleanup()
     def dispatch(self):return self.g.execute('agent_bus.dispatch',{'targetId':self.g.identifier(self.b._view),'text':'检查测试'},self.source)
     def enable(self):self.g.handle('setBridge',{'id':self.g.identifier(self.b._view),'agentId':self.id,'enabled':True})
+
+    def test_group_file_uses_the_windows_https_handler(self):
+        attachment = Path(self.temp.name) / '交付 包.zip'
+        browser = Path(self.temp.name) / 'Default Browser.exe'
+
+        def association(flags, kind, protocol, verb, output, _length):
+            self.assertEqual((flags, kind, protocol, verb), (0x1000, 2, 'https', 'open'))
+            output.value = str(browser)
+            return 0
+
+        with (patch('app.group_chat.sys.platform', 'win32'),
+              patch('ctypes.WinDLL', create=True) as win_dll,
+              patch('app.group_chat.subprocess.Popen') as launch):
+            query = win_dll.return_value.AssocQueryStringW
+            query.side_effect = association
+            self.assertTrue(open_attachment(attachment))
+            url = bytes(QUrl.fromLocalFile(str(attachment)).toEncoded()).decode('ascii')
+            launch.assert_called_once_with([str(browser), url])
+            query.side_effect = None
+            query.return_value = 1
+            self.assertFalse(open_attachment(attachment))
+            launch.assert_called_once()
+
+    def test_automatic_worktrees_never_use_a_cowork_folder(self):
+        self.b.store.data['agent'] = {'automaticWorktrees': True}
+        cowork = SessionState(cowork='fixed-role', workspace=str(self.temp.name))
+        ordinary = SessionState(workspace=str(self.temp.name))
+        self.g.agents[self.id]['tools'] = ['write']
+        self.assertEqual(self.g.task_scope(cowork, self.source, ''), {})
+        self.assertEqual(self.g.task_scope(self.source, cowork, ''), {})
+        self.b._view = cowork
+        self.assertEqual(self.g.task_scope(self.source, self.source, ''), {})
+        with self.assertRaisesRegex(ValueError, 'Cowork'):
+            self.g.task_scope(cowork, self.source, 'write')
+        self.assertEqual(self.g.task_scope(ordinary, self.source, 'write')['access'], 'write')
+
+    def test_worktree_inspection_defers_git_and_returns_only_short_display_names(self):
+        identifier = uuid.uuid4().hex
+        session_id = uuid.uuid4().hex
+        info = {'path': str(self.g.worktrees.directory / identifier), 'branch': 'umeko/task-' + identifier}
+        row = {'id': identifier, 'status': 'running', 'text': 'Update parser',
+               'worktree': info, 'taskSessionId': session_id}
+        self.g.requests[identifier] = row
+        self.b._job = Mock()
+        reply = Mock()
+        with patch.object(self.g.worktrees, 'files', return_value=['draft.txt']) as files:
+            self.g.handle('inspectWorktree', {'id': identifier}, reply=reply)
+            files.assert_not_called()
+            reply.assert_not_called()
+            name, inspect = self.b._job.call_args.args
+            row['status'] = 'failed'
+            self.g._worktree_finished(name, {'ok': True, 'value': inspect()})
+        details = reply.call_args.args[0]['result']
+        self.assertEqual(details['sessions'], [session_id[:8]])
+        self.assertEqual(details['files'], ['draft.txt'])
+        self.assertEqual(details['running'], [])
+        self.assertNotIn(identifier, details['branch'])
+        self.assertNotIn(identifier, details['path'])
+        self.assertEqual(row['worktree'], info)
+
+    def test_first_pi_prompt_keeps_the_draft_bridge_at_native_identity(self):
+        self.enable()
+        caller = self.b._view
+        caller.id = 'pending-' + caller.key
+        self.g.observe(caller, {'type':'subagents'})
+        caller.id = 'native-session'
+        self.g.observe(caller, {'type':'session'})
+        self.assertTrue(self.g.allowed(caller, 'agent:'+self.id))
+        self.assertNotIn('pending-'+caller.key, self.g.bridges)
+
+    def test_task_tool_approval_is_answered_in_the_task_session(self):
+        task = SessionState(global_agent=self.id, bus_task='task',
+                            approval={'id':'approval','method':'confirm'})
+        self.g.member_sessions[self.id] = task
+        with patch.object(self.b._pool, 'write') as write:
+            result = self.g.handle('respond', {'id':self.id,'requestId':'approval','value':True})
+        self.assertEqual(result, {'status':'answered'})
+        write.assert_called_once_with(task, {'type':'ui_response','id':'approval','value':True})
     def create_request(self,key='first',**fields):
         return self.g.execute('agent_bus.create',{'requestKey':key,**fields},self.b._view)
     def creation_status(self,row,caller=None):
         return self.g.execute('agent_bus.creation_status',{'requestId':row['requestId']},caller or self.b._view)
-    def test_request_tab_only_shows_unfinished_requests(self):
+    def test_agent_stop_state_tracks_pending_dispatch_without_a_requests_tab(self):
         self.enable();identifier=self.dispatch()['requestId']
-        self.assertEqual([r['id'] for r in self.g.snapshot()['requests']],[identifier])
+        self.assertNotIn('requests', self.g.snapshot())
+        self.assertTrue(self.g.snapshot(self.id)['hasPendingDispatch'])
         self.g.finish(self.g.requests[identifier],'completed','真实完成结果')
-        self.assertEqual(self.g.snapshot()['requests'],[])
+        self.assertFalse(self.g.snapshot(self.id)['hasPendingDispatch'])
         self.assertEqual(self.g.requests[identifier]['result'],'真实完成结果')
         with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':identifier,'result':'重复'},self.b._view)
     def test_each_global_agent_has_default_empty_persistent_skill_selection(self):

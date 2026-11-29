@@ -1,6 +1,7 @@
 """Exercise live desktop mutations, queued changes and caller ownership."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -20,6 +21,7 @@ os.environ['UMEKO_LANGUAGE'] = 'zh'
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtTest import QTest
+from app.pi_runtime import CREATE_NO_WINDOW, RELEASE_NAME, node_executable
 from main import create_application
 
 # Synthetic secrets never enter the OS credential store. No provider discovery.
@@ -39,6 +41,59 @@ def call(operation, arguments=None, caller=None):
     assert result['ok'], result
     return result
 
+def probe_native_routes():
+    # Production bridge module, local-only stub callbacks: no shell, SSH, or model.
+    entry = ROOT / 'runtime' / 'releases' / RELEASE_NAME / 'umeko-control.mjs'
+    assert entry.is_file(), 'Prepare the matching Pi runtime before this smoke'
+    script = r"""
+import assert from 'node:assert/strict';
+const { createUmekoControl } = await import(process.argv[1]);
+const ctx = {sessionManager: {getSessionId: () => 'fixture-caller'}};
+let desktop;
+const control = createUmekoControl({
+    emit() { assert.fail('This route is implemented in the Pi bridge, not the Python host'); },
+    refreshShellEnvironment(caller) {
+        assert.equal(caller, ctx);
+        return {session: caller.sessionManager.getSessionId()};
+    },
+    getCommandRulesContext(caller) {
+        assert.equal(caller, ctx);
+        return {readOnly: true};
+    },
+    remoteOperation(operation, args) {
+        if (!operation.startsWith('remote-environments.')) return;
+        return {ok: true, operation, args};
+    },
+});
+control.extension({registerTool(value) { desktop = value; }, registerCommand() {}}, {
+    canRunPiCommand: () => true,
+    runPiCommand(command, options, caller) {
+        assert.equal(command, '/fixture');
+        assert.equal(options.scope, 'project');
+        assert.equal(caller, ctx);
+        return {status: 'queued'};
+    }
+});
+const call = async (operation, args = {}) => JSON.parse(
+    (await desktop.execute('fixture', {operation, arguments: args}, undefined, undefined, ctx)).content[0].text);
+assert.deepEqual(await call('shell.refreshEnvironment'), {ok: true, session: 'fixture-caller'});
+assert.deepEqual(await call('pi.run', {command: '/fixture', scope: 'project'}), {ok: true, status: 'queued'});
+assert.deepEqual(await call('command_rules.list'), {ok: true, operation: 'command_rules.list', rules: []});
+for (const action of ['add', 'remove']) {
+    const denied = await call('command_rules.' + action);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error, /read-only/);
+}
+for (const method of ['test', 'home', 'browse', 'mkdir']) {
+    const operation = 'remote-environments.' + method;
+    const args = ['browse', 'mkdir'].includes(method) ? {name: 'fixture', path: 'synthetic'} : {name: 'fixture'};
+    assert.deepEqual(await call(operation, args), {ok: true, operation, args});
+}
+console.log('UMEKO_CONTROL_NATIVE_ROUTE_OK: session-local runtime, commands, rules and remote adapter');
+"""
+    subprocess.run([node_executable(), '--input-type=module', '-e', script, entry.as_uri()],
+                   check=True, timeout=20, creationflags=CREATE_NO_WINDOW)
+
 
 try:
     QTest.qWait(180)
@@ -46,8 +101,50 @@ try:
                'management': backend.piManagement, 'about': backend.appAbout,
                'dsh': backend.dshRuntime, 'startup': backend.loginStartup,
                'documents': backend.documentPreview}
+    native_routes = {'shell.refreshEnvironment': 'runtime', 'pi.run': 'bridge',
+                     **{'command_rules.' + method: 'bridge' for method in ('list', 'add', 'remove')}}
+    remote_io = {'remote-environments.' + method for method in ('test', 'home', 'browse', 'mkdir')}
+    registry_routes = {'remote-environments.list': ('rows', {}, (), {'environments': []}),
+                       'remote-environments.add': ('add', {'name': 'fixture', 'host': 'fixture', 'platform': 'linux'},
+                                                   ('fixture', 'fixture', 'linux'), {'environment': {'name': 'fixture'}}),
+                       'remote-environments.remove': ('remove', {'name': 'fixture'}, ('fixture',),
+                                                      {'name': 'fixture', 'status': 'removed'})}
+    custom_routes = {
+        'models.roles.get': ('backend', backend, 'model_roles_for', {}, (backend._view,), {'roles': {}}),
+        'models.roles.set': ('backend', backend, 'set_model_role', {'role': 'planningModel', 'model': ''},
+                             (backend._view, 'planningModel', ''), {'roles': {}}),
+        'settings.windowsSandbox': (None, backend.windowsSandbox, 'tool_state', {}, (), {'fixture': 'readonly'}),
+        'settings.setWindowsSandbox': ('backend', backend.windowsSandbox, 'configure',
+                                       {'enabled': True, 'allowNetwork': False}, (True, False), {'fixture': 'configure'}),
+    }
     for operation, spec in api.operations.items():
-        if spec['target'] in ('widgets', 'global-agents'):
+        target = spec.get('target')
+        if operation in native_routes:
+            assert target == native_routes[operation] and 'method' not in spec, (operation, spec)
+            assert not api.execute({'operation': operation}, backend._view)['ok'], operation
+        elif operation in remote_io:
+            assert target == 'remote-environments', (operation, spec)
+            args = {field[0]: 'fixture' for field in spec['args']}
+            denied = api.execute({'operation': operation, 'arguments': args}, backend._view)
+            assert not denied['ok'] and 'Pi desktop tool' in denied['error'], denied
+        elif operation in registry_routes:
+            assert target == 'remote-environments', (operation, spec)
+            method, args, expected, fields = registry_routes[operation]
+            # Registry only. No actual host or connection is configured.
+            value = next(iter(fields.values())) if method != 'remove' else None
+            with patch.object(backend._remote_environments, method, return_value=value) as dispatch:
+                result = call(operation, args, backend._view)
+                dispatch.assert_called_once_with(*expected)
+            assert all(result[key] == value for key, value in fields.items()), result
+        elif operation in custom_routes:
+            expected_target, host, method, args, expected, fields = custom_routes[operation]
+            assert target == expected_target and 'method' not in spec, (operation, spec)
+            # Test dispatch signatures only; never apply actual OS settings.
+            with patch.object(host, method, return_value=fields.get('roles', fields)) as dispatch:
+                result = call(operation, args, backend._view)
+                dispatch.assert_called_once_with(*expected)
+            assert all(result[key] == value for key, value in fields.items()), result
+        elif target in ('widgets', 'global-agents'):
             # These families dispatch through hosts, not a method per manifest row.
             host = (backend.desktopPlugins.bridge if spec['target'] == 'widgets'
                     else backend.desktopPlugins.global_agents)
@@ -60,8 +157,10 @@ try:
                 if spec['target'] == 'widgets': expected += (api,)
                 dispatch.assert_called_once_with(*expected)
         else:
-            assert spec['target'] in targets, (operation, spec)
-            assert callable(getattr(targets[spec['target']], spec['method'], None)), operation
+            assert target in targets and 'method' in spec, (operation, spec)
+            assert callable(getattr(targets[target], spec['method'], None)), operation
+    assert set(native_routes) | remote_io | set(registry_routes) | set(custom_routes) <= api.operations.keys()
+    probe_native_routes()
     # The native installation guard must reject before any installer is called.
     with patch.object(backend.piManagement, 'installPackage') as install:
         assert not api.execute({'operation': 'extensions.install',

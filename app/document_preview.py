@@ -1,8 +1,7 @@
-"""Read and cache local documents off the GUI thread; render large Markdown in blocks."""
+"""Read and cache local documents off the GUI thread; render Markdown in blocks."""
 import codecs
 import json
 import os
-import re
 import stat
 import threading
 from collections import OrderedDict
@@ -18,6 +17,8 @@ TEXT_EXTENSIONS = {'txt', 'log', 'csv', 'tsv', 'rst', 'text'}
 
 
 def document_kind(path, kind=''):
+    if kind == 'xlsx':
+        return 'xlsx' if Path(path).suffix.lower() == '.xlsx' else ''
     if kind in ('markdown', 'code', 'text'):
         return kind
     if kind not in ('', 'auto', 'file'):
@@ -51,7 +52,20 @@ def read_preview(path, kind='', cancelled=lambda: False):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return fail('文件不存在或不支持文本预览')
+            if kind == 'xlsx':
+                from .sheet_preview import read_first_sheet, SHEET_ERRORS
+                try:
+                    sheet, rows, cols, truncated = read_first_sheet(stream, info, cancelled)
+                except InterruptedError:
+                    raise
+                except SHEET_ERRORS:
+                    return fail('无法预览此工作簿，请打开完整文件')
+                return {**result, 'kind': 'xlsx', 'fileType': 'xlsx', 'sheetName': sheet,
+                        'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated,
+                        'text': '\n'.join('\t'.join(row) for row in rows), 'bytes': info.st_size}
             raw = stream.read(MARKDOWN_LIMIT if kind == 'markdown' else READ_LIMIT)
+    except InterruptedError:
+        raise
     except OSError:
         return fail('文件暂时无法读取')
     truncated = info.st_size > len(raw)
@@ -65,9 +79,10 @@ def read_preview(path, kind='', cancelled=lambda: False):
     text = text.replace('\r\n', '\n').replace('\r', '\n')
     if cancelled():
         raise InterruptedError('Document changed')
-    # Markdown is a document, not a code snippet. Keep its source intact and
-    # virtualize large documents instead of cutting lines or flattening tables.
-    if kind == 'markdown' and (len(text) > 24000 or text.count('\n') > 400 or text.count('|') > 256 or text.count('[') > 256 or any(len(line) > 1000 for line in text.split('\n'))):
+    # Render all Markdown through the block-virtualized path so tables live in
+    # isolated TextEdit delegates (avoiding Qt 6 QQuickTextEdit blanking above
+    # QTextTable on scroll-up) and rendering stays consistent across file sizes.
+    if kind == 'markdown':
         note = ''
         try:
             blocks = parse_markdown(text, cancelled)
@@ -91,22 +106,10 @@ def read_preview(path, kind='', cancelled=lambda: False):
             line, truncated = line[:LINE_LENGTH] + ' …', True
         lines.append(line)
     text = '\n'.join(lines)
-    html, simple = '', False
-    if kind == 'markdown':
-        simple = len(text) > 24000 or len(lines) > 400 or text.count('|') > 256 or text.count('[') > 256 or any(len(line) > 1000 for line in lines)
-        if not simple:
-            document = LocalDocument()
-            document.setMarkdown(text)
-            html = re.sub(r'<img\b[^>]*>', '[图片]', document.toHtml(), flags=re.IGNORECASE)
-            html = re.sub(r'<body[^>]*>', '<body>', html)
-            html = re.sub(r'''\b(?:src|background)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)''', '', html, flags=re.IGNORECASE)
-            html = re.sub(r'url\([^)]*\)', '', html, flags=re.IGNORECASE)
-            if len(html) > 256 * 1024:
-                html, simple = '', True
     highlight = kind == 'code' and len(text) <= 24000 and len(lines) <= 500 and all(len(line) <= 1000 for line in lines)
     suffix = Path(path).suffix.lower()
-    file_type = 'html' if suffix in ('.html', '.htm') else 'markdown' if kind == 'markdown' else kind
-    result.update(kind=kind, fileType=file_type, text=text, html=html, language=suffix.lstrip('.'), bytes=info.st_size, truncated=truncated, simple=simple, highlight=highlight)
+    file_type = 'html' if suffix in ('.html', '.htm') else kind
+    result.update(kind=kind, fileType=file_type, text=text, html='', language=suffix.lstrip('.'), bytes=info.st_size, truncated=truncated, simple=False, highlight=highlight)
     return result
 
 
@@ -242,6 +245,10 @@ class DocumentPreview(QObject):
         self._generation += 1
         self._copy_serial += 1
         self._pending = (self._generation, path, kind)
+        # Reset blocks before emitting busy=True so PagedDocument's ListView cancels
+        # pending cacheBuffer delegate incubators before its Loader destroys the context.
+        self._text = ''
+        self._blocks.load([], [])
         self._state = {'path': path, 'busy': True}
         self.changed.emit()
         self._start()

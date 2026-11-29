@@ -15,13 +15,17 @@ os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(bas
 from PySide6.QtCore import Qt
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
+from app.git_for_windows import find_git_bash
 from app.storage import Store
-from app import webview
+from app import cli_path, webview
 from main import create_application
 
 store=Store();store.data['desktop']={'autoOpenSubmissions':False,'webDisplay':'external'}
 store.data['sessionMeta']={f'history-{i}':{'draft':'Preserved draft '+str(i), 'viewport':{'index':i,'offset':24}} for i in range(1000)}
 store.save()
+launcher = base / ('Umeko-cli.exe' if sys.platform == 'win32' else 'umeko')
+cli_availability = patch.object(cli_path, 'packaged_cli', return_value=launcher)
+cli_availability.start()
 app,engine,backend=create_application();window=engine.rootObjects()[0];window.resize(1200,900)
 warnings=[];engine.warnings.connect(lambda values:warnings.extend(v.toString() for v in values))
 output=ROOT/'build/desktop-settings-ui';output.mkdir(parents=True,exist_ok=True)
@@ -43,6 +47,14 @@ def wait(predicate,message):
 def click(name):
     wait(lambda:find(name) is not None and find(name).isVisible(),name+' did not appear')
     window.grabWindow();item=find(name)
+    scroll=find('settingsScroll')
+    if scroll and scroll.isVisible():
+        center=item.mapToItem(scroll,item.boundingRect().center()).y()
+        if not 0 <= center < scroll.height():
+            flick=scroll.property('contentItem')
+            flick.setProperty('contentY',max(0,min(flick.property('contentHeight')-flick.height(),
+                flick.property('contentY')+center-scroll.height()/2)))
+            QTest.qWait(100)
     profile=cProfile.Profile()
     profile.enable()
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
@@ -68,11 +80,73 @@ try:
     assert not backend.webviewAvailable
     window.setProperty('settingsTab',3);window.setProperty('page','settings');QTest.qWait(100)
     assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
-    click('openUmekoDesktopSettingsButton')
-    assert not find('openPiSettingsButton').isVisible()
+    with patch.object(cli_path, 'configure_path') as configure:
+        click('openUmekoDesktopSettingsButton')
+        assert not find('openPiSettingsButton').isVisible()
+        button = find('configureUmekoCliPath')
+        assert button.isEnabled()
+        settings = find('umekoDesktopSettings')
+        card = button
+        while card.parentItem() != settings:
+            card = card.parentItem()
+        visible_sections = [item for item in settings.childItems() if item.isVisible() and item.height() > 0]
+        assert visible_sections[-1] == card
+        click('configureUmekoCliPath')
+        configure.assert_called_once_with(launcher)
+        assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
+    window.grabWindow().save(str(output/'cli-path.png'))
+    assert (find('desktopGitBashSettings') is not None) == (sys.platform == 'win32')
+    if sys.platform == 'win32':
+        assert find('desktopGitBashSettings').isVisible()
+        assert find('desktopPowerShellEnabled').property('checked')
+        click('desktopPowerShellEnabled')
+        assert not Store(store.directory).data['desktop']['powerShellEnabled']
+        assert backend.windowsSandbox.policy()['powerShellEnabled'] is False
+        click('desktopPowerShellEnabled')
+        assert Store(store.directory).data['desktop']['powerShellEnabled']
+        find('preferGitBash').setProperty('checked', True)
+        git_path = find_git_bash()
+        assert git_path, 'Install Git for Windows to run the Windows shell settings smoke'
+        find('gitBashPath').setProperty('text', git_path)
+        assert 'https://git-scm.com/install/windows' in find('desktopGitBashDownload').property('text')
+        click('checkGitBash')
+        wait(lambda:git_path in find('checkGitBashResult').property('text'), 'Git Bash check did not display its result')
+        click('saveGitBashSettings')
+        desktop = Store(store.directory).data['desktop']
+        assert desktop['preferGitBash'] and desktop['gitBashPath'] == git_path
+        assert backend.saveDesktopSettings(json.dumps({'preferGitBash': False, 'gitBashPath': ''}))
     assert not find('desktopAutoOpenSubmissions').property('checked')
+    assert not find('desktopCoworkEnabled').property('checked')
+    assert not find('openCoworkButton').isVisible()
+    assert not find('desktopTeamCollaborationEnabled').property('checked')
+    assert not find('desktopRemoteWorkspaceEnabled').property('checked')
+    assert find('teamRole_planningModelPicker') is None
+    assert find('remoteEnvironmentHostInput') is None
+    click('desktopCoworkEnabled')
+    assert find('coworkSidebarExperimentalBadge').isVisible()
+    click('desktopCoworkEnabled')
+    assert not find('openCoworkButton').isVisible()
+    click('desktopTeamCollaborationEnabled')
+    assert find('teamRole_planningModelPicker').isVisible()
+    assert find('teamRole_executionModelPicker').isVisible()
+    assert Store(store.directory).data['desktop']['teamCollaborationEnabled']
+    click('desktopTeamCollaborationEnabled')
+    assert find('teamRole_planningModelPicker') is None
+    click('desktopRemoteWorkspaceEnabled')
+    assert find('remoteEnvironmentHostInput').isVisible()
+    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']
+    click('desktopRemoteWorkspaceEnabled')
+    assert find('remoteEnvironmentHostInput') is None
     assert find('desktopChatWidthHints').property('checked')
     assert find('desktopWebDisplay').property('currentIndex')==1
+    graphics = find('desktopGraphicsCompatibility')
+    assert graphics.isVisible() == (sys.platform == 'win32')
+    if sys.platform == 'win32':
+        assert not graphics.property('checked')
+        click('desktopGraphicsCompatibility')
+        assert graphics.property('checked') and Store(store.directory).data['desktop']['disableDxgiVblankThread']
+        click('desktopGraphicsCompatibility')
+        assert not graphics.property('checked') and not Store(store.directory).data['desktop']['disableDxgiVblankThread']
     for language,scale in [('zh',1.0),('en',2.0)]:
         backend.setLanguage(language);backend.setFontScale(scale);QTest.qWait(150)
         combo=find('desktopWebDisplay');settings=find('umekoDesktopSettings')
@@ -98,6 +172,13 @@ try:
     assert backend.config['desktop']['chatWidthHints'] and find('chatWidthControls').property('hintsEnabled')
     click('backFromUmekoDesktopButton')
     assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
+    window.setProperty('settingsTab', 0); QTest.qWait(100)
+    multimodal = find('multimodalSettingsEntry')
+    group = find('modelGroupSettingsEntry')
+    assert multimodal.isVisible() and group.isVisible()
+    assert multimodal.mapToScene(multimodal.boundingRect().bottomLeft()).y() < group.mapToScene(group.boundingRect().topLeft()).y()
+    providers = find('commonProvidersSection')
+    assert group.mapToScene(group.boundingRect().bottomLeft()).y() < providers.mapToScene(providers.boundingRect().topLeft()).y()
     window.setProperty('page','chat');QTest.qWait(100)
     pane=find('webPane');url='http://127.0.0.1:9876/preview'
     html=base/'page.html';html.write_text('<h1>Local page</h1>')
@@ -123,6 +204,7 @@ try:
     assert Store(store.directory).data['sessionMeta']['history-999']['draft']=='Preserved draft 999'
     print('DESKTOP_SETTINGS_UI_OK: persisted policy, Agent navigation, bilingual scaled settings, manual/automatic browser routing, local HTML and no embedded WebView')
 finally:
+    cli_availability.stop()
     backend.close()
     import shiboken6
     shiboken6.delete(engine);app.processEvents();temporary.cleanup()
