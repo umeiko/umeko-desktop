@@ -59,6 +59,13 @@ try:
                                                  "reasoningLevels": ["low", "high", "max"], "reasoningLevelsAuto": False,
                                                  "reasoningFormat": "openai", "reasoningFormatAuto": False} for model in models]))
         providers.append(next(row["id"] for row in backend.store.data["providers"] if row["name"] == name))
+    chat_provider_count = len([row for row in backend.config["providers"]
+                               if not row.get("generationOnly") and row["api"] not in ("image", "speech", "video")])
+    backend.store.data["providers"].append({
+        "id": "generation-fixture", "name": "Generation only", "api": "plugin", "models": [],
+        "generationOnly": True, "generationCapabilities": ["image"],
+    })
+    backend.changed.emit()
     popup = window.findChild(QObject, "modelPopup")
 
     def open_popup():
@@ -74,6 +81,7 @@ try:
         assert top.x() >= 0 and top.y() >= 0 and bottom.x() <= window.width() and bottom.y() <= window.height()
 
     open_popup()
+    assert find("modelOptionsList").property("count") == chat_provider_count
     for character in "breeze": QTest.keyClick(window, Qt.Key(ord(character.upper())))
     QTest.qWait(80)
     assert not find("modelOption_" + providers[0] + "_swift").isVisible()
