@@ -1,15 +1,46 @@
 """Persisted desktop presentation, appearance and provider transport settings."""
-import math
 import json
+import logging
+import math
+import sys
 import urllib.parse
 from pathlib import Path
 from PySide6.QtCore import Slot, QUrl
 from PySide6.QtGui import QDesktopServices
-from .gateway import validate_base_url
+from .gateway import (
+    validate_base_url,
+    validate_request_max_retries,
+    validate_stream_idle_timeout_seconds,
+    validate_stream_max_retries,
+)
 from umeko_provider_sdk.network import validate_ca_file
 
 
 class PreferencesMixin:
+    @Slot(str, result=int)
+    def checkGitBash(self, path):
+        if sys.platform != 'win32':
+            return 0
+        from .git_for_windows import probe_git_bash
+        serial = getattr(self, '_git_bash_check_serial', 0) + 1
+        self._git_bash_check_serial = serial
+        self._job(f'desktop-git-bash-check:{serial}', lambda: probe_git_bash(path.strip()))
+        return serial
+
+    @Slot()
+    def configureCliPath(self):
+        from .cli_path import configure_path, packaged_cli
+        try:
+            launcher = packaged_cli()
+            if launcher is None:
+                raise ValueError('packaged CLI launcher unavailable')
+            configure_path(launcher)
+        except (OSError, ValueError, KeyError) as error:
+            logging.getLogger(__name__).warning('Could not configure CLI PATH: %s', error)
+            self.toast.emit('无法配置 CLI 到 PATH，请参照 Umeko CLI 与 ACP 文档手动设置。')
+        else:
+            self.toast.emit('已配置 CLI 到 PATH，请关闭并重新打开终端。')
+
     @Slot(str, result=bool)
     def saveRequestHeaders(self, raw):
         from .request_headers import validate
@@ -54,23 +85,27 @@ class PreferencesMixin:
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw):
         from .multimodal_settings import normalize, validate
+        from .generation import capabilities
         old = self.store.data['multimodal']
         try:
             if self._models_busy():
                 raise ValueError('请等待当前任务结束后修改多模态设置')
             patch = validate(json.loads(raw))
             value = normalize({kind: {**row, **patch.get(kind, {})} for kind, row in old.items()})
-            for kind, row in value.items():
+            for kind in patch:
+                row = value[kind]
                 if not row['providerId']:
                     row['model'] = ''
                     continue
                 provider = self.gateway.provider(row['providerId'])
-                if not provider or (provider['api'] != 'openai' and
-                                    kind not in provider.get('generationCapabilities', [])):
+                if not provider or kind not in capabilities(provider):
                     raise ValueError('请选择支持该生成功能的供应商')
                 if not row['model']:
                     raise ValueError('请输入模型 ID')
-                if kind == 'speech' and not row['voice']:
+                if provider.get('api') == 'image':
+                    from .image_providers import parameters
+                    parameters(provider, row['model'], row)
+                if kind == 'speech' and provider.get('api') != 'plugin' and not row['voice']:
                     raise ValueError('请输入供应商支持的音色 ID')
             if value == old:
                 return True
@@ -91,7 +126,12 @@ class PreferencesMixin:
         from .webview import configuration
         old = self.store.data['desktop']
         try:
-            value = normalize({**old, **validate_patch(json.loads(raw))})
+            patch = validate_patch(json.loads(raw))
+            value = normalize({**old, **patch})
+            if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
+                from .git_for_windows import find_git_bash
+                if not find_git_bash(value['gitBashPath']):
+                    raise ValueError('找不到 Git for Windows 的 bash.exe。请将 Git Bash 加入 PATH，或填写 bash.exe 的完整路径。')
             if value == old: return True
             self.store.data['desktop'] = value
             self.store.save()
@@ -106,10 +146,68 @@ class PreferencesMixin:
                 for record in tuple(pool.records.values()):
                     if record.process:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
+        if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
+            self._remote_workspace_tools_changed()
+        if sys.platform == 'win32':
+            power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
+            if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
+                self.windowsSandbox.publish()
+            if power_shell_changed:
+                self._restart_pi()
+        if (pool := getattr(self, '_pool', None)):
+            limit = self.desktopSettings['subagentConcurrency']
+            if pool.subagent_admission.limit != limit:
+                pool.subagent_admission.set_limit(limit)
         self.desktopSettingsChanged.emit()
-        if value['webDisplay'] == 'embedded' and configuration().get('disabled'):
+        if old['webDisplay'] != value['webDisplay'] and value['webDisplay'] == 'embedded' and configuration().get('disabled'):
             self.toast.emit('重启 Umeko 后可使用内置网页预览')
         return True
+
+    def _remote_network_settings_changed(self):
+        from .remote_environments import network_config
+        self.remoteEnvironmentsChanged.emit()
+        payload = {'type': 'desktop_settings', 'remoteNetwork': network_config(self.store)}
+        self._remote_service.refresh_network()
+        for record in tuple(self._pool.records.values()):
+            if record.process:
+                self._pool.write(record, payload)
+
+    def _save_remote_network_setting(self, name, value):
+        old = self.store.data.get(name)
+        if old == value:
+            return True
+        self.store.data[name] = value
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as error:
+            if old is None:
+                self.store.data.pop(name, None)
+            else:
+                self.store.data[name] = old
+            self.toast.emit(str(error))
+            return False
+        self._remote_network_settings_changed()
+        return True
+
+    @Slot(bool, result=bool)
+    def setRemoteNetworkEnabled(self, enabled):
+        return self._save_remote_network_setting('remoteNetworkEnabled', enabled)
+
+    @Slot(str, result=bool)
+    def setRemoteNetworkProxy(self, address):
+        address = address.strip()
+        if address:
+            try:
+                value = urllib.parse.urlsplit(address)
+                valid = (value.scheme in ('http', 'https', 'socks5', 'socks5h') and value.hostname
+                         and value.port != 0 and not value.username and not value.password
+                         and value.path in ('', '/') and not value.query and not value.fragment)
+            except ValueError:
+                valid = False
+            if not valid:
+                self.toast.emit('请输入不含凭据的 HTTP、HTTPS 或 SOCKS5 代理地址')
+                return False
+        return self._save_remote_network_setting('remoteNetworkProxy', address)
 
     def _open_browser(self, url):
         try:
@@ -181,6 +279,43 @@ class PreferencesMixin:
 
     @Slot(str, str, str, str, result=bool)
     def setProviderNetwork(self, identifier, mode, address, ca_file):
+        return self._save_provider_network(identifier, mode, address, ca_file, update_timeout=False)
+
+    @Slot(str, str, str, str, str, result=bool)
+    def setProviderNetworkWithTimeout(self, identifier, mode, address, ca_file, stream_idle_timeout_sec):
+        return self._save_provider_network(identifier, mode, address, ca_file,
+                                           stream_idle_timeout_sec=stream_idle_timeout_sec, update_timeout=True)
+
+    @Slot(str, str, str, str, str, str, str, result=bool)
+    def setProviderNetworkConfig(self, identifier, mode, address, ca_file,
+                                 stream_idle_timeout_sec, stream_max_retries, request_max_retries):
+        return self._save_provider_network(
+            identifier, mode, address, ca_file,
+            stream_idle_timeout_sec=stream_idle_timeout_sec,
+            stream_max_retries=stream_max_retries,
+            request_max_retries=request_max_retries,
+            update_timeout=True,
+            update_retries=True,
+        )
+
+    @Slot(str, str, str, str, result=bool)
+    def setProviderTimeouts(self, identifier, stream_idle_timeout_sec, stream_max_retries, request_max_retries):
+        proxy = (self.gateway.provider(identifier) or {}).get('proxy', {})
+        return self._save_provider_network(
+            identifier,
+            proxy.get('mode', 'system'),
+            proxy.get('url', ''),
+            proxy.get('caFile', ''),
+            stream_idle_timeout_sec=stream_idle_timeout_sec,
+            stream_max_retries=stream_max_retries,
+            request_max_retries=request_max_retries,
+            update_timeout=True,
+            update_retries=True,
+        )
+
+    def _save_provider_network(self, identifier, mode, address, ca_file,
+                               stream_idle_timeout_sec='', stream_max_retries='', request_max_retries='',
+                               *, update_timeout=False, update_retries=False):
         try:
             provider = self.gateway.provider(identifier)
             if not provider or mode not in ('system', 'direct', 'custom'):
@@ -197,7 +332,24 @@ class PreferencesMixin:
                 if port is not None and not 1 <= port <= 65535:
                     raise ValueError('请输入有效的 HTTP / HTTPS 代理地址')
             ca_file = validate_ca_file(ca_file)
+            timeout_ms = validate_stream_idle_timeout_seconds(stream_idle_timeout_sec) if update_timeout else None
+            stream_retries = validate_stream_max_retries(stream_max_retries) if update_retries else None
+            request_retries = validate_request_max_retries(request_max_retries) if update_retries else None
             provider['proxy'] = {'mode': mode, 'url': url, **({'caFile': ca_file} if ca_file else {})}
+            if update_timeout:
+                if timeout_ms is None:
+                    provider.pop('streamIdleTimeoutMs', None)
+                else:
+                    provider['streamIdleTimeoutMs'] = timeout_ms
+            if update_retries:
+                if stream_retries is None:
+                    provider.pop('streamMaxRetries', None)
+                else:
+                    provider['streamMaxRetries'] = stream_retries
+                if request_retries is None:
+                    provider.pop('requestMaxRetries', None)
+                else:
+                    provider['requestMaxRetries'] = request_retries
             if provider['api'] == 'plugin':
                 self._provider_plugins._invalidate(identifier)
             self.store.save()

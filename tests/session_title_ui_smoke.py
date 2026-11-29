@@ -112,7 +112,9 @@ try:
         for value in cases:
             refresh_title(value)
             assert find("sidebarTitle_" + backend._view.id).property("text") == " ".join(value.split())
-            assert header.property("text") == " ".join(value.split())
+            # Main's current empty-session breadcrumb intentionally falls back
+            # to “新会话”; preserve that behavior without changing raw data.
+            assert header.property("text") == (" ".join(value.split()) if value else "新会话")
             assert backend._sessions[0]["title"] == value
 
         for scale in (1.0, 1.35, 2.0):

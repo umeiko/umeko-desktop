@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import release_downloads, release_platforms, release_retention
+from scripts import preview_release, release_downloads, release_platforms, release_retention
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = 'a' * 40
@@ -31,12 +31,35 @@ class ReleasePlatformsTests(unittest.TestCase):
                     release_platforms.require_verified_jobs([
                         dict(j, conclusion=conclusion) if j['name']==name else j for j in jobs], {'windows-x64'})
     def test_modes_keep_full_releases_default_and_windows_explicit(self):
-        self.assertEqual(release_platforms.asset_count(release_platforms.select_platforms('all')), 19)
-        self.assertEqual(release_platforms.select_platforms('windows'), {'windows-x64'})
+        minor = release_platforms.select_platforms('all', '0.8.0')
+        patch = release_platforms.select_platforms('all', '0.7.11')
+        self.assertEqual(minor, release_platforms.ALL_PLATFORMS)
+        self.assertEqual(release_platforms.asset_count(minor), 19)
+        self.assertEqual(patch, {'windows-x64', 'linux-x64', 'macos-arm64'})
+        self.assertEqual(release_platforms.asset_count(patch), 14)
+        self.assertEqual(release_platforms.select_platforms('windows', '0.8.0'), {'windows-x64'})
         self.assertEqual(release_platforms.asset_count({'windows-x64'}), 6)
         for invalid in ('', 'macos', 'automatic'):
             with self.assertRaises(ValueError):
-                release_platforms.select_platforms(invalid)
+                release_platforms.select_platforms(invalid, '0.8.0')
+
+    def test_retry_checks_latest_attempt_per_selected_job(self):
+        jobs = [
+            dict(name=name, conclusion='success', run_attempt=1) for name in
+            ('checks', 'Windows x64', 'Linux x64', 'macOS Apple Silicon')
+        ]
+        jobs.append(dict(name='macOS Intel', conclusion='failure', run_attempt=1))
+        patch = release_platforms.select_platforms('all', '0.7.11')
+        release_platforms.require_verified_jobs(jobs, patch)
+        with self.assertRaises(ValueError):
+            release_platforms.require_verified_jobs(jobs, release_platforms.ALL_PLATFORMS)
+        jobs.append(dict(name='Windows x64', conclusion=None, run_attempt=2))
+        with self.assertRaises(ValueError):
+            release_platforms.require_verified_jobs(jobs, patch)
+        jobs[-1]['conclusion'] = 'success'
+        release_platforms.require_verified_jobs(jobs, patch)
+        jobs.append(dict(name='macOS Intel', conclusion='success', run_attempt=2))
+        release_platforms.require_verified_jobs(jobs, release_platforms.ALL_PLATFORMS)
 
     def test_download_buttons_only_include_explicitly_selected_verified_platforms(self):
         names = ['Umeko-0.7.0-windows-x64-aaaaaaa.zip']
@@ -60,8 +83,9 @@ class WindowsPublishTests(unittest.TestCase):
         archive.write_bytes(b'verified Windows fixture')
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         archive.with_name(archive.name + '.sha256').write_text(digest + '  ' + archive.name + '\n')
+        node_version = json.loads((ROOT / 'scripts/node-distributions.json').read_text(encoding='utf-8'))['version']
         self.report = dict(platform='windows-x64', archive=archive.name, sha256=digest,
-                           build=dict(commit=COMMIT, version='0.7.0', node=dict(version='22.23.3')),
+                           build=dict(commit=COMMIT, version='0.7.0', node=dict(version=node_version)),
                            gui='passed', pi='passed', terminal='passed')
         self.metadata = native / 'build.json'
         self.metadata.write_text(json.dumps(self.report))
@@ -78,7 +102,9 @@ class WindowsPublishTests(unittest.TestCase):
         self.assertEqual(command[0], 'gh')
         args = command[1:]
         if args[:2] == ['run', 'download']:
-            shutil.copytree(self.fixture, Path(args[-1]))
+            names = {args[i + 1] for i, flag in enumerate(args) if flag == '--name'}
+            self.assertEqual(names, {'Umeko-windows-x64', 'Umeko-provider-development'})
+            shutil.copytree(self.fixture, Path(args[args.index('--dir') + 1]))
             return ''
         if args[:2] == ['release', 'edit']:
             self.release['draft'] = False
@@ -120,7 +146,7 @@ class WindowsPublishTests(unittest.TestCase):
              patch.dict(os.environ, GITHUB_REPOSITORY='umeiko/umeko-desktop', RELEASE_BUILD_RUN='777',
                         RELEASE_TAG='v0.7.0', RELEASE_PLATFORM_MODE='windows',
                         GITHUB_STEP_SUMMARY=str(self.root / 'summary.md')), \
-             patch.dict(sys.modules, release_downloads=release_downloads,
+             patch.dict(sys.modules, release_downloads=release_downloads, preview_release=preview_release,
                         release_platforms=release_platforms, release_retention=release_retention), \
              patch.object(subprocess, 'check_output', self.check_output), \
              patch.object(subprocess, 'run', self.upload), \
@@ -138,6 +164,20 @@ class WindowsPublishTests(unittest.TestCase):
         self.assertEqual(refresh.call_args.kwargs['platforms'], {'windows-x64'})
         prune.assert_not_called()
         self.assertIn('All 6 server-side asset digests verified', (self.root / 'summary.md').read_text())
+
+    def test_windows_sandbox_component_publishes_as_a_separate_asset(self):
+        data = b'fixture archive'
+        digest = hashlib.sha256(data).hexdigest()
+        name = f'git-bash-2.56.1-r5-{digest[:12]}.tar.xz'
+        self.report['gitBash'] = dict(name=name, size=len(data), sha256=digest)
+        self.metadata.write_text(json.dumps(self.report))
+        self.metadata.with_name(name).write_bytes(data)
+        self.metadata.with_name(name + '.sha256').write_text(f'{digest}  {name}\n')
+        self.publish()
+        names = {asset['name'] for asset in self.release['assets']}
+        self.assertEqual(len(names), 8)
+        self.assertIn(name, names)
+        self.assertIn(name + '.sha256', names)
 
     def test_failed_build_or_wrong_version_or_failed_gui_cannot_create_a_release(self):
         for field, value in (('version', '0.6.9'), ('gui', 'failed'), ('checks', 'failure')):

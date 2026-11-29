@@ -54,3 +54,12 @@ Python 版还提供以下设置操作。先用 `operations.list` 查询当前应
 预览版安装、更新、正式版与预览版切换，以及通道重启继续由用户在“关于”页面确认。用户可以在页面查看运行前提、下载和重启的具体影响。
 
 更改模型连接和选择参阅 providers.md，更改 API 代理参阅 server-updates.md，MCP/扩展配置参阅 extensions.md。任务排队结果见 control.md。
+# Windows 命令沙箱
+
+用 `umeko_desktop` 的 `settings.windowsSandbox` 读取隔离级别和联网状态。用 `settings.setWindowsSandbox` 提供 `enabled` 和 `allowNetwork` 两个布尔值。沙箱默认关闭。降低当前保护时，桌面会请用户确认。
+
+要启用网络封锁，在 Agent 设置中点击「安装管理员级隔离」，并完成 Windows 的权限提示。标准用户隔离会限制写入位置，并在私有桌面运行命令。未完成管理员安装时，要求断网的命令仍在文件隔离下运行，工具结果会说明网络封锁尚未生效。管理员模式启用断网时，Windows 会阻止命令访问外部网络和本机 IPv4、IPv6 回环地址。设置应用于之后启动的命令。
+
+沙箱开启后，用 `bash`、`powershell` 或 `background_job` 执行命令。首次执行沙箱 Bash 时，Umeko 下载并校验兼容组件，随后复用本机缓存。沙箱 PowerShell 和内置搜索可独立运行。Agent 可以继续读取共享终端的内容。共享终端里的交互输入由用户操作。
+
+Windows 上，在「设置 → Agent → Umeko Desktop → 命令行工具」管理 Agent 的 PowerShell 工具，并选择普通 Bash 是否使用 Git for Windows。路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。点击「检查 Git Bash」可验证它能否启动，旁边的下载链接会在系统浏览器打开 Git for Windows 官网。

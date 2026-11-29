@@ -9,8 +9,42 @@ AnchoredPidPopup {
     property real heightLimit: 470
     readonly property bool useDshModels: backend.sessionBackend === "dsh" && backend.dshOwnConfig === true
     readonly property bool hasDshPath: backend.dshRuntime ? String(backend.dshRuntime.path || backend.dshRuntime.resolvedPath || "").trim().length > 0 : false
+    readonly property var reasoningSettings: {
+        backend.reasoningDetectionState
+        const config = backend.config
+        return typeof backend.modelReasoningSettings === "function"
+            ? backend.modelReasoningSettings(config.selectedProvider || "", config.selectedModel || "") || ({}) : ({})
+    }
+    readonly property var formatDetection: reasoningSettings.reasoningFormatDetection || ({})
+    readonly property bool offUnsupported: backend.reasoningOffSupported === false
+        && (useDshModels || formatDetection.onObserved === true)
+    readonly property bool defaultReasoning: !useDshModels && reasoningSettings.reasoningFormatAuto !== false
+        && !offUnsupported && formatDetection.offVerified !== true
+    readonly property bool switchOnly: !useDshModels && Reasoning.isSwitchOnly(reasoningSettings.reasoningFormat)
+    function effortLabel(value) {
+        if (value === "off") return defaultReasoning ? I18n.t("默认") : I18n.reasoningLabel("关闭")
+        return switchOnly ? I18n.reasoningLabel("开启") : Reasoning.label(value)
+    }
+    readonly property string reasoningEffectHint: {
+        const row = reasoningSettings
+        if (!row.states) return ""
+        const levels = row.reasoningDetection || {}, format = formatDetection
+        const levelText = row.reasoningLevelsAuto === false ? I18n.t("档位手动设置")
+            : levels.state === "probing" ? I18n.t("档位检测中…")
+            : I18n.t(Reasoning.detectedStatus(levels, format))
+        const formatText = row.reasoningFormatAuto === false ? I18n.t("开关手动设置")
+            : format.state === "probing" ? I18n.t("开关检测中…")
+            : format.verified === true ? I18n.t("开关已确认") : I18n.t("开关效果未能确认")
+        return levelText + " · " + formatText
+    }
+    readonly property bool showBackendChoices: hasDshPath || backend.sessionBackend === "dsh"
     fullWidth: 365
-    fullHeight: Math.max(220, Math.min(470, heightLimit, modelList.contentHeight + 270 + (offNote.visible ? offNote.implicitHeight + reasoningControls.spacing + 3 : 0) + (ownModelsHint.visible ? ownModelsHint.implicitHeight + 10 : 0)))
+    fullHeight: Math.max(220, Math.min(470, heightLimit, modelList.contentHeight
+        + (backend.modelGroupSelected ? 185 : 270)
+        - (showBackendChoices ? 0 : piChoice.implicitHeight + popupLayout.spacing)
+        + (effectHint.visible ? effectHint.implicitHeight + reasoningControls.spacing + 3 : 0)
+        + (offNote.visible ? offNote.implicitHeight + reasoningControls.spacing + 3 : 0)
+        + (ownModelsHint.visible ? ownModelsHint.implicitHeight + 10 : 0)))
     signal configure()
     signal dismissed()
     onAboutToShow: modelSearch.clear()
@@ -20,17 +54,54 @@ AnchoredPidPopup {
         if (backend.sessionBackend !== "dsh" && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
     }
     onClosed: dismissed()
+    component ModelChoice: Rectangle {
+        id: choice
+        required property string title
+        property string subtitle: ""
+        property bool matches: true
+        property bool selected: false
+        signal chosen()
+        Accessible.role: Accessible.Button
+        Accessible.name: title
+        Accessible.description: subtitle
+        Accessible.onPressAction: chosen()
+        height: matches ? 44 : 0
+        visible: matches
+        radius: 7
+        color: modelMouse.containsMouse ? Theme.hover : selected ? Theme.accentBg : "transparent"
+        Column {
+            x: 11; width: parent.width - 44; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+            Text {
+                text: choice.title; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.ink
+            }
+            Text {
+                text: choice.subtitle; visible: text.length > 0; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible); color: Theme.muted
+            }
+        }
+        Glyph {
+            anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
+            name: "check"; width: Theme.icon(15); height: Theme.icon(15); visible: choice.selected
+        }
+        MouseArea {
+            id: modelMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+            onClicked: choice.chosen()
+        }
+    }
     contentItem: Item {
         clip: true
     ColumnLayout {
+        id: popupLayout
         width: root.expandedWidth - root.padding * 2; height: root.expandedHeight - root.padding * 2; spacing: 10
         opacity: root.contentOpacity
         RowLayout {
+            visible: root.showBackendChoices
             Layout.fillWidth: true
-            Text { text: I18n.t("会话后端"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
+            Text { visible: backend.sessionBackend !== "pi"; text: I18n.t("会话后端"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
             Item { Layout.fillWidth: true }
-            BackendChoice { objectName: "choosePiBackend"; text: "Pi Coding Agent"; artwork: "../icons/pi.svg"; selected: backend.sessionBackend === "pi"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("pi") }
-            BackendChoice { objectName: "chooseDshBackend"; text: "DeepSeek Harness"; artwork: "../icons/dsh.svg"; monochrome: true; experimental: true; visible: root.hasDshPath || backend.sessionBackend === "dsh"; selected: backend.sessionBackend === "dsh"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("dsh") }
+            BackendChoice { id: piChoice; objectName: "choosePiBackend"; text: "Pi Coding Agent"; artwork: "../icons/pi.svg"; selected: backend.sessionBackend === "pi"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("pi") }
+            BackendChoice { objectName: "chooseDshBackend"; text: "DeepSeek Harness"; artwork: "../icons/dsh.svg"; monochrome: true; experimental: true; selected: backend.sessionBackend === "dsh"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("dsh") }
         }
         InputField { id: modelSearch; objectName: "modelSearch"; Layout.fillWidth: true; placeholderText: I18n.t("搜索供应商或模型…"); height: 39 }
         Text {
@@ -42,45 +113,48 @@ AnchoredPidPopup {
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
         }
         ListView {
-            id: modelList; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
-            model: root.useDshModels ? backend.dshModelProviders : backend.config.providers
+            id: modelList; objectName: "modelOptionsList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
+            model: root.useDshModels ? backend.dshModelProviders : backend.config.providers.filter(p => !["image", "speech", "video"].includes(p.api))
             ScrollBar.vertical: ScrollBar {}
             delegate: Column {
                 required property var modelData
                 width: modelList.width; spacing: 3
                 property var provider: modelData
-                Text { font.family: Theme.fontFamily; x: 9; topPadding: 5; bottomPadding: 7; text: provider.name + "  ·  " + provider.models.length + I18n.t(" 个模型"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+                Text { font.family: Theme.fontFamily; x: 9; topPadding: 5; bottomPadding: 7; text: provider.name + "  ·  " + I18n.modelCount(provider.models.length); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
                 Repeater {
                     model: provider.models
-                    Rectangle {
+                    ModelChoice {
                         required property var modelData
                         objectName: "modelOption_" + provider.id + "_" + modelData.alias
-                        property bool matches: (provider.name + " " + modelData.alias + (root.useDshModels ? "" : " " + modelData.upstream)).toLowerCase().indexOf(modelSearch.text.toLowerCase()) >= 0
-                        property bool selected: root.useDshModels ? backend.dshCurrentModelValue === modelData.value : backend.config.selectedProvider === provider.id && backend.config.selectedModel === modelData.alias
-                        width: modelList.width; height: matches ? 44 : 0; visible: matches; radius: 7
-                        color: modelMouse.containsMouse ? Theme.hover : selected ? Theme.accentBg : "transparent"
-                        Column { x: 11; width: parent.width - 44; anchors.verticalCenter: parent.verticalCenter; spacing: 3
-                            Text { font.family: Theme.fontFamily; text: modelData.alias; width: parent.width; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-                            Text { font.family: Theme.fontFamily; text: modelData.upstream; visible: !root.useDshModels; width: parent.width; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(9, visible) }
-                        }
-                        Glyph { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; name: "check"; width: Theme.icon(15); height: Theme.icon(15); visible: parent.selected }
-                        MouseArea {
-                            id: modelMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                const controller = backend, providerId = provider.id, alias = modelData.alias, nativeValue = modelData.value, useDshModels = root.useDshModels
-                                root.close()
-                                if (useDshModels) controller.selectDshModel(nativeValue)
-                                else controller.selectModel(providerId, alias)
-                            }
+                        width: modelList.width
+                        title: modelData.alias
+                        subtitle: root.useDshModels ? "" : modelData.upstream
+                        matches: (provider.name + " " + title + " " + subtitle).toLowerCase().includes(modelSearch.text.toLowerCase())
+                        selected: root.useDshModels ? backend.dshCurrentModelValue === modelData.value : !backend.modelGroupSelected && backend.config.selectedProvider === provider.id && backend.config.selectedModel === modelData.alias
+                        onChosen: {
+                            const controller = backend, providerId = provider.id, alias = modelData.alias, nativeValue = modelData.value, useDshModels = root.useDshModels
+                            root.close()
+                            if (useDshModels) controller.selectDshModel(nativeValue)
+                            else controller.selectModel(providerId, alias)
                         }
                     }
                 }
+            }
+            footer: ModelChoice {
+                objectName: "modelGroupOption"
+                width: modelList.width
+                title: I18n.t("模型组")
+                matches: backend.sessionBackend === "pi" && backend.modelGroupReady === true &&
+                         (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
+                selected: backend.modelGroupSelected === true
+                onChosen: { root.close(); backend.selectModelGroup() }
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
         ColumnLayout {
             id: reasoningControls
             objectName: "reasoningControls"
+            visible: backend.modelGroupSelected !== true
             Layout.fillWidth: true; spacing: 3
             // Effective levels; detection results can replace them while the popup is open.
             readonly property var levels: { backend.reasoningDetectionState; let values = ["off"]; for (const level of backend.reasoningLevels) values.push(level); return values }
@@ -88,7 +162,13 @@ AnchoredPidPopup {
                 Layout.fillWidth: true
                 Text { text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
                 Item { Layout.fillWidth: true }
-                Text { objectName: "reasoningSelectedLabel"; text: backend.reasoningEffort === "off" ? I18n.t("关闭") : Reasoning.label(backend.reasoningEffort); textFormat: Text.PlainText; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); Layout.maximumWidth: reasoningControls.width * 0.6; elide: Text.ElideRight }
+                Text {
+                    objectName: "reasoningSelectedLabel"
+                    text: root.effortLabel(backend.reasoningEffort); textFormat: Text.PlainText
+                    Accessible.role: Accessible.StaticText; Accessible.name: text
+                    color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    Layout.maximumWidth: reasoningControls.width * 0.6; elide: Text.ElideRight
+                }
             }
             Slider {
                 id: effortSlider; objectName: "reasoningEffortSlider"
@@ -102,6 +182,15 @@ AnchoredPidPopup {
                 value: Math.max(0, reasoningControls.levels.indexOf(backend.reasoningEffort))
                 Accessible.name: I18n.t("思考强度")
                 onMoved: backend.setReasoningEffort(reasoningControls.levels[Math.round(value)])
+                // Assistive tools set value directly. Wait for range and value bindings to settle.
+                onValueChanged: if (root.opened) Qt.callLater(applyAccessibleValue)
+                function applyAccessibleValue() {
+                    const levels = reasoningControls.levels
+                    const index = Math.round(value)
+                    if (root.opened && enabled && index >= 0 && index < levels.length
+                            && index !== Math.max(0, levels.indexOf(backend.reasoningEffort)))
+                        backend.setReasoningEffort(levels[index])
+                }
                 Keys.onPressed: event => {
                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         backend.setReasoningEffort(reasoningControls.levels[event.key === Qt.Key_Home ? 0 : reasoningControls.levels.length - 1])
@@ -140,14 +229,21 @@ AnchoredPidPopup {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: I18n.t("关闭"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                Text { text: root.effortLabel("off"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                 Item { Layout.fillWidth: true }
-                Text { text: reasoningControls.levels.length > 1 ? Reasoning.label(reasoningControls.levels[reasoningControls.levels.length - 1]) : ""; textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.maximumWidth: reasoningControls.width * 0.6; elide: Text.ElideRight }
+                Text { text: reasoningControls.levels.length > 1 ? root.effortLabel(reasoningControls.levels[reasoningControls.levels.length - 1]) : ""; textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.maximumWidth: reasoningControls.width * 0.6; elide: Text.ElideRight }
+            }
+            Text {
+                id: effectHint; objectName: "reasoningEffectHint"
+                visible: !root.useDshModels && text !== ""
+                text: root.reasoningEffectHint; textFormat: Text.PlainText
+                Layout.fillWidth: true; Layout.topMargin: 3; wrapMode: Text.Wrap
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
             }
             Text {
                 id: offNote; objectName: "reasoningOffNote"
-                visible: backend.reasoningOffSupported === false
-                text: I18n.t("这个模型总会思考，选「关闭」也会思考")
+                visible: root.offUnsupported
+                text: I18n.t("本次未找到可关闭思考的方式")
                 Layout.fillWidth: true; Layout.topMargin: 3; wrapMode: Text.Wrap
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
             }

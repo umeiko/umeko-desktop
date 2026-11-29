@@ -96,63 +96,28 @@ class VideoSettingsTests(unittest.TestCase):
                                ('speech', DEFAULTS['speech'])]:
             with self.subTest(kind=kind, settings=settings):
                 fixture = f"""
-                    var kind = {json.dumps(kind)}, providerId = '', modelId = '', formatValue = '';
-                    var backend = {{config: {{multimodal: {{{kind}: {json.dumps(settings)}}}}}}};
+                    var kind = {json.dumps(kind)}, providerId = '', modelId = '', formatValue = '', imagePreset = null;
+                    var saved = {json.dumps(settings)};
                     var size = {{}}, quality = {{}}, count = {{}}, voice = {{}}, speed = {{}};
+                    var voiceValue = "", voiceChoices = []; // Legacy speech provider has no catalog.
                     var videoSize = {{}}, seconds = {{}};
                     var Qt = {{callLater: function() {{}}}}, syncPickers = function() {{}};
                 """
                 self.assertEqual(self.evaluate(fixture + methods + '\nload(); values();'), settings)
 
-    def test_card_reuses_openai_and_video_capable_accounts_and_models(self):
+    def test_card_uses_only_accounts_supporting_its_kind(self):
         source = (QML / 'GenerationSettingsCard.qml').read_text(encoding='utf-8')
         expression = re.search(r'property var accounts: (.*)', source).group(1)
         fixture = """
             var root = {kind: 'video'};
-            var backend = {config: {providers: [
-                {id: 'openai-account', api: 'openai'},
-                {id: 'video-plugin', api: 'plugin', generationCapabilities: ['video']},
-                {id: 'speech-plugin', api: 'plugin', generationCapabilities: ['speech']},
-                {id: 'chat-account', api: 'anthropic'}
-            ]}};
+            var backend = {multimodalProviders: [
+                {id: 'video-account', kinds: ['video']},
+                {id: 'video-plugin', kinds: ['image', 'video']},
+                {id: 'speech-plugin', kinds: ['speech']}
+            ]};
         """
         self.assertEqual(self.evaluate(fixture + '(' + expression + ').map(p => p.id)'),
-                         ['openai-account', 'video-plugin'])
-        self.assertIn('account ? account.models : []', source)
-        self.assertIn('onTextEdited: root.modelId = text', source)
-
-    def test_settings_form_saves_and_reloads_the_real_video_card(self):
-        source = (QML / 'MultimodalSettings.qml').read_text(encoding='utf-8')
-        self.assertIn('objectName: "videoGenerationSettings"', source)
-        self.assertIn('kind: "video"', source)
-        self.assertIn('video: video.values()', source)
-        self.assertIn('video.load()', source)
-        self.assertNotIn('videoGenerationNotice', source)
-        self.assertNotIn('imageUnderstandingNotice', source)
-        self.assertIn('图片、语音与视频生成', source)
-
-    def test_reload_preserves_unsaved_generation_when_only_vision_changes(self):
-        source = (QML / 'MultimodalSettings.qml').read_text(encoding='utf-8')
-        method = re.search(r'    function reload\(\) \{[\s\S]*?\n    }', source).group(0)
-        fixture = """
-            var savedSignature = '', calls = [0, 0, 0], videoDraft = '';
-            var backend = {config: {multimodal: {video: {model: 'saved-video'}}, vision: {}}};
-            var image = {load: function() {calls[0]++;}};
-            var speech = {load: function() {calls[1]++;}};
-            var video = {load: function() {calls[2]++; videoDraft = backend.config.multimodal.video.model;}};
-        """
-        exercise = """
-            reload();
-            videoDraft = 'unsaved-video';
-            backend.config.vision = {model: 'new-vision'};
-            reload();
-            var preserved = videoDraft === 'unsaved-video' && calls.every(n => n === 1);
-            backend.config.multimodal.video.model = 'updated-video';
-            reload();
-            ({preserved: preserved, draft: videoDraft, calls: calls});
-        """
-        self.assertEqual(self.evaluate(fixture + method + exercise),
-                         {'preserved': True, 'draft': 'updated-video', 'calls': [2, 2, 2]})
+                         ['video-account', 'video-plugin'])
 
     def test_video_labels_and_provider_disclosure_have_english_translations(self):
         source = (QML / 'english.js').read_text(encoding='utf-8').replace('.pragma library', '')

@@ -5,14 +5,19 @@ import "ReasoningLevels.js" as Reasoning
 
 Item {
     id: root
+    property bool launchMode: false
+    readonly property bool modelConfigured: !!backend.config.selectedModel || backend.modelGroupSelected
+    signal configureProvider()
+    signal chooseCapability()
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
-    height: 157 + footer.height - 33 + (backend.attachments.length ? Theme.control(48) : 0) + queueOffset
+    readonly property var attachmentItems: backend ? backend.attachments : []
+    height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
-    readonly property bool slashVisible: prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
     function chooseSlash(entry) {
         if (entry.group === "命令") {
             setText(entry.command + " ")
@@ -25,6 +30,12 @@ Item {
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
+        if (launchMode) {
+            if (!prompt.text.trim().length && !backend.attachments.length) return
+            if (!modelConfigured) { configureProvider(); return }
+            if (backend.cowork.launch(prompt.text)) messageSent()
+            return
+        }
         if (/^\//.test(prompt.text)) {
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
@@ -48,34 +59,30 @@ Item {
         query: prompt.text
         onChosen: entry => root.chooseSlash(entry)
     }
-    QueuedMessages { id: queued; width: parent.width; primaryActionVisible: backend.sessionBackend !== "dsh" }
+    QueuedMessages {
+        id: queued
+        width: parent.width
+        primaryActionVisible: backend.sessionBackend !== "dsh"
+        messageHoverHint: primaryActionVisible ? I18n.t("Ctrl+S直接插入") : ""
+    }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
         x: 0; y: root.queueOffset; width: parent.width; height: parent.height - root.queueOffset; radius: 15; color: Theme.surface
         border.color: prompt.activeFocus && (Theme.yanami || Theme.base === "white") ? Theme.accent : prompt.activeFocus ? (Theme.dark ? "#59735e" : "#b3c3b0") : Theme.line
         Behavior on border.color { ColorAnimation { duration: 180 } }
-        Flickable {
-            x: 16; y: 12; width: parent.width - 32; height: Theme.control(36); visible: backend.attachments.length > 0
-            contentWidth: attachmentRow.width; contentHeight: height; clip: true
-            Row { id: attachmentRow; spacing: 7
-                Repeater {
-                    model: backend.attachments
-                    Rectangle {
-                        required property var modelData
-                        width: Math.min(attachmentName.implicitWidth, 165) + Theme.control(63); height: Theme.control(33); radius: 7; color: Theme.accentBg
-                        Glyph { x: 9; anchors.verticalCenter: parent.verticalCenter; name: modelData.kind === "web" ? "globe" : modelData.kind === "folder" ? "folder" : modelData.kind === "image" ? "image" : "file"; width: Theme.icon(15); height: Theme.icon(15) }
-                        Text { font.family: Theme.fontFamily; id: attachmentName; x: Theme.control(31); anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, 165); text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.ink; font.pixelSize: Theme.font(10, visible) }
-                        ActionButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(27); height: Theme.control(27); quiet: true; glyph: "x"; onClicked: backend.removeAttachment(modelData.id) }
-                    }
-                }
-            }
+        ComposerAttachments {
+            x: 16; y: 12; width: parent.width - 32; height: implicitHeight; visible: items.length > 0
+            items: root.attachmentItems
+            onRemoveRequested: id => backend.removeAttachment(id)
         }
         ScrollView {
-            x: 20; y: backend.attachments.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: 82; clip: true
+            x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 color: Theme.ink; placeholderTextColor: Theme.muted
-                placeholderText: backend.config.workspace ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
+                placeholderText: root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
+                    : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
+                    : backend.config.workspace ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
                 wrapMode: TextArea.Wrap; selectByMouse: true
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
@@ -100,7 +107,7 @@ Item {
             id: footer; objectName: "composerToolbar"
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
-            readonly property real minimumModelWidth: Theme.control(96)
+            readonly property real minimumModelWidth: root.launchMode ? 0 : Theme.control(96)
             readonly property bool permissionTextVisible: width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + gap * 3
             // Keep the four utility gaps within the live width during pane motion.
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
@@ -110,8 +117,7 @@ Item {
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
             // Advance widths match Row layout; glyph ink bounds vary by font/platform.
             TextMetrics { renderType: Text.QtRendering; id: permissionMetrics; text: permissionButton.fullText; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
-            TextMetrics { renderType: Text.QtRendering; id: shortStatusMetrics; text: statusText.shortText; font: statusText.font }
-            TextMetrics { renderType: Text.QtRendering; id: fullStatusMetrics; text: statusText.fullText; font: statusText.font }
+            TextMetrics { renderType: Text.QtRendering; id: statusMetrics; text: statusText.text; font: statusText.font }
             TextMetrics { renderType: Text.QtRendering; id: taskMetrics; text: taskStatus.text; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
             Row {
                 id: utilityRow; objectName: "composerUtilityControls"; spacing: footer.utilityGap
@@ -120,11 +126,12 @@ Item {
                     id: utilityIcons; objectName: "composerUtilityIcons"; spacing: footer.utilityGap
                     readonly property real naturalWidth: attachButton.width + directoryButton.width + utilityDivider.width + contextIndicator.width + 15
                     ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
-                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; glyph: "folder"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
-                    Rectangle { id: utilityDivider; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
-                    ContextUsage { id: contextIndicator }
+                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
+                    Rectangle { id: utilityDivider; visible: !root.launchMode; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
+                    ContextUsage { id: contextIndicator; visible: !root.launchMode }
                 }
                 ActionButton {
+                    visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
                     readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
@@ -154,14 +161,32 @@ Item {
                 }
             }
             ActionButton {
+                objectName: "coworkCapabilityChoice"
+                visible: root.launchMode
+                x: utilityRow.implicitWidth + 8; y: footer.height - height
+                width: Math.max(0, Math.min(implicitWidth, footer.width - x - sendButton.width - 14))
+                height: Theme.control(33); glyph: "sliders"; quiet: true
+                text: {
+                    const id = backend.cowork.launchType
+                    const capability = backend.cowork.catalog.find(item => item.id === id)
+                    if (!root.modelConfigured) return backend.language === "en" ? "Configure models" : "配置模型"
+                    return capability ? capability.name : ""
+                }
+                hint: text || (backend.language === "en" ? "Choose capability (Ctrl+K)" : "选择能力（Ctrl+K）")
+                onClicked: root.modelConfigured ? root.chooseCapability() : root.configureProvider()
+            }
+            ActionButton {
+                visible: !root.launchMode
                 id: modelButton; objectName: "modelSelector"; quiet: true; height: Theme.control(31)
                 x: footer.stacked ? 0 : utilityRow.implicitWidth + footer.gap
                 y: footer.height - Theme.control(33) + (Theme.control(33) - height) / 2
                 width: Math.max(0, Math.min(Theme.control(350), naturalWidth, footer.width - x - trailingRow.width - footer.gap))
                 readonly property bool useDshModels: backend.sessionBackend === "dsh" && backend.dshOwnConfig === true
-                readonly property string providerName: { if (useDshModels) return I18n.t(backend.dshProviderName); const p = backend.config.providers.find(p => p.id === backend.config.selectedProvider); return p ? p.name : I18n.t("选择供应商") }
-                readonly property string modelName: useDshModels ? I18n.t(backend.dshModelName) : backend.config.selectedModel
-                readonly property string effort: backend.reasoningEffort !== "off" ? "· " + Reasoning.label(backend.reasoningEffort) : ""
+                readonly property string providerName: { if (useDshModels) return I18n.t(backend.dshProviderName); if (backend.modelGroupSelected) return I18n.t("模型组"); const p = backend.config.providers.find(p => p.id === backend.config.selectedProvider); return p ? p.name : I18n.t("选择供应商") }
+                readonly property string modelName: useDshModels ? I18n.t(backend.dshModelName) : backend.modelGroupSelected ? "" : backend.config.selectedModel
+                readonly property string effort: !backend.modelGroupSelected && backend.reasoningEffort !== "off"
+                    ? "· " + (!useDshModels && Reasoning.isSwitchOnly(backend.reasoningFormat)
+                        ? I18n.reasoningLabel("开启") : Reasoning.label(backend.reasoningEffort)) : ""
                 readonly property real naturalWidth: providerMetrics.advanceWidth + (modelName.length ? slashMetrics.advanceWidth + Math.min(modelMetrics.advanceWidth, Theme.control(135)) + 14 : 0) + (effort.length ? effortMetrics.advanceWidth + 7 : 0) + Theme.icon(12) + 27
                 readonly property real namesWidth: Math.max(0, width - 20 - Theme.icon(12) - 7 - (effortBadge.visible ? effortMetrics.advanceWidth + 7 : 0))
                 readonly property bool showProvider: !modelName.length || namesWidth >= Math.min(providerMetrics.advanceWidth, Theme.control(48)) + Math.min(modelMetrics.advanceWidth, Theme.control(90)) + slashMetrics.advanceWidth + 14
@@ -196,18 +221,11 @@ Item {
                 TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + width + 13; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     id: statusText; objectName: "composerStatus"
-                    readonly property string shortText: {
-                        if (backend.compacting) return I18n.t(backend.toolStatus)
-                        if (backend.loading) return I18n.t(backend.toolStatus || "正在加载 Pi")
-                        if (!backend.running) return I18n.t("Enter 发送")
-                        return backend.sessionBackend === "dsh" ? I18n.t("Enter 加入队列") : I18n.t("Enter 加入队列 · Ctrl+S 优先")
-                    }
-                    readonly property string fullText: backend.compacting || backend.loading ? shortText
-                        : shortText + " · " + I18n.t("Ctrl+Enter / Alt+Enter 换行")
                     readonly property real availableWidth: footer.trailingBudget - sendButton.width
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: availableWidth >= fullStatusMetrics.advanceWidth ? fullText : shortText
-                    visible: availableWidth >= shortStatusMetrics.advanceWidth
+                    text: backend.compacting ? I18n.t(backend.toolStatus)
+                        : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
+                    visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
                     color: Theme.muted; anchors.verticalCenter: parent.verticalCenter
                 }
@@ -226,7 +244,7 @@ Item {
                     Behavior on scale { NumberAnimation { duration: 100 } }
                     Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : prompt.text.trim().length > 0 && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
                     MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: { if (backend.running) backend.stop(); else root.sendMessage(false) } }
-                    HoverTip { active: sendArea.containsMouse; text: (backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")) + "\n" + statusText.fullText }
+                    HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }
             }
         }

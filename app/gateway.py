@@ -6,8 +6,10 @@ Only explicit user-created provider URLs are contacted.
 from __future__ import annotations
 
 import hmac
+import http.client
 import ipaddress
 import json
+import math
 import re
 import select
 import socket
@@ -27,13 +29,26 @@ from .protocols import response_events, collect_openai, anthropic_events_to_open
 from .openai_responses import responses_request, responses_events
 from .request_diagnostics import RequestDiagnostics, RequestFailure
 from .network_retry import upstream_failure
+from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
-from .model_reasoning import reasoning_levels
-from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model
+from .model_reasoning import reasoning_levels, reconcile_effort
+from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor
+from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
+from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
 from .thinking_formats import format_parameters, valid_format
-from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context, trace, TracedResponse
-from umeko_provider_sdk import request_scope
+from umeko_provider_sdk.network import (
+    DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    SplitTimeoutHTTPHandler,
+    SplitTimeoutHTTPSHandler,
+    TracedResponse,
+    network_scope,
+    proxy_handler,
+    set_response_timeout,
+    tls_context,
+    trace,
+)
+from umeko_provider_sdk import current_request_cancelled, request_scope
 from umeko_provider_sdk.compatibility import ParameterMemory, compatible_open, raise_api_error
 from umeko_provider_sdk.streaming import normalize_openai_events
 from .project_info import VERSION
@@ -53,12 +68,145 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("供应商返回重定向；请直接填写最终 API 地址")
 
 
+# Align default idle timeout and retry ceilings with Codex CLI / DSH / Pi.
+DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
+MIN_STREAM_IDLE_TIMEOUT_MS = 10_000
+MAX_STREAM_IDLE_TIMEOUT_MS = 1_800_000
+DEFAULT_GROUP_FIRST_PACKET_TIMEOUT_MS = 45_000
+DEFAULT_STREAM_MAX_RETRIES = 5
+MAX_STREAM_MAX_RETRIES = 100
+DEFAULT_REQUEST_MAX_RETRIES = 2
+MAX_REQUEST_MAX_RETRIES = 100
+STREAM_TIMEOUT_ERROR = "等待模型输出超时，请检查网络或在供应商的网络设置中调大流式空闲超时"
+STREAM_HEADER_TIMEOUT_ERROR = "发出请求后等待响应头超时，请检查网络或在供应商的网络设置中调大流式空闲超时"
+STREAM_FIRST_EVENT_TIMEOUT_ERROR = "收到响应头后等待首条模型输出超时，请检查网络或在供应商的网络设置中调大流式空闲超时"
+STREAM_IDLE_TIMEOUT_ERROR = "流式输出中途长时间未收到数据而超时，请检查网络或在供应商的网络设置中调大流式空闲超时"
+STREAM_INTERRUPTED_ERROR = "接收模型输出时连接中断，请稍后重试"
+STREAM_INCOMPLETE_ERROR = "接收模型输出时未收到正常结束标记即断流，请稍后重试"
+
+
+def normalize_stream_idle_timeout_ms(value):
+    if value is None or value == "":
+        return DEFAULT_STREAM_IDLE_TIMEOUT_MS
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return DEFAULT_STREAM_IDLE_TIMEOUT_MS
+    ms = int(round(value))
+    if not MIN_STREAM_IDLE_TIMEOUT_MS <= ms <= MAX_STREAM_IDLE_TIMEOUT_MS:
+        return DEFAULT_STREAM_IDLE_TIMEOUT_MS
+    return ms
+
+
+def validate_stream_idle_timeout_seconds(raw):
+    text = str("" if raw is None else raw).strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError("流式空闲超时须为 10 到 1800 之间的整数（秒），留空则使用默认值 300 秒")
+    seconds = int(text)
+    min_s, max_s = MIN_STREAM_IDLE_TIMEOUT_MS // 1000, MAX_STREAM_IDLE_TIMEOUT_MS // 1000
+    if not min_s <= seconds <= max_s:
+        raise ValueError("流式空闲超时须为 10 到 1800 之间的整数（秒），留空则使用默认值 300 秒")
+    return seconds * 1000
+
+
+def provider_stream_idle_timeout_seconds(provider):
+    return normalize_stream_idle_timeout_ms((provider or {}).get("streamIdleTimeoutMs")) / 1000.0
+
+
+def normalize_stream_max_retries(value):
+    if value is None or value == "":
+        return DEFAULT_STREAM_MAX_RETRIES
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return DEFAULT_STREAM_MAX_RETRIES
+    count = int(round(value))
+    return count if 0 <= count <= MAX_STREAM_MAX_RETRIES else DEFAULT_STREAM_MAX_RETRIES
+
+
+def validate_stream_max_retries(raw):
+    text = str("" if raw is None else raw).strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError(f"流式重连次数须为 0 到 {MAX_STREAM_MAX_RETRIES} 之间的整数，留空则使用默认值 {DEFAULT_STREAM_MAX_RETRIES}")
+    count = int(text)
+    if not 0 <= count <= MAX_STREAM_MAX_RETRIES:
+        raise ValueError(f"流式重连次数须为 0 到 {MAX_STREAM_MAX_RETRIES} 之间的整数，留空则使用默认值 {DEFAULT_STREAM_MAX_RETRIES}")
+    return count
+
+
+def provider_stream_max_retries(provider):
+    return normalize_stream_max_retries((provider or {}).get("streamMaxRetries"))
+
+
+def normalize_request_max_retries(value):
+    if value is None or value == "":
+        return DEFAULT_REQUEST_MAX_RETRIES
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return DEFAULT_REQUEST_MAX_RETRIES
+    count = int(round(value))
+    return count if 0 <= count <= MAX_REQUEST_MAX_RETRIES else DEFAULT_REQUEST_MAX_RETRIES
+
+
+def validate_request_max_retries(raw):
+    text = str("" if raw is None else raw).strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError(f"请求重试次数须为 0 到 {MAX_REQUEST_MAX_RETRIES} 之间的整数，留空则使用默认值 {DEFAULT_REQUEST_MAX_RETRIES}")
+    count = int(text)
+    if not 0 <= count <= MAX_REQUEST_MAX_RETRIES:
+        raise ValueError(f"请求重试次数须为 0 到 {MAX_REQUEST_MAX_RETRIES} 之间的整数，留空则使用默认值 {DEFAULT_REQUEST_MAX_RETRIES}")
+    return count
+
+
+def provider_request_max_retries(provider):
+    return normalize_request_max_retries((provider or {}).get("requestMaxRetries"))
+
+
+def _phase_timeout_error(records):
+    phase = (records[-1].get("timing") or {}).get("phase") if records else ""
+    if phase == "waiting_headers":
+        return STREAM_HEADER_TIMEOUT_ERROR
+    if phase == "waiting_first_sse":
+        return STREAM_FIRST_EVENT_TIMEOUT_ERROR
+    if phase == "stream_idle":
+        return STREAM_IDLE_TIMEOUT_ERROR
+    return STREAM_TIMEOUT_ERROR
+
+
+def _quota_exhausted(error, response):
+    status = str(response.get("status", ""))
+    if status == "402":
+        return True
+    return bool(re.search(
+        r"insufficient[ _-]?(?:quota|balance)|quota.{0,20}(?:exceed|exhaust)|out of budget|"
+        r"billing.hard.limit|usage limit reached|额度不足|余额不足|配额.{0,8}(?:不足|用尽)",
+        str(error) + " " + str(response.get("body", "")), re.I))
+
+
+def _member_unavailable(error, records):
+    response = next((row.get("response", {}) for row in reversed(records) if row.get("response")), {})
+    raw_status = response.get("status")
+    status = int(raw_status) if str(raw_status).isdigit() else 0
+    detail = str(error) + (" " + str(response.get("body", "")) if status >= 400 else "")
+    return status in (401, 402, 403, 404, 408, 425, 429) or status >= 500 or bool(re.search(
+        r"insufficient[ _-]?(?:quota|balance)|quota.{0,20}(?:exceed|exhaust)|rate[ _-]?limit|out of budget|"
+        r"billing|usage limit reached|model_not_found|限流|额度不足|余额不足|配额.{0,8}(?:不足|用尽)|"
+        r"供应商正在登录或刷新|无法连接供应商|供应商请求超时|等待模型输出超时|"
+        r"发出请求后等待响应头超时|收到响应头后等待首条模型输出超时|流式输出中途长时间未收到数据而超时|"
+        r"接收模型输出时连接中断|接收模型输出时未收到正常结束标记即断流|"
+        r"Upstream stream ended before completion", detail, re.I))
+
+
 class Gateway:
     def __init__(self, store, adapter, plugins=None, reasoning_rejected=None):
         self.store, self.adapter, self.plugins = store, adapter, plugins
         self.reasoning_rejected = reasoning_rejected
+        self._group_lock = threading.Lock()
+        self._group_cooldown = {}
         self.reasoning_activity = ReasoningActivity()
         self.diagnostics = RequestDiagnostics(store.directory)
+        self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
 
     def provider(self, provider_id):
@@ -79,6 +227,8 @@ class Gateway:
                              "contextWindow": metadata["contextWindow"],
                              **{key: metadata[key] for key in ("providerContextWindow",) if key in metadata},
                              "input": ["text", "image"] if metadata["vision"] else ["text"],
+                             "streamMaxRetries": provider_stream_max_retries(p),
+                              **({'applyPatch': True} if metadata.get('applyPatch') else {}),
                              "reasoningLevels": reasoning_levels(model),
                              "reasoningFormat": model.get("reasoningFormat", "openai"),
                              "reasoningState": (model.get("reasoningDetection", {}).get("state", "unknown")
@@ -87,41 +237,101 @@ class Gateway:
                                                       if model.get("reasoningFormatAuto", True) else "manual")})
         return rows
 
+    def model_group_descriptor(self):
+        return descriptor(self.store.data, internal_ready=getattr(self.adapter, "ready", True))
+
+    def reset_model_group(self):
+        with self._group_lock:
+            self._group_cooldown.clear()
+
+    def group_events(self, messages, tools=None, max_tokens=None, parameters=None):
+        if not self.store.data.get("modelGroup", {}).get("enabled"):
+            raise ValueError("模型组未启用")
+        images = any(isinstance(message.get("content"), list)
+                     and any(block.get("type") == "image_url" for block in message["content"])
+                     for message in messages)
+        candidates = [(member, p, model) for member, p, model in configured_members(
+            self.store.data, internal_ready=getattr(self.adapter, "ready", True))
+            if model and (not images or normalize_vision(model)["vision"])]
+        if not candidates:
+            raise ValueError("模型组没有可用的兼容模型")
+        now = time.monotonic()
+        with self._group_lock:
+            candidates.sort(key=lambda row: self._group_cooldown.get((row[1]["id"], row[2]["alias"]), 0) > now)
+        cancelled = current_request_cancelled()
+        inputs = {key: value for key, value in (parameters or {}).items()
+                  if key not in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning",
+                                 "_umeko_reasoning_effort", "_umeko_reasoning_format")}
+        last_report = ""
+        last_summary = ""
+        any_retryable = False
+        for index, (member, provider, model) in enumerate(candidates):
+            if cancelled.is_set():
+                raise InterruptedError("供应商请求已取消")
+            key = (provider["id"], model["alias"])
+            effort = reconcile_effort(member.get("effort", "off"), reasoning_levels(model))
+            # Only apply the shorter first-packet failover timeout when another backup candidate exists.
+            # Once streaming starts (or on the final candidate), use the provider's full streamIdleTimeoutMs.
+            first_packet = (DEFAULT_GROUP_FIRST_PACKET_TIMEOUT_MS / 1000.0) if index < len(candidates) - 1 else None
+            committed = False
+            preamble = None
+            try:
+                for event in self.events(model["alias"], messages, tools, max_tokens, provider["id"],
+                                         {**inputs, "_umeko_reasoning_effort": effort}, group=True,
+                                         first_packet_timeout=first_packet):
+                    if not committed:
+                        if not any(choice.get("finish_reason") or any((choice.get("delta") or choice.get("message") or {}).get(name)
+                                   for name in ("content", "reasoning_content", "tool_calls", "refusal"))
+                                   for choice in event.get("choices", ())):
+                            preamble = event
+                            continue
+                        committed = True
+                        with self._group_lock:
+                            self._group_cooldown.pop(key, None)
+                        if preamble is not None:
+                            yield preamble
+                    yield event
+                return
+            except RequestFailure as failure:
+                if cancelled.is_set() or not (failure.retryable or getattr(failure, "failover_eligible", False)):
+                    raise
+                if failure.retryable:
+                    any_retryable = True
+                with self._group_lock:
+                    if key not in self._group_cooldown and len(self._group_cooldown) >= MAX_MEMBERS:
+                        del self._group_cooldown[next(iter(self._group_cooldown))]
+                    self._group_cooldown[key] = time.monotonic() + (30 if failure.retryable else 60)
+                if committed:
+                    # Pi discards the interrupted assistant attempt before retrying.
+                    if len(candidates) > 1:
+                        failure.retryable = True
+                    raise
+                text = str(failure)
+                report = re.search(r" \[Umeko:[a-f0-9-]{36}\]$", text)
+                last_report = report[0] if report else ""
+                last_summary = text[:report.start()].strip() if report else text.strip()
+        detail = f"（最后一次失败：{last_summary}）" if last_summary else ""
+        raise RequestFailure("模型组中的可用模型均请求失败" + detail + last_report, retryable=any_retryable)
+
     def detect_reasoning(self, alias, provider_id=None, advertised_levels=None):
         """Use the normal mapper/transport, with ephemeral probe observations only."""
         provider, _ = self.resolve(alias, provider_id)
         configured = next(model for model in provider["models"] if model["alias"] == alias)
 
         def request(effort, format, max_tokens):
-            records, content = [], []
-            reasoning = False
+            records = []
             try:
                 with self.reasoning_activity.probe({(provider['id'], configured['upstream'])}), network_scope(provider.get("proxy"), records):
-                    for event in self._events(alias, [{"role": "user", "content": "Reply OK."}],
-                                              max_tokens=max_tokens, provider_id=provider["id"],
-                                              parameters={"_umeko_reasoning_effort": effort,
-                                                          "_umeko_reasoning_format": format}):
-                        if event.get("error"):
-                            raise ValueError(json.dumps(event, ensure_ascii=False))
-                        for choice in event.get("choices", []):
-                            delta = choice.get("delta", choice.get("message", {}))
-                            reasoning = reasoning or any(isinstance(delta.get(key), str) and bool(delta[key].strip())
-                                                         for key in ("reasoning_content", "reasoning", "reasoning_text"))
-                            value = delta.get("content")
-                            if isinstance(value, str):
-                                content.append(value)
-                            elif isinstance(value, list):
-                                content.extend(part.get("text", "") for part in value
-                                               if isinstance(part, dict) and isinstance(part.get("text"), str))
+                    return observe_reasoning(self._events(
+                        alias, [{"role": "user", "content": PROBE_QUESTION}],
+                        max_tokens=max_tokens, provider_id=provider["id"],
+                        parameters={"_umeko_reasoning_effort": effort,
+                                    "_umeko_reasoning_format": format}), probe_answer_correct)
             except Exception as error:
                 response = records[-1].get("response", {}) if records else {}
                 failure = ValueError(safe_text(response.get("body") or str(error), [provider.get("key", "")]))
                 failure.status_code = response.get("status")
                 raise failure from None
-            text = "".join(content)
-            reasoning = reasoning or "<think>" in text.lower()
-            ordinary = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.I | re.S)
-            return {"thinking": bool(reasoning), "content": bool(ordinary.strip())}
 
         protocol = "anthropic" if provider["api"] == "anthropic" else (
             "responses" if provider.get("wireApi") == "responses" else "openai")
@@ -148,22 +358,38 @@ class Gateway:
         raise ValueError("模型别名不存在，请检查模型映射")
 
     def complete(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None):
-        data = collect_openai(self.events(alias, messages, tools, max_tokens, provider_id, parameters))
+        return self._completion(self.events(alias, messages, tools, max_tokens, provider_id, parameters))
+
+    @staticmethod
+    def _completion(events):
+        data = collect_openai(events)
         msg, usage = data["choices"][0]["message"], data.get("usage", {})
         calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
         p, model = self.resolve(alias, provider_id)
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
-                for event in normalize_openai_events(self._events(alias, messages, tools, max_tokens, provider_id, parameters)):
-                    if event.get('error'):
-                        raise ValueError(json.dumps(event, ensure_ascii=False))
-                    yield event
+                def open_events(projected):
+                    extra = {}
+                    if group:
+                        extra["group"] = True
+                    if first_packet_timeout is not None:
+                        extra["first_packet_timeout"] = first_packet_timeout
+                    transport = self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra)
+                    for event in normalize_openai_events(transport):
+                        if event.get('error'):
+                            raise ValueError(json.dumps(event, ensure_ascii=False))
+                        yield event
+                image_session = (parameters or {}).get('_umeko_image_session')
+                if image_session:
+                    yield from self.context_images.events(image_session, messages, records, open_events)
+                else:
+                    yield from open_events(messages)
             self.diagnostics.compatibility(p, request, records)
         except (IntegrationRequired, PermissionError):
             raise
@@ -172,8 +398,13 @@ class Gateway:
             rejection = self._reasoning_rejection(p, model, effort, error, records)
             if rejection is not None:
                 raise rejection from None
-            raise self.diagnostics.failure(p, request, records[-1]['response'] if records else {},
-                                           error, records) from None
+            failure = self.diagnostics.failure(p, request, records[-1]['response'] if records else {}, error, records)
+            if group:
+                failure.failover_eligible = bool(failure.tls_code) or _member_unavailable(error, records)
+            elif _quota_exhausted(error, records[-1].get('response', {}) if records else {}):
+                failure.quota_exhausted = True
+                failure.retryable = False
+            raise failure from None
 
     def _reasoning_rejection(self, provider, model, effort, error, records):
         if effort is None:
@@ -195,7 +426,7 @@ class Gateway:
         message = safe_text(str(error), self.diagnostics._secrets(provider, {"http": records}))
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
-    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None):
+    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
             raise ValueError("当前模型未启用视觉，请在模型配置中勾选“视觉”或切换支持图片的模型")
@@ -210,10 +441,11 @@ class Gateway:
             user_parameters.pop('reasoning_effort', None)
         parameters = dict(parameters or {})
         private_intent = "_umeko_reasoning_effort" in parameters
+        continuation = parameters.get("_umeko_gateway_continuation") is True
         probe_override = "_umeko_reasoning_format" in parameters
         format_override = parameters.pop("_umeko_reasoning_format", None)
         already_formatted = any(key in parameters for key in
-                                ("enable_thinking", "chat_template_kwargs", "thinking", "reasoning"))
+                                ("enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"))
         intent = parameters.pop("_umeko_reasoning_effort", None) if private_intent else (
             parameters.get("reasoning_effort") if format_override or not already_formatted else None)
         parameters = {key: value for key, value in parameters.items() if not key.startswith("_umeko_")}
@@ -227,7 +459,7 @@ class Gateway:
                     and isinstance(detection, dict) and detection.get("state") == "known"
                     and detection.get("offVerified") is True and valid_format(detection.get("offFormat"))):
                 format = detection["offFormat"]
-            for key in ("reasoning_effort", "enable_thinking", "chat_template_kwargs", "thinking", "reasoning"):
+            for key in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"):
                 parameters.pop(key, None)
             parameters.update(format_parameters(format, intent))
         if not probe_override:
@@ -299,30 +531,63 @@ class Gateway:
         from .request_headers import build, OmitHeaders
         headers, omitted = build(self.store.data.get('requestHeaders'), p)
         secrets = [p['key'], *headers.values()]
+        idle_timeout = provider_stream_idle_timeout_seconds(p)
+        if probe_override:
+            header_timeout = min(90.0, idle_timeout)
+        elif first_packet_timeout is not None:
+            header_timeout = min(float(first_packet_timeout), idle_timeout)
+        else:
+            header_timeout = idle_timeout
+        connect_timeout = min(DEFAULT_CONNECT_TIMEOUT_SECONDS, header_timeout)
         request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
-        opener = urllib.request.build_opener(proxy_handler(p.get('proxy')), urllib.request.HTTPSHandler(context=tls_context(p.get('proxy'))), NoRedirect(), OmitHeaders(omitted))
+        opener = urllib.request.build_opener(
+            proxy_handler(p.get('proxy')),
+            SplitTimeoutHTTPHandler(connect_timeout=connect_timeout),
+            SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout),
+            NoRedirect(),
+            OmitHeaders(omitted),
+        )
+        http_retries = 0 if group or probe_override or continuation else provider_request_max_retries(p)
+        records = trace.get()
         try:
-            with compatible_open(opener, request, timeout=90, memory=self.compatibility,
+            with compatible_open(opener, request, timeout=header_timeout, memory=self.compatibility,
                                  scope=(p['id'], base, model), automatic=automatic,
-                                 records=trace.get()) as response:
-                def checked_events():
-                    for event in response_events(response):
-                        if event is None:
-                            continue
-                        try:
-                            raise_api_error(event)
-                        except ValueError:
-                            # Retain both SSE bytes and a structured error for
-                            # the existing reasoning capability reader.
-                            records = trace.get()
-                            if records:
-                                failure = records[-1]['response']
-                                failure['streamBody'] = failure.get('body', '')
-                                failure['body'] = json.dumps(event, ensure_ascii=False)
-                            raise
-                        yield event
-                events = checked_events()
-                yield from anthropic_events_to_openai(events) if p["api"] == "anthropic" else responses_events(events) if p.get('wireApi') == 'responses' else events if probe_override else normalize_openai_events(events)
+                                 records=records, http_retries=http_retries) as response:
+                try:
+                    def checked_events():
+                        switched_timeout = False
+                        for event in response_events(response):
+                            if event is None:
+                                continue
+                            if hasattr(response, 'mark_event') and 'event-stream' not in response.headers.get('Content-Type', '').lower():
+                                response.mark_event()
+                            if not switched_timeout and header_timeout != idle_timeout:
+                                set_response_timeout(response, idle_timeout)
+                                switched_timeout = True
+                            try:
+                                raise_api_error(event)
+                            except ValueError:
+                                # Retain both SSE bytes and a structured error for
+                                # the existing reasoning capability reader.
+                                active_records = trace.get()
+                                if active_records:
+                                    failure = active_records[-1]['response']
+                                    failure['streamBody'] = failure.get('body', '')
+                                    failure['body'] = json.dumps(event, ensure_ascii=False)
+                                raise
+                            yield event
+                    events = checked_events()
+                    stream = (anthropic_events_to_openai(events) if p["api"] == "anthropic"
+                              else responses_events(events) if p.get('wireApi') == 'responses'
+                              else events if probe_override
+                              else normalize_openai_events(events))
+                    yield from stream
+                    if hasattr(response, 'mark_completed'):
+                        response.mark_completed()
+                except Exception as exc:
+                    if hasattr(response, 'mark_failed'):
+                        response.mark_failed(exc)
+                    raise
         except urllib.error.HTTPError as exc:
             try:
                 raise ValueError(format_http_error(exc.code, exc.read(), exc.headers, secrets)) from None
@@ -330,8 +595,14 @@ class Gateway:
                 exc.close()
         except (urllib.error.URLError, TimeoutError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError):
-                raise ValueError('供应商请求超时，请检查网络或超时设置') from None
+                raise TimeoutError(_phase_timeout_error(records)) from None
             raise ValueError('无法连接供应商：' + safe_text(str(exc), secrets)) from None
+        except (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionError) as exc:
+            raise ConnectionError(STREAM_INTERRUPTED_ERROR) from exc
+        except ValueError as exc:
+            if 'Upstream stream ended before completion' in str(exc):
+                raise ConnectionError(STREAM_INCOMPLETE_ERROR) from exc
+            raise
 
     @staticmethod
     def to_anthropic_message(m):
@@ -361,12 +632,20 @@ class LocalServer:
         if host not in ("127.0.0.1", "0.0.0.0") or (private and host != "127.0.0.1"):
             raise ValueError("内核通道仅允许本机访问；代理服务只支持本机或局域网监听")
         self.gateway, self.token, self.private = gateway, token, private
+        self.cowork_web_route = None
         self.host, self.authenticator = host, authenticator
         self.closed = False
         self.protocols = protocols or {"openai": True, "anthropic": True}
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            def upstream_error(self, error):
+                result = upstream_failure(error)
+                if owner.private and getattr(error, "quota_exhausted", False):
+                    result.update(code="umeko_model_quota", message="[Umeko:model_quota] " + result["message"])
+                elif owner.private and getattr(error, "gateway_timeout", False):
+                    result.update(code="umeko_gateway_timeout", message="[Umeko:gateway_timeout] " + result["message"])
+                return result
             protocol_version = "HTTP/1.1"
 
             def handle(self):
@@ -432,10 +711,19 @@ class LocalServer:
                     return self.respond(401, {"error": {"message": "Invalid API key", "type": "authentication_error"}})
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < size <= 32_000_000:
+                    cowork_route = self.path == '/umeko/cowork-web-route'
+                    if cowork_route and (not owner.private or not owner.cowork_web_route or self.headers.get('Origin')):
+                        return self.respond(404, {"error": {"message": "Not found"}})
+                    if not 0 < size <= (16384 if cowork_route else 32_000_000):
                         return self.respond(413, {"error": {"message": "Invalid request size"}})
                     self.connection.settimeout(100)
-                    body = json.loads(self.rfile.read(size))
+                    try:
+                        body = json.loads(self.rfile.read(size))
+                    finally:
+                        # Only bound reading the local request body; active streams follow the provider's idle timeout.
+                        self.connection.settimeout(None)
+                    if cowork_route:
+                        return self.respond(200, owner.cowork_web_route(body))
                     if self.path == '/umeko/generate' and owner.private:
                         if isinstance(body, dict) and body.get('kind') == 'video':
                             return self.request_call(lambda: self.stream_generation(body))
@@ -465,7 +753,8 @@ class LocalServer:
                         automatic = body['_umeko_auto_parameters']
                         allowed = {'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
                                    'temperature', 'top_p', 'top_k', 'seed', 'n', 'user', 'dimensions', 'max_tokens',
-                                   'max_completion_tokens', 'stream', 'reasoning_effort', 'thinking', 'reasoning', 'enable_thinking', 'chat_template_kwargs'}
+                                   'max_completion_tokens', 'stream', 'reasoning_effort', 'thinking', 'reasoning',
+                                   'enable_thinking', 'enable_reasoning', 'chat_template_kwargs'}
                         if not isinstance(automatic, list) or any(not isinstance(key, str) or key not in allowed for key in automatic):
                             raise ValueError('Invalid automatic parameter metadata')
                         parameters['_umeko_auto_parameters'] = automatic
@@ -474,6 +763,13 @@ class LocalServer:
                         if not isinstance(effort, str) or not effort:
                             raise ValueError("Invalid private reasoning effort")
                         parameters["_umeko_reasoning_effort"] = effort
+                    if owner.private and '_umeko_image_session' in body:
+                        session = body['_umeko_image_session']
+                        if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session):
+                            raise ValueError('Invalid private image session identity')
+                        parameters['_umeko_image_session'] = session
+                    if owner.private and body.get('_umeko_gateway_continuation') is True:
+                        parameters['_umeko_gateway_continuation'] = True
                     if anth and "effort" in body.get("output_config", {}):
                         parameters["reasoning_effort"] = body["output_config"]["effort"]
                     if anth and "stop_sequences" in body:
@@ -489,16 +785,23 @@ class LocalServer:
                     provider_id = body.get('_umeko_provider') if owner.private else None
                     if provider_id is not None and not isinstance(provider_id, str):
                         raise ValueError('Invalid private provider identity')
-                    if body.get("stream"):
-                        return self.stream_events(owner.gateway.events(body["model"], messages, tools, max_tokens, provider_id=provider_id, parameters=parameters), body["model"], anth)
-                    result = owner.gateway.complete(body["model"], messages, tools, max_tokens, provider_id=provider_id, parameters=parameters)
+                    alias = body["model"]
+                    if owner.private and not provider_id and alias == GROUP_MODEL:
+                        events = owner.gateway.group_events(messages, tools, max_tokens, parameters)
+                        if body.get("stream"):
+                            return self.stream_events(events, alias, anth)
+                        result = self.request_call(lambda: owner.gateway._completion(events))
+                    else:
+                        if body.get("stream"):
+                            return self.stream_events(owner.gateway.events(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters), alias, anth)
+                        result = owner.gateway.complete(alias, messages, tools, max_tokens, provider_id=provider_id, parameters=parameters)
                     self.respond(200, anthropic_response(result, body["model"]) if anth else openai_response(result, body["model"]))
                 except IntegrationRequired as exc:
                     self.respond(422 if owner.private else 503, {"error": {"type": "integration_required", "message": str(exc)}})
                 except PermissionError as exc:
                     self.respond(403, {"error": {"type": "permission_error", "message": str(exc)}})
                 except RequestFailure as exc:
-                    self.respond(503 if exc.retryable else 400, {"error": upstream_failure(exc)})
+                    self.respond(503 if exc.retryable else 400, {"error": self.upstream_error(exc)})
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
                     self.respond(400, {"error": {"type": "invalid_request_error", "message": str(exc)[:300]}})
                 except ConnectionError:
@@ -610,7 +913,7 @@ class LocalServer:
                 except ConnectionError:
                     pass
                 except Exception as failure:
-                    event({"type": "error", "error": upstream_failure(failure)}, "error" if anth else None)
+                    event({"type": "error", "error": self.upstream_error(failure)}, "error" if anth else None)
                 finally:
                     iterator.close() if hasattr(iterator, "close") else None
                     self.close_connection = True

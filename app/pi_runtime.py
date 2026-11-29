@@ -128,6 +128,162 @@ def patch_bash_job(release: Path):
     path.write_text(text, encoding="utf-8")
 
 
+def patch_shell_environment(release: Path, bridge_source: Path):
+    # The existing Pi shell adapter remains the command and output entrypoint.
+    path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
+    if not path.is_file():
+        return
+    copy_runtime_file(bridge_source.parent / 'shell-snapshot.mjs', release / 'shell-snapshot.mjs')
+    text = path.read_text(encoding="utf-8")
+    hook = 'const snapshotEnv = globalThis[Symbol.for("umeko:shell-environment")];'
+    if hook in text:
+        return
+    anchor = 'const host = globalThis[Symbol.for("umeko:bash-job")];'
+    if text.count(anchor) != 1:
+        raise RuntimeError("Pi shell environment adapter is unavailable")
+    path.write_text(text.replace(anchor, f'{hook}\n'
+        '            if (snapshotEnv) env = await snapshotEnv(shellName, env ?? getShellEnv(), shellConfig);\n'
+        f'            {anchor}'), encoding="utf-8")
+
+
+def patch_command_sessions(release: Path, bridge_source: Path):
+    path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
+    if not path.is_file():
+        return
+    copy_runtime_file(bridge_source.parent / 'command-process.mjs', release / 'command-process.mjs')
+    text = path.read_text(encoding="utf-8")
+    if "command_session: Type.Optional" in text:
+        return
+    replacements = {
+        'if (shellName === "bash" && host) {\n                return host({ shellConfig, command, cwd, onData, signal, timeout, timeoutMs, env: env ?? getShellEnv(), toolCallId });':
+            'if (host) {\n                const result = await host({ shellName, shellConfig, command, cwd, onData, signal, timeout, timeoutMs, env: env ?? getShellEnv(), toolCallId });\n'
+            '                if (result) return result;',
+        'exit_code: Type.Number(),': 'exit_code: Type.Union([Type.Number(), Type.Null()]),\n'
+            '    command_session: Type.Optional(Type.Record(Type.String(), Type.Unknown())),',
+        'let exitCode;': 'let exitCode, commandSession;',
+        'exitCode = result.exitCode;': 'exitCode = result.exitCode;\n                    commandSession = result.commandSession;',
+        'if (exitCode === null) {': 'if (exitCode === null && !commandSession) {',
+        'exit_code: exitCode,': 'exit_code: exitCode,\n'
+            '                    ...(commandSession ? { command_session: commandSession } : {}),',
+        'if (exitCode !== 0) {': 'if (commandSession) {\n'
+            '                    let text = appendStatus(snapshot.content, "Command session: " + JSON.stringify(commandSession));\n'
+            '                    const failed = exitCode !== null && exitCode !== 0;\n'
+            '                    if (failed) text = appendStatus(text, "Command exited with code " + exitCode);\n'
+            '                    return { content: [{ type: "text", text }], details: { ...details, commandSession }, structuredContent, isError: failed };\n'
+            '                }\n'
+            '                if (exitCode !== 0) {',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError("Pi shell tool interface changed; update command session adapter")
+        text = text.replace(original, replacement)
+    path.write_text(text, encoding="utf-8")
+
+
+def patch_powershell_output_encoding(release: Path):
+    # Extend the host-backed tool only; custom PowerShell operations (e.g. remote)
+    # do not run through Umeko's local command log reader.
+    tools = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools"
+    bash, powershell = tools / "bash.js", tools / "powershell.js"
+    if not bash.is_file() or not powershell.is_file():
+        return
+    plans = [
+        (bash, "supportsOutputEncoding ?", {
+            'timeout, env, toolCallId }) => {': 'timeout, env, toolCallId, outputEncoding }) => {',
+            'env: env ?? getShellEnv(), toolCallId });': 'env: env ?? getShellEnv(), toolCallId, outputEncoding });',
+            '            const commandFromStdin = shellConfig.commandTransport === "stdin";':
+                '            if (outputEncoding === "gbk") throw new Error("GBK output requires the Umeko Windows command host");\n'
+                '            const commandFromStdin = shellConfig.commandTransport === "stdin";',
+            '        parameters: bashSchema,': '        parameters: options?.supportsOutputEncoding ? Type.Object({ ...bashSchema.properties,\n'
+                '            output_encoding: Type.Optional(Type.Union([Type.Literal("utf8"), Type.Literal("gbk")], { description: "Force UTF-8 or GBK on both streams; omit to detect the encoding" })),\n'
+                '        }) : bashSchema,',
+            'async execute(_toolCallId, { command, timeout }, signal, onUpdate, ctx)':
+                'async execute(_toolCallId, { command, timeout, output_encoding }, signal, onUpdate, ctx)',
+            '                        toolCallId: _toolCallId,':
+                '                        toolCallId: _toolCallId,\n'
+                '                        outputEncoding: options?.supportsOutputEncoding ? output_encoding : undefined,',
+        }),
+        (powershell, "supportsOutputEncoding:", {
+            '        ...options,\n        operations: options?.operations ?? createLocalPowerShellOperations(),':
+                '        ...options,\n        supportsOutputEncoding: process.platform === "win32" && options?.supportsOutputEncoding !== false && !options?.operations,\n'
+                '        operations: options?.operations ?? createLocalPowerShellOperations(),',
+        }),
+    ]
+    pending = []
+    for path, marker, replacements in plans:
+        text = path.read_text(encoding="utf-8")
+        if marker in text:
+            continue
+        for original, replacement in replacements.items():
+            if text.count(original) != 1:
+                raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
+            text = text.replace(original, replacement)
+        pending.append((path, text))
+    for path, text in pending:
+        path.write_text(text, encoding="utf-8")
+
+
+def patch_windows_shell_selection(release: Path):
+    path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    hook = 'globalThis[Symbol.for("umeko:bash-config")]'
+    if hook in text:
+        return
+    replacements = {
+        "createLocalShellOperations(shellName, resolveShellConfig)":
+            "createLocalShellOperations(shellName, resolveShellConfig, shellPath)",
+        "const shellConfig = resolveShellConfig();":
+            f'const resolveBash = {hook};\n'
+            '            const shellConfig = shellName === "bash" && resolveBash\n'
+            '                ? await resolveBash(shellPath, signal) : resolveShellConfig();',
+        'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath))':
+            'createLocalShellOperations("bash", () => getShellConfig(options?.shellPath), options?.shellPath)',
+        'Optionally provide a timeout in seconds.`,':
+            'Optionally provide a timeout in seconds.' +
+            '${globalThis[Symbol.for("umeko:shell-hints")]?.(config.name) || ""}`,',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError("Pi shell interface changed; update Windows shell selection")
+        text = text.replace(original, replacement)
+    path.write_text(text, encoding="utf-8")
+
+
+def patch_command_previews(release: Path, bridge_source: Path):
+    path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
+    if not path.is_file():
+        return
+    copy_runtime_file(bridge_source.parent / "command-output.mjs", release / "command-output.mjs")
+    text = path.read_text(encoding="utf-8")
+    if 'Process running with session ID' in text:
+        return
+    replacements = {
+        'let exitCode, commandSession;': 'let exitCode, commandSession, outputPreview;',
+        'commandSession = result.commandSession;':
+            'commandSession = result.commandSession;\n                    outputPreview = result.outputPreview;',
+        'truncated: fullOutput.truncated,': 'truncated: fullOutput.truncated || Boolean(outputPreview),',
+        '...(fullOutput.truncated && snapshot.fullOutputPath\n                        ? { full_output_path: snapshot.fullOutputPath }':
+            '...(outputPreview?.fullOutputPath || (fullOutput.truncated && snapshot.fullOutputPath)\n'
+            '                        ? { full_output_path: outputPreview?.fullOutputPath || snapshot.fullOutputPath }',
+        'let text = appendStatus(snapshot.content, "Command session: " + JSON.stringify(commandSession));':
+            'let text = appendStatus(snapshot.content, `Process running with session ID ${commandSession.id}. '
+            'Use background_job with action read, stdoutOffset ${commandSession.stdoutOffset} and '
+            'stderrOffset ${commandSession.stderrOffset} to continue reading, or action wait to wait for completion.`);',
+        'Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). '
+        'If truncated, full output is saved to a temp file.':
+            'Completed local commands show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, keeping the '
+            'beginning and end when truncated. Full output remains in the logs. A command that is still running returns a '
+            'session ID for background_job. Use background_job start if a command needs standard input.',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError("Pi shell interface changed; update the local command preview")
+        text = text.replace(original, replacement)
+    path.write_text(text, encoding="utf-8")
+
+
 def copy_runtime_file(source, destination):
     """Leave prepared adapters untouched; publish changed files atomically."""
     source, destination = Path(source), Path(destination)
@@ -146,6 +302,108 @@ def copy_runtime_file(source, destination):
     return str(destination)
 
 
+def patch_search_sandbox(release: Path):
+    # Keep Pi's argument parsing, output limits and cancellation for rg and fd.
+    tools = release / 'node_modules/@earendil-works/pi-coding-agent/dist/core/tools'
+    for name, file, directory, original in (
+        ('grep', 'rgPath', 'isDirectory ? searchPath : undefined',
+         'const child = spawn(rgPath, args, {\n'
+         '                            cwd: isDirectory ? searchPath : undefined,\n'
+         '                            stdio: ["ignore", "pipe", "pipe"],\n'
+         '                        });'),
+        ('find', 'fdPath', 'undefined',
+         'const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });'),
+    ):
+        path = tools / f'{name}.js'
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding='utf-8')
+        hook = 'const prepare = globalThis[Symbol.for("umeko:search-command")];'
+        if 'child.once("close", () => launch.cleanup?.());' in text:
+            continue
+        current = f'''{hook}
+                        const directory = {directory};
+                        const launch = prepare ? await prepare({file}, args, directory, ctx?.cwd || cwd, signal) :
+                            {{ file: {file}, args, cwd: directory }};
+                        signal?.throwIfAborted();
+                        const child = spawn(launch.file, launch.args, {{
+                            cwd: launch.cwd, env: launch.env, windowsHide: launch.windowsHide,
+                            stdio: ["ignore", "pipe", "pipe"],
+                        }});'''
+        anchor = current if hook in text else original
+        if text.count(anchor) != 1:
+            raise RuntimeError(f'Pi {name} tool interface changed; update the search sandbox adapter')
+        path.write_text(text.replace(anchor, f'''{hook}
+                        const directory = {directory};
+                        const launch = prepare ? await prepare({file}, args, directory, ctx?.cwd || cwd, signal) :
+                            {{ file: {file}, args, cwd: directory }};
+                        let child;
+                        try {{
+                            signal?.throwIfAborted();
+                            child = spawn(launch.file, launch.args, {{
+                                cwd: launch.cwd, env: launch.env, windowsHide: launch.windowsHide,
+                                stdio: ["ignore", "pipe", "pipe"],
+                            }});
+                        }} catch (error) {{
+                            launch.cleanup?.();
+                            throw error;
+                        }}
+                        child.once("close", () => launch.cleanup?.());'''), encoding='utf-8')
+
+
+def patch_subagent_admission(release: Path):
+    path = release / 'node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts'
+    text = path.read_text(encoding='utf-8')
+    marker = 'umeko:desktop-subagent-admission'
+    if marker in text:
+        return
+    replacements = {
+        '\tstart(): void {\n\t\tthis._promise = this.guardedRun();\n\t}': '''\tprivate desktopAdmission(run: SubagentRun, source: AbortSignal | undefined, work: () => Promise<void>, schedule?: RunScheduler): Promise<void> | undefined {
+		type DesktopAdmission = (item: {id: string, signal: AbortSignal, foreground: boolean, resume: boolean}, work: () => Promise<void>) => Promise<boolean>;
+		const hook = (globalThis as typeof globalThis & Record<symbol, DesktopAdmission | undefined>)[Symbol.for("umeko:desktop-subagent-admission")];
+		if (!hook) return undefined;
+		const cancelQueued = () => { if (run === this.currentRun && this.status === "queued") this.stopQueued(); };
+		if (source?.aborted) cancelQueued();
+		else source?.addEventListener("abort", cancelQueued, { once: true });
+		const askDesktop = async () => {
+			if (run !== this.currentRun || !run.isActive()) return;
+			await hook({id: this.id, signal: run.signal, foreground: !run.inBackground, resume: run.kind === "resume"}, async () => {
+				if (run === this.currentRun && run.isActive()) await work();
+			}).then(started => {
+				if (!started) cancelQueued();
+			}, error => {
+				if (run === this.currentRun && run.isActive()) this.fail(run, error);
+			});
+		};
+		// Locally queued runs must not reserve a desktop slot.
+		return (schedule ? schedule(askDesktop) : askDesktop()).finally(() => source?.removeEventListener("abort", cancelQueued));
+	}
+
+	start(): void {
+		const work = () => this.guardedRun();
+		this._promise = this.desktopAdmission(this.currentRun, this.execution.signal, work) ?? work();
+	}''',
+        '\t\tthis._promise = schedule(() => this.guardedRun());': '''\t\tconst work = () => this.guardedRun();
+		this._promise = this.desktopAdmission(this.currentRun, this.execution.signal, work, schedule) ?? schedule(work);''',
+        '''\t\tthis._promise = schedule(() =>
+			run.isActive() ? this.startResumedRun(run, subagentSession, prompt, options.signal) : Promise.resolve(),
+		);''': '''\t\tconst work = () => run.isActive() ? this.startResumedRun(run, subagentSession, prompt, options.signal) : Promise.resolve();
+		this._promise = this.desktopAdmission(run, options.signal, work, schedule) ?? schedule(work);''',
+        '\t\tthis.currentRun.stopQueued();': '\t\tthis.currentRun.stopQueued();\n\t\tif (Symbol.for("umeko:desktop-subagent-admission") in globalThis) this.currentRun.abort();',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError('Pi subagent lifecycle changed; desktop admission not installed')
+        text = text.replace(original, replacement)
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(text)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def verify_runtime(release: Path, bridge_source: Path):
     node_release = ordinary_path(release)
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
@@ -154,22 +412,51 @@ def verify_runtime(release: Path, bridge_source: Path):
         raise RuntimeError("旧 Agent Core 内核不能用于完整 Pi Coding Agent")
     patch_retry_diagnostics(release)
     patch_bash_job(release)
-    for name in ("tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    patch_shell_environment(release, bridge_source)
+    patch_command_sessions(release, bridge_source)
+    patch_powershell_output_encoding(release)
+    patch_windows_shell_selection(release)
+    patch_command_previews(release, bridge_source)
+    patch_search_sandbox(release)
+    patch_subagent_admission(release)
+    for name in ("tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
+    copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    # Older bridge sources have no sandbox adapter. The runtime self-test below
+    # rejects a newer bridge whose import cannot be resolved.
+    for name in ('windows-sandbox.mjs', 'windows-sandbox-mcp.mjs'):
+        sandbox_adapter = bridge_source.parent / name
+        if sandbox_adapter.is_file():
+            copy_runtime_file(sandbox_adapter, release / name)
     copy_runtime_file(bridge_source.parent / 'generation.mjs', release / 'generation.mjs')
+    for name in ('cowork-tools.mjs', 'cowork-local.mjs', 'cowork-subagents.mjs'):
+        copy_runtime_file(bridge_source.parent / name, release / name)
+    # Updated or previously prepared Pi kernels may predate the Cowork parser.
+    modules = release / 'node_modules'
+    if not (modules / 'parse5/package.json').is_file():
+        for source in (bridge_source.parent / 'node_modules',
+                       bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'):
+            if (source / 'parse5/package.json').is_file() and (source / 'entities/package.json').is_file():
+                shutil.copytree(source / 'parse5', modules / 'parse5', dirs_exist_ok=True)
+                shutil.copytree(source / 'entities', modules / 'parse5/node_modules/entities', dirs_exist_ok=True)
+                break
     copy_runtime_file(bridge_source.parent / 'http-retry-boundary.mjs', release / 'http-retry-boundary.mjs')
     copy_runtime_file(bridge_source.parent / 'system-prompt.mjs', release / 'system-prompt.mjs')
     copy_runtime_file(bridge_source.parent / 'skills.mjs', release / 'skills.mjs')
     copy_runtime_file(bridge_source.parent / 'coordinator-skills.mjs', release / 'coordinator-skills.mjs')
     copy_runtime_file(bridge_source.parent / 'markdown-preview.mjs', release / 'markdown-preview.mjs')
+    for source in sorted(bridge_source.parent.glob('remote-*')):
+        if source.suffix in ('.mjs', '.json'):
+            copy_runtime_file(source, release / source.name)
     shutil.copytree(bridge_source.parent/'umeko-docs', release/'umeko-docs', dirs_exist_ok=True, copy_function=copy_runtime_file)
     environment = node_environment(dict(os.environ, PI_OFFLINE="1"))
     environment.pop("NODE_OPTIONS", None)
     environment.pop("NODE_PATH", None)
-    result = subprocess.run([node_executable(), str(node_release / "bridge.mjs"), "--self-test"],
-                            capture_output=True, text=True, encoding="utf-8", timeout=60,
-                            env=environment, creationflags=CREATE_NO_WINDOW)
+    from .windows_job import run_managed
+    result = run_managed([node_executable(), str(node_release / "bridge.mjs"), "--self-test"],
+                         capture_output=True, text=True, encoding="utf-8", timeout=60,
+                         env=environment, creationflags=CREATE_NO_WINDOW)
     if result.returncode or '"ok":true' not in result.stdout:
         raise RuntimeError("新版本未通过完整 Pi 兼容性验证；已保留原有内核。" + result.stderr[-350:])
 

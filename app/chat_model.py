@@ -46,6 +46,7 @@ class ChatModel(QAbstractListModel):
         self._metadata, self._heights = OrderedDict(), OrderedDict()
         self._height_keys = {}
         self._content_heights = OrderedDict()
+        self._indexed_content_keys = OrderedDict()
         self._layout = ''
         self._closed = False
         self._owns_reader = reader is None
@@ -72,6 +73,19 @@ class ChatModel(QAbstractListModel):
         self._suspended = value
         if not value:
             self._pump()
+
+    @Slot()
+    def trimRetainedHistory(self):
+        if not self._suspended or self._closed:
+            return
+        # Native delegates still using prepared data keep their rows. When
+        # their pane is evicted, retain only its hot tail and measured heights.
+        first = max(0, self.base_count - MAX_PREPARED_ROWS)
+        for row in list(self._prepared):
+            if row < first:
+                del self._prepared[row]
+        self._metadata.clear()
+        self._indexed_content_keys.clear()
 
     def begin_open(self, generation, cold=True):
         """Identify the current attachment without changing public row numbers."""
@@ -440,10 +454,18 @@ class ChatModel(QAbstractListModel):
         return None
 
     def _content_height_key(self, row):
-        message = self._prepared.get(row) if row < self.base_count else (
-            self.rows[row - self.base_count] if row < self.rowCount() else None)
+        if not 0 <= row < self.rowCount():
+            return None
+        indexed = row < self.base_count
+        message = self._prepared.get(row) if indexed else self.rows[row - self.base_count]
         if not message:
             return None
+        if indexed:
+            revision_key = self.snapshot.key(row), self.snapshot.active_compactions
+            value = self._indexed_content_keys.get(revision_key)
+            if value is not None:
+                self._indexed_content_keys.move_to_end(revision_key)
+                return (*value, self._layout)
         entry_key = (tuple(message.get('_entries', ())), message.get('_logical', ''),
                      message.get('entryId', ''), message.get('timestamp', ''))
         # In-memory only. Use the content that determines the body, excluding
@@ -451,7 +473,14 @@ class ChatModel(QAbstractListModel):
         body = {key: value for key, value in message.items() if key != '_rendered'}
         body['activity'] = [{key: value for key, value in step.items() if key != '_rendered'}
                             for step in body.get('activity', ())]
-        return entry_key, hash(json.dumps(body, sort_keys=True, ensure_ascii=False)), self._layout
+        content_key = entry_key, hash(json.dumps(body, sort_keys=True, ensure_ascii=False))
+        if indexed:
+            # An indexed revision is immutable. Scroll geometry can look up
+            # the same body many times before or after it enters the viewport.
+            self._indexed_content_keys[revision_key] = content_key
+            if len(self._indexed_content_keys) > 2048:
+                self._indexed_content_keys.popitem(last=False)
+        return (*content_key, self._layout)
 
     @Slot(str)
     def setLayout(self, key):
@@ -713,7 +742,8 @@ class ChatModel(QAbstractListModel):
         values = (self.rows, self._questions, self._source, self._source_starts,
                   self._live_hints,
                   self._wanted, self._pending, self._failed, self._prepared,
-                  self._metadata, self._heights, self._height_keys, self._content_heights, self._group_starts, self._layout)
+                  self._metadata, self._heights, self._height_keys, self._content_heights,
+                  self._indexed_content_keys, self._group_starts, self._layout)
         size = weight(values)
         for snapshot in (self.snapshot, self._inflight_snapshot):
             if snapshot is None:
@@ -775,9 +805,10 @@ class ChatModel(QAbstractListModel):
                 if marker:
                     current['diagnosticId'] = marker[1]
                 if marker:
-                    from .provider_errors import diagnostic_notice
+                    from .provider_errors import diagnostic_notice, is_staged_continue_failure
                     notice = diagnostic_notice(failure)
                 else:
+                    from .provider_errors import is_staged_continue_failure
                     notice = failure
                 body = current.get('text', '')
                 if body == failure:
@@ -785,6 +816,10 @@ class ChatModel(QAbstractListModel):
                 if notice:
                     current['text'] = body or notice
                     current['error'] = True
+                    if is_staged_continue_failure(failure) or is_staged_continue_failure(notice):
+                        current['stagedContinueAvailable'] = True
+                        if body:
+                            current['partialIncomplete'] = True
                 steps = []
                 if current.get("thinking"):
                     steps.append({"kind": "thinking", "text": current["thinking"]})
@@ -803,6 +838,13 @@ class ChatModel(QAbstractListModel):
                             else:
                                 steps.append({"kind": "subagents", "agents": [dict(tool["subagent"])]})
                             continue
+                        if (tool.get("name") in ("image_gen", "voice_gen") and tool.get("state") == "running"
+                                and tool.get("generationPending") is True and not tool.get("media")):
+                            if batch:
+                                steps.append({"kind": "tools", "tools": batch})
+                                batch = []
+                            steps.append({"kind": "generation", "toolName": tool["name"], "toolId": tool["id"]})
+                            continue
                         batch.append(tool)
                         if tool.get("name") in ("submit_to_chatbox", "image_gen", "voice_gen", "video_gen") and tool.get("media"):
                             steps.append({"kind": "tools", "tools": batch})
@@ -815,11 +857,14 @@ class ChatModel(QAbstractListModel):
             continuing = bool(rows and rows[-1].get('stopReason') == 'length' and not current.get('error'))
             merging = bool(rows and current.get("role") == rows[-1].get("role") == "assistant"
                     and current.get("customType") != "umeko-compaction" and rows[-1].get("customType") != "umeko-compaction"
+                    and not rows[-1].get("error")
                     and (continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
             if merging and (max_group is None or source_index - starts[-1] < max_group):
                 group = rows[-1]
                 group['_entries'] = group.get('_entries', []) + current['_entries']
                 if current.get('diagnosticId'): group['diagnosticId'] = current['diagnosticId']
+                if current.get('stagedContinueAvailable'): group['stagedContinueAvailable'] = True
+                if current.get('partialIncomplete'): group['partialIncomplete'] = True
                 steps = current["activity"]
                 if continuing:
                     # Keep a code fence/table/word continuous across output limits.
