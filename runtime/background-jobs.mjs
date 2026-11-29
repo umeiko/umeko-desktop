@@ -11,7 +11,7 @@ import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
 import { formatCommandOutput, outputWindow } from "./command-output.mjs";
-import { sandboxCommand, sandboxFailure } from "./windows-sandbox.mjs";
+import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
 const modelBytesPerStream = 20_000;
 export const DEFAULT_YIELD_MS = 10_000;
@@ -100,6 +100,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     const id = randomUUID(), logPath = join(directory, `${id}.stdout.log`), errPath = join(directory, `${id}.stderr.log`);
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
+    if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
     const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
     const child = launchCommand({ host, hostScript, file: launch.file, fileArgs: launch.args,

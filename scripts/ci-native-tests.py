@@ -131,6 +131,9 @@ if __name__ == '__main__':
             reporter.join()
         result.check_returncode()
 
+    if os.name == 'nt':
+        run_suite([sys.executable, '-u', 'tests/desktop_settings_ui_smoke.py'], 'desktop-settings-ui')
+
     suites = COMMON + (WINDOWS if os.name == 'nt' else UNIX)
     # Keep unittest's module loader and its load_tests isolation hooks while
     # emitting stacks before a stalled native runner reaches the job deadline.

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 
 def _git_bash(path):
@@ -32,3 +33,19 @@ def find_git_bash(explicit="", environment=None):
         if result := _git_bash(directory / "bash.exe"):
             return result
     return None
+
+
+def probe_git_bash(explicit=""):
+    path = find_git_bash(explicit)
+    if not path:
+        return {"status": "missing"}
+    try:
+        result = subprocess.run([path, "--noprofile", "--norc", "--version"],
+                                capture_output=True, timeout=4,
+                                env={**os.environ, "LC_ALL": "C"},
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return {"status": "unusable"}
+    if result.returncode != 0 or not result.stdout.startswith(b"GNU bash, version "):
+        return {"status": "unusable"}
+    return {"status": "available", "path": path}

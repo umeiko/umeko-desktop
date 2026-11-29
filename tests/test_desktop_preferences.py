@@ -15,6 +15,12 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class DesktopPreferencesTests(unittest.TestCase):
+    def test_power_shell_remains_enabled_for_existing_profiles(self):
+        self.assertTrue(normalize({})['powerShellEnabled'])
+        self.assertFalse(normalize(validate_patch({'powerShellEnabled': False}))['powerShellEnabled'])
+        with self.assertRaises(ValueError):
+            validate_patch({'powerShellEnabled': 'false'})
+
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(ROOT)

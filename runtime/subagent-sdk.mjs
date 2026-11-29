@@ -47,8 +47,9 @@ export class DefaultResourceLoader extends NativeResourceLoader {
 // the narrow handoff between its SDK facade and the desktop extension.
 export async function createAgentSession(options) {
   const profile = options?.resourceLoader?.coworkProfile;
+  const visibility = globalThis[Symbol.for("umeko:tool-visibility-host")];
   const result = await nativeCreateAgentSession({...options, excludeTools: [...(options?.excludeTools || []),
-    ...(profile ? [] : (globalThis[Symbol.for("umeko:tool-visibility-host")]?.getBlockedTools() || []))]});
+    ...(visibility?.getDesktopBlockedTools?.() || []), ...(profile ? [] : (visibility?.getBlockedTools() || []))]});
   if (profile) {
     const available = new Set(result.session.getAllTools().map(tool => tool.name));
     result.session.setActiveToolsByName([...coworkSubagentTools(profile), ...(options.customTools || []).map(tool => tool.name)]

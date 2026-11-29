@@ -202,6 +202,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     widgetDocumentRequested = Signal(str, str, str, str)
     taskFinished = Signal(str, str, bool, bool)
     jobDone = Signal(str, object)
+    gitBashChecked = Signal(int, "QVariantMap")
     jobStarted = Signal(str)
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
@@ -3018,6 +3019,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name.startswith('desktop-git-bash-check:'):
+            result_map = result['value'] if result['ok'] else {'status': 'unusable'}
+            self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
             return
         if name.startswith('group-chat:'):
             # GroupChat delivers its own results without changing desktop settings.
