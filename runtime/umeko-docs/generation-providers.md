@@ -13,7 +13,7 @@
 
    用导入返回的 `createdProviderIds` 或 `plugins.list` 明确匹配的账号 `id`，不是包的 `pluginId`。
 3. 新账号调用 `{"operation":"plugins.login","arguments":{"id":"<账号 ID>","fields":{}}}`。只有无必填字段时才传空对象；其他插件按其说明填写已授权字段，不能猜测密钥。已有登录信息的账号可用 `plugins.refreshModels`，参数 `{"id":"<账号 ID>"}`。若返回 `queued` 或 `accepted`，用 `{"operation":"jobs.get","arguments":{"id":"<jobId>"}}` 查到 `done` 或 `failed`，不要把受理当成功。
-4. 再查 `plugins.list`，核对账号的模型目录，用其中的原始模型 ID（`models[].upstream` 或字符串），不传聊天模型专用的 `umeko/` 前缀。
+4. 再查 `plugins.list`，用账号的 `generationModels.image` 或 `generationModels.speech` 中的原始模型 ID。桌面设置在对应的图像生成或语音生成页面管理这些账号。
 
 ## 设为生成模型
 

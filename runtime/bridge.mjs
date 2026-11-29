@@ -17,7 +17,8 @@ import { configureCoworkSubagents, coworkSubagentFromPrompt, coworkSubagentResou
 import { createInputQueue, createModelRoles } from "./input-queue.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
-import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand, windowsShellHints } from "./windows-sandbox.mjs";
+import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
+  windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
@@ -130,6 +131,9 @@ const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
 let pendingMemberModel;
 let windowsSandbox;
+const powerShellEnabled = () => windowsPowerShellEnabled(windowsSandbox);
+const desktopBlockedTools = () => powerShellEnabled() ? [] : ["powershell"];
+const shellHints = name => windowsShellHints(name, { powerShellEnabled: powerShellEnabled() });
 const sandboxPreparation = createSandboxPreparation({
   getPolicy: () => windowsSandbox,
   request: () => emit({ type: "windows_sandbox_prepare" }),
@@ -143,7 +147,7 @@ const getBashConfig = (shellPath, signal) => resolveLocalBash({ shellPath, getSh
   prepareBundle: sandboxPreparation.wait, signal });
 if (process.platform === "win32") {
   globalThis[Symbol.for("umeko:bash-config")] = getBashConfig;
-  globalThis[Symbol.for("umeko:shell-hints")] = name => " " + windowsShellHints(name);
+  globalThis[Symbol.for("umeko:shell-hints")] = name => " " + shellHints(name);
 }
 function createBridgeSandboxMcp(loadConfig) {
   return createWindowsSandboxMcp({
@@ -276,7 +280,8 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
-const permissionExtension = createToolPermissionExtension({ getPolicy: () => permissionPolicy, suggestPrefixes: true });
+const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
+const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
   emit({type:"dangerous_approval_cleared"});
@@ -337,9 +342,12 @@ const ui = {
 };
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: () => permissionPolicy, ui };
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui };
 
-globalThis[Symbol.for("umeko:tool-visibility-host")] = { getBlockedTools: () => blockedToolNames(config?.blockedTools) };
+globalThis[Symbol.for("umeko:tool-visibility-host")] = {
+  getBlockedTools: () => blockedToolNames(config?.blockedTools),
+  getDesktopBlockedTools: desktopBlockedTools,
+};
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
 async function bindSession(session) {
@@ -605,10 +613,11 @@ function enableGroupChatTool(session) {
 function exposeNativeTools(session) {
   // Use Pi's registry, schemas and execution. Deferred/codemode tools remain reachable
   // through the native discovery tools; explicitly hidden tools stay hidden.
+  const blocked = new Set(desktopBlockedTools());
   if (config?.cowork) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     const selected = coworkToolNames(config);
-    session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name))
+    session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name) && !blocked.has(name))
       .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.available(session.model)));
     return;
   }
@@ -618,12 +627,12 @@ function exposeNativeTools(session) {
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.petReminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
-      .filter(name => available.has(name)));
+      .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
   const declared = session.getAllTools().filter(tool => ["direct", "model-only"].includes(tool.exposure));
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
-    .filter(name => !config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name))
+    .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.available(session.model))
     .filter(name => name !== APPLY_PATCH || applyPatchEnabled(session.model)));
 }
@@ -739,7 +748,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
       { name: "tool-permissions", hidden: true, replaceable: false,
-        factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(permissionPolicy)}) },
+        factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
@@ -760,7 +769,7 @@ async function restoreSubagentSession(child, context, customTools) {
   await loader.reload();
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
-    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",...blockedToolNames(config.blockedTools)],
+    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       context?.tools || (readonly ? ["read","grep","find","ls"] : undefined)});
   auxiliaryVision.guardSession(session);
@@ -862,8 +871,8 @@ async function init(input) {
     ].join(" ") : "";
     const shellPrompt = process.platform === "win32" ? [
       "The local operating system is Windows.",
-      settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool uses Git Bash.",
-      windowsShellHints("bash"), windowsShellHints("powershell"),
+      settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
+      shellHints("bash"), shellHints("powershell"),
     ].join(" ") : "";
     const promptController = await createSystemPromptController({ cwd, agentDir,
       stateDir: input.systemPromptStateDir || join(input.agentDir, "umeko-system-prompts"),
@@ -944,7 +953,7 @@ async function init(input) {
     services.settingsManager = settings;
     const unavailable = [...blockedToolNames(input.blockedTools), ...excludedSessionTools(input.piCapabilities)];
     const result = await Pi.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: selectedModel,
-      excludeTools: input.globalCoordinator || input.cowork ? undefined : [...new Set(unavailable)] });
+      excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || input.cowork ? [] : unavailable)])] });
     await promptController.attach(result.session, services.resourceLoader);
     promptControllers.set(result.session, promptController);
     auxiliaryVision.guardSession(result.session);
@@ -1080,7 +1089,7 @@ async function capabilities() {
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
     toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...collectToolCatalog(session)].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure})),
-    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities)]),
+    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools()]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
     extensions: session.resourceLoader.getExtensions().extensions.map(e => ({ name: extensionName(e.path, session.resourceLoader.resourceMetadataByPath?.get(e.path)), path: e.path })),
     prompts: session.resourceLoader.getPrompts().prompts.map(p => ({ name: p.name, description: p.description, path: p.filePath })),
@@ -1274,6 +1283,7 @@ async function execute(input) {
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
     sandboxPreparation.changed();
+    if (runtime && windowsPowerShellEnabled(previous) && !powerShellEnabled()) exposeNativeTools(runtime.session);
     if (["enabled", "allowNetwork", "elevated", "gitRoot", "preferGitBash", "ordinaryBash"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
       shellSnapshots.invalidate();
     }

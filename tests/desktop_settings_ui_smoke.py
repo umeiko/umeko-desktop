@@ -15,6 +15,7 @@ os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(bas
 from PySide6.QtCore import Qt
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
+from app.git_for_windows import find_git_bash
 from app.storage import Store
 from app import cli_path, webview
 from main import create_application
@@ -94,13 +95,23 @@ try:
         configure.assert_called_once_with(launcher)
         assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
     window.grabWindow().save(str(output/'cli-path.png'))
+    assert (find('desktopGitBashSettings') is not None) == (sys.platform == 'win32')
     if sys.platform == 'win32':
         assert find('desktopGitBashSettings').isVisible()
+        assert find('desktopPowerShellEnabled').property('checked')
+        click('desktopPowerShellEnabled')
+        assert not Store(store.directory).data['desktop']['powerShellEnabled']
+        assert backend.windowsSandbox.policy()['powerShellEnabled'] is False
+        click('desktopPowerShellEnabled')
+        assert Store(store.directory).data['desktop']['powerShellEnabled']
         find('preferGitBash').setProperty('checked', True)
-        git_path = 'C:/Tools/Git/bin/bash.exe'
+        git_path = find_git_bash()
+        assert git_path, 'Install Git for Windows to run the Windows shell settings smoke'
         find('gitBashPath').setProperty('text', git_path)
-        with patch('app.git_for_windows.find_git_bash', return_value=git_path):
-            find('saveGitBashSettings').clicked.emit()
+        assert 'https://git-scm.com/install/windows' in find('desktopGitBashDownload').property('text')
+        click('checkGitBash')
+        wait(lambda:git_path in find('checkGitBashResult').property('text'), 'Git Bash check did not display its result')
+        click('saveGitBashSettings')
         desktop = Store(store.directory).data['desktop']
         assert desktop['preferGitBash'] and desktop['gitBashPath'] == git_path
         assert backend.saveDesktopSettings(json.dumps({'preferGitBash': False, 'gitBashPath': ''}))

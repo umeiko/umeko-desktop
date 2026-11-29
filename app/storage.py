@@ -18,6 +18,7 @@ from .api_keys import make_key
 from PySide6.QtCore import QLocale
 from .desktop_preferences import DEFAULTS as DESKTOP_DEFAULTS, normalize as desktop_settings
 from .multimodal_settings import DEFAULTS as MULTIMODAL_DEFAULTS, normalize as multimodal_settings
+from .multimodal_settings import migrate_generation_providers
 from .auxiliary_vision import DEFAULTS as VISION_DEFAULTS, normalize as vision_settings
 
 
@@ -185,6 +186,7 @@ class Store:
         self.data['agent']['maxContextImages'] = max(1, image_limit) if type(image_limit) is int else 3
         self.data['desktop'] = desktop_settings(self.data.get('desktop'))
         self.data['multimodal'] = multimodal_settings(self.data.get('multimodal'))
+        migrate_generation_providers(self.data)
         try:
             self.data['auxiliaryVision'] = vision_settings(self.data.get('auxiliaryVision', {}))
         except ValueError:
@@ -256,6 +258,7 @@ class Store:
         except ValueError:
             base = {}
         merged = merge_external(base, saved, theirs)
+        migrate_generation_providers(merged)
         changed = []
         for key in sorted(set(merged) | set(saved)):
             if merged.get(key, _MISSING) == saved.get(key, _MISSING):

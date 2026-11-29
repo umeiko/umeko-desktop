@@ -7,8 +7,11 @@ Column {
     id: root
     property var manager: backend.providerPlugins
     property string onlyProviderId: ""
+    property string generationKind: ""
     property var accountRows: []
-    readonly property var displayedRows: onlyProviderId ? accountRows : manager.chatRows
+    readonly property var displayedRows: onlyProviderId ? accountRows : generationKind ? [] : manager.chatRows
+    readonly property var displayedPackages: onlyProviderId ? [] : manager.packages.filter(row =>
+        generationKind ? row.generationCapabilities.includes(generationKind) : !row.generationCapabilities.length)
     property string currentId: ""
     property string exportKind: "sdk"
     property var uninstallTarget: ({})
@@ -22,7 +25,7 @@ Column {
         return urls.length === 1 && String(urls[0]).toLowerCase().startsWith("file:") && String(urls[0]).toLowerCase().endsWith(".zip")
     }
     function importPackage(url) {
-        if (root.manager.importZip(String(url))) importDialog.close()
+        if (root.manager.importChatZip(String(url))) importDialog.close()
         else errorDialog.open()
     }
     function installBundle(pluginId) {
@@ -40,12 +43,13 @@ Column {
     }
 
     SectionCard {
-        visible: !root.onlyProviderId
+        visible: !root.onlyProviderId && (!root.generationKind || root.displayedPackages.length > 0)
         width: parent.width
         ColumnLayout {
             width: parent.width; spacing: 10
             RowLayout {
                 Layout.fillWidth: true
+                visible: !root.generationKind
                 ColumnLayout {
                     spacing: 5
                     Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("自定义供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
@@ -54,9 +58,9 @@ Column {
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "importCustomProviderButton"; glyph: "plus"; hint: I18n.t("导入自定义供应商实现"); onClicked: importDialog.open() }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.manager.packages.length > 0; text: I18n.t("已安装插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.displayedPackages.length > 0; text: I18n.t("已安装插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
             Repeater {
-                model: root.manager.packages
+                model: root.displayedPackages
                 RowLayout {
                     required property var modelData
                     Layout.fillWidth: true; spacing: 10
