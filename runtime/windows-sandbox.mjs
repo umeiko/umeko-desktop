@@ -108,9 +108,16 @@ export async function resolveLocalBash({ shellPath, getShellConfig, policy, prep
 
 const bashHints = 'Use the bash tool for Unix commands and pipelines on Windows, including grep, tail, head, sed, cat, wc and find. Prefer the grep tool or rg to search file contents.';
 const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8.';
-export function windowsShellHints(name, { platform = process.platform } = {}) {
+export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
+
+export function windowsPowerShellEnabled(policy, platform = process.platform) {
+  return platform !== 'win32' || policy?.powerShellEnabled !== false;
+}
+
+export function windowsShellHints(name, { platform = process.platform, powerShellEnabled = true } = {}) {
   if (platform !== 'win32') return '';
-  return name === 'bash' ? bashHints : name === 'powershell' ? powershellHints : '';
+  if (name === 'bash') return bashHints;
+  return name === 'powershell' && powerShellEnabled ? powershellHints : '';
 }
 
 // Prepare a native argv launch. The existing caller continues to own stdio,

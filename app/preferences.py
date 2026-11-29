@@ -17,6 +17,16 @@ from umeko_provider_sdk.network import validate_ca_file
 
 
 class PreferencesMixin:
+    @Slot(str, result=int)
+    def checkGitBash(self, path):
+        if sys.platform != 'win32':
+            return 0
+        from .git_for_windows import probe_git_bash
+        serial = getattr(self, '_git_bash_check_serial', 0) + 1
+        self._git_bash_check_serial = serial
+        self._job(f'desktop-git-bash-check:{serial}', lambda: probe_git_bash(path.strip()))
+        return serial
+
     @Slot()
     def configureCliPath(self):
         from .cli_path import configure_path, packaged_cli
@@ -138,8 +148,12 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
-        if sys.platform == 'win32' and any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
-            self.windowsSandbox.publish()
+        if sys.platform == 'win32':
+            power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
+            if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
+                self.windowsSandbox.publish()
+            if power_shell_changed:
+                self._restart_pi()
         if (pool := getattr(self, '_pool', None)):
             limit = self.desktopSettings['subagentConcurrency']
             if pool.subagent_admission.limit != limit:

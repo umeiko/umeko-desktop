@@ -62,4 +62,4 @@ Python 版还提供以下设置操作。先用 `operations.list` 查询当前应
 
 沙箱开启后，用 `bash`、`powershell` 或 `background_job` 执行命令。首次执行沙箱 Bash 时，Umeko 下载并校验兼容组件，随后复用本机缓存。沙箱 PowerShell 和内置搜索可独立运行。Agent 可以继续读取共享终端的内容。共享终端里的交互输入由用户操作。
 
-普通 Bash 可在「设置 → Agent → Umeko Desktop → Bash 工具」选择 Git for Windows。开启后，路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。
+Windows 上，在「设置 → Agent → Umeko Desktop → 命令行工具」管理 Agent 的 PowerShell 工具，并选择普通 Bash 是否使用 Git for Windows。路径留空会搜索 PATH 和常见安装位置，也可以填写 Git for Windows 的 `bash.exe` 完整路径。点击「检查 Git Bash」可验证它能否启动，旁边的下载链接会在系统浏览器打开 Git for Windows 官网。
