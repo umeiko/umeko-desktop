@@ -95,8 +95,9 @@ try:
         configure.assert_called_once_with(launcher)
         assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
     window.grabWindow().save(str(output/'cli-path.png'))
-    assert find('desktopGitBashSettings').isVisible() == (sys.platform == 'win32')
+    assert (find('desktopGitBashSettings') is not None) == (sys.platform == 'win32')
     if sys.platform == 'win32':
+        assert find('desktopGitBashSettings').isVisible()
         assert find('desktopPowerShellEnabled').property('checked')
         click('desktopPowerShellEnabled')
         assert not Store(store.directory).data['desktop']['powerShellEnabled']

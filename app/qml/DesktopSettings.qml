@@ -313,9 +313,11 @@ Column {
             }
         }
     }
-    WindowsShellSettings {
-        visible: Qt.platform.os === "windows"
+    Loader {
+        active: Qt.platform.os === "windows"
+        visible: active
         width: parent.width
+        sourceComponent: WindowsShellSettings {}
     }
     SectionCard {
         width: parent.width
