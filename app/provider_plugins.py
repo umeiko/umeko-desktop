@@ -24,7 +24,7 @@ from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
-from .multimodal_settings import clear_selections, model_ids
+from .multimodal_settings import clear_selections, is_generation_plugin, model_ids, provider_models
 from .storage import protect
 from .bundled_providers import BundledProviders
 
@@ -154,21 +154,26 @@ class ProviderPlugins(QObject):
             accounts = self._accounts(path.parent.name, path.name)
             row = {"id": path.parent.name, "version": path.name, "name": path.parent.name,
                    "description": "", "accountCount": len(accounts), "valid": False,
+                   "generationCapabilities": list(dict.fromkeys(
+                       kind for account in accounts for kind in account.get("generationCapabilities", []))),
                    "busy": any(p["id"] in self.busy or self.leases.get(p["id"], 0)
                                or self.c._models_busy(p["id"]) for p in accounts)}
             try:
                 manifest, _, _ = validate_folder(path)
-                row.update(name=manifest["name"], description=manifest["description"], valid=True)
+                row.update(name=manifest["name"], description=manifest["description"], valid=True,
+                           generationCapabilities=manifest["generationCapabilities"])
             except (OSError, ValueError, RuntimeError): pass
             rows.append(row)
         return rows
 
     @staticmethod
     def _new_account(manifest):
+        capabilities = list(manifest.get("generationCapabilities", []))
         return {"id": uuid.uuid4().hex, "api": "plugin", "name": manifest["name"],
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
-                "generationCapabilities": list(manifest.get('generationCapabilities', [])),
+                "generationCapabilities": capabilities,
+                **({"generationOnly": True, "generationModels": []} if capabilities else {}),
                 **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
 
     @Slot(str, str, result=bool)
@@ -272,6 +277,8 @@ class ProviderPlugins(QObject):
             if not self.closed: self.refreshReady.emit(provider_id)
 
     def events(self, provider_id, model, messages, tools, max_tokens, parameters):
+        if is_generation_plugin(self._record(provider_id)):
+            raise ProviderError("此供应商仅支持多模态生成")
         with self._lease(provider_id) as client:
             yield from client.events(model, messages, tools, max_tokens, parameters)
 
@@ -426,12 +433,18 @@ class ProviderPlugins(QObject):
 
     @Property("QVariantList", notify=changed)
     def rows(self):
-        return [self._account_row(record) for record in self.c.store.data["providers"] if record["api"] == "plugin"]
+        rows = [self._account_row(record) for record in self.c.store.data["providers"] if record["api"] == "plugin"]
+        for row in rows:
+            if "generationModels" in row:
+                # Preserve the management API's model lookup for older clients.
+                models = dict.fromkeys(model for ids in row["generationModels"].values() for model in ids)
+                row["models"] = [{"upstream": model, "alias": model} for model in models]
+        return rows
 
     @Property("QVariantList", notify=changed)
     def chatRows(self):
         return [self._account_row(record) for record in self.c.store.data["providers"]
-                if record["api"] == "plugin" and not record.get("generationOnly")]
+                if record["api"] == "plugin" and not is_generation_plugin(record)]
 
     @Slot(str, result="QVariantList")
     def accountRows(self, provider_id):
@@ -447,6 +460,9 @@ class ProviderPlugins(QObject):
                "cardStatus": "", "busy": identifier in self.busy,
                "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
                "loginCancellable": identifier in self._login_cancels and not self._login_cancels[identifier].is_set()}
+        if is_generation_plugin(record):
+            row["generationModels"] = {kind: provider_models(record, kind)
+                                       for kind in record.get("generationCapabilities", [])}
         try:
             _, (manifest, _, _) = self._package(record)
             row["description"] = manifest.get("description", "")
@@ -520,17 +536,23 @@ class ProviderPlugins(QObject):
     def importZip(self, url):
         return bool(self._import_zip(url))
 
+    @Slot(str, result=bool)
+    def importChatZip(self, url):
+        return bool(self._import_zip(url, chat_only=True))
+
     @Slot(str, str, result=str)
     def importGenerationZip(self, url, kind):
         return self._import_zip(url, kind)
 
-    def _import_zip(self, url, kind=None):
+    def _import_zip(self, url, kind=None, *, chat_only=False):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
             manifest, _, _ = unpack_package(path, staging)
+            if chat_only and manifest['generationCapabilities']:
+                raise ProviderError("请在对应的多模态生成设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
                 raise ProviderError("这个 ZIP 不支持当前的生成类型")
             destination = self.root / "packages" / manifest["id"] / manifest["version"]
@@ -548,8 +570,6 @@ class ProviderPlugins(QObject):
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         staging.rename(destination)
                     record = self._new_account(manifest)
-                    if kind is not None:
-                        record["generationOnly"] = True
                     self.c.store.data["providers"] = previous + [record]
                     self.c.store.save()
                 except Exception:
@@ -558,7 +578,10 @@ class ProviderPlugins(QObject):
                         destination.rename(staging)
                     raise
                 self._notify(save=False)
-            self.c.toast.emit("供应商已导入，请在当前页面登录并刷新模型")
+            if kind is None and is_generation_plugin(record):
+                self.c.toast.emit("供应商已导入，请在对应的多模态生成设置中登录并刷新模型")
+            else:
+                self.c.toast.emit("供应商已导入，请在当前页面登录并刷新模型")
             return record["id"]
         except Exception as exc:
             self._import_error = {"message": str(exc) if isinstance(exc, ProviderError) else "无法导入供应商包，请检查 ZIP 和 manifest.json"}
@@ -715,11 +738,13 @@ class ProviderPlugins(QObject):
             record = self._record(provider_id)
             result = payload["result"]
             if "models" in result:
-                if record.get("generationOnly"):
+                if is_generation_plugin(record):
                     rows = result["models"]
                     if not isinstance(rows, list):
                         raise ProviderError("供应商返回的模型列表无效")
-                    record["generationModels"] = model_ids([row.get("id") or row.get("upstream") if isinstance(row, dict) else None for row in rows])
+                    record["generationModels"] = model_ids(
+                        [row.get("id") or row.get("upstream") if isinstance(row, dict) else None for row in rows],
+                        limit=2000)
                 else:
                     record["models"] = self._models(record, result["models"])
             if "label" in result: record["accountLabel"] = result["label"]
@@ -727,7 +752,7 @@ class ProviderPlugins(QObject):
             if "models" in result:
                 self.repair_selection(provider_id)
                 self._notify()
-                if not record.get("generationOnly") and hasattr(self.c, '_reasoning_discovery'):
+                if not is_generation_plugin(record) and hasattr(self.c, '_reasoning_discovery'):
                     self.c._reasoning_discovery.refresh(provider_id)
             else: self.changed.emit()
             if result.get("url"): QDesktopServices.openUrl(QUrl(self._public_url(provider_id, result["url"])))
@@ -741,7 +766,7 @@ class ProviderPlugins(QObject):
 
     def repair_selection(self, preferred=""):
         data = self.c.store.data
-        usable = [p for p in data["providers"] if p["models"] and p["api"] != "internal"]
+        usable = [p for p in data["providers"] if p["models"] and p["api"] != "internal" and not is_generation_plugin(p)]
         current = next((p for p in usable if p["id"] == data["selectedProvider"]), None)
         if current and any(m["alias"] == data["selectedModel"] for m in current["models"]): return
         selected = next((p for p in usable if p["id"] == preferred), None) or next(iter(usable), None)
@@ -784,6 +809,8 @@ class ProviderPlugins(QObject):
             with self.lock:
                 self._idle(provider_id)
                 record = self._record(provider_id)
+                if is_generation_plugin(record):
+                    raise ProviderError("此供应商仅支持多模态生成")
                 rows = json.loads(raw)
                 ids = {m["upstream"] for m in record["models"]}
                 if len(rows) != len(ids) or {r["upstream"] for r in rows} != ids: raise ProviderError("请通过刷新获取模型 ID")

@@ -14,8 +14,37 @@ IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
 
 
-def model_ids(value):
-    if not isinstance(value, list) or len(value) > 128:
+def is_generation_plugin(provider):
+    return provider.get('api') == 'plugin' and bool(
+        provider.get('generationCapabilities') or provider.get('generationOnly'))
+
+
+def migrate_generation_providers(data):
+    """Move legacy generation IDs out of chat mappings, keeping account identity."""
+    providers = data.get('providers')
+    if not isinstance(providers, list) or not all(isinstance(row, dict) for row in providers):
+        return
+    selected = data.get('selectedProvider')
+    selected_generation = False
+    for provider in providers:
+        if not is_generation_plugin(provider):
+            continue
+        selected_generation = selected_generation or (bool(selected) and provider.get('id') == selected)
+        provider['generationOnly'] = True
+        if 'generationModels' not in provider:
+            provider['generationModels'] = list(dict.fromkeys(
+                row['upstream'] for row in provider.get('models') or []
+                if isinstance(row, dict) and isinstance(row.get('upstream'), str) and row['upstream']))
+        provider['models'] = []
+    if selected_generation:
+        fallback = next((row for row in providers if row.get('models')
+                         and row.get('api') not in ('internal', 'image', 'speech', 'video')), None)
+        data.update(selectedProvider=fallback['id'] if fallback else '',
+                    selectedModel=fallback['models'][0]['alias'] if fallback else '')
+
+
+def model_ids(value, *, limit=128):
+    if not isinstance(value, list) or len(value) > limit:
         raise ValueError('生成模型列表无效')
     models = []
     for name in value:
@@ -33,8 +62,8 @@ def provider_models(provider, kind):
         overrides = provider.get('generationModelLists', {})
         if kind in overrides:
             return overrides[kind]
-        if provider.get('generationOnly'):
-            return provider.get('generationModels', [])
+        if 'generationModels' in provider:
+            return provider['generationModels']
         return [model['upstream'] for model in provider.get('models', [])]
     return provider.get('imageModels' if kind == 'image' else 'generationModels', [])
 
