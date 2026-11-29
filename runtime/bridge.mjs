@@ -14,7 +14,7 @@ import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
 import { configureCoworkSubagents, coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
-import { createInputQueue, createModelRoles } from "./input-queue.mjs";
+import { createInputQueue } from "./input-queue.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
@@ -254,7 +254,6 @@ const gatewayContinuations = new WeakMap();
 const promptControllers = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
-const modelRoles = createModelRoles();
 const QUOTA_MARKER = "[Umeko:model_quota]";
 let checkpointLocked = false;
 const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpointLocked, host: bashHost, hostScript: bashHostScript,
@@ -931,7 +930,6 @@ async function init(input) {
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
-          { name: "model-roles", hidden: true, replaceable: false, factory: modelRoles.extension },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
@@ -1141,15 +1139,9 @@ async function promptWithInterrupts(first) {
     }
     if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
     const generation = commandCancellation;
-    const modelOptions = next.modelRoles || first.modelRoles;
-    if (modelOptions?.planningModel || modelOptions?.executionModel || modelOptions?.coordinatorModel) {
-      await modelRoles.prompt(runtime.session, {...next, model: next.model || first.model, modelRoles: modelOptions}, selectModel,
-        () => !closing && generation === commandCancellation);
-    } else {
-      await selectModel(next.model || first.model);
-      emit({type:"active_model",model:runtime.session.model.id});
-      await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
-    }
+    await selectModel(next.model || first.model);
+    emit({type:"active_model",model:runtime.session.model.id});
+    await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
       if (!reports.length || closing || generation !== commandCancellation || inputQueue.hasInterrupts) break;
@@ -1352,11 +1344,7 @@ async function execute(input) {
     const promptController = promptControllers.get(runtime.session);
     if (config.widgetPrompts) promptController?.setWidgetPrompts(config.widgetPrompts);
     promptController?.setEnabled(config.systemPromptEnabled === true);
-    if (input.type !== "prompt") {
-      const model = input.type === "widget-notify"
-        ? input.modelRoles?.executionModel || input.modelRoles?.coordinatorModel || input.model : input.model;
-      await selectModel(model);
-    }
+    if (input.type !== "prompt") await selectModel(input.model);
     if (input.type === "system-prompt") {
       const snapshot = input.promptOperation === "inspect" ? await promptController.refresh()
         : await promptController.mutate({ action: input.promptOperation, id: input.id, text: input.text, enabled: input.enabled });

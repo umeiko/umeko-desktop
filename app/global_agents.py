@@ -8,14 +8,12 @@ import copy, hashlib, json, secrets, time, uuid, re
 from itertools import islice
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
-from .model_groups import GROUP_MODEL, GROUP_PROVIDER
-from .model_roles import model_choices, member_model, select_route, session_model_roles
+from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices, select_route
 from .pi_sessions import SessionState
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
 from .agent_worktrees import (GitWorktrees, WorktreeConflict, WorktreeError,
                               paths_overlap, worktree_display)
-from .team_board import TeamBoard
 from .group_chat import GroupChat
 from .im_widget_channel import ImWidgetChannel
 
@@ -40,7 +38,6 @@ class GlobalAgents(QObject):
         self.worktrees = GitWorktrees(self.root / 'worktrees')
         self.worktree_inspections = {}
         self.merging = set()
-        self.team_board = TeamBoard(self)
         self.group_chat = GroupChat(self)
         self.im_channel = ImWidgetChannel(self)
         self.creation_requests = {}
@@ -203,13 +200,19 @@ class GlobalAgents(QObject):
         identifier=uuid.uuid4().hex;self.skill_jobs[identifier]={'status':'running'}
         self.b._job('global-agent-skills:'+identifier,run)
         return {'jobId':identifier}
+    def group_chat_store(self):
+        store = self.b._task_records._storage()
+        if store is None:
+            raise ValueError('无法打开群聊记录')
+        return store
+
     def forget_sessions(self, identifiers, keys=()):
         addresses = {'session:'+identifier for identifier in identifiers} | {'session:'+key for key in keys}
         for address in addresses | set(identifiers) | {'draft:'+key for key in keys}: self.bridges.pop(address, None)
         self.requests = {key: row for key, row in self.requests.items() if row.get('source') not in addresses and row.get('target') not in addresses}
         self.creation_requests = {key: row for key, row in self.creation_requests.items() if row.get('source') not in addresses}
         self.outbox = {key: value for key, value in self.outbox.items() if value.get('target') not in addresses
-                       and ('teamId' in value['data'] or value.get('requestId') in self.requests)}
+                       and ('groupChat' in value or value.get('requestId') in self.requests)}
         self.changed()
         self.save()
     def bridge_access(self, *keys):
@@ -246,11 +249,11 @@ class GlobalAgents(QObject):
         rows=[row for row in self.requests.values() if row['target']==target and row['status']=='queued']
         for item in self.outbox.values():
             data = item['data']
-            team_message = 'teamId' in data
-            if item['target'] == target and item['wake'] and not item['sent'] and (team_message or target != data['target']):
-                source = data['source'] if team_message else data['target']
+            group_message = 'groupChat' in item
+            if item['target'] == target and item['wake'] and not item['sent'] and (group_message or target != data['target']):
+                source = data['source'] if group_message else data['target']
                 rows.append({'id':'message:'+item['id'], 'source':source, 'sourceTitle':item.get('sourceTitle', source),
-                    'text':data['text'] if team_message else item['message'], 'created':item['created'],
+                    'text':data['text'] if group_message else item['message'], 'created':item['created'],
                     'queueOrder':item.get('queueOrder', item['created'])})
         return sorted(rows,key=lambda row:row.get('queueOrder',row['created']))
     def connect_creation_source(self, row):
@@ -436,7 +439,6 @@ class GlobalAgents(QObject):
             return None
         if method in ('removeWorktree', 'openWorktree'):
             return self.manage_worktree(method, args)
-        if method.startswith('team_'): return self.team_board.execute(method, args)
         if method in ('listSkills','importSkills'):return self.start_skill_job(method,args)
         if method=='skillsJob':
             identifier=self.text(args,'id',80)
@@ -534,9 +536,6 @@ class GlobalAgents(QObject):
             if self.agents[identifier].get('quotaPaused'):
                 raise ValueError('模型额度不足，请切换模型后继续')
             text=self.text(args,'text',16000)
-            if not input_from_pet:
-                sent = self.team_board.direct('agent:'+identifier, text)
-                if sent is not None: return {'status':'accepted', **sent}
             record=self.record('agent:'+identifier)
             if input_from_pet:text='(input from pet)\n'+text
             if record.bus_task and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
@@ -627,9 +626,7 @@ class GlobalAgents(QObject):
             if not choices:raise ValueError('没有可用人物形象')
             character=secrets.choice(choices)['id']
         if character not in {row['id'] for row in choices}:raise ValueError('请选择现有角色形象')
-        roles = session_model_roles(caller, self.b.store.data) if self.team_board.enabled else {}
-        caller_model = roles.get('executionModel') or roles.get('coordinatorModel') or caller.model
-        model = member_model(self.text(args,'model',200,False), roles.get('memberDefaultModel'), caller_model, self.b.store.data.get('selectedModel',''))
+        model = self.text(args, 'model', 200, False) or caller.model or self.b.store.data.get('selectedModel', '')
         select_route(self.b.gateway, model)
         fields.update(character=character,model=model)
         while len(self.creation_requests)>=32:
@@ -651,11 +648,8 @@ class GlobalAgents(QObject):
         if not caller: raise ValueError('智能体总线需要真实的会话身份')
         if operation == 'agent_bus.reply_to_groupchat':
             return self.group_chat.reply(args, caller, reply)
-        if caller.key in self.group_chat.active and operation in ('agent_bus.team_post', 'agent_bus.dispatch'):
+        if caller.key in self.group_chat.active and operation == 'agent_bus.dispatch':
             raise ValueError('群聊轮次请用 reply_to_groupchat 回复或点名成员')
-        if operation.startswith('agent_bus.team_'):
-            if caller.global_agent not in self.agents: raise ValueError('团队操作需要现有全局子智能体身份')
-            return self.team_board.execute(operation.removeprefix('agent_bus.'), args, self.identifier(caller))
         fields={'agent_bus.overview':set(),'agent_bus.requests':set(),'agent_bus.dispatch':{'targetId','text','access'},'agent_bus.reply':{'requestId','status','result'},'agent_bus.create':{'requestKey','name','character','model','instructions'},'agent_bus.creation_status':{'requestId'},'agent_bus.connections':set(),'agent_bus.set_connection':{'sessionId','enabled'},
                 'agent_bus.set_model':{'targetId','model','reasoningEffort'}}
         if operation not in fields:raise ValueError('未知智能体总线操作')
@@ -1001,28 +995,23 @@ class GlobalAgents(QObject):
         if row.get('worktree'):
             self.outbox[identifier]['data']['worktree'] = row['worktree']
 
-    def enqueue_team_message(self, team_id, actor, member, event, *, group_chat=None):
+    def enqueue_group_message(self, member, message, sender, context):
         identifier, now = uuid.uuid4().hex, time.time()
         order = max([row.get('queueOrder', row['created']) for row in self.outbox.values()]
                     + [row.get('queueOrder', row['created']) for row in self.requests.values()] + [now]) + 1
         target = member['targetId']
+        data = {'source': message['author'], 'target': target, 'sequence': message['id'],
+                'sender': sender, 'recipient': member['name'], 'kind': 'group_chat',
+                'text': message['text'], 'groupChat': True, 'poke': message['poke'],
+                'files': context['files'], 'members': context['members']}
+        if 'quote' in message:
+            data['quote'] = message['quote']
         self.outbox[identifier] = {
             'id': identifier, 'target': target, 'requestId': '', 'queueOrder': order,
-            'created': now, 'sent': 0, 'wake': True, 'sourceTitle': actor['name'],
-            'message': 'Team message. Read data.text. Use agent_bus.team_post to report or address other members. Follow your own permissions and approvals.',
-            'data': {'source': actor['targetId'], 'target': target, 'teamId': team_id,
-                     'sequence': event['sequence'], 'sender': actor['name'], 'recipient': member['name'],
-                     'kind': event['kind'], 'text': event['text'],
-                     'taskId': event['task']['id'] if event['task'] else None},
+            'created': now, 'sent': 0, 'wake': True, 'sourceTitle': sender,
+            'message': context['instruction'], 'data': data, 'groupChat': context,
         }
-        if group_chat is not None:
-            item = self.outbox[identifier]
-            item['groupChat'] = group_chat
-            item['message'] = group_chat['instruction']
-            item['data'].update(groupChat=True, poke=group_chat['poke'],
-                                files=group_chat['files'], members=group_chat['members'])
-            if group_chat.get('quote') is not None:
-                item['data']['quote'] = group_chat['quote']
+
     def tick(self):
         if not self.active: return
         self.im_channel.expire()
@@ -1045,8 +1034,6 @@ class GlobalAgents(QObject):
                     row=self.requests.get(item['requestId'])
                     if row and row['status'] not in TERMINAL and item['target']==row['target']: self.finish(row,'failed','投递回执超时；请先检查目标上下文再重试。')
                 continue
-            if 'teamId' in item['data'] and not self.team_board.enabled:
-                continue
             try:
                 record=self.record(item['target'])
                 if self.im_channel.owns(record):
@@ -1055,9 +1042,8 @@ class GlobalAgents(QObject):
                 group_chat = item.get('groupChat')
                 if group_chat is None and not self.can_route(item['data']['source'],item['data']['target']):
                     raise ValueError('这条双向智能体总线已关闭')
-                team_message = 'teamId' in item['data']
                 if record.global_agent and item['wake'] and (
-                    (record.busy and not team_message)
+                    (record.busy and group_chat is None)
                     or (record.bus_task and item['requestId'] != record.bus_task and group_chat is None)
                     or any(other['id'] != item['id'] and other['target'] == item['target'] and other['sent'] for other in self.outbox.values())
                 ): continue
@@ -1134,7 +1120,7 @@ class GlobalAgents(QObject):
             row=self.requests.get(item['requestId']); status=event.get('status')
             if status == 'delivered' and item.get('groupChat') is not None:
                 self.group_chat.delivered(record, item)
-            if status in ('delivered','failed') or (status == 'cancelled' and 'teamId' in item['data']):
+            if status in ('delivered','failed') or (status == 'cancelled' and 'groupChat' in item):
                 self.outbox.pop(item['id'],None)
                 if row and row['status'] not in TERMINAL and item['target']==row['target']:
                     if status=='delivered': row['status']='running'; self.changed()

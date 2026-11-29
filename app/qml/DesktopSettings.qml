@@ -67,7 +67,6 @@ Column {
             }
         }
     }
-    TeamCollaborationSettings { width: parent.width }
     SectionCard {
         id: subagentLimit
         width: parent.width

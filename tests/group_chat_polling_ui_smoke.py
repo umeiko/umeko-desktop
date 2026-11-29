@@ -115,7 +115,6 @@ ApplicationWindow {
             sdk: stubSdk,
             agents: [{id: "1", name: "研发甲"}, {id: "2", name: "复核乙"}, {id: "3", name: "资料丙"}],
             active: true,
-            collaborationEnabled: true,
             width: 960,
             height: 700
         })

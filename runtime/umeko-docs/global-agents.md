@@ -12,7 +12,7 @@
 {"operation":"agent_bus.create","arguments":{"requestKey":"create-global-tester-1","name":"测试员","instructions":"负责响应 Agent Bus 测试任务，回复简短、准确。"}}
 ```
 
-- `requestKey` 是唯一必填参数，1–80 字符。职责填 `instructions`，名称填 `name`。形象省略时随机分配。选择模型时先用 `models.list` 查可用模型及模型组。省略模型时，使用调用会话的模型组，或优先使用设置好的成员默认模型，再沿用调用会话的模型。
+- `requestKey` 是唯一必填参数，1–80 字符。职责填 `instructions`，名称填 `name`。形象省略时随机分配。选择模型时先用 `models.list` 查可用模型及模型组。省略模型时沿用调用会话的模型或模型组。
 - 先检查工具返回的 `ok` 和 `status`。`ok:false` 是失败，按错误提示修正后重试。`awaiting_approval` 表示预填表单已打开，等用户点击“创建”；`created` 表示创建成功，之后使用返回的 `targetId`。
 - Widget 的“允许自动被创建”开关由用户控制。开启后直接创建；关闭时需要用户确认。确认结果会作为 Widget 消息送回，也可以用 `agent_bus.creation_status` 和 `requestId` 查询一次。
 - 创建成功会自动建立“发起会话 ↔ 新实例”的双向总线。返回 `sourceBridge` 表示实际连接情况。全局子智能体本身已接入总线，无需用户另外为新实例开启总线。创建本身不运行任务。
@@ -25,13 +25,7 @@
 
 同一目标的请求逐条处理；忙碌或前一请求未结束时，后续请求留在队列。用户能在该全局子智能体聊天上方删除或优先处理待投递消息；优先处理不打断当前任务。`overview` 返回 `state:idle|busy`、`busySince`、`busyForSeconds`、`activity`（如 `busy: 1min13s`）和 `queued`。
 
-## 规划、执行和团队用模
-
-在普通 Pi 会话中用 `models.roles.set` 设置以下角色。参数为 `role` 和 `model`，模型使用 `models.list` 返回的 `id`。空字符串清除该角色的设置，`models.roles.get` 查看当前会话的设置。
-
-- `planningModel` 先用只读工具制定方案。如果需要用户决定，它会先提问。完成方案后，会话自动将方案和原对话交给执行模型。
-- `executionModel` 执行方案，省略时使用协调者模型或对话模型。聊天模型选择器中可以设置规划模型和执行模型。
-- `coordinatorModel` 负责普通 Pi 会话的协调请求，`memberDefaultModel` 是新建成员的默认模型。
+## 全局子智能体用模
 
 在成员设置中可以选择或切换模型。协调会话也可调用 `agent_bus.set_model`，提供成员的 `targetId` 和 `model`，可另填该模型支持的 `reasoningEffort`。进行中的模型请求结束后，下一次请求采用所选模型，并继续使用同一会话。成员使用模型组时自动尝试下一模型。单模型额度耗尽时，成员显示等待切换，已投递的请求会暂停。用户或协调者替它选好模型后，原任务带着对话继续。
 
@@ -54,41 +48,11 @@
 - `agent_bus.requests`：无参数；返回当前调用者发出或收到的最近 64 个请求。完成结果会主动送达并唤醒发起者，等它到达即可；进度只加入上下文。
 - `agent_bus.reply`：`requestId`、`result` 必填，`status` 为 progress / completed / failed / cancelled（默认 completed）。回复对象是当前会话收到且已投递的请求；进入终态后不可再修改。进度间隔至少 5 秒。
 
-## 团队协作
-
-在协调者的聊天中说“和 api-dev、ui-dev、tester 组队，用同一块看板记录任务”。协调者先用 `agent_bus.overview` 查找现有全局子智能体，再用真实 `targetId` 建队。组队本身只保存名单。成员原有的模型、会话和工具权限继续生效。
-
-| 操作 | 参数和返回值 |
-| --- | --- |
-| `agent_bus.team_create` | 传入 `name`、可选的 `coordinatorName`（默认 `lead`）和 `members` 数组。每位成员写作 `{"targetId":"agent:…","name":"api-dev","groups":["devs"]}`，`groups` 可省略。返回团队 `id` 和名单。当前调用者是协调者。 |
-| `agent_bus.team_members` | 省略 `teamId` 时列出自己的团队。指定团队时返回成员、别名、群组和活动状态 `not_started`、`running`、`waiting` 或 `unavailable`。 |
-| `agent_bus.team_board` | 传入 `teamId`，可选 `after`（默认 `0`）、`limit`（1–50，默认 20）。返回当前 `tasks`，以及按 `sequence` 递增排列的 `events`。`hasMore` 为真时用 `nextAfter` 继续翻页。 |
-| `agent_bus.team_post` | 传入 `teamId` 和 `event`。返回已保存的 `event`，以及本次点名的 `deliveries`。`queued` 表示进入总线，`unavailable` 表示目标已删除。 |
+## 全局子智能体群聊
 
 收到带 `(from group chat)` 的消息时，用独立工具 `reply_to_groupchat` 在群里发言。可以传入 `text`、`items`，也可以同时传入两者。附件写作 `items: [{"path":"report.pdf"}]`，每条消息最多附带 8 个本地文件。支持当前工作目录中的相对路径、绝对路径，以及本轮收到的附件路径。图片在群聊中直接展示。可用 `recipient` 指定群成员的 ID，省略时点名 `user`。每次投递可发一条公开回复。同一条用户消息最多唤醒一位额外的成员，已收到这条消息的成员只会看到点名，不会再次被唤醒。普通助手输出留在单聊。附件路径见消息的 `data.files`，读取遵循该成员的工具权限。
 
-事件按提交顺序保存在同一个任务记录数据库中。以下操作用 `event.kind` 选择。
-
-| `kind` | 其余字段 |
-| --- | --- |
-| `message` | `text` |
-| `task` | `title`、`text`、可选的依赖任务 ID 数组 `blockedBy` |
-| `claim` | `taskId`、`expectedVersion` |
-| `dependencies` | `taskId`、`expectedVersion`、`blockedBy`，仅待认领任务可改 |
-| `progress` / `result` | `taskId`、`expectedVersion`、`text` |
-| `handoff` | `taskId`、`expectedVersion`、接手成员的别名 `to`、`text` |
-
-新任务的 `version` 为 1。认领前查看 `ready` 和 `version`，再将该版本填入 `expectedVersion`。如果另一位成员先认领，重新读取任务可看到新负责人和版本。进行中的任务由负责人或协调者更新。`handoff` 立即换负责人，`result` 保存结果并完成任务。
-
-下面这项操作会把任务交给 `ui-dev` 并唤醒它继续工作。
-
-```json
-{"operation":"agent_bus.team_post","arguments":{"teamId":"团队 ID","event":{"kind":"handoff","taskId":"任务 ID","expectedVersion":2,"to":"ui-dev","text":"@ui-dev 接手界面，接口已就绪。"}}}
-```
-
-看板事件的 `text` 支持 `@api-dev`、`@devs`、`@all`，大小写不敏感。同一条消息对每位接收者只投递一次，群发跳过发件人。也可以在已有团队的全局子智能体聊天开头输入 `@tester 请开始验收`，宿主会直接记录和投递。如果同一别名命中多个团队，使用包含 `teamId` 的操作来指定团队。工具收到的消息含有真实发件人、团队 ID、事件序号和原文。
-
-运行中的成员通过现有 Pi 会话接收消息。已完成一轮工作的成员闲置等待，收到点名才开始下一轮团队工作。未运行过的成员由首条点名启动。普通进度、认领或看板读取不会唤醒成员。重启后可以继续读取原事件和任务状态，先前未发送完的点名需要重新发出。
+## 智能体总线限制
 
 最多保留 16 个全局子智能体，同时运行 4 个。总线最多 32 个未完成请求，每个目标最多 4 个，每个发送者每分钟最多发 16 条；任务 30 分钟超时。关闭链路只取消该会话与该全局子智能体之间的未完成请求，其他连接照常；用户删除队列消息时保留取消记录。应用重启后，未完成的请求标为 `interrupted`，不会自动重发。旧版会话级授权已迁移为当时已存在的全局子智能体的具体连接，迁移不涉及之后新建的实例。
 

@@ -118,7 +118,7 @@ try:
     assert not find('desktopAutoOpenSubmissions').property('checked')
     assert not find('desktopCoworkEnabled').property('checked')
     assert not find('openCoworkButton').isVisible()
-    assert not find('desktopTeamCollaborationEnabled').property('checked')
+    assert find('teamCollaborationSettings') is None
     assert not find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
     assert find('remoteEnvironmentHostInput') is None
@@ -126,12 +126,6 @@ try:
     assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
-    click('desktopTeamCollaborationEnabled')
-    assert find('teamRole_planningModelPicker').isVisible()
-    assert find('teamRole_executionModelPicker').isVisible()
-    assert Store(store.directory).data['desktop']['teamCollaborationEnabled']
-    click('desktopTeamCollaborationEnabled')
-    assert find('teamRole_planningModelPicker') is None
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput').isVisible()
     assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']

@@ -58,7 +58,6 @@ class SessionState:
     provider: str = ""
     pending_selection: tuple[str, str] | None = None
     pending_reasoning_effort: str | None = None
-    draft_model_roles: dict = field(default_factory=dict)
     title: str = "新会话"
     initial_title: str = ""
     messages: list = field(default_factory=list)

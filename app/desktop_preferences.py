@@ -7,7 +7,7 @@ from .platform_support import data_directory, legacy_data_directory
 from .subagent_admission import valid_subagent_limit
 
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
-            'coworkEnabled': False, 'teamCollaborationEnabled': False, 'remoteWorkspaceEnabled': False,
+            'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
             'disableDxgiVblankThread': False, 'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None}
 
@@ -19,7 +19,6 @@ def normalize(value):
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'coworkEnabled': value.get('coworkEnabled') is True,
-            'teamCollaborationEnabled': value.get('teamCollaborationEnabled') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
             'disableDxgiVblankThread': value.get('disableDxgiVblankThread') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
@@ -35,7 +34,7 @@ def validate_patch(value):
         raise ValueError('autoOpenSubmissions must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('coworkEnabled', 'teamCollaborationEnabled', 'remoteWorkspaceEnabled', 'disableDxgiVblankThread',
+    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'disableDxgiVblankThread',
                 'powerShellEnabled', 'preferGitBash'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')

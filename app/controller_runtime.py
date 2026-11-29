@@ -181,9 +181,6 @@ class PiControllerMixin:
             metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
             self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
-        if record.draft_model_roles:
-            self.store.data["sessionMeta"][record.id].setdefault("modelRoles", record.draft_model_roles)
-            record.draft_model_roles = {}
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -225,8 +222,7 @@ class PiControllerMixin:
             self._pool.retire(record)
 
     def _pi_command_payload(self, record, action, **values):
-        roles = self.model_roles_for(record) if not record.global_agent else {}
-        return {"type": action, "model": record.model or self.store.data["selectedModel"], "modelRoles": roles,
+        return {"type": action, "model": record.model or self.store.data["selectedModel"],
                 "reasoningEffort": record.reasoning_effort, **values,
                 "systemPromptEnabled": self._desktop_plugins.system_prompt_enabled(record),
                 "widgetPrompts": self._desktop_plugins.prompt_sources(record)}
@@ -269,7 +265,7 @@ class PiControllerMixin:
             ssh_command = os.environ.get('UMEKO_TEST_SSH_COMMAND')
             if ssh_command:
                 payload['remoteTestSshCommand'] = json.loads(ssh_command)
-        if record.provider == GROUP_PROVIDER or record.global_agent or GROUP_MODEL in payload.get("modelRoles", {}).values():
+        if record.provider == GROUP_PROVIDER or record.global_agent:
             group = self.gateway.model_group_descriptor()
             if group is None and record.provider == GROUP_PROVIDER:
                 raise RuntimeError("模型组没有可用模型")
@@ -435,7 +431,6 @@ class PiControllerMixin:
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
             self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
-                "modelRoles": self.model_roles_for(record),
                 "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
             if terminal_record is None:
                 record.attachments, record.draft = [], ""

@@ -78,8 +78,7 @@ class DesktopPlugins(QObject):
     @Slot(str, result='QVariantList')
     def groupChatAttachments(self, raw):
         if (self._page != 'global-agents' or not self.enabled('global-agents')
-                or not self.entries.get('global-agents', {}).get('builtin')
-                or not self.global_agents.team_board.enabled):
+                or not self.entries.get('global-agents', {}).get('builtin')):
             return []
         group = self.global_agents.group_chat
         try:

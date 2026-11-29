@@ -63,8 +63,6 @@ class SessionGroup(QObject):
         self.reload_pending = set()
         self.generation = 0
         self.initialized = False
-        self.team_board = self  # GroupChat uses the host for persistence and delivery.
-        self.enabled = True
         self.chat = WorkspaceGroupChat(self)
         self.timer = QTimer(self)
         self.timer.setInterval(150)
@@ -72,7 +70,7 @@ class SessionGroup(QObject):
         self.b._pool.event.connect(self.observe)
         if self.database.is_file():
             try:
-                self.storage()
+                self.group_chat_store()
                 with self.connection() as db:
                     self.aliases = dict(db.execute('SELECT session_id, alias FROM members').fetchall())
             except sqlite3.Error:
@@ -86,7 +84,7 @@ class SessionGroup(QObject):
             with db:
                 yield db
 
-    def storage(self):
+    def group_chat_store(self):
         if not self.initialized:
             if not self.database.is_file():
                 self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -159,7 +157,7 @@ class SessionGroup(QObject):
 
     def set_member(self, identifier, alias=None, *, remove=False):
         changed_membership = remove or identifier not in self.aliases
-        self.storage()
+        self.group_chat_store()
         with self.connection() as db:
             if remove:
                 db.execute('DELETE FROM members WHERE session_id=?', (identifier,))
@@ -216,7 +214,7 @@ class SessionGroup(QObject):
                     raise ValueError('无效的群聊参数')
                 if method == 'groupChatSend' and args.get('files'):
                     # Avoid copying files into the archive on each retry.
-                    with self.storage().connection() as db:
+                    with self.group_chat_store().connection() as db:
                         db.execute('BEGIN EXCLUSIVE')
                         db.rollback()
                 value = self.handle(method, args, respond)
@@ -256,7 +254,7 @@ class SessionGroup(QObject):
                             remove=method == 'groupChatRemoveMember')
             return {'updated': True}
         if method == 'groupChatOpenFile':
-            path = self.chat.attachment_path(self.storage(), args)
+            path = self.chat.attachment_path(self.group_chat_store(), args)
             info = self.b.chatboxFileInfo(str(path))
             if path.suffix.lower() == '.xlsx':
                 return {'preview': {**info, 'kind': 'xlsx'}}
@@ -347,7 +345,7 @@ class SessionGroup(QObject):
         author = 'agent:' + record.id
         if recipient == author:
             raise ValueError('请选择其他群聊成员')
-        store = self.storage()
+        store = self.group_chat_store()
         generation = self.generation
         turn = self.turns.setdefault(record.key, {'chain': {'invited': {author}, 'forwarded': False}, 'files': set()})
 

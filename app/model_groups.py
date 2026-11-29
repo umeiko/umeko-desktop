@@ -11,6 +11,22 @@ GROUP_SELECTION = (GROUP_PROVIDER, GROUP_MODEL)
 MAX_MEMBERS = 16
 
 
+def model_choices(gateway):
+    rows = [dict(row, label=row["id"], group=False) for row in gateway.models()]
+    group = getattr(gateway, "model_group_descriptor", lambda: None)()
+    if group is not None:
+        rows.append(dict(group, providerID=GROUP_PROVIDER, owned_by="", label="Model group", group=True))
+    return rows
+
+
+def select_route(gateway, alias):
+    # Match the exact routes offered by the host, including the virtual group.
+    route = next((row for row in model_choices(gateway) if row["id"] == alias), None)
+    if route is None:
+        raise ValueError("请选择已配置的模型或已启用的模型组")
+    return route
+
+
 def member_key(row):
     return row.get("provider"), row.get("model")
 

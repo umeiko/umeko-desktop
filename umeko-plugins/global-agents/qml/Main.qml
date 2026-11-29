@@ -445,7 +445,6 @@ Rectangle {
                 sdk: root.sdk
                 agents: root.state.agents
                 active: root.groupChatVisible
-                collaborationEnabled: backend.desktopSettings.teamCollaborationEnabled === true
                 onOpenAgent: id => root.openAgent(id, "group")
             }
         }
