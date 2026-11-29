@@ -46,6 +46,34 @@ def verify_preview_network(node, resources, environment):
         raise RuntimeError('Packaged Preview network helper is unavailable')
 
 
+def verify_update_downloader(node, resources, environment):
+    """Run the updater through the bundle path that the application passes to Node."""
+    with TemporaryDirectory(prefix='packaged-updater-') as directory:
+        cache = Path(directory)
+        archive = cache / 'Umeko-update-smoke.zip'
+        payload = b'Package updater download fixture'
+        archive.write_bytes(payload)
+        job_file = cache / 'job.json'
+        job_file.write_text(json.dumps({
+            'repo': 'umeko-desktop',
+            'version': 'v' + VERSION,
+            'cache': str(cache),
+            'asset': {
+                'name': archive.name,
+                'url': 'https://github.com/umeiko/umeko-desktop/releases/download/v' + VERSION + '/' + archive.name,
+                'bytes': len(payload),
+                'sha256': hashlib.sha256(payload).hexdigest(),
+            },
+        }), encoding='utf-8')
+        result = subprocess.run([str(node), str(resources / 'runtime/update-engine.mjs'), 'download', str(job_file)],
+            input='', capture_output=True, text=True, encoding='utf-8', env=environment, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        if result.returncode or not any(event.get('state') == 'ready' and event.get('archive') == str(archive)
+                                       for event in events):
+            raise RuntimeError('Packaged updater did not complete the download check: ' + result.stdout + result.stderr)
+
+
 def verify_packaged_cli(executable, environment, report_dir):
     if sys.platform == 'win32':
         launcher = executable.with_name(WINDOWS_CLI)
@@ -233,6 +261,7 @@ def main():
     node = resources / "runtime/node" / ("node.exe" if os.name == "nt" else "bin/node")
     if not node.is_file(): raise RuntimeError("Bundled Node.js is missing")
     verify_preview_network(node, resources, environment)
+    verify_update_downloader(node, resources, environment)
     diagnostic.unlink(missing_ok=True)
     stacks.unlink(missing_ok=True)
     output_log = report_dir / "application-output.log"

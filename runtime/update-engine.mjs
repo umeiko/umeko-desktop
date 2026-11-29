@@ -12,7 +12,7 @@ import {createGunzip, createInflateRaw, crc32} from 'node:zlib';
 import {Readable, Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {cleanupStartup} from './update-cleanup.mjs';
 
@@ -707,6 +707,10 @@ async function installWithGuard(job, jobFile, guard) {
       const file = path.join(payload,required);
       if (!insideDirectory(payload,file) || !(await fsp.stat(file)).isFile() || !insideDirectory(realPayload,await fsp.realpath(file))) throw Error('更新包缺少必要运行文件');
     }
+    if (process.platform === 'darwin' && payload.endsWith('.app')) {
+      const signature = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', payload], {timeout:45000});
+      if (signature.status !== 0) throw Error('解包后的 macOS 应用签名校验失败，已保留当前版本。');
+    }
     backup = installDir + '.previous-' + randomUUID();
     status('installing','正在安装新版本…',0.9);
     await renameRetry(installDir,backup,renameOptions); moved = true;
@@ -733,7 +737,7 @@ async function cleanup(job, jobFile) {
   await cleanupStartup(context);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try {
     const [mode, jobFile] = process.argv.slice(2);
     if(mode==='metadata') {

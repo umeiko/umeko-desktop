@@ -70,7 +70,10 @@ for target in targets:
         shutil.copy2(root / 'runtime/dsh-permissions.mjs', target / 'runtime/dsh-permissions.mjs')
         for source in [*(root / 'runtime').glob('remote-*.mjs'), root / 'runtime/remote-exec-assets.json']:
             shutil.copy2(source, target / 'runtime')
-        report = optimize_payload(target)
+        # Non-code files belong in Resources on macOS. Placing the receipt in
+        # Frameworks gives it a separate signature stored in extended attributes.
+        payload_resources = target.with_name('Resources') if target.name == 'Frameworks' else target
+        report = optimize_payload(payload_resources)
         (root / 'build' / ('payload-' + target.name + '.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 shutil.copy2(root / 'README.md', bundle / 'Umeko/README.md')
 if sys.platform == 'darwin':
