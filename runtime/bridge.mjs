@@ -1473,6 +1473,11 @@ async function selfTest() {
       agentDir: join(temp, "agent"), sessionDir: join(temp, "sessions"), models: [{ id: "test" }], model: "test", agent: {} });
     await runtime.session.prompt("Write proof.txt");
     if (calls !== 2 || readFileSync(join(temp, "proof.txt"), "utf8") !== "native-pi") throw new Error("Native Pi tool loop failed");
+    const readTool = createReadToolDefinition(temp);
+    const page = await readTool.execute("read-self-test", { path: "proof.txt", charLimit: 6 });
+    if (page.details?.lineSlice?.nextCharOffset !== 6 || !page.structuredContent.startsWith("native\n")) {
+      throw new Error("Pi read tool character pagination failed");
+    }
     const file = runtime.session.sessionManager.getSessionFile();
     if (!file || !Pi.SessionManager.open(file).getEntries().some(e => e.type === "message" && e.message.role === "toolResult")) throw new Error("Native session persistence failed");
     const response = await fetch(`http://127.0.0.1:${web.address().port}/`);

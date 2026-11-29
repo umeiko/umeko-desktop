@@ -150,3 +150,5 @@ finally:
         pattern = '^(?:' + '|'.join(re.escape(name) for _, name in cases) + ')$'
         files = list(dict.fromkeys(f'tests/{module}.test.mjs' for module, _ in cases))
         run_suite(['node', '--test', '--test-name-pattern=' + pattern, *files], 'node')
+    if os.name == 'nt':
+        run_suite(['node', '--test', 'tests/read-tool.test.mjs'], 'read-tool')
