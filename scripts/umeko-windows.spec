@@ -28,6 +28,7 @@ runtime_files = (
     'process-guard.mjs',
     'tool-permissions.mjs',
     'apply-patch.mjs',
+    'read-text.mjs',
     'subagents.mjs',
     'subagent-admission.mjs',
     'subagent-sdk.mjs',

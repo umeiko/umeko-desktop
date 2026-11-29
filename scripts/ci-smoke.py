@@ -271,6 +271,9 @@ def main():
         raise RuntimeError("Bundled Pi package installer is missing")
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
+    for folder in (runtime, resources / 'runtime'):
+        if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
+            raise RuntimeError('Bundled Pi text reader differs from the source')
     for name in ("fd", "rg"):
         tool = runtime / "bin" / (name + (".exe" if os.name == "nt" else ""))
         subprocess.run([str(tool), "--version"], check=True, capture_output=True, timeout=15)
