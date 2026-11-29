@@ -33,6 +33,8 @@ On macOS, `Start-Umeko.command` also opens from Finder. The launcher includes st
 
 On Linux, install your distribution's Qt/X11/Wayland runtime libraries and desktop keyring first. Credentials are stored only in the keyring; if it is locked or unavailable, Umeko tells you.
 
+Inline audio playback on Linux requires the PulseAudio client library (`libpulse0` on Debian and Ubuntu). If it is missing, you can still open the original audio attachment in a system player.
+
 ## Build
 
 Build on the target OS and CPU architecture:
@@ -47,7 +49,7 @@ Build on the target OS and CPU architecture:
 ./build.sh
 ```
 
-Outputs: `dist/Umeko/Umeko.exe` (Windows), `dist/Umeko/Umeko` (Linux), and `dist/Umeko.app` (macOS). Keep the complete bundle directory. Node.js 22.23.3 and npm are bundled; no separate Node.js installation is needed. macOS builds use local ad-hoc signing and are not notarized.
+Outputs: `dist/Umeko/Umeko.exe` (Windows), `dist/Umeko/Umeko` (Linux), and `dist/Umeko.app` (macOS). Keep the complete bundle directory. Node.js 24.19.0 and npm are bundled; no separate Node.js installation is needed. macOS builds use local ad-hoc signing and are not notarized.
 
 Build into the fixed `dist` output. On Windows, close a running copy of the target bundle before packaging over it. To reclaim older generated Windows builds, review `./scripts/clean-builds.ps1 -WhatIf`, then run `./scripts/clean-builds.ps1`. It skips running applications, linked directories and unrecognized folders, keeps the canonical `dist/Umeko` bundle, and keeps the latest fallback preview if that bundle is missing. It removes generated builds only; source, profiles, projects and conversation files stay in place.
 
@@ -55,7 +57,7 @@ The release workflow checks frozen GUI rendering and the bundled Pi on Windows x
 
 ### CI packages
 
-[Desktop packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml) runs on pushes to `main`, pull requests, or **Run workflow**. Daily CI runs the complete shared tests and builds Windows x64 using Python 3.12 and Node.js 22. Enable `all_platforms` in a manual main-branch run to also build Linux x64, macOS Apple Silicon and macOS Intel for a stable release. Every selected platform must render the packaged GUI, run its bundled search binaries and pass the bundled Pi self-test before upload.
+[Desktop packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml) runs on pushes to `main`, pull requests, or **Run workflow**. Daily CI runs the complete shared tests and builds Windows x64 using Python 3.12 and Node.js 22. Enable `all_platforms` in a manual main-branch run to build Windows x64, Linux x64 and macOS Apple Silicon for a stable release. Versions ending in `.0` also include macOS Intel. Every selected platform must render the packaged GUI, run its bundled search binaries and pass the bundled Pi self-test before upload.
 
 Download stable builds from [Releases](https://github.com/umeiko/umeko-desktop/releases/latest), or the latest verified main-branch Windows package from the rolling [Preview](https://github.com/umeiko/umeko-desktop/releases/tag/preview). A successful main CI replaces this Preview as its final step; it remains a prerelease. Development artifacts are also available from completed CI runs for seven days, with SHA-256 checksums and verification details. Separate Provider SDK and developer Skill ZIPs are included. Node.js and npm are bundled, so target computers need no separate Node.js installation. macOS packages are ad-hoc signed and not notarized.
 
@@ -119,6 +121,8 @@ Syntax coloring waits for a 180 ms pause in code changes and uses one background
 ## Pi capabilities
 
 All eight native tools are enabled by default: `read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`, `ls`. `codemode`, `tool_search`, and directly callable extension tools are enabled by default too. The Pi plugin Widget lets you change the activation scope or disable any listed extension, including Umeko's built-ins, and change individual native tools' visibility for the current chat. The tools call executables installed on the host; to use `powershell` on Unix, install PowerShell.
+
+On local Windows, the Pi PowerShell tool uses UTF-8 by default. For a native program known to emit CP936/GBK bytes on stdout and stderr, ask the agent to call PowerShell with `output_encoding: "gbk"`. This changes decoding for that command only and leaves the byte logs unchanged. For mixed-encoding output, configure the native program to write UTF-8 instead.
 
 Skills, extensions, templates and commands load from the configured Pi agent directory and project `.pi` resources. Settings accepts additional Skill/extension paths. “View native capabilities” shows the actual registry, activation states and schemas. Deferred tools keep native discovery; hidden or disabled tools stay unavailable. New sessions, resume, fork and reload keep this behavior and leave Pi settings files as they are.
 

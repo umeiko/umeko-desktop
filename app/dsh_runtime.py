@@ -25,7 +25,7 @@ from .npm_config import npm_environment
 from .pi_runtime import CREATE_NO_WINDOW, node_executable, npm_command
 
 PACKAGE = "@deepseek-ai/dsh"
-PINNED_VERSION = "0.2.2-rc.1"
+PINNED_VERSION = "0.2.2-rc.5"
 OFFICIAL_REGISTRY = "https://registry.npmjs.org/"
 RELEASE_NAME = "dsh-" + PINNED_VERSION
 
@@ -118,6 +118,8 @@ def _run(command, *, env, cwd, cancelled=None, timeout=60):
         process = subprocess.Popen(command, cwd=str(ordinary_path(cwd)), env=env,
             stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
             creationflags=CREATE_NO_WINDOW, start_new_session=os.name != "nt")
+        from .windows_job import assign_subprocess
+        assign_subprocess(process)
         started = time.monotonic()
         try:
             while process.poll() is None:
