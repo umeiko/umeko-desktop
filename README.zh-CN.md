@@ -25,12 +25,11 @@
 
 <!-- umeko-downloads:standard:start -->
 
-**下载 v0.7.7 · 点击下载**
+**下载 v0.7.14 · 点击下载**
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.7/Umeko-0.7.7-windows-x64-fccee3a.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.7/Umeko-0.7.7-macos-arm64-fccee3a.dmg)
-[![macOS Intel DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-x64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.7/Umeko-0.7.7-macos-x64-fccee3a.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.7/Umeko-0.7.7-linux-x64-fccee3a.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.14/Umeko-0.7.14-windows-x64-5c329de.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.14/Umeko-0.7.14-macos-arm64-5c329de.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.14/Umeko-0.7.14-linux-x64-5c329de.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -111,7 +110,7 @@ Pi 的网络类扩展需要联网。在 **设置 → Agent → Pi** 中可设置
 
 ## 扩展你的工作方式
 
-- **桌面小宠物：** 官方 Widget 默认加载、窗口默认隐藏。在 **设置 → Agent → 插件管理 → 桌面小宠物** 中开启显示，可拖动、点击互动、使用右键菜单，并导入自己的 WebP / GIF / PNG 或多动作形象 ZIP。Agent 通过 [Widget 接口](runtime/umeko-docs/widget-plugins.md) 管理它。
+- **桌面小宠物：** 官方 Widget 默认显示并保持置顶。可拖动、点击互动、用右键菜单调整大小，或在 **设置 → Agent → 插件管理 → 桌面小宠物** 中导入 WebP / GIF / PNG 或多动作形象 ZIP。Agent 通过 [Widget 接口](runtime/umeko-docs/widget-plugins.md) 管理它。
 - **配置 Agent：** 在 **设置 → Agent → Pi** 管理扩展、MCP 与工具，粘贴 `pi install npm:<package>` 安装扩展，或在本机终端打开内嵌 Pi。
 - **接入账号服务：** 用 [umeko-provider-sdk](provider_dev/README.md) 开发供应商 ZIP，也可以把[开发 Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) 交给 AI。登录实现独立放在插件中。
 - **连接其他客户端：** 在 **API 代理服务** 中配置模型映射、创建 API Key 并启动服务。别名按[供应商二级菜单组织，Base URL 自动生成](docs/api-proxy-menus.md)。
@@ -141,6 +140,19 @@ bash Start-Umeko.sh
 Windows 使用 `./build.ps1`，macOS/Linux 使用 `bash build.sh` 打包。CI 在各平台的原生环境中构建，检查打包后的应用再上传。
 
 [构建详情](docs/user-guide.md#build) · [测试方法](docs/user-guide.md#validation) · [CI 流水线](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
+
+## CLI 实验版
+
+带 CLI 的桌面包可在「设置 → Agent → Umeko Desktop」一键配置 PATH。Windows 使用 `Umeko-cli`，macOS 和 Linux 使用 `umeko`。[打包版 PATH 配置与 ACP 接入](runtime/umeko-docs/cli-acp.md)
+
+从源码运行 `./setup.sh` 后，将仓库目录加入 PATH。在目标工作目录执行 `umeko` 即可聊天，`umeko desktop` 打开桌面窗口。两者共用同一个 Umeko 配置和会话。
+
+- `umeko session list` 列出会话，`umeko chat --resume <id>` 继续会话。
+- 生成期间，`Enter` 排队，`Ctrl+S` 优先介入，`Ctrl+Q` 保持排队，`Ctrl+C` 停止本轮。`Ctrl+B` 展开只读子智能体状态。
+- 输入 `/` 可选择 `/models` 或 `/compact [说明]`。`/models` 支持搜索模型，按方向键选择模型与思考强度，并提供新增常见、自定义 API 或 ZIP 供应商的入口。ZIP 导入后的登录在桌面端完成。`/compact` 在忙碌时排队。
+- 普通滚轮浏览终端滚动历史。`PgUp` 进入历史视图，`Ctrl+End` 返回最新输出，`Ctrl+O` 展开思考和工具详情。
+- `umeko provider install <plugin.zip>` 导入供应商 ZIP 并返回账号 ID。用 `umeko provider config <id> <config.json>` 更新插件配置。普通供应商用 `umeko provider save <config.json>`，配置包含 `name`、`api`、`baseUrl`、`keyEnv` 以及 `models`（每项为 `upstream` 和 `alias`）。`keyEnv` 引用调用端的环境变量。
+- ACP 编辑器可以配置该可执行文件并传入 `acp` 参数。预览版使用 stdio 和文本提示，`mcpServers` 使用空数组。
 
 ## 致谢
 
