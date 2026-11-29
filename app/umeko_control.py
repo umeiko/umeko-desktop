@@ -277,7 +277,7 @@ class UmekoControl(QObject):
         if operation == 'help':
             docs = b.store.directory/'agent-docs'
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
-            topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md','widget':'widget-plugins.md','agents':'global-agents.md','command_rules':'command-rules.md'}
+            topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md','widget':'widget-plugins.md','agents':'global-agents.md','command_rules':'command-rules.md','feishu':'feishu.md'}
             topic=args.get('topic','')
             topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -285,7 +285,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','generation'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','generation','feishu'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):

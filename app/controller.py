@@ -82,6 +82,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    feishuSettingsChanged = Signal()
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
     remoteBrowseFinished = Signal(str, 'QVariantMap')
@@ -112,6 +113,103 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @Property('QVariantMap', notify=feishuSettingsChanged)
+    def feishuSettings(self):
+        from .feishu import mask_webhook
+        config = self.store.data['feishu']
+        status = self._feishu.status
+        return {'configured': bool(config['webhook']), 'hint': mask_webhook(config['webhook']),
+                'notifyFinished': config['notifyFinished'] is not False,
+                'state': status['state'], 'message': status['message']}
+
+    @Slot(str, result=bool)
+    def connectFeishu(self, raw):
+        from .feishu import normalize_secret, normalize_webhook
+        config = self.store.data['feishu']
+        previous = dict(config)
+        try:
+            payload = json.loads(raw) if raw else {}
+            if not isinstance(payload, dict):
+                raise ValueError('飞书通知设置无效')
+            webhook = normalize_webhook(payload.get('webhook', '')) if payload.get('webhook') else config['webhook']
+            secret = normalize_secret(payload.get('secret', '')) if payload.get('secret') else config['secret']
+            if not webhook:
+                raise ValueError('请填写飞书群机器人的 Webhook 地址')
+            config.update(webhook=webhook, secret=secret)
+            self.store.save()
+        except (ValueError, OSError, RuntimeError) as error:
+            config.clear()
+            config.update(previous)
+            self.toast.emit(str(error))
+            return False
+        self._feishu.configure(webhook, secret, True, config['notifyFinished'])
+        self.feishuSettingsChanged.emit()
+        if not self._feishu.connect(self.language):
+            self.toast.emit('飞书通知正在发送，请稍后重试')
+        return True
+
+    @Slot(result=bool)
+    def disconnectFeishu(self):
+        config = self.store.data['feishu']
+        previous = dict(config)
+        config.update(webhook='', secret='')
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as error:
+            config.clear()
+            config.update(previous)
+            self.toast.emit(str(error))
+            return False
+        self._feishu.configure('', '', False, config['notifyFinished'])
+        self.feishuSettingsChanged.emit()
+        self.toast.emit('已断开飞书通知')
+        return True
+
+    @Slot(bool, result=bool)
+    def setFeishuNotifyFinished(self, enabled):
+        if type(enabled) is not bool:
+            return False
+        config = self.store.data['feishu']
+        if config['notifyFinished'] == enabled:
+            return True
+        config['notifyFinished'] = enabled
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as error:
+            config['notifyFinished'] = not enabled
+            self.toast.emit(str(error))
+            return False
+        self._feishu.configure(config['webhook'], config['secret'], bool(config['webhook']), enabled)
+        self.feishuSettingsChanged.emit()
+        return True
+
+    @Slot(result="QVariantMap")
+    def feishuStatus(self):
+        config = self.store.data['feishu']
+        status = self._feishu.status
+        return {'configured': bool(config['webhook']), 'state': status['state'], 'message': status['message'],
+                'notifyFinished': config['notifyFinished'] is not False}
+
+    @Slot(str, result="QVariantMap")
+    def sendFeishu(self, text):
+        from .feishu import FeishuError
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('消息内容为空')
+        if len(text) > 8000:
+            raise ValueError('飞书消息最多 8000 字')
+        try:
+            queued = self._feishu.send_text(text)
+        except FeishuError as error:
+            raise ValueError(str(error)) from None
+        if not queued:
+            raise ValueError('飞书发送队列已满，请稍后再试')
+        return {'status': 'accepted', 'queued': True}
+
+    def _feishu_task_finished(self, session_id, title, success, long_running):
+        if not session_id:
+            return
+        self._feishu.notify_task(title, success, self.language)
 
     @Property(bool, constant=True)
     def packagedCliAvailable(self):
@@ -277,6 +375,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.remoteEnvironmentsChanged.emit()
         if {'remoteNetworkEnabled', 'remoteNetworkProxy'}.intersection(keys):
             self._remote_network_settings_changed()
+        if 'feishu' in keys and hasattr(self, '_feishu'):
+            config = self.store.data['feishu']
+            self._feishu.configure(config['webhook'], config['secret'], bool(config['webhook']), config['notifyFinished'])
+            self.feishuSettingsChanged.emit()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
 
@@ -428,6 +530,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery = ReasoningDiscovery(self)
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .feishu import Notifier
+        self._feishu = Notifier(on_change=self.feishuSettingsChanged.emit)
+        config = self.store.data['feishu']
+        try:
+            self._feishu.configure(config['webhook'], config['secret'], bool(config['webhook']), config['notifyFinished'])
+        except ValueError:
+            config.update(webhook='', secret='')
+            self._feishu.configure('', '', False, config['notifyFinished'])
+        self.taskFinished.connect(self._feishu_task_finished)
 
     @Property(QObject, constant=True)
     def loginStartup(self):
@@ -3224,6 +3335,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._remote_service.close()
         self._dsh_history.close()
         self._task_records.close()
+        if hasattr(self, '_feishu'):
+            self._feishu.close()
         if self.public_server:
             self.public_server.close()
         self._sync_proxy_usage()

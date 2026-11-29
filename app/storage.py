@@ -20,6 +20,7 @@ from .desktop_preferences import DEFAULTS as DESKTOP_DEFAULTS, normalize as desk
 from .multimodal_settings import DEFAULTS as MULTIMODAL_DEFAULTS, normalize as multimodal_settings
 from .multimodal_settings import migrate_generation_providers
 from .auxiliary_vision import DEFAULTS as VISION_DEFAULTS, normalize as vision_settings
+from .feishu import normalize_settings as feishu_settings
 
 
 class Blob(ctypes.Structure):
@@ -119,6 +120,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
+    "feishu": {"webhook": "", "secret": "", "notifyFinished": False},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3},
 }
 
@@ -182,6 +184,18 @@ class Store:
         saved_keys = {p['id']: p.get('key', '') for p in saved.get('providers', [])}
         for provider in self.data['providers']:
             self._remember_secret('provider:' + provider['id'], provider.get('key', ''), saved_keys.get(provider['id'], ''))
+        saved_feishu = saved.get('feishu') if isinstance(saved.get('feishu'), dict) else {}
+        plain_feishu = dict(saved_feishu)
+        for field in ('webhook', 'secret'):
+            raw = saved_feishu.get(field, '')
+            try:
+                plain_feishu[field] = protect(raw, True) if isinstance(raw, str) and raw else ''
+            except (OSError, RuntimeError) as error:
+                LOG.warning('Could not read the protected Feishu %s: %s', field, error)
+                plain_feishu[field] = ''
+        self.data['feishu'] = feishu_settings(plain_feishu)
+        for field in ('webhook', 'secret'):
+            self._remember_secret('feishu:' + field, self.data['feishu'][field], saved_feishu.get(field, ''))
         image_limit = self.data['agent'].get('maxContextImages', 3)
         self.data['agent']['maxContextImages'] = max(1, image_limit) if type(image_limit) is int else 3
         self.data['desktop'] = desktop_settings(self.data.get('desktop'))
@@ -232,6 +246,10 @@ class Store:
         saved['password'] = self._protect_secret('password', saved.get('password', ''))
         for provider in saved['providers']:
             provider['key'] = self._protect_secret('provider:' + provider['id'], provider.get('key', ''))
+        feishu = saved.get('feishu') if isinstance(saved.get('feishu'), dict) else {}
+        saved['feishu'] = {'webhook': self._protect_secret('feishu:webhook', feishu.get('webhook', '')),
+                           'secret': self._protect_secret('feishu:secret', feishu.get('secret', '')),
+                           'notifyFinished': feishu.get('notifyFinished') is True}
         return saved
 
     def _absorb_external(self, saved):
@@ -280,6 +298,14 @@ class Store:
                         raise ValueError('providers must be a list of objects with an id')
                     for row in value:
                         row['key'] = protect(row.get('key', ''), True)
+                elif key == 'feishu':
+                    if not isinstance(value, dict):
+                        raise ValueError('feishu must be an object')
+                    plain = dict(value)
+                    for field in ('webhook', 'secret'):
+                        raw = value.get(field, '')
+                        plain[field] = protect(raw, True) if isinstance(raw, str) and raw else ''
+                    value = feishu_settings(plain, strict=True)
             except (OSError, RuntimeError, ValueError, TypeError) as error:
                 LOG.warning('Ignored the external change to %s in settings.json: %s', key, error)
                 merged[key] = saved[key]
@@ -289,6 +315,9 @@ class Store:
             elif key == 'providers':
                 for row, stored in zip(value, merged[key]):
                     self._remember_secret('provider:' + row['id'], row['key'], stored.get('key', ''))
+            elif key == 'feishu':
+                for field in ('webhook', 'secret'):
+                    self._remember_secret('feishu:' + field, value[field], merged[key].get(field, ''))
             _assign(self.data, key, value)
             changed.append(key)
         if changed:

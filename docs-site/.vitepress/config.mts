@@ -22,7 +22,8 @@ function sidebar(en = false): DefaultTheme.SidebarItem[] {
       item('guide/skills', 'Skills、扩展与 MCP', 'Skills, extensions & MCP'),
       item('guide/widgets', 'Widgets 与桌面宠物', 'Widgets & desktop pets'),
       item('guide/appearance', '主题、角色与外观', 'Themes & characters'),
-      item('guide/api-proxy', 'API 代理服务', 'API proxy')
+      item('guide/api-proxy', 'API 代理服务', 'API proxy'),
+      item('guide/feishu', '飞书群通知', 'Feishu notifications')
     ] },
     { text: en ? 'Help & reference' : '技巧与参考', items: [
       item('guide/tips', '可以这样问我', 'Things to try'),

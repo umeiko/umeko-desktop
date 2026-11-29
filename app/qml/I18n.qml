@@ -21,6 +21,10 @@ QtObject {
         const certificate = text.match(/^TLS certificate validation failed \(([^)]+)\); check the provider's Network settings and CA file, then open request details(.*)$/)
         if (certificate) return root.language === "en" ? text : "证书校验失败（" + certificate[1] + "），请检查供应商的网络设置与 CA 证书，并查看请求详情" + certificate[2]
         if (root.language !== "en") return text
+        const feishuRejected = text.match(/^飞书拒绝发送：([\s\S]*)$/)
+        if (feishuRejected) return "Feishu rejected the message: " + feishuRejected[1]
+        const feishuHttp = text.match(/^飞书返回 HTTP (\d+)$/)
+        if (feishuHttp) return "Feishu returned HTTP " + feishuHttp[1]
         const providerError = text.match(/^供应商返回 HTTP (\d+)：([\s\S]*)$/)
         if (providerError) {
             let detail = providerError[2]

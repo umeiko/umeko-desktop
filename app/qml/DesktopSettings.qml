@@ -320,6 +320,128 @@ Column {
         sourceComponent: WindowsShellSettings {}
     }
     SectionCard {
+        id: feishuSection
+        objectName: "feishuSettingsSection"
+        width: parent.width
+        readonly property var settings: backend.feishuSettings
+        readonly property string feishuState: settings.state || "off"
+        readonly property bool configured: settings.configured === true
+        readonly property bool connecting: feishuState === "connecting"
+        readonly property string statusText: feishuState === "connecting" ? I18n.t("正在连接…")
+            : feishuState === "connected" || feishuState === "ready" ? (settings.notifyFinished === true ? I18n.t("已连接，任务结束后自动通知") : I18n.t("已连接，仅按需发送"))
+            : feishuState === "error" ? I18n.t(settings.message || "连接失败")
+            : I18n.t("未连接")
+        function submit() {
+            const payload = {}
+            const webhook = webhookInput.text.trim()
+            const secret = secretInput.text.trim()
+            if (webhook) payload.webhook = webhook
+            if (secret) payload.secret = secret
+            if (backend.connectFeishu(JSON.stringify(payload))) {
+                webhookInput.clear()
+                secretInput.clear()
+            }
+        }
+        Timer {
+            id: feishuAutoConnect
+            interval: 600
+            repeat: false
+            onTriggered: if (webhookInput.text.trim() && !feishuSection.connecting) feishuSection.submit()
+        }
+        ColumnLayout {
+            width: parent.width; spacing: 10
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    RowLayout {
+                        spacing: 8
+                        Text { text: I18n.t("飞书群通知"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                        HelpButton { help: I18n.t("把任务完成或失败的消息发送到飞书群。使用群自定义机器人的 Webhook，只能向群里发消息，不能读取群消息。") }
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: I18n.t("粘贴 Webhook 后会自动连接；也可以按回车或点击连接。Umeko 会发送一条测试消息确认通路。")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 6
+                    Text {
+                        text: I18n.t("任务结束后推送")
+                        color: feishuSection.configured ? Theme.ink : Theme.muted
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
+                    HelpButton { help: I18n.t("关闭后仍保留连接，只是不再推送任务结果。") }
+                    Toggle {
+                        objectName: "feishuNotifyFinishedToggle"
+                        checked: feishuSection.settings.notifyFinished === true
+                        enabled: feishuSection.configured
+                        Accessible.name: I18n.t("任务结束后推送到飞书")
+                        onClicked: {
+                            const value = checked
+                            checked = Qt.binding(function() { return feishuSection.settings.notifyFinished === true })
+                            backend.setFeishuNotifyFinished(value)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                InputField {
+                    id: webhookInput
+                    objectName: "feishuWebhookInput"
+                    Layout.fillWidth: true
+                    echoMode: TextInput.Password
+                    placeholderText: feishuSection.configured
+                        ? I18n.t("已保存，留空保持不变") + (feishuSection.settings.hint ? "（" + feishuSection.settings.hint + "）" : "")
+                        : I18n.t("https://open.feishu.cn/open-apis/bot/v2/hook/…")
+                    Accessible.name: I18n.t("飞书群机器人 Webhook 地址")
+                    onAccepted: feishuSection.submit()
+                    onTextEdited: {
+                        const value = text.trim()
+                        if (/^https:\/\/open\.(feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]{16,128}\/?$/.test(value))
+                            feishuAutoConnect.restart()
+                    }
+                }
+                ActionButton {
+                    objectName: "feishuConnectButton"
+                    text: feishuSection.connecting ? I18n.t("连接中…") : I18n.t("连接")
+                    primary: true
+                    enabled: !feishuSection.connecting
+                    onClicked: feishuSection.submit()
+                }
+            }
+            InputField {
+                id: secretInput
+                objectName: "feishuSecretInput"
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: I18n.t("签名校验密钥（机器人开启签名校验时填写）")
+                Accessible.name: I18n.t("飞书签名校验密钥")
+                onAccepted: feishuSection.submit()
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text {
+                    objectName: "feishuStatusText"
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: feishuSection.statusText
+                    color: feishuSection.feishuState === "error" ? Theme.danger : Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+                ActionButton {
+                    objectName: "feishuDisconnectButton"
+                    visible: feishuSection.configured
+                    text: I18n.t("断开")
+                    quiet: true
+                    onClicked: backend.disconnectFeishu()
+                }
+            }
+        }
+    }
+    SectionCard {
         width: parent.width
         RowLayout {
             width: parent.width
