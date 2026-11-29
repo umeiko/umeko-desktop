@@ -238,13 +238,25 @@ class ProviderPluginTests(unittest.TestCase):
     def generate_image(self, model, prompt, parameters):
         return [{"data": b"\x89PNG\r\n\x1a\nfixture", "mimeType": "image/png"}]
     def generate_speech(self, model, text, parameters):
-        assert "voice" not in parameters
+        assert parameters.get("voice") == ("narrator" if model == "custom-voice" else None)
         return [{"data": b"fixture audio", "mimeType": "audio/mpeg"}]
     def generate_video(self, model, prompt, parameters, on_progress=None):
         return [{"data": b"\0\0\0\x18ftypmp42fixture", "mimeType": "video/mp4"}]
 '''
         source.write_text(source.read_text().replace('def create_provider', methods + '\ndef create_provider'))
         pack_package(self.folder, self.archive)
+        self.assertFalse(self.manager.importChatZip(url))
+        self.assertFalse(self.manager.packages)
+        self.assertFalse(self.marker.exists())
+        legacy = self.install()
+        self.login(legacy)
+        self.assertEqual(self.manager.accountRows(legacy)[0]['generationModels']['image'], ['k3'])
+        self.assertEqual(self.manager.rows[0]['models'][0]['upstream'], 'k3')
+        self.assertEqual(self.controller.gateway.models(), [])
+        self.assertTrue(self.manager.addAccount(manifest['id'], manifest['version']))
+        self.assertEqual(self.manager.packages[0]['generationCapabilities'], ['image', 'speech', 'video'])
+        self.assertEqual(self.manager.chatRows, [])
+
         identifier = self.manager.importGenerationZip(url, 'image')
         self.assertTrue(identifier, self.notices)
         self.login(identifier)
@@ -262,12 +274,59 @@ class ProviderPluginTests(unittest.TestCase):
                 self.assertEqual((result['model'], result['items'][0]['mimeType']), (model, mime))
         self.manager.refreshModels(identifier)
         self.wait(identifier)
-        self.assertEqual(self.controller.multimodalProviders[0]['models']['speech'], ['speech-fixture'])
+        account = next(row for row in self.controller.multimodalProviders if row['id'] == identifier)
+        self.assertEqual(account['models']['speech'], ['speech-fixture'])
         self.assertTrue(self.manager.saveGenerationModels(identifier, 'video', '[]'))
         self.assertEqual(self.controller.multimodalPreferences['video']['providerId'], '')
         self.assertEqual(self.controller.multimodalPreferences['image']['providerId'], identifier)
         self.manager.remove(identifier)
         self.assertTrue(all(not row['providerId'] for row in self.controller.multimodalPreferences.values()))
+
+        # Simulate an account created by the old generic import. Its on-disk
+        # model mappings used chat aliases even though defaults use upstream IDs.
+        self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
+            'image': {'providerId': legacy, 'model': 'k3', 'size': '512x512'},
+            'speech': {'providerId': legacy, 'model': 'custom-voice', 'speed': 1.2, 'voice': 'narrator'},
+        })))
+        settings = self.controller.multimodalPreferences
+        vault = self.manager._secrets(legacy)
+        protected = vault.path.read_bytes()
+        record = self.manager._record(legacy)
+        record.pop('generationOnly')
+        record.pop('generationModels')
+        record['models'] = [{'upstream': 'k3', 'alias': 'old-generation-alias', 'vision': True}]
+        record['generationModelLists'] = {'speech': ['custom-voice']}
+        self.assertEqual(self.controller.gateway.models(), [])
+        self.assertFalse(self.controller.gateway.supports_vision('old-generation-alias', legacy))
+        with self.assertRaises(ValueError):
+            self.controller.gateway.resolve('old-generation-alias', legacy)
+        self.controller.store.data['providers'].append({
+            'id': 'chat-provider', 'api': 'openai', 'name': 'Chat LLM', 'key': '',
+            'baseUrl': 'http://127.0.0.1:1/v1', 'models': [{'upstream': 'chat', 'alias': 'chat'}],
+        })
+        self.controller.store.data.update(selectedProvider=legacy, selectedModel='old-generation-alias')
+        self.controller.store.save()
+        self.controller.close()
+        self.marker.unlink()
+
+        with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            self.controller = Controller(ROOT)
+        self.manager = self.controller.providerPlugins
+        self.assertFalse(self.marker.exists(), 'Migration activated installed provider code')
+        self.assertEqual(vault.path.read_bytes(), protected)
+        self.assertEqual(self.manager._secrets(legacy).get('credentials')['username'], 'fixture-user')
+        self.assertEqual(self.controller.multimodalPreferences, settings)
+        self.assertEqual(self.controller.config['selectedProvider'], 'chat-provider')
+        self.assertEqual(self.controller.config['selectedModel'], 'chat')
+        self.assertEqual(self.manager.chatRows, [])
+        account = self.manager.accountRows(legacy)[0]
+        self.assertEqual(account['models'], [])
+        self.assertEqual(account['generationModels']['image'], ['k3'])
+        self.assertEqual(account['generationModels']['speech'], ['custom-voice'])
+        for kind, field, mime in [('image', 'prompt', 'image/png'), ('speech', 'text', 'audio/mpeg')]:
+            with self.subTest(migrated=kind):
+                result = self.controller.gateway.generate({'kind': kind, field: 'Offline fixture'})
+                self.assertEqual(result['items'][0]['mimeType'], mime)
 
     def test_gateway_preserves_tool_history_and_supplies_empty_assistant_content(self):
         provider_id = self.install()

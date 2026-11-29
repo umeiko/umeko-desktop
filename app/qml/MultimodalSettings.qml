@@ -104,6 +104,11 @@ Column {
             GenerationProviders {
                 width: parent.width; kind: defaults.kind; accounts: defaults.accounts
             }
+            ProviderPluginsSection {
+                width: parent.width
+                generationKind: defaults.kind
+                visible: displayedPackages.length > 0
+            }
         }
     }
 }
