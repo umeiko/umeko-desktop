@@ -114,6 +114,7 @@ smokes=(
   tests/pid_thread_ui_smoke.py
   tests/input_method_ui_smoke.py
   tests/update_notes_ui_smoke.py
+  tests/group_chat_polling_ui_smoke.py
 )
 
 mkdir -p build
