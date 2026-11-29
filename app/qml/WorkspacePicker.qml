@@ -34,6 +34,10 @@ Popup {
     property bool newConversation: false
     property string localProjectStatus: ""
     property string pendingLocalProjectPath: ""
+    property string localTrustPath: ""
+    property string localTrustToken: ""
+    property bool localTrustCreates: false
+    onAboutToHide: clearLocalTrust()
     property var hostChoices: []
     property string selectedEnvName: ""
     property string selectedHost: ""
@@ -96,6 +100,7 @@ Popup {
     function openForConversation() { openForWorkspace("", true) }
 
     function openForWorkspace(initialTab, newConversation) {
+        clearLocalTrust()
         root.newConversation = newConversation === true
         activeTab = allowRemote ? (initialTab || (backend.activeRemoteWorkspace && backend.activeRemoteWorkspace.environment ? "remote" : "local")) : "local"
         mkdirOpen = false
@@ -133,7 +138,42 @@ Popup {
     }
 
     function chooseLocalUrl(url) {
-        if (backend.setWorkspace(url)) finishSelection()
+        if (root.newConversation) {
+            if (backend.setWorkspace(url)) finishSelection()
+            return
+        }
+        localPathInput.text = url
+        open()
+        chooseTypedLocal(false)
+    }
+
+    function clearLocalTrust() {
+        if (localTrustToken) backend.cancelLocalProjectDirectory(localTrustToken)
+        localTrustToken = ""
+        localTrustPath = ""
+        localTrustCreates = false
+    }
+
+    function rejectLocalTrust() {
+        clearLocalTrust()
+        Qt.callLater(() => localPathInput.forceActiveFocus())
+    }
+
+    function applyLocalProjectStatus(result, attemptedCreate) {
+        localProjectStatus = result
+        pendingLocalProjectPath = result === "missing" || (attemptedCreate && result === "permission") ? localPathInput.text.trim() : ""
+    }
+
+    function confirmLocalTrust() {
+        if (!localTrustToken) return
+        const creates = localTrustCreates
+        const result = backend.confirmLocalProjectDirectory(localTrustToken)
+        clearLocalTrust()
+        if (result === "selected") finishSelection()
+        else {
+            applyLocalProjectStatus(result, creates)
+            Qt.callLater(() => localPathInput.forceActiveFocus())
+        }
     }
 
     function localProjectText(code) {
@@ -157,13 +197,15 @@ Popup {
             return
         }
         if (create && value !== pendingLocalProjectPath) return
-        const result = backend.selectLocalProjectDirectory(value, create)
-        if (result === "selected") {
-            root.finishSelection()
+        const preview = backend.stageLocalProjectDirectory(value, create)
+        if (preview.status !== "trust") {
+            applyLocalProjectStatus(preview.status, create)
             return
         }
-        localProjectStatus = result
-        pendingLocalProjectPath = result === "missing" || (create && result === "permission") ? value : ""
+        localTrustToken = preview.token
+        localTrustPath = preview.path
+        localTrustCreates = create
+        trustCancel.forceActiveFocus()
     }
 
     function rebuildHostChoices() {
@@ -486,6 +528,7 @@ Popup {
     }
 
     function handleEscape() {
+        if (localTrustToken) { rejectLocalTrust(); return }
         if (mkdirOpen) {
             mkdirOpen = false
             mkdirName = ""
@@ -624,7 +667,7 @@ Popup {
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
-                    text: I18n.t("选择工作目录")
+                    text: I18n.t(root.localTrustToken ? "信任该文件夹？" : "选择工作目录")
                     color: Theme.ink
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(16)
@@ -653,9 +696,71 @@ Popup {
                 }
             }
 
+            ColumnLayout {
+                objectName: "localProjectTrustPrompt"
+                Layout.fillWidth: true
+                visible: root.localTrustToken.length > 0
+                spacing: 12
+
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t(root.localTrustCreates ? "确认后会创建此文件夹，并将它打开为项目。" : "确认后会将此文件夹打开为项目。")
+                    color: Theme.ink
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(13)
+                    wrapMode: Text.Wrap
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: trustPathValue.implicitHeight + 22
+                    radius: 8
+                    color: Theme.bg
+                    border.color: Theme.line
+                    Text {
+                        id: trustPathValue
+                        objectName: "localProjectTrustPath"
+                        anchors.fill: parent
+                        anchors.margins: 11
+                        text: root.localTrustPath
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.ink
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(13)
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("在此文件夹中使用智能体时，它可能读取文件并加载项目配置。请只信任你了解来源的文件夹。")
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(13)
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    ActionButton {
+                        id: trustCancel
+                        objectName: "localTrustCancel"
+                        text: I18n.t("取消")
+                        onClicked: root.rejectLocalTrust()
+                    }
+                    ActionButton {
+                        objectName: "localTrustConfirm"
+                        text: I18n.t(root.localTrustCreates ? "信任并创建" : "信任并打开")
+                        primary: true
+                        onClicked: root.confirmLocalTrust()
+                    }
+                }
+            }
+
             // Segmented tabs: 本机 / 远程
             Rectangle {
-                visible: root.allowRemote
+                visible: root.allowRemote && !root.localTrustToken
                 implicitHeight: Theme.control(34)
                 implicitWidth: tabRow.implicitWidth + 8
                 radius: 8
@@ -721,7 +826,7 @@ Popup {
             // Local Tab Content
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.activeTab === "local"
+                visible: root.activeTab === "local" && !root.localTrustToken
                 spacing: 12
 
                 Text {
@@ -770,6 +875,7 @@ Popup {
                             border.color: localPathInput.activeFocus ? Theme.accent : Theme.line
                         }
                         onTextChanged: {
+                            root.clearLocalTrust()
                             root.localProjectStatus = ""
                             root.pendingLocalProjectPath = ""
                         }
@@ -854,7 +960,7 @@ Popup {
             // Remote Tab Content (matches target-dialog.jpg order)
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.activeTab === "remote"
+                visible: root.activeTab === "remote" && !root.localTrustToken
                 spacing: 12
 
                 // 1. Host row

@@ -312,6 +312,39 @@ class SessionTests(unittest.TestCase):
                 self.assertNotIn("lastTurn", c.store.data["sessionMeta"].get(session_id, {}))
                 self.assertIsNone(c._view.process)
 
+    def test_local_project_trust_preview_and_decline_do_not_activate_or_create(self):
+        controller = self.controller
+        active = controller._view
+        target = self.path / 'new project'
+        self.assertEqual(controller.stageLocalProjectDirectory(str(target), False), {'status': 'missing'})
+        preview = controller.stageLocalProjectDirectory(str(target), True)
+        self.assertEqual(preview['path'], str(target))
+        self.assertFalse(target.exists())
+        self.assertIs(controller._view, active)
+        controller.cancelLocalProjectDirectory(preview['token'])
+        self.assertEqual(controller.confirmLocalProjectDirectory(preview['token']), 'changed')
+        self.assertFalse(target.exists())
+        self.assertIs(controller._view, active)
+
+        preview = controller.stageLocalProjectDirectory(str(target), True)
+        self.assertEqual(controller.confirmLocalProjectDirectory(preview['token']), 'selected')
+        self.assertTrue(target.is_dir())
+        self.assertEqual(controller._view.workspace, str(target))
+        self.assertEqual(controller.confirmLocalProjectDirectory(preview['token']), 'changed')
+
+    def test_local_project_trust_rejects_replaced_directory_before_activation(self):
+        controller = self.controller
+        active = controller._view
+        target = self.path / 'existing project'
+        target.mkdir()
+        preview = controller.stageLocalProjectDirectory(target.as_uri(), False)
+        self.assertEqual(preview['path'], str(target))
+        target.rename(self.path / 'original project')
+        target.mkdir()
+        self.assertEqual(controller.confirmLocalProjectDirectory(preview['token']), 'changed')
+        self.assertIs(controller._view, active)
+        self.assertNotIn(str(target), {project['path'] for project in controller.store.data['projects']})
+
     def test_switching_local_workspace_notifies_composer(self):
         second = self.path / 'project B'
         second.mkdir()

@@ -391,6 +391,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view.tree = []
         self._view.attachments = []
         self._collapsed_projects = set()
+        self._pending_local_project = None
         self._show_archived = False
         for session in self._sessions:
             if session.get("workspace") and not session.get("cowork"):
@@ -2031,52 +2032,85 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return active['path']
         return str(self.store.default_workspace)
 
-    @Slot(str, bool, result=str)
-    def selectLocalProjectDirectory(self, raw, create):
+    def _inspect_local_project_directory(self, raw):
         from stat import S_ISDIR
 
         if self._cowork.active or self._view.cowork:
-            return 'unavailable'
+            return 'unavailable', None, None
         raw = raw.strip()
         if not raw or '\x00' in raw:
-            return 'invalid'
+            return 'invalid', None, None
         address = QUrl(raw)
         if address.scheme().lower() == 'file' and (not address.isValid() or not address.isLocalFile()):
-            return 'invalid'
+            return 'invalid', None, None
         value = address.toLocalFile() if address.isLocalFile() else raw
         if not value or '\x00' in value:
-            return 'invalid'
+            return 'invalid', None, None
         path = Path(value)
         if not path.is_absolute():
-            return 'invalid'
+            return 'invalid', None, None
         try:
             try:
-                mode = path.stat().st_mode
+                target = path.resolve(strict=True)
+                info = target.stat()
             except FileNotFoundError:
                 if path.is_symlink():
-                    return 'not_directory'
+                    return 'not_directory', None, None
                 try:
-                    parent_mode = path.parent.stat().st_mode
+                    parent = path.parent.resolve(strict=True)
+                    info = parent.stat()
                 except (FileNotFoundError, NotADirectoryError):
-                    return 'missing_parent'
-                if not S_ISDIR(parent_mode):
-                    return 'missing_parent'
-                if not create:
-                    return 'missing'
-                try:
-                    # Only the one explicitly confirmed leaf is created. A
-                    # concurrent replacement is not a reason to overwrite it.
-                    path.mkdir()
-                except FileExistsError:
-                    return 'changed'
-                mode = path.stat().st_mode
-            if not S_ISDIR(mode):
-                return 'not_directory'
-            return 'selected' if self.setWorkspace(str(path)) else 'changed'
+                    return 'missing_parent', None, None
+                if not S_ISDIR(info.st_mode):
+                    return 'missing_parent', None, None
+                return 'missing', parent / path.name, (info.st_dev, info.st_ino)
+            if not S_ISDIR(info.st_mode):
+                return 'not_directory', None, None
+            return 'existing', target, (info.st_dev, info.st_ino)
+        except PermissionError:
+            return 'permission', None, None
+        except NotADirectoryError:
+            return 'not_directory', None, None
+        except (OSError, ValueError, RuntimeError):
+            return 'unusable', None, None
+
+    @Slot(str, bool, result='QVariantMap')
+    def stageLocalProjectDirectory(self, raw, create):
+        self._pending_local_project = None
+        status, target, identity = self._inspect_local_project_directory(raw)
+        if status != ('missing' if create else 'existing'):
+            return {'status': 'changed' if create and status == 'existing' else status}
+        token = uuid.uuid4().hex
+        self._pending_local_project = (token, raw, create, target, identity)
+        return {'status': 'trust', 'path': str(target), 'token': token}
+
+    @Slot(str)
+    def cancelLocalProjectDirectory(self, token):
+        if self._pending_local_project and self._pending_local_project[0] == token:
+            self._pending_local_project = None
+
+    @Slot(str, result=str)
+    def confirmLocalProjectDirectory(self, token):
+        pending = self._pending_local_project
+        if not pending or pending[0] != token:
+            return 'changed'
+        self._pending_local_project = None
+        _, raw, create, target, identity = pending
+        status, current, current_identity = self._inspect_local_project_directory(raw)
+        if status not in ('existing', 'missing'):
+            return status
+        if (status, current, current_identity) != ('missing' if create else 'existing', target, identity):
+            return 'changed'
+        try:
+            if create:
+                # The confirmed leaf alone is created; do not overwrite a
+                # directory that appeared after the preview.
+                target.mkdir()
+            return 'selected' if self.setWorkspace(str(target)) else 'changed'
+        except FileExistsError:
+            return 'changed'
         except PermissionError:
             return 'permission'
-        except NotADirectoryError:
-            return 'not_directory'
         except (OSError, ValueError, RuntimeError):
             return 'unusable'
 

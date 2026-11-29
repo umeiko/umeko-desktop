@@ -1,4 +1,4 @@
-"""Native local project picker creates a missing folder only on confirmation."""
+"""Real Qt local project picker stages folder trust before creation or activation."""
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QMetaObject, QObject, Qt, QUrl
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -67,6 +67,7 @@ def test(screenshots=None):
 
         try:
             before = projects()
+            initial = backend._view
             default = profile / 'workspace'
             default_was_present = default.exists()
             click('openWorkspacePickerButton')
@@ -112,13 +113,28 @@ def test(screenshots=None):
                     raise PermissionError('fixture: synthetic denied mkdir')
                 return real_mkdir(path, *args, **kwargs)
 
+            click('localCreateProjectButton')
+            assert find('localProjectTrustPrompt')
+            assert find('localProjectTrustPath').property('text') == str(missing)
+            assert find('localTrustConfirm').property('text') == '信任并创建'
+            assert not missing.exists() and projects() == before and backend._view is initial
+            assert initial.process is None
+            save('信任并创建.png')
+            click('localTrustCancel')
+            assert find('localPathInput').property('text') == str(missing)
+            assert find('localPathInput').hasActiveFocus()
+            assert not missing.exists() and projects() == before and backend._view is initial
+
+            click('localCreateProjectButton')
             with patch.object(Path, 'mkdir', deny_only_target):
-                click('localCreateProjectButton')
+                click('localTrustConfirm')
             notice('权限不足')
             assert find('localPathInput').property('text') == str(missing)
-            assert not missing.exists() and projects() == before
+            assert find('localPathInput').hasActiveFocus()
+            assert not missing.exists() and projects() == before and backend._view is initial
             save('271-失败保留输入.png')
             click('localCreateProjectButton')
+            click('localTrustConfirm')
             wait(lambda: not find('localPathInput'), 'Picker did not close after successful creation')
             assert missing.is_dir() and projects() == before | {str(missing)}
             assert backend._view.workspace == str(missing)
@@ -137,11 +153,47 @@ def test(screenshots=None):
             click('openWorkspacePickerButton')
             type_path(existing.as_uri())
             click('localChooseButton')
-            wait(lambda: not find('localPathInput'), 'Existing directory should open directly')
+            previous = backend._view
+            assert find('localProjectTrustPath').property('text') == str(existing)
+            assert find('localTrustConfirm').property('text') == '信任并打开'
+            assert previous.workspace == str(missing) and previous.process is None
+            assert projects() == before | {str(missing)}
+            save('信任并打开.png')
+
+            # Close the trust screen instead of granting it.
+            click('workspacePickerClose')
+            assert not find('localProjectTrustPrompt') and backend._view is previous
+            assert projects() == before | {str(missing)}
+            assert list(existing.iterdir()) == [content]
+
+            # The native picker callback must follow the same trust path,
+            # not directly call setWorkspace. Use a synthetic chosen folder.
+            click('openWorkspacePickerButton')
+            click('localBrowseButton')
+            dialog = window.findChild(QObject, 'localProjectFolderDialog')
+            assert dialog is not None
+            assert dialog.setProperty('selectedFolder', QUrl.fromLocalFile(str(existing)))
+            assert QMetaObject.invokeMethod(dialog, 'accept', Qt.DirectConnection)
+            wait(lambda: find('localProjectTrustPrompt'), 'Browse did not request trust')
+            assert find('localProjectTrustPath').property('text') == str(existing)
+            assert backend._view is previous and projects() == before | {str(missing)}
+            click('localTrustConfirm')
+            wait(lambda: not find('localProjectTrustPrompt'), 'Picker did not close on trust')
             assert backend._view.workspace == str(existing)
             assert content.read_bytes() == b'unchanged fixture' and list(existing.iterdir()) == [content]
             assert projects() == before | {str(missing), str(existing)}
-            print('LOCAL_PROJECT_CREATE_UI_OK: explicit creation, unchanged existing folder, retry, no writes on cancel')
+            wait(lambda: any(row.get('path') == str(existing)
+                             for row in json.loads(backend.store.path.read_text(encoding='utf-8')).get('projects', [])),
+                 'Opened project was not persisted')
+
+            click('openWorkspacePickerButton')
+            assert find('localPathInput').property('text') == str(existing)
+            click('localChooseButton')
+            assert find('localProjectTrustPath').property('text') == str(existing)
+            click('localTrustCancel')
+            click('workspacePickerClose')
+            assert backend._view.workspace == str(existing)
+            print('LOCAL_PROJECT_TRUST_UI_OK: create/open/browse require explicit trust; cancel and mkdir denial preserve current project')
         finally:
             window.hide()
             backend.close()
