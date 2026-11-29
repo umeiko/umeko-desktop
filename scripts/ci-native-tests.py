@@ -26,6 +26,7 @@ WINDOWS = [
     'tests.test_login_startup.WindowsCIRegistryTests',
     # Linux discovery cannot verify Windows QProcess cached/retiring cleanup.
     'tests.test_session_cache.SessionCacheTests.test_windows_cached_and_retiring_kernels_exit_on_app_close',
+    'tests.test_windows_desktop_job',
     'tests.test_runtime_paths',
     'tests.test_pi_management.NativeExtensionTests',
     'tests.test_windows_python_note',
@@ -82,6 +83,8 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
+    ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),
     ('update-engine', 'Windows installer holds the live parent handle until termination before replacing files'),
     ('update-engine', 'Windows rename diagnostics identify an external executable holding the installation working directory'),
@@ -127,6 +130,9 @@ if __name__ == '__main__':
             stopped.set()
             reporter.join()
         result.check_returncode()
+
+    if os.name == 'nt':
+        run_suite([sys.executable, '-u', 'tests/desktop_settings_ui_smoke.py'], 'desktop-settings-ui')
 
     suites = COMMON + (WINDOWS if os.name == 'nt' else UNIX)
     # Keep unittest's module loader and its load_tests isolation hooks while

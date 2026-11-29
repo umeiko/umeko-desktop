@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
+from app.pi_management import PiManagement
 from app.widget_host import WidgetHost
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugin-runtime'))
@@ -27,6 +28,9 @@ class Manager(QObject):
         self.calls, self.frames, self.replies = [], [], {}
         self.b = SimpleNamespace(piManagement=management, busy=False, kernelBusy=False,
             pendingApproval={}, _view=SimpleNamespace(extension_modes={}, resources={},busy=False,action='idle'), _umeko_control=SimpleNamespace(execute=self.execute))
+        self.b.store = SimpleNamespace(data={'desktop': {'remoteWorkspaceEnabled': False}})
+        management.controller = self.b
+        management.inventory_current = lambda record: PiManagement.inventory_current(management, record)
         from app.tool_visibility import catalog
         management.capability_extensions=lambda:catalog(self.b._view,management.extensions)
         management.capability_profile=lambda:{'preset':'full','custom':{'base':'full','tools':{},'plugins':{}}}
@@ -68,6 +72,35 @@ class WidgetHostTests(unittest.TestCase):
             'arguments': args or {}, 'session': session or dict(self.manager._session)})
         self.app.processEvents()
         return identifier
+
+    def test_im_calls_require_the_authorized_application_worker(self):
+        from app.im_widget_channel import OPERATIONS, WIDGET_ID
+
+        manager = self.manager
+        agent_list = next(name for name, action in OPERATIONS.items() if action == 'agents')
+        calls = []
+        manager.global_agents = SimpleNamespace(im_channel=SimpleNamespace(
+            request=lambda operation, arguments: calls.append((operation, arguments)) or {'agents': []}))
+        manager.entries[WIDGET_ID] = {'permissions': ['sessions.manage']}
+        manager.workers[WIDGET_ID] = {'ready': True}
+        manager.entries['a']['permissions'].append('sessions.manage')
+
+        def request(widget=WIDGET_ID, *, page=False):
+            request_id = self.host.request_for(widget, {'operation': agent_list, 'arguments': {},
+                                                       'session': {'token': 'background'}}, page=page)
+            self.app.processEvents()
+            return manager.replies[request_id]
+
+        self.assertFalse(request('a')['ok'])
+        self.assertFalse(request(page=True)['ok'])
+        with patch.object(manager, 'application', return_value=False):
+            self.assertFalse(request()['ok'])
+        manager.entries[WIDGET_ID]['permissions'] = []
+        self.assertFalse(request()['ok'])
+        self.assertEqual(calls, [])
+        manager.entries[WIDGET_ID]['permissions'] = ['sessions.manage']
+        self.assertEqual(request()['result'], {'agents': []})
+        self.assertEqual(calls, [(agent_list, {})])
 
     def test_scheduled_tasks_page_can_only_open_its_own_sessions(self):
         manager = self.manager
@@ -412,7 +445,7 @@ class WidgetHostTests(unittest.TestCase):
     def test_busy_agent_cannot_turn_widget_admin_into_an_install_bypass(self):
         self.manager.b.busy = True
         identifier = self.request('pi.install', {'source': 'npm:fixture@1.0.0'})
-        self.assertIn('run_pi_command', self.manager.replies[identifier]['error'])
+        self.assertIn('pi.run', self.manager.replies[identifier]['error'])
         self.assertFalse(self.host.pendingApproval)
         self.assertEqual(self.manager.calls, [])
 

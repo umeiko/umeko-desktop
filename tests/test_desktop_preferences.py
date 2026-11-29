@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QSignalSpy
-from app.desktop_preferences import DEFAULTS, normalize, startup_settings, validate_patch
+from app.desktop_preferences import DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
 from app.storage import Store
 from app.controller import Controller
 
@@ -15,6 +15,12 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class DesktopPreferencesTests(unittest.TestCase):
+    def test_power_shell_remains_enabled_for_existing_profiles(self):
+        self.assertTrue(normalize({})['powerShellEnabled'])
+        self.assertFalse(normalize(validate_patch({'powerShellEnabled': False}))['powerShellEnabled'])
+        with self.assertRaises(ValueError):
+            validate_patch({'powerShellEnabled': 'false'})
+
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(ROOT)
@@ -73,7 +79,8 @@ class DesktopPreferencesTests(unittest.TestCase):
 
     def test_defaults_normalization_and_pre_application_read(self):
         self.assertEqual(normalize(None), DEFAULTS)
-        self.assertEqual(normalize({'autoOpenSubmissions':1,'webDisplay':[],'chatWidthHints':0}), DEFAULTS)
+        self.assertEqual(normalize({'autoOpenSubmissions':1,'webDisplay':[],'chatWidthHints':0,
+                                    'disableDxgiVblankThread':'true'}), DEFAULTS)
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             self.assertEqual(startup_settings(), DEFAULTS)
             store = Store(Path(temp))
@@ -82,8 +89,38 @@ class DesktopPreferencesTests(unittest.TestCase):
             expected = {**DEFAULTS, **store.data['desktop']}
             self.assertEqual(startup_settings(), expected)
             self.assertEqual(Store(Path(temp)).data['desktop'], expected)
-        for value in ([], {'unknown':True}, {'autoOpenSubmissions':'false'}, {'webDisplay':'unsafe'}, {'chatWidthHints':'false'}, {'chatWidthHints':0}):
+        for value in ([], {'unknown':True}, {'autoOpenSubmissions':'false'}, {'webDisplay':'unsafe'},
+                      {'chatWidthHints':'false'}, {'chatWidthHints':0}, {'disableDxgiVblankThread':1}):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_patch(value)
+
+    def test_graphics_compatibility_applies_from_saved_settings_on_windows_startup(self):
+        variable = 'QT_D3D_NO_VBLANK_THREAD'
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            os.environ.pop(variable, None)
+            controller = Controller(ROOT)
+            try:
+                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
+                result = controller._umeko_control.execute(
+                    {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': True}}})
+                self.assertFalse(result['ok'])
+                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
+                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":true}'))
+                self.assertNotIn(variable, os.environ)
+                with patch('app.desktop_preferences.sys.platform', 'linux'):
+                    configure_graphics(startup_settings())
+                    self.assertNotIn(variable, os.environ)
+                with patch('app.desktop_preferences.sys.platform', 'win32'):
+                    configure_graphics(startup_settings())
+                    self.assertEqual(os.environ.pop(variable), '1')
+                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":false}'))
+                with patch('app.desktop_preferences.sys.platform', 'win32'):
+                    configure_graphics(startup_settings())
+                    self.assertNotIn(variable, os.environ)
+                    os.environ[variable] = '1'
+                    configure_graphics(startup_settings())
+                    self.assertEqual(os.environ[variable], '1')
+            finally:
+                controller.close()
 
     def test_partial_settings_hot_update_without_retiring_running_session(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
@@ -99,7 +136,8 @@ class DesktopPreferencesTests(unittest.TestCase):
                     retire.assert_not_called()
                     self.assertTrue(controller.saveDesktopSettings(json.dumps({'autoOpenSubmissions':False})))
                     self.assertTrue(controller.saveDesktopSettings(json.dumps({'chatWidthHints':False})))
-                    self.assertEqual(controller.config['desktop'], {'autoOpenSubmissions':False,'webDisplay':'external','chatWidthHints':False})
+                    self.assertEqual(controller.config['desktop'], {**DEFAULTS, 'autoOpenSubmissions':False,
+                                                                   'webDisplay':'external', 'chatWidthHints':False})
                     self.assertEqual(Store(Path(temp)).data['desktop'], controller.config['desktop'])
                     self.assertEqual(startup_settings(), controller.config['desktop'])
                     self.assertTrue(record.busy)
@@ -113,6 +151,34 @@ class DesktopPreferencesTests(unittest.TestCase):
                 self.assertFalse(bad['ok'])
             finally:
                 record.process = None; record.phase = 'idle'; controller.close()
+
+    def test_team_switch_disables_saved_roles_without_discarding_them(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            controller = Controller(ROOT)
+            try:
+                view = controller._view
+                view.draft_model_roles = {'planningModel': 'planned-before-upgrade'}
+                self.assertEqual(controller.sessionModelRoles, {})
+                self.assertFalse(controller.selectRoleModel('planningModel', ''))
+                board = controller.desktopPlugins.global_agents.team_board
+                with self.assertRaisesRegex(ValueError, '开启团队协作'):
+                    board.execute('team_members', {})
+                self.assertTrue(controller.saveDesktopSettings('{"teamCollaborationEnabled":true}'))
+                self.assertEqual(controller.sessionModelRoles, view.draft_model_roles)
+                bus = controller.desktopPlugins.global_agents
+                member = {'id': 'fixture-member', 'name': 'Reviewer', 'model': 'prior'}
+                bus.agents[member['id']] = member
+                routes = [{'id': 'replacement', 'providerID': 'fixture'}]
+                with patch.object(controller.gateway, 'models', return_value=routes):
+                    self.assertTrue(controller.selectRoleModel('executionModel', 'replacement'))
+                    self.assertTrue(controller.selectTeamMemberModel(member['id'], 'replacement'))
+                    self.assertEqual(controller.teamMemberModels, [{'id': member['id'], 'name': member['name'], 'model': 'replacement'}])
+                self.assertTrue(controller.saveDesktopSettings('{"teamCollaborationEnabled":false}'))
+                self.assertEqual(controller.sessionModelRoles, {})
+                self.assertEqual(view.draft_model_roles,
+                                 {'planningModel': 'planned-before-upgrade', 'executionModel': 'replacement'})
+            finally:
+                controller.close()
 
     def test_auto_delivery_policy_does_not_remove_cards_or_affect_manual_actions(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
