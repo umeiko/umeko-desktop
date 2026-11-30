@@ -1,4 +1,4 @@
-"""Native local project picker creates a missing folder only on confirmation."""
+"""Local project and conversation pickers create folders only on confirmation."""
 import json
 import os
 from pathlib import Path
@@ -141,7 +141,46 @@ def test(screenshots=None):
             assert backend._view.workspace == str(existing)
             assert content.read_bytes() == b'unchanged fixture' and list(existing.iterdir()) == [content]
             assert projects() == before | {str(missing), str(existing)}
-            print('LOCAL_PROJECT_CREATE_UI_OK: explicit creation, unchanged existing folder, retry, no writes on cancel')
+
+            opened = projects()
+            conversation = base / '会话工作区' / '缺失上级' / '新目录'
+            visit_before = backend._view
+            click('newChatButton')
+            field = type_path(conversation)
+            click('localChooseButton')
+            notice('缺失的上级目录')
+            assert find('localCreateProjectButton').property('text') == '创建目录并新建会话'
+            assert not conversation.parent.parent.exists() and projects() == opened
+            assert backend._view is visit_before
+            save('会话工作目录-递归创建确认.png')
+            field.forceActiveFocus()
+            QTest.keyClick(window, Qt.Key_Return)
+            assert not conversation.parent.parent.exists() and projects() == opened
+            click('localCancelCreateButton')
+            assert find('localChooseButton') and not find('localCreateProjectButton')
+            assert field.property('text') == str(conversation)
+            assert not conversation.parent.parent.exists() and backend._view is visit_before
+
+            click('localChooseButton')
+            field.forceActiveFocus()
+            QTest.keyClick(window, Qt.Key_Escape)
+            wait(lambda: find('localChooseButton') and not find('localCreateProjectButton'),
+                 'Escape should dismiss the directory creation prompt')
+            assert not conversation.parent.parent.exists() and backend._view is visit_before
+
+            type_path(collision / '另一级' / '子目录')
+            click('localChooseButton')
+            notice('该路径不是目录')
+            assert not find('localCreateProjectButton') and projects() == opened
+            assert collision.read_text(encoding='utf-8') == '合成文件'
+
+            type_path(conversation)
+            click('localChooseButton')
+            click('localCreateProjectButton')
+            wait(lambda: not find('localPathInput'), 'Picker did not close after starting the conversation')
+            assert conversation.is_dir() and projects() == opened | {str(conversation)}
+            assert backend._view is not visit_before and backend._view.workspace == str(conversation)
+            print('LOCAL_PROJECT_CREATE_UI_OK: project leaf, conversation parent folders, unchanged existing files, retry and cancel')
         finally:
             window.hide()
             backend.close()
