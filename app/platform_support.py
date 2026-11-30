@@ -68,6 +68,9 @@ def migrate_profile(previous, target):
 
 
 def rewrite_profile_paths(previous, target, staging, *, full=False):
+    previous = Path(previous).resolve()
+    target = Path(target).resolve()
+    staging = Path(staging).resolve()
     def remap(value):
         if not isinstance(value, str) or not value or '\0' in value:
             return value
@@ -114,6 +117,10 @@ def rewrite_profile_paths(previous, target, staging, *, full=False):
                 normalize_projects(data)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
+    if full:
+        _rewrite_cowork_roles(staging, remap)
+        _rewrite_global_agents_state(staging, previous, target)
+
     roots = ('pi/sessions', 'cowork/sessions', 'global-agents/sessions', 'dsh/transcripts') if full else ('pi/sessions',)
     for root in roots:
         directory = staging / root
@@ -123,9 +130,95 @@ def rewrite_profile_paths(previous, target, staging, *, full=False):
             if not path.is_symlink():
                 _rewrite_session(path, rewrite_entry, full=full)
 
+    verified_task_files = []
     tasks = staging / 'tasks.sqlite3'
     if full and tasks.is_file() and not tasks.is_symlink():
-        _rewrite_task_paths(tasks, remap)
+        verified_task_files = _rewrite_task_paths(tasks, remap, previous=previous, target=target, staging=staging)
+    return verified_task_files
+
+
+def _rewrite_cowork_roles(staging, remap):
+    path = staging / 'cowork' / 'roles.json'
+    if not path.is_file() or path.is_symlink():
+        return
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    changed = False
+    for key in ('instances', 'roles'):
+        rows = data.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get('workspace'), str) and row['workspace']:
+                relocated = remap(row['workspace'])
+                if relocated != row['workspace']:
+                    row['workspace'] = relocated
+                    changed = True
+    sessions = data.get('sessions')
+    if isinstance(sessions, dict):
+        for identifier, file_path in list(sessions.items()):
+            if isinstance(file_path, str) and file_path:
+                relocated = remap(file_path)
+                if relocated != file_path:
+                    sessions[identifier] = relocated
+                    changed = True
+    if changed:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _rewrite_global_agents_state(staging, previous, target):
+    path = staging / 'global-agents' / 'state.json'
+    if not path.is_file() or path.is_symlink():
+        return
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get('agents'), list):
+        return
+    changed = False
+    for row in data['agents']:
+        if not isinstance(row, dict):
+            continue
+        agent_id = row.get('id', '')
+        session_file = row.get('sessionFile', '')
+        if (not isinstance(agent_id, str) or len(agent_id) != 32
+                or any(char not in '0123456789abcdef' for char in agent_id)
+                or not isinstance(session_file, str) or not session_file or '\0' in session_file):
+            continue
+        raw_path = Path(session_file)
+        if not raw_path.is_absolute():
+            continue
+        old_dir = (previous / 'global-agents' / 'sessions' / agent_id).resolve()
+        relative = None
+        try:
+            relative = raw_path.relative_to(old_dir)
+        except ValueError:
+            try:
+                relative = raw_path.resolve().relative_to(old_dir)
+            except (ValueError, OSError, RuntimeError):
+                relative = None
+        if relative is None or '..' in relative.parts or not relative.parts:
+            continue
+        staged_dir = (staging / 'global-agents' / 'sessions' / agent_id).resolve()
+        staged_file = staged_dir / relative
+        try:
+            if staged_file.is_symlink() or not staged_file.is_file():
+                continue
+            if not staged_file.resolve().is_relative_to(staged_dir):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        relocated = str(target / 'global-agents' / 'sessions' / agent_id / relative)
+        if relocated != session_file:
+            row['sessionFile'] = relocated
+            changed = True
+    if changed:
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
 
 
 def _rewrite_session(path, rewrite_fields, *, full):
@@ -161,11 +254,37 @@ def _rewrite_session(path, rewrite_fields, *, full):
             temporary.unlink(missing_ok=True)
 
 
-def _rewrite_task_paths(path, remap):
+def _same_file_bytes(first, second):
+    try:
+        first_info, second_info = first.stat(), second.stat()
+        if first_info.st_size != second_info.st_size:
+            return False
+        with first.open('rb') as a, second.open('rb') as b:
+            return hashlib.file_digest(a, 'sha256').digest() == hashlib.file_digest(b, 'sha256').digest()
+    except OSError:
+        return False
+
+
+def _file_version_at(stat_path, canonical_path):
+    import stat
+    try:
+        info = stat_path.stat()
+    except OSError:
+        return ''
+    if not stat.S_ISREG(info.st_mode) or not info.st_ino:
+        return ''
+    identity = (str(canonical_path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _rewrite_task_paths(path, remap, *, previous, target, staging):
     from contextlib import closing
     import sqlite3
+    from .task_records import file_version
+
+    verified_files = []
     with closing(sqlite3.connect(path)) as database, database:
-        for table, columns in (('tasks', ('project',)), ('attempts', ('cwd', 'session_file')), ('files', ('path',))):
+        for table, columns in (('tasks', ('project',)), ('attempts', ('cwd', 'session_file'))):
             available = {row[1] for row in database.execute(f'PRAGMA table_info({table})')}
             for column in columns:
                 if column not in available:
@@ -174,6 +293,59 @@ def _rewrite_task_paths(path, remap):
                     relocated = remap(value)
                     if relocated != value:
                         database.execute(f'UPDATE {table} SET {column} = ? WHERE rowid = ?', (relocated, row_id))
+
+        step_columns = {row[1] for row in database.execute('PRAGMA table_info(steps)')}
+        if {'kind', 'detail'}.issubset(step_columns):
+            for row_id, value in database.execute("SELECT rowid, detail FROM steps WHERE kind = 'session'"):
+                relocated = remap(value)
+                if relocated != value:
+                    database.execute('UPDATE steps SET detail = ? WHERE rowid = ?', (relocated, row_id))
+
+        file_columns = {row[1] for row in database.execute('PRAGMA table_info(files)')}
+        if 'path' in file_columns:
+            has_version = 'version' in file_columns
+            query = 'SELECT rowid, path, version FROM files' if has_version else 'SELECT rowid, path, "" FROM files'
+            for row_id, value, recorded_version in database.execute(query):
+                relocated = remap(value)
+                if relocated == value:
+                    continue
+                new_version = None
+                if has_version and isinstance(recorded_version, str) and recorded_version:
+                    original_state, original_version = file_version(value)
+                    if original_state == 'available' and original_version == recorded_version:
+                        try:
+                            original_resolved = Path(value).resolve(strict=True)
+                            if original_resolved.is_relative_to(previous):
+                                relative = original_resolved.relative_to(previous)
+                                stage_file = staging / relative
+                                if not stage_file.is_symlink() and stage_file.is_file() and _same_file_bytes(original_resolved, stage_file):
+                                    projected = _file_version_at(stage_file, target / relative)
+                                    if projected:
+                                        new_version = projected
+                                        verified_files.append((row_id, relocated))
+                        except (OSError, ValueError, RuntimeError):
+                            pass
+                if new_version is not None:
+                    database.execute('UPDATE files SET path = ?, version = ? WHERE rowid = ?', (relocated, new_version, row_id))
+                else:
+                    database.execute('UPDATE files SET path = ? WHERE rowid = ?', (relocated, row_id))
+    return verified_files
+
+
+def refresh_verified_task_file_versions(path, verified_files):
+    """Re-stamp pre-verified migrated delivery versions after final activation."""
+    if not verified_files or not path.is_file() or path.is_symlink():
+        return
+    from contextlib import closing
+    import sqlite3
+    from .task_records import file_version
+
+    with closing(sqlite3.connect(path)) as database, database:
+        for row_id, relocated in verified_files:
+            state, version = file_version(relocated)
+            if state == 'available' and version:
+                database.execute('UPDATE files SET version = ? WHERE rowid = ? AND path = ?',
+                                 (version, row_id, relocated))
 
 
 def configure_input_method(platform=None, environment=None, plugin_directory=None):

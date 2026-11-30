@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from .platform_support import data_directory, rewrite_profile_paths
+from .platform_support import data_directory, refresh_verified_task_file_versions, rewrite_profile_paths
 
 
 LOCATION_FILE = 'data-location.json'
@@ -248,7 +248,7 @@ def move_data(location, target, install_root, publish, *, create_missing=False):
         stage.mkdir(mode=0o700)
         directories = copy_profile(source, target, stage, entries, publish)
         publish('verifying', .92)
-        rewrite_profile_paths(source, target, stage, full=True)
+        verified_task_files = rewrite_profile_paths(source, target, stage, full=True)
         profile_settings(stage)
         for old, new in reversed(directories):
             shutil.copystat(old, new)
@@ -271,6 +271,7 @@ def move_data(location, target, install_root, publish, *, create_missing=False):
                 target.rename(stage)
                 target.mkdir(exist_ok=True)
                 raise
+        refresh_verified_task_file_versions(target / 'tasks.sqlite3', verified_task_files)
 
     # Only remove entries in the verified source snapshot. Keep the default
     # directory and its redirect, even when the desktop binary is uninstalled.
