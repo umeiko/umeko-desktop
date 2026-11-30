@@ -46,7 +46,7 @@ try {
       waitForSandbox:async()=>({policy})});
     const interactive=await sandboxJobs.start({shellConfig:windowsShell,stdinOpen:true,
       env:{...process.env,UMEKO_HOST_SMOKE:'sandbox env'},
-      command:"process.stdin.once('data', input => console.log(process.env.UMEKO_HOST_SMOKE + ' ' + input.toString().trim()))"});
+      command:"process.stdin.once('data', input => process.stdout.write(process.env.UMEKO_HOST_SMOKE + ' ' + input.toString().trim() + '\\n', () => process.exit(0)))"});
     const stopped=await sandboxJobs.start({shellConfig:windowsShell,
       command:"console.log(process.pid); setTimeout(()=>{},60000)"});
     const deadline=Date.now()+10000;
