@@ -6,15 +6,11 @@
 
 **让你的编程 Agent，在桌面安个家。**
 
-你的项目，你的模型服务，完整的 Pi Coding Agent，还有一点八奈见。
+UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 [![使用文档](docs/documentation-zh.svg)](https://umeiko.github.io/umeko-desktop/)
-
-[五分钟上手](https://umeiko.github.io/umeko-desktop/start/quick-start.html) · [使用指南](https://umeiko.github.io/umeko-desktop/) · [常见问题](https://umeiko.github.io/umeko-desktop/faq.html)
-
-[下载应用](#downloads) · [Provider SDK](provider_dev/README.md) · [构建状态](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 
 [![Desktop packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml/badge.svg)](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/umeiko/umeko-desktop?color=4f74c8)](https://github.com/umeiko/umeko-desktop/releases/latest)
@@ -24,8 +20,6 @@
 <a id="downloads"></a>
 
 <!-- umeko-downloads:standard:start -->
-
-**下载 v0.7.15 · 点击下载**
 
 [![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.15/Umeko-0.7.15-windows-x64-d05af1f.zip)
 [![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.15/Umeko-0.7.15-macos-arm64-d05af1f.dmg)

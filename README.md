@@ -6,15 +6,11 @@
 
 **A desktop home for your coding agent.**
 
-Your projects, your providers, the full Pi Coding Agent — with a little Yanami.
+UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 [English](README.md) · [Chinese (Simplified)](README.zh-CN.md)
 
 [![Documentation](docs/documentation.svg)](https://umeiko.github.io/umeko-desktop/en/)
-
-[Quick start](https://umeiko.github.io/umeko-desktop/en/start/quick-start.html) · [User guide](https://umeiko.github.io/umeko-desktop/en/) · [FAQ](https://umeiko.github.io/umeko-desktop/en/faq.html)
-
-[Download](#downloads) · [Provider SDK](provider_dev/README.md) · [Build status](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 
 [![Desktop packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml/badge.svg)](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/umeiko/umeko-desktop?color=4f74c8)](https://github.com/umeiko/umeko-desktop/releases/latest)
@@ -24,8 +20,6 @@ Your projects, your providers, the full Pi Coding Agent — with a little Yanami
 <a id="downloads"></a>
 
 <!-- umeko-downloads:standard:start -->
-
-**Download v0.7.15**
 
 [![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.15/Umeko-0.7.15-windows-x64-d05af1f.zip)
 [![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.15/Umeko-0.7.15-macos-arm64-d05af1f.dmg)
