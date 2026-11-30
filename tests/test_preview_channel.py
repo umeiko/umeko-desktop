@@ -21,6 +21,7 @@ os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
+from app.data_location import IDENTITY_FILE, LOCATION_FILE, write_marker
 from app.preview_channel import PreviewChannel
 from app.preview_source import PreviewError, PreviewSource
 from app import preview_launch
@@ -233,8 +234,8 @@ class PreviewLauncherTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="umeko-preview-launch-")
         self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
-        self.environment = patch.dict(os.environ, {"UMEKO_DATA_DIR": str(self.directory)})
+        self.directory = Path(self.temporary.name).resolve()
+        self.environment = patch.dict(os.environ, {"UMEKO_DATA_DIR": self.temporary.name})
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.source = self.directory / "preview/source"
@@ -264,7 +265,7 @@ class PreviewLauncherTests(unittest.TestCase):
             preview_launch.start_channel(self.directory, self.state, ["--open", "conversation"])
         args, kwargs = popen.call_args
         self.assertEqual(args[0], [str(self.python), str(self.source / "main.py"), "--open", "conversation"])
-        self.assertEqual(kwargs["env"]["UMEKO_DATA_DIR"], str(self.directory))
+        self.assertEqual(kwargs["env"]["UMEKO_DATA_DIR"], self.temporary.name)
         self.assertEqual(kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
         self.assertEqual(kwargs["env"]["LD_LIBRARY_PATH"], "system-libraries")
         for name in polluted:
@@ -273,6 +274,17 @@ class PreviewLauncherTests(unittest.TestCase):
         self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
         if os.name == "nt":
             self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    def test_preview_restart_preserves_the_anchor_for_moved_data(self):
+        identity = {"id": "1" * 32}
+        write_marker(self.directory / IDENTITY_FILE, identity)
+        (self.directory / "settings.json").write_text("{}", encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="umeko-preview-anchor-") as anchor:
+            write_marker(Path(anchor) / LOCATION_FILE, {**identity, "directory": str(self.directory)})
+            with patch.dict(os.environ, {"UMEKO_DATA_DIR": anchor}), patch("app.preview_launch.subprocess.Popen") as popen:
+                self.assertEqual(preview_launch.profile_directory(), self.directory)
+                preview_launch.start_channel(self.directory, self.state)
+            self.assertEqual(popen.call_args.kwargs["env"]["UMEKO_DATA_DIR"], anchor)
 
     def test_route_bypasses_installer_and_plugin_worker(self):
         for argument in ("--install-update", "--umeko-plugin-worker"):
