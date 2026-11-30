@@ -1451,6 +1451,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def compacting(self):
         return self._view.compaction_running or (self._view.busy and self._view.action == "compact")
 
+    @Property(bool, notify=chatChanged)
+    def asyncCompacting(self):
+        return self._view.async_compaction_running
+
     def _reasoning_levels(self, record=None):
         if record and record.provider == GROUP_PROVIDER:
             return []
@@ -1842,6 +1846,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         for record in self._pool.records.values():
             if record.process is not None:
                 self._pool.write(record, payload)
+
+    @Slot(bool, result=bool)
+    def setAsyncAutoCompaction(self, enabled):
+        """Toggle experimental background auto-compaction without restarting Pi."""
+        enabled = bool(enabled)
+        agent = self.store.data["agent"]
+        previous = agent.get("asyncAutoCompaction", False) is True
+        if enabled == previous:
+            return True
+        agent["asyncAutoCompaction"] = enabled
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as exc:
+            agent["asyncAutoCompaction"] = previous
+            self.toast.emit("异步自动压缩设置保存失败：" + str(exc))
+            return False
+        self.changed.emit()
+        payload = {"type": "async_auto_compaction", "enabled": enabled}
+        for record in self._pool.records.values():
+            if record.process is not None:
+                self._pool.write(record, payload)
+        return True
 
     @Slot(str)
     def saveAgent(self, raw):

@@ -19,6 +19,7 @@ runtime_files = (
     'update-engine.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
+    'async-compaction.mjs',
     'bridge.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',

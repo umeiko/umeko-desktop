@@ -104,6 +104,9 @@ class SessionState:
     auto_compaction_serial: int = 0
     compaction_running: bool = False
     compaction_event_id: str = ""
+    async_compaction_running: bool = False
+    async_compaction_event_id: str = ""
+    async_compaction_notice: dict | None = None
     portrait: int = 0
     optimistic_user: bool = False
     scroll_y: float = -1
@@ -297,6 +300,9 @@ class PiSessionPool(QObject):
         record.crashed = False
         record.ready, record.stale = False, False
         record.prewarming, record.speculative, record.warm_command = False, False, None
+        record.async_compaction_running = False
+        record.async_compaction_event_id = ""
+        record.async_compaction_notice = None
         if not process:
             return
         self._cancel_catalogs(record)
@@ -311,7 +317,7 @@ class PiSessionPool(QObject):
 
     @staticmethod
     def protected(record):
-        return record.busy or record.subagents_active or bool(record.approval)
+        return record.busy or record.subagents_active or bool(record.approval) or record.async_compaction_running
 
     @staticmethod
     def _has_resources(record):

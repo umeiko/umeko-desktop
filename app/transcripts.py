@@ -80,6 +80,7 @@ def compaction_view(entry):
         if (details.get("state") not in ("running", "success", "failure")
                 or details.get("mode") not in ("manual", "auto")
                 or details.get("afterEstimated") is not True
+                or details.get("async") not in (None, True, False)
                 or any(number is not None and (type(number) not in (int, float)
                        or not math.isfinite(number) or number < 0) for number in (before, after))
                 or not isinstance(details.get("summary"), str)
