@@ -113,6 +113,8 @@ ApplicationWindow {
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
+    property var draggedSession: null
+    property point sessionDragPoint: Qt.point(0, 0)
     property string pendingSidebarId: ""
     property string pendingSidebarKind: ""
     property string pendingSidebarTitle: ""
@@ -122,6 +124,12 @@ ApplicationWindow {
     function cancelSidebarSelection() {
         sidebarToken++; pendingSidebarId = ""
         backend.sessionPreview.cancel(); chatCover.cancel()
+    }
+    function inviteDraggedSession(identifier) {
+        if (!backend.sessionGroup.candidates.some(candidate => candidate.id === identifier)) return false
+        if (!groupPageOpen) showSessionGroup()
+        Qt.callLater(() => workspaceGroupLoader.item?.inviteSession(identifier))
+        return true
     }
     function showSessionGroup() {
         cancelSidebarSelection()
@@ -455,6 +463,7 @@ ApplicationWindow {
             }
             Text { font.family: Theme.fontFamily; id: recentLabel; x: 29; y: 52 + Theme.control(42); text: backend.showArchived ? I18n.t("已归档") : backend.cowork.active ? window.coworkRoleGroups ? (backend.language === "en" ? "Roles" : "角色") : (backend.language === "en" ? "Recent work" : "最近工作") : I18n.t("项目"); font.pixelSize: Theme.font(10, visible); color: Theme.muted; font.letterSpacing: 1 }
             ActionButton {
+                id: groupShortcut
                 objectName: "workspaceGroupChatButton"
                 visible: !backend.cowork.active
                 anchors.right: parent.right; anchors.rightMargin: 34 + 2 * Theme.control(26)
@@ -464,13 +473,18 @@ ApplicationWindow {
                 hint: window.groupPageOpen ? I18n.t("返回会话")
                                            : backend.language === "en" ? "Group chat" : "群聊"
                 Accessible.name: hint
-                background: Rectangle { radius: 6; color: window.groupPageOpen ? Theme.accentBg : parent.hovered ? Theme.hover : "transparent" }
+                background: Rectangle {
+                    radius: 6
+                    color: window.groupPageOpen || projectDrop.groupTarget ? Theme.accentBg : parent.hovered ? Theme.hover : "transparent"
+                    border.color: projectDrop.groupTarget ? Theme.accent : "transparent"
+                }
                 onClicked: {
                     if (window.groupPageOpen) {
                         window.page = "chat"
                         Qt.callLater(composer.focusInput)
                     } else window.showSessionGroup()
                 }
+
             }
             ActionButton { objectName: "archivedViewButton"; anchors.right: parent.right; anchors.rightMargin: 28 + Theme.control(26); y: recentLabel.y - 7; width: Theme.control(26); height: Theme.control(26); glyph: "archive"; quiet: true; hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话"); onClicked: backend.toggleArchived() }
             ActionButton {
@@ -484,6 +498,7 @@ ApplicationWindow {
             ListView {
                 id: sessionList; objectName: "projectList"
                 x: 12; y: recentLabel.y + Theme.control(28); width: parent.width - 24; height: apiStatus.y - y - 16
+                acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true; model: backend.cowork.active ? (backend.showArchived || window.coworkRoleGroups ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
                 readonly property int selectedRow: model.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 function rowHeight(row) { return row.kind === "project" ? 38 : row.kind === "coworkType" ? 32 : 34 }
@@ -538,10 +553,76 @@ ApplicationWindow {
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
                     Rectangle { anchors.fill: parent; radius: 7; color: backend.cowork.active && modelData.selected ? Theme.accentBg : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent" }
-                    MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton; enabled: modelData.kind !== "label"
+                    Item {
+                        id: dragProxy
+                        width: 1; height: 1
+                        property var sessionRow: rowMouse.dragRow
+                        Drag.keys: ["umeko-session"]
+                        Drag.source: dragProxy
+                        Drag.supportedActions: Qt.CopyAction
+                        Drag.proposedAction: Qt.CopyAction
+                    }
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: pressed && draggingSession ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                        acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
+                        enabled: modelData.kind !== "label"
+                        property var dragRow: null
+                        property point pressPoint: Qt.point(0, 0)
+                        property bool draggingSession: false
                         onEntered: if (modelData.kind === "session") backend.sessionPreview.prefetch(modelData.id)
-                        onPressed: mouse => { if (mouse.button === Qt.LeftButton && modelData.kind === "session") backend.sessionPreview.prefetch(modelData.id) }
-                        onClicked: mouse => { if (mouse.button === Qt.RightButton) { sidebarMenus.openFor(modelData, mapToItem(sidebarMenus, mouse.x, mouse.y)); return } window.selectSidebar(modelData) }
+                        onPressed: mouse => {
+                            draggingSession = false
+                            dragRow = null
+                            if (mouse.button !== Qt.LeftButton || modelData.kind !== "session") return
+                            backend.sessionPreview.prefetch(modelData.id)
+                            if (modelData.draggable && !backend.cowork.active && !backend.sessionFiles.busy) {
+                                dragRow = modelData
+                                pressPoint = Qt.point(mouse.x, mouse.y)
+                            }
+                        }
+                        onPositionChanged: mouse => {
+                            if (!dragRow || !(pressedButtons & Qt.LeftButton)) return
+                            if (!draggingSession && Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y) < 10)
+                                return
+                            dragProxy.x = mouse.x
+                            dragProxy.y = mouse.y
+                            window.sessionDragPoint = mapToItem(window.contentItem, mouse.x, mouse.y)
+                            if (!draggingSession) {
+                                draggingSession = true
+                                window.draggedSession = dragRow
+                                dragProxy.Drag.start()
+                            }
+                        }
+                        onReleased: mouse => {
+                            if (!draggingSession || mouse.button !== Qt.LeftButton) return
+                            const point = mapToItem(window.contentItem, mouse.x, mouse.y)
+                            if (window.contentItem.contains(point)) {
+                                dragProxy.x = mouse.x
+                                dragProxy.y = mouse.y
+                                dragProxy.Drag.drop()
+                            } else {
+                                dragProxy.Drag.cancel()
+                            }
+                            window.draggedSession = null
+                            dragRow = null
+                        }
+                        onCanceled: {
+                            dragProxy.Drag.cancel()
+                            window.draggedSession = null
+                            dragRow = null
+                            draggingSession = false
+                        }
+                        onClicked: mouse => {
+                            if (draggingSession) return
+                            if (mouse.button === Qt.RightButton) {
+                                sidebarMenus.openFor(modelData, mapToItem(sidebarMenus, mouse.x, mouse.y))
+                                return
+                            }
+                            window.selectSidebar(modelData)
+                        }
                     }
                     Glyph { visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork; name: modelData.glyph || (modelData.cowork ? "chat" : "folder"); x: 15; anchors.verticalCenter: parent.verticalCenter; width: Theme.icon(16); height: Theme.icon(16) }
                     Text {
@@ -605,10 +686,12 @@ ApplicationWindow {
                 }
             }
             SidebarSessionDrop {
-                id: projectDrop; anchors.fill: parent; z: 20; listView: sessionList
+                id: projectDrop; anchors.fill: parent; z: 20; listView: sessionList; groupButton: groupShortcut
+                onSessionTransferRequested: (row, projectId, title) => sidebarMenus.confirmTransfer(row, projectId, title)
+                onGroupInviteRequested: identifier => window.inviteDraggedSession(identifier)
             }
             Rectangle {
-                anchors.fill: parent; anchors.margins: 7; radius: 10; z: 21; visible: projectDrop.containsDrag; color: projectDrop.sessionDrop ? "transparent" : Theme.accentBg; border.color: Theme.accent
+                anchors.fill: parent; anchors.margins: 7; radius: 10; z: 21; visible: projectDrop.containsDrag && !projectDrop.internalSession; color: projectDrop.sessionDrop ? "transparent" : Theme.accentBg; border.color: Theme.accent
                 Column { anchors.horizontalCenter: parent.horizontalCenter; y: projectDrop.sessionDrop ? 12 : parent.height / 2 - height / 2; spacing: 12; Glyph { name: projectDrop.sessionDrop ? "chat" : "folder"; width: Theme.icon(26); height: Theme.icon(26); anchors.horizontalCenter: parent.horizontalCenter } Text { font.family: Theme.fontFamily; text: projectDrop.sessionDrop ? (projectDrop.targetProjectTitle ? I18n.t("导入会话到 %1").replace("%1", projectDrop.targetProjectTitle) : I18n.t("导入 JSONL 会话")) : I18n.t("打开项目文件夹"); color: Theme.accent; font.pixelSize: Theme.font(12, visible) } }
             }
             Item {
@@ -781,10 +864,13 @@ ApplicationWindow {
                 }
                 Text { visible: window.page !== "chat" || !window.coworkEmpty; font.family: Theme.fontFamily; text: "/"; color: Theme.line; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
                 Text {
+                    objectName: "workspacePageTitle"
                     visible: window.page !== "chat" || !window.coworkEmpty
                     font.family: Theme.fontFamily
                     text: {
-                        if (window.groupPageOpen) return backend.language === "en" ? "Group chat" : "群聊"
+                        if (window.groupPageOpen)
+                            return (backend.language === "en" ? "Group chat" : "群聊")
+                                + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
                         if (window.page !== "chat")
                             return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
                         const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
@@ -1200,6 +1286,26 @@ ApplicationWindow {
     Connections { target: backend; function onViewChanged() { subagentMatrix.close() } }
     ApprovalDialog { parent: Overlay.overlay }
     ApprovalDialog { objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay; approvalBackend: backend.desktopPlugins.hostServices }
+    Rectangle {
+        visible: !!window.draggedSession
+        x: Math.min(window.sessionDragPoint.x + 12, window.contentItem.width - width - 4)
+        y: Math.min(window.sessionDragPoint.y + 10, window.contentItem.height - height - 4)
+        z: 120
+        width: Math.min(240, dragCaption.implicitWidth + 24)
+        height: Theme.control(30)
+        radius: 7; color: Theme.surface; border.color: Theme.accent
+        Text {
+            id: dragCaption
+            anchors.centerIn: parent
+            width: parent.width - 24
+            text: window.draggedSession?.title || ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Theme.ink
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(11, visible)
+        }
+    }
     SidebarMenus {
         id: sidebarMenus; objectName: "sidebarMenus"; parent: Overlay.overlay; anchors.fill: parent
         onCoworkInstanceRequested: (id, action) => window.manageCoworker(id, action)

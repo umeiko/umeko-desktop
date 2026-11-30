@@ -8,8 +8,6 @@ Popup {
     objectName: "groupChatMemberPicker"
     required property var candidates
     required property bool english
-    property bool submitting: false
-    property string errorText: ""
     signal memberSelected(string sessionId)
 
     parent: Overlay.overlay
@@ -44,7 +42,6 @@ Popup {
     function begin() {
         search.clear()
         workspaceChoice.currentIndex = 0
-        errorText = ""
         open()
     }
     onOpened: search.forceActiveFocus()
@@ -103,17 +100,6 @@ Popup {
             }
         }
 
-        Text {
-            Layout.fillWidth: true
-            visible: picker.errorText !== ""
-            text: picker.errorText
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            font.family: Umeko.Theme.fontFamily
-            font.pixelSize: Umeko.Theme.font(12)
-            color: Umeko.Theme.danger
-        }
-
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -141,7 +127,6 @@ Popup {
                     width: resultList.width
                     height: picker.rowHeight
                     leftPadding: 9; rightPadding: 9
-                    enabled: !picker.submitting
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     background: Rectangle {
                         radius: 7

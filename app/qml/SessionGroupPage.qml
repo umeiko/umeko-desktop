@@ -9,6 +9,32 @@ Shared.GroupChat {
     sessionCandidates: backend.sessionGroup.candidates
     sdk: bridge
 
+    DropArea {
+        anchors.fill: parent
+        z: 6
+        keys: ["umeko-session"]
+        enabled: root.active
+        onEntered: drag => {
+            drag.accepted = root.sessionCandidates.some(row => row.id === drag.source?.sessionRow?.id)
+        }
+        onDropped: drop => {
+            if (root.inviteSession(drop.source?.sessionRow?.id || "")) drop.accept(Qt.CopyAction)
+            else drop.accepted = false
+        }
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 12
+            visible: parent.containsDrag
+            radius: 14; color: Qt.alpha(Theme.bg, 0.94); border.color: Theme.accent
+            Text {
+                anchors.centerIn: parent
+                text: root.tr("松开后邀请会话加入群聊", "Drop to invite the conversation")
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(14, visible)
+            }
+        }
+    }
+
     QtObject {
         id: bridge
         readonly property real scale: Theme.fontScale

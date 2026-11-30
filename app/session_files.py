@@ -93,6 +93,91 @@ class SessionFiles(QObject):
             'sessionDir': str(self.b.store.directory/'pi/sessions'),
             'cwd': workspace or str(self.b.store.default_workspace)}, {'workspace': workspace, 'project': project_id})
 
+    @Slot(str, str, str)
+    def transfer(self, identifier, project_id, operation):
+        b = self.b
+        if operation not in ('move', 'clone') or self.busy:
+            return
+        session = next((row for row in b._sessions if row['id'] == identifier), None)
+        project = next((row for row in b.store.data['projects'] if row['id'] == project_id), None)
+        if not session or not project or session.get('cowork') or session.get('backend', 'pi') not in ('pi', '') or not session.get('file'):
+            return
+        source_workspace, target_workspace = session.get('workspace'), project['path']
+        if self._workspace(source_workspace) == self._workspace(target_workspace):
+            return
+        record = b._pool.find(identifier)
+        if identifier in b._management_jobs or record and (b._pool.protected(record) or record.terminal_owned):
+            b.toast.emit('请等待会话结束后再移动或克隆')
+            return
+        self._busy = True
+        self.pending = {identifier}
+        payload = {'operation': operation, 'profile': str(b.store.directory),
+                   'session': {'id': identifier, 'file': session['file']}, 'cwd': target_workspace}
+        self._job = (payload, {'project': project_id, 'session': dict(session)})
+        self.changed.emit()
+        b.chatChanged.emit()
+        if operation == 'move':
+            b._session_preview.cancel()
+        processes = []
+        if operation == 'move' and record and record.process:
+            processes.append(record.process)
+            b._pool.retire(record)
+        self._after_processes_exit(processes, lambda: self._execute(payload),
+                                   '会话进程尚未退出，未移动会话')
+
+    def _complete_transfer(self, operation, context, value):
+        b = self.b
+        source = context['session']
+        identifier = source['id']
+        updated = {**source, **value['session']}
+        project = next((row for row in b.store.data['projects'] if row['id'] == context['project']), None)
+        metadata = b.store.data['sessionMeta']
+        if operation == 'clone':
+            copied = {key: item for key, item in metadata.get(identifier, {}).items()
+                      if key in ('reasoningEffort', 'extensionModes', 'skillModes', 'blockedTools')}
+            if project and project.get('archived'):
+                copied['archived'] = True
+            metadata[updated['id']] = copied
+            b._sessions.insert(0, updated)
+        else:
+            meta = metadata.setdefault(identifier, {})
+            meta.pop('ungroupedImport', None)
+            if project and project.get('archived'):
+                meta['archived'] = True
+            else:
+                meta.pop('archived', None)
+            b._clear_dangerous_approval(identifier)
+            row = next(row for row in b._sessions if row['id'] == identifier)
+            row.update(updated)
+            record = b._pool.find(identifier)
+            if record:
+                record.workspace = updated['workspace']
+                if record is b._view:
+                    b.store.data.update(workspace=record.workspace, activeProject=context['project'])
+        if project:
+            b._collapsed_projects.discard(project['id'])
+        b.store.save()
+        b.store.save_sessions(b._sessions)
+        b.sessionGroup.refreshMembers()
+        b.toast.emit('会话已克隆' if operation == 'clone' else '会话已移动')
+
+    def _after_processes_exit(self, processes, work, failure, before_start=None):
+        started = time.monotonic()
+
+        def drained():
+            alive = [process for process in processes
+                     if shiboken6.isValid(process) and process.state() != QProcess.NotRunning]
+            if alive and time.monotonic() - started < 15:
+                QTimer.singleShot(30, drained)
+            elif alive:
+                self.complete({'ok': False, 'value': failure})
+            else:
+                if before_start:
+                    before_start()
+                self.b._job('session-files', work)
+
+        drained()
+
     @Slot(str)
     def deleteSession(self, identifier):
         session = next((dict(s) for s in self.b._sessions if s['id'] == identifier), None)
@@ -152,27 +237,23 @@ class SessionFiles(QObject):
                                 if b._ungrouped_import(row['id'], default_workspace, row.get('workspace')))
                 payload['excludedSessionIds'] = sorted(excluded)
         self._job = (payload, {'project': project_id, 'cowork': cowork_id, 'records': records})
-        started = time.monotonic()
-        def drained():
-            alive = [p for p in processes if shiboken6.isValid(p) and p.state() != QProcess.NotRunning]
-            if alive and time.monotonic() - started < 15:
-                QTimer.singleShot(30, drained); return
-            if alive:
-                self.complete({'ok': False, 'value': '会话进程尚未退出，未删除会话数据'}); return
-            if search and shiboken6.isValid(search): search.deleteLater()
-            def work():
-                # A pending large-history index must finish before its database
-                # is removed, otherwise it could recreate the deleted cache.
-                for future in writers: future.result(timeout=15)
-                for session in sessions:
-                    if session.get('file'): b.transcripts.discard(session['file'])
-                result = self._execute(payload)
-                if (b.store.directory/'tasks.sqlite3').is_file():
-                    from .task_records import TaskStore
-                    TaskStore(b.store.directory/'tasks.sqlite3').erase_sessions({row['id'] for row in result['deleted']})
-                return result
-            b._job('session-files', work)
-        drained()
+        def work():
+            # A pending large-history index must finish before its database
+            # is removed, otherwise it could recreate the deleted cache.
+            for future in writers: future.result(timeout=15)
+            for session in sessions:
+                if session.get('file'): b.transcripts.discard(session['file'])
+            result = self._execute(payload)
+            if (b.store.directory/'tasks.sqlite3').is_file():
+                from .task_records import TaskStore
+                TaskStore(b.store.directory/'tasks.sqlite3').erase_sessions({row['id'] for row in result['deleted']})
+            return result
+
+        def start_after_exit():
+            if search and shiboken6.isValid(search):
+                search.deleteLater()
+
+        self._after_processes_exit(processes, work, '会话进程尚未退出，未删除会话数据', start_after_exit)
 
     def complete(self, result):
         if not self._job: return
@@ -182,10 +263,20 @@ class SessionFiles(QObject):
         self._busy = False
         self.pending.clear()
         self.changed.emit()
+        operation = payload['operation']
         if not result['ok']:
-            self.fail('无法导入会话' if payload['operation'] == 'import' else '会话未能完全删除', [{'error': str(result['value'])}]); return
+            title = {'move': '无法移动会话', 'clone': '无法克隆会话',
+                     'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
+            self.fail(title, [{'error': str(result['value'])}])
+            b.chatChanged.emit()
+            return
         value = result['value']
-        if payload['operation'] == 'import':
+        if operation in ('move', 'clone'):
+            self._complete_transfer(operation, context, value)
+            b.changed.emit()
+            b.chatChanged.emit()
+            return
+        if operation == 'import':
             for session in value['sessions']:
                 session['workspace'] = context['workspace']
                 b._sessions.insert(0, session)

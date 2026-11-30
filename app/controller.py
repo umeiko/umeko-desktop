@@ -737,7 +737,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return {"running": bool(record and (record.phase == "running" or status.get('state') in ('running', 'stopping'))), "loading": bool(record and record.phase in ("loading", "working")),
             "waiting": bool(record and record.approval), "unread": bool(meta.get("unread")),
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
-            "busy": bool(record and record.busy) or session_id in self._management_jobs}
+            "busy": bool(record and record.busy) or session_id in self._management_jobs or session_id in self._session_files.pending}
 
     def _models_busy(self, provider_id=None):
         generation_accounts = {row.get('providerId') for row in self.store.data.get('multimodal', {}).values()}
@@ -1109,11 +1109,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             for session in children:
                 grouped.add(session["id"])
                 if not collapsed:
-                    rows.append({"id": session["id"], "title": session["title"], "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+                    rows.append({"id": session["id"], "title": session["title"], "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
+            rows.extend({"id": s["id"], "title": s["title"], "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
         return rows
 
     @Property(bool, notify=chatChanged)
@@ -1253,7 +1253,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "cwd": session.get("workspace") or self.store.data["workspace"] or str(self.store.directory),
             "sessionDir": str(self._cowork.session_directory(session["cowork"]) if session.get("cowork")
                               else self.store.directory / "pi/sessions"), **values}
-        if session_id in self._management_jobs:
+        if session_id in self._management_jobs or session_id in self._session_files.pending:
             return
         self._management_jobs.add(session_id)
         self.chatChanged.emit()
@@ -1452,6 +1452,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(bool, notify=chatChanged)
     def compacting(self):
         return self._view.compaction_running or (self._view.busy and self._view.action == "compact")
+
+    @Property(bool, notify=chatChanged)
+    def asyncCompacting(self):
+        return self._view.async_compaction_running
 
     def _reasoning_levels(self, record=None):
         if record and record.provider == GROUP_PROVIDER:
@@ -1857,6 +1861,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if record.process is not None:
                 self._pool.write(record, payload)
 
+    @Slot(bool, result=bool)
+    def setAsyncAutoCompaction(self, enabled):
+        """Toggle experimental background auto-compaction without restarting Pi."""
+        enabled = bool(enabled)
+        agent = self.store.data["agent"]
+        previous = agent.get("asyncAutoCompaction", False) is True
+        if enabled == previous:
+            return True
+        agent["asyncAutoCompaction"] = enabled
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as exc:
+            agent["asyncAutoCompaction"] = previous
+            self.toast.emit("异步自动压缩设置保存失败：" + str(exc))
+            return False
+        self.changed.emit()
+        payload = {"type": "async_auto_compaction", "enabled": enabled}
+        for record in self._pool.records.values():
+            if record.process is not None:
+                self._pool.write(record, payload)
+        return True
+
     @Slot(str)
     def saveAgent(self, raw):
         if self._view.busy:
@@ -2049,8 +2075,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return active['path']
         return str(self.store.default_workspace)
 
-    @Slot(str, bool, result=str)
-    def selectLocalProjectDirectory(self, raw, create):
+    @Slot(str, bool, bool, result=str)
+    def selectLocalProjectDirectory(self, raw, create, recursive):
         from stat import S_ISDIR
 
         if self._cowork.active or self._view.cowork:
@@ -2073,18 +2099,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except FileNotFoundError:
                 if path.is_symlink():
                     return 'not_directory'
-                try:
-                    parent_mode = path.parent.stat().st_mode
-                except (FileNotFoundError, NotADirectoryError):
-                    return 'missing_parent'
-                if not S_ISDIR(parent_mode):
+                for parent in path.parents if recursive else (path.parent,):
+                    try:
+                        parent_mode = parent.stat().st_mode
+                    except FileNotFoundError:
+                        if not recursive or parent.is_symlink():
+                            return 'missing_parent'
+                        continue
+                    except NotADirectoryError:
+                        return 'not_directory' if recursive else 'missing_parent'
+                    if not S_ISDIR(parent_mode):
+                        return 'not_directory' if recursive else 'missing_parent'
+                    break
+                else:
                     return 'missing_parent'
                 if not create:
                     return 'missing'
                 try:
-                    # Only the one explicitly confirmed leaf is created. A
-                    # concurrent replacement is not a reason to overwrite it.
-                    path.mkdir()
+                    path.mkdir(parents=recursive)
                 except FileExistsError:
                     return 'changed'
                 mode = path.stat().st_mode

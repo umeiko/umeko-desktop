@@ -80,7 +80,7 @@ class RuntimePathTests(unittest.TestCase):
         retry.write_text("const errorMessage = message.errorMessage;")
         (release_io / "manifest.json").write_text(json.dumps({"package":PACKAGE, "projection":2}))
         source_io.mkdir(parents=True)
-        for name in ("tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+        for name in ("async-compaction.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
         (source_io / "session-capabilities.mjs").write_text("fixture")
         (source_io / "skills.mjs").write_text("fixture")
@@ -99,6 +99,7 @@ class RuntimePathTests(unittest.TestCase):
             verify_runtime(filesystem_path(release), source / "bridge.mjs")
         self.assertEqual(run.call_args.args[0][1], str(release / "bridge.mjs"))
         self.assertEqual((release_io / "umeko-docs/guide.md").read_text(), "deep docs")
+        self.assertEqual((release_io / "async-compaction.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "tool-visibility.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "session-capabilities.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "coordinator-skills.mjs").read_text(), "fixture")

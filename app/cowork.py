@@ -660,9 +660,13 @@ class Cowork(QObject):
         role = self.profiles.get(identifier)
         if not role:
             return {}
-        folder = role.get('workspace') or next((row['workspace'] for row in self.b._sessions if row.get('cowork') == identifier),
-                                                str(self.default_workspace(identifier)))
-        folder = self.folderPath(folder) or self.default_folder()
+        explicit = role.get('workspace') or ''
+        if explicit:
+            folder = self.folderPath(explicit) or explicit
+        else:
+            folder = next((row['workspace'] for row in self.b._sessions if row.get('cowork') == identifier),
+                          str(self.default_workspace(identifier)))
+            folder = self.folderPath(folder) or self.default_folder()
         return {'roleName': self._local(role['name']), 'title': self._local(('新会话', 'New conversation')),
                 'workspace': folder}
 

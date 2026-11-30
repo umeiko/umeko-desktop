@@ -17,6 +17,12 @@ Item {
         // FloatingMenu fit it to the window again when its final size is known.
         menu.openAt(point)
     }
+    function confirmTransfer(row, projectId, title) {
+        transferDialog.session = row
+        transferDialog.projectId = projectId
+        transferDialog.destination = title
+        transferDialog.open()
+    }
     function rename(instance) {
         renamePopup.instance = !!instance
         renamePopup.errorText = ""
@@ -125,6 +131,61 @@ Item {
         }
     }
     SessionFilesNotice {}
+    Popup {
+        id: transferDialog
+        objectName: "sessionTransferDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(Theme.control(435), parent.width - 32)
+        padding: Theme.control(18)
+        modal: true; focus: true
+        property var session: null
+        property string projectId: ""
+        property string destination: ""
+        function acceptOperation(operation) {
+            const id = session?.id || ""
+            close()
+            if (id) backend.sessionFiles.transfer(id, projectId, operation)
+        }
+        background: Rectangle { color: Theme.surface; border.color: Theme.line; radius: 12 }
+        contentItem: ColumnLayout {
+            spacing: Theme.control(12)
+            Text {
+                Layout.fillWidth: true
+                text: root.tr("移动或克隆会话", "Move or clone conversation")
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(17)
+                font.weight: Font.DemiBold; color: Theme.ink
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.tr("是否将「%1」移动到 %2？", "Move “%1” to %2?")
+                        .arg(transferDialog.session?.title || "").arg(transferDialog.destination)
+                textFormat: Text.PlainText
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); color: Theme.ink
+                wrapMode: Text.WrapAnywhere
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton {
+                    objectName: "cancelSessionTransfer"
+                    text: root.tr("取消", "Cancel"); quiet: true
+                    onClicked: transferDialog.close()
+                }
+                ActionButton {
+                    objectName: "cloneSessionTransfer"
+                    text: root.tr("克隆", "Clone")
+                    onClicked: transferDialog.acceptOperation("clone")
+                }
+                ActionButton {
+                    objectName: "confirmSessionTransfer"
+                    text: root.tr("移动", "Move")
+                    primary: true
+                    onClicked: transferDialog.acceptOperation("move")
+                }
+            }
+        }
+    }
     FileDialog {
         id: exportDialog; title: I18n.t("导出 Pi 会话"); fileMode: FileDialog.SaveFile
         nameFilters: [I18n.t("Pi 会话 (*.jsonl)")]; defaultSuffix: "jsonl"

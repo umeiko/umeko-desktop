@@ -47,7 +47,7 @@ class DataLocationTests(unittest.TestCase):
         ], theme='dark')
         self.store.save()
         (self.anchor / 'sessions.json').write_text(json.dumps([
-            {'file': str(self.session), 'workspace': str(self.workspace)}]), encoding='utf-8')
+            {'id': 'session-1', 'file': str(self.session), 'workspace': str(self.workspace)}]), encoding='utf-8')
         with sqlite3.connect(self.anchor / 'tasks.sqlite3') as db:
             db.execute('CREATE TABLE attempts (cwd TEXT, session_file TEXT)')
             db.execute('INSERT INTO attempts VALUES (?, ?)', (str(self.workspace), str(self.session)))
@@ -154,3 +154,199 @@ class DataLocationTests(unittest.TestCase):
         self.assertTrue((self.target / 'workspace/external').is_symlink())
         self.assertEqual((self.target / 'workspace/external').resolve(), self.external)
         self.assertEqual((self.external / 'kept.txt').read_text(), 'outside')
+
+    def test_task_deliveries_keep_valid_state_and_preserve_real_changes_across_moves(self):
+        from app.task_records import TaskStore, versions_of
+
+        unchanged = self.workspace / 'deliverable-ok.txt'
+        unchanged.write_bytes(b'delivery-content-alpha')
+        tampered = self.workspace / 'deliverable-tampered.txt'
+        tampered.write_bytes(b'original-bytes-12345')
+        outside = self.external / 'outside-delivery.txt'
+        outside.write_bytes(b'external-delivery')
+
+        db_path = self.anchor / 'tasks.sqlite3'
+        db_path.unlink(missing_ok=True)
+        store = TaskStore(db_path)
+        task_id = store.create('Delivery check', 'workspace', str(self.workspace))
+        attempt_id = store.begin(task_id, str(self.workspace), 'sess-1', str(self.session), [])
+        store.files(attempt_id, 'submitted', 'evt-1', versions_of([
+            {'kind': 'file', 'path': str(unchanged)},
+            {'kind': 'file', 'path': str(tampered)},
+            {'kind': 'file', 'path': str(outside)},
+        ]))
+        # Replace tampered delivery with same-length different content BEFORE migration.
+        tampered.unlink()
+        tampered.write_bytes(b'modified-bytes-99999')
+
+        def states(database):
+            details = TaskStore(database).details(task_id, attempt_id)
+            by_name = {Path(row['path']).name: row for row in details['files']}
+            return details, {name: row['state'] for name, row in by_name.items()}, by_name
+
+        _, before_states, _ = states(db_path)
+        self.assertEqual(before_states, {
+            'deliverable-ok.txt': 'available',
+            'deliverable-tampered.txt': 'changed',
+            'outside-delivery.txt': 'available',
+        })
+
+        # Move out to target
+        self.assertTrue(self.move())
+        moved_details, moved_states, moved_rows = states(self.target / 'tasks.sqlite3')
+        self.assertEqual(moved_states, {
+            'deliverable-ok.txt': 'available',
+            'deliverable-tampered.txt': 'changed',
+            'outside-delivery.txt': 'available',
+        })
+        self.assertEqual(moved_rows['deliverable-ok.txt']['path'], str(self.target / 'workspace/deliverable-ok.txt'))
+        self.assertEqual(moved_rows['outside-delivery.txt']['path'], str(outside))
+        self.assertEqual(moved_details['steps'][0]['detail'], str(self.target / 'pi/sessions/chat.jsonl'))
+
+        # Move back to default anchor
+        self.assertTrue(self.move(self.anchor))
+        _, back_states, back_rows = states(self.anchor / 'tasks.sqlite3')
+        self.assertEqual(back_states, {
+            'deliverable-ok.txt': 'available',
+            'deliverable-tampered.txt': 'changed',
+            'outside-delivery.txt': 'available',
+        })
+        self.assertEqual(back_rows['deliverable-ok.txt']['path'], str(unchanged))
+
+    def test_cowork_roles_workspace_relocates_and_missing_binding_does_not_fallback(self):
+        from PySide6.QtWidgets import QApplication
+        from app.controller import Controller
+        from app.cowork_catalog import BUILTINS
+
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        builtin_type = BUILTINS[0]['id']
+        managed_dir = self.anchor / 'cowork-work/alpha'
+        managed_dir.mkdir(parents=True)
+        (managed_dir / 'witness.txt').write_text('witness', encoding='utf-8')
+        missing_dir = self.root / 'gone-external-dir'
+        roles_file = self.anchor / 'cowork/roles.json'
+        roles_file.parent.mkdir(parents=True)
+        roles_file.write_text(json.dumps({
+            'types': [],
+            'instances': [
+                {'id': 'custom-' + 'a' * 32, 'typeId': builtin_type, 'name': 'Managed', 'workspace': str(managed_dir)},
+                {'id': 'custom-' + 'b' * 32, 'typeId': builtin_type, 'name': 'External', 'workspace': str(self.external)},
+                {'id': 'custom-' + 'c' * 32, 'typeId': builtin_type, 'name': 'Unbound', 'workspace': ''},
+                {'id': 'custom-' + 'd' * 32, 'typeId': builtin_type, 'name': 'Missing', 'workspace': str(missing_dir)},
+            ],
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        self.store.data['desktop']['coworkEnabled'] = True
+        self.store.save()
+        self.assertTrue(self.move())
+        moved = json.loads((self.target / 'cowork/roles.json').read_text(encoding='utf-8'))
+        by_name = {row['name']: row['workspace'] for row in moved['instances']}
+        self.assertEqual(by_name['Managed'], str(self.target / 'cowork-work/alpha'))
+        self.assertEqual(by_name['External'], str(self.external))
+        self.assertEqual(by_name['Unbound'], '')
+        self.assertEqual(by_name['Missing'], str(missing_dir))
+
+        root = Path(__file__).resolve().parents[1]
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.anchor)}):
+            controller = Controller(root)
+            try:
+                cowork = controller.cowork
+                self.assertEqual(cowork.taskDefaults('custom-' + 'a' * 32)['workspace'], str(self.target / 'cowork-work/alpha'))
+                self.assertEqual(cowork.taskDefaults('custom-' + 'b' * 32)['workspace'], str(self.external))
+                # Missing explicit binding must NOT silently jump to default_folder()
+                missing_defaults = cowork.taskDefaults('custom-' + 'd' * 32)
+                self.assertEqual(missing_defaults['workspace'], str(missing_dir))
+                self.assertNotEqual(missing_defaults['workspace'], cowork.default_folder())
+                self.assertIn(
+                    cowork.configureTask('custom-' + 'd' * 32, missing_defaults['workspace'], '新任务'),
+                    ('工作目录不存在，请重新选择', 'Choose an existing working folder'),
+                )
+            finally:
+                controller.close()
+
+        # Move back to default anchor
+        self.assertTrue(self.move(self.anchor))
+        returned = json.loads((self.anchor / 'cowork/roles.json').read_text(encoding='utf-8'))
+        by_name = {row['name']: row['workspace'] for row in returned['instances']}
+        self.assertEqual(by_name['Managed'], str(managed_dir))
+        self.assertEqual(by_name['External'], str(self.external))
+        self.assertEqual(by_name['Unbound'], '')
+
+    def test_global_agents_session_file_relocates_with_ownership_and_existence_checks(self):
+        from PySide6.QtWidgets import QApplication
+        from app.controller import Controller
+
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        agent_ok = '1' * 32
+        agent_missing = '2' * 32
+        agent_foreign = '3' * 32
+        agent_empty = '4' * 32
+
+        ok_file = self.anchor / 'global-agents/sessions' / agent_ok / 'history.jsonl'
+        ok_file.parent.mkdir(parents=True)
+        history_bytes = (json.dumps({'type': 'session', 'id': 'ga-session-1', 'cwd': str(self.anchor / 'global-agents/workspaces' / agent_ok)}) + '\n'
+                         + json.dumps({'type': 'message', 'id': 'm1', 'parentId': None, 'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'hello global'}]}}) + '\n').encode('utf-8')
+        ok_file.write_bytes(history_bytes)
+
+        missing_file = self.anchor / 'global-agents/sessions' / agent_missing / 'deleted.jsonl'
+        foreign_file = ok_file  # Belongs to agent_ok, NOT agent_foreign!
+
+        state_file = self.anchor / 'global-agents/state.json'
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps({
+            'version': 1,
+            'agents': [
+                {'id': agent_ok, 'name': 'Valid', 'model': 'm', 'sessionId': 'ga-session-1', 'sessionFile': str(ok_file), 'messages': []},
+                {'id': agent_missing, 'name': 'Missing', 'model': 'm', 'sessionId': 'ga-session-2', 'sessionFile': str(missing_file), 'messages': []},
+                {'id': agent_foreign, 'name': 'Foreign', 'model': 'm', 'sessionId': 'ga-session-3', 'sessionFile': str(foreign_file), 'messages': []},
+                {'id': agent_empty, 'name': 'Fresh', 'model': 'm', 'sessionId': '', 'sessionFile': '', 'messages': []},
+            ],
+            'bridges': {},
+            'requests': [],
+        }, ensure_ascii=False), encoding='utf-8')
+
+        self.assertTrue(self.move())
+        moved_state = json.loads((self.target / 'global-agents/state.json').read_text(encoding='utf-8'))
+        by_id = {row['id']: row for row in moved_state['agents']}
+        expected_moved = str(self.target / 'global-agents/sessions' / agent_ok / 'history.jsonl')
+        self.assertEqual(by_id[agent_ok]['sessionFile'], expected_moved)
+        # Missing and foreign paths must NOT be silently rewritten
+        self.assertEqual(by_id[agent_missing]['sessionFile'], str(missing_file))
+        self.assertEqual(by_id[agent_foreign]['sessionFile'], str(foreign_file))
+        self.assertEqual(by_id[agent_empty]['sessionFile'], '')
+
+        root = Path(__file__).resolve().parents[1]
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.anchor)}):
+            controller = Controller(root)
+            try:
+                ga = controller.desktopPlugins.global_agents
+                record = ga.ensure(agent_ok)
+                self.assertEqual(record.id, 'ga-session-1')
+                self.assertEqual(record.file, expected_moved)
+                self.assertTrue(Path(record.file).is_file())
+                # Fresh agent without history still opens
+                fresh = ga.ensure(agent_empty)
+                self.assertEqual(fresh.file, '')
+                # Missing and foreign history still trigger ownership/existence validation
+                with self.assertRaisesRegex(ValueError, '全局子智能体上下文文件不存在或不属于此代理'):
+                    ga.ensure(agent_missing)
+                with self.assertRaisesRegex(ValueError, '全局子智能体上下文文件不存在或不属于此代理'):
+                    ga.ensure(agent_foreign)
+            finally:
+                controller.close()
+
+        # Move back to default anchor and confirm original session still opens
+        self.assertTrue(self.move(self.anchor))
+        returned_state = json.loads((self.anchor / 'global-agents/state.json').read_text(encoding='utf-8'))
+        by_id = {row['id']: row for row in returned_state['agents']}
+        self.assertEqual(by_id[agent_ok]['sessionFile'], str(ok_file))
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.anchor)}):
+            controller = Controller(root)
+            try:
+                record = controller.desktopPlugins.global_agents.ensure(agent_ok)
+                self.assertEqual(record.id, 'ga-session-1')
+                self.assertEqual(record.file, str(ok_file))
+            finally:
+                controller.close()
