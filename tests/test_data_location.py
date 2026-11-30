@@ -258,7 +258,10 @@ class DataLocationTests(unittest.TestCase):
                 missing_defaults = cowork.taskDefaults('custom-' + 'd' * 32)
                 self.assertEqual(missing_defaults['workspace'], str(missing_dir))
                 self.assertNotEqual(missing_defaults['workspace'], cowork.default_folder())
-                self.assertIn('工作目录不存在', cowork.configureTask('custom-' + 'd' * 32, missing_defaults['workspace'], '新任务'))
+                self.assertIn(
+                    cowork.configureTask('custom-' + 'd' * 32, missing_defaults['workspace'], '新任务'),
+                    ('工作目录不存在，请重新选择', 'Choose an existing working folder'),
+                )
             finally:
                 controller.close()
 
