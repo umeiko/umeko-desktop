@@ -18,7 +18,7 @@ if not PREVIEW:
     os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ['UMEKO_LANGUAGE'] = 'zh'
 
-from PySide6.QtCore import QObject, QTimer, Qt, QUrl
+from PySide6.QtCore import QObject, QPoint, QTimer, Qt, QUrl
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -135,6 +135,20 @@ def run(folder):
         QTest.mouseClick(window, button, Qt.NoModifier, point)
         QTest.qWait(90)
 
+    def drag(name, target):
+        item = find(name)
+        point = item.mapToScene(item.boundingRect().center()).toPoint()
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.mouseMove(window, point + QPoint(20, 0), 35)
+        QTest.mouseMove(window, target, 35)
+        QTest.qWait(60)
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, target)
+        QTest.qWait(100)
+
+    def center(name):
+        item = find(name)
+        return item.mapToScene(item.boundingRect().center()).toPoint()
+
     def messages():
         return group.chat.history(group.group_chat_store(), 0, 0)['messages']
 
@@ -148,6 +162,13 @@ def run(folder):
             assert {first, second} <= candidate_ids and third not in candidate_ids
         else:
             assert candidate_ids == {first, second}
+        assert find('workspacePageTitle').property('text') == '群聊(0)'
+        assert '邀请智能体' in find('groupChatEmptyHint').property('text')
+        click('groupChatDetailsButton')
+        details = find('groupChatDetails')
+        assert details.property('opened')
+        click('groupChatDetailsButton')
+        assert not details.property('visible'), 'The details button reopened its own popup'
         click('groupChatDetailsButton')
         click('groupChatAddMember')
         search = find('groupChatMemberFilter')
@@ -161,14 +182,21 @@ def run(folder):
         wait(lambda: find('groupChatMemberCandidate_' + first) is None, 'Workspace filter did not apply')
         workspace_choice.setProperty('currentIndex', 0)
         click('groupChatMemberCandidate_' + first)
+        wait(lambda: find('groupChatRenameDialog').property('opened'), 'Adding from the picker skipped the nickname')
+        assert not group.memberRows, 'The session joined before confirming a nickname'
+        find('groupChatRenameInput').setProperty('text', '资料整理')
+        click('groupChatSaveNickname')
         wait(lambda: len(group.memberRows) == 1, 'Add conversation did not persist')
-        assert group.memberRows[0]['id'] == first
-        details = find('groupChatDetails')
+        assert group.memberRows[0]['id'] == first and group.memberRows[0]['name'] == '资料整理'
+        assert find('workspacePageTitle').property('text') == '群聊(1)'
         wait(lambda: details.property('opened') and find('groupChatMember_agent:' + first),
              'Adding a member did not return to the member panel')
         assert details.property('highlightedMember') == 'agent:' + first
-        click('groupChatAddMember')
-        click('groupChatMemberCandidate_' + second)
+        click('groupChatDetailsButton')
+        drag('sidebarRow_' + second, center('workspaceGroupChat'))
+        wait(lambda: find('groupChatRenameDialog').property('opened'), 'Dragging a session into the group skipped the nickname')
+        assert len(group.memberRows) == 1
+        click('groupChatSaveNickname')
         wait(lambda: len(group.memberRows) == 2 and details.property('opened'),
              'Adding a second member did not return to the member panel')
         assert details.property('highlightedMember') == 'agent:' + second
@@ -274,7 +302,42 @@ def run(folder):
             backend.send('移出群聊后，在普通会话里继续。')
             wait(lambda: len(requests) > count, 'Pi did not start after removing the member', 25)
             assert 'submit_to_chatgroup' not in requests[count][0]
-            print('Workspace group: entry, member management, Pi reporting, side preview and navigation verified.')
+            wait(lambda: not backend._pool.find(first).busy, 'Final Pi turn did not settle')
+            project = next(row for row in backend.projectRows if row['kind'] == 'project' and row['title'] == '工程文件')
+            target_row = 'sidebarRow_' + project['id']
+            wait(lambda: find(target_row) is not None, 'Target project is missing')
+            target = center(target_row)
+            original = Path(sessions[0]['file'])
+            before = original.read_bytes()
+            drag('sidebarRow_' + first, target)
+            wait(lambda: find('sessionTransferDialog').property('opened'), 'Project drop did not ask for confirmation')
+            click('cancelSessionTransfer')
+            assert original.read_bytes() == before
+            drag('sidebarRow_' + first, target)
+            click('cloneSessionTransfer')
+            wait(lambda: len([row for row in backend._sessions if row['title'] == '文档整理']) == 2,
+                 'Clone did not appear in the target project')
+            clone = next(row for row in backend._sessions if row['title'] == '文档整理' and row['id'] != first)
+            assert clone['workspace'] == str(engineering)
+            assert original.read_bytes() == before
+            assert Path(clone['file']).read_bytes().split(b'\n', 1)[1] == before.split(b'\n', 1)[1]
+            drag('sidebarRow_' + first, center(target_row))
+            click('confirmSessionTransfer')
+            wait(lambda: backend._pool.find(first).workspace == str(engineering), 'Move did not update the active workspace')
+            moved = original.read_bytes().split(b'\n', 1)
+            assert json.loads(moved[0])['cwd'] == str(engineering)
+            assert json.loads(moved[0])['id'] == first and moved[1] == before.split(b'\n', 1)[1]
+            drag('sidebarRow_' + first, QPoint(-25, center('sidebarRow_' + first).y()))
+            assert not find('sessionTransferDialog').property('visible')
+            assert not find('sessionExportFolderPicker')
+            assert original.read_bytes().split(b'\n', 1) == moved
+            drag('sidebarRow_' + clone['id'], center('workspaceGroupChatButton'))
+            wait(lambda: window.property('page') == 'sessionGroup' and find('groupChatRenameDialog').property('opened'),
+                 'Dropping on the group shortcut did not open the invitation')
+            click('groupChatCancelNickname')
+            wait(lambda: not find('groupChatRenameDialog').property('visible'), 'Cancelling the nickname did not close the invitation')
+            assert clone['id'] not in group.aliases
+            print('Workspace group and session drag: nickname, menu toggle, reporting, preview, clone, move and outside-drop cancellation verified.')
     finally:
         backend.close()
         server.shutdown()

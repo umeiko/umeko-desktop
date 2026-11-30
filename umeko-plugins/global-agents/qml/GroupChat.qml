@@ -79,6 +79,13 @@ Rectangle {
         return index
     }
     function agentById(id) { return agentIndex[id] || ({}) }
+    function inviteSession(id) {
+        const candidate = sessionCandidates?.find(row => row.id === id)
+        if (!active || !candidate || renameMember.visible || renameMember.submitting) return false
+        memberPicker.close()
+        renameMember.begin(candidate)
+        return true
+    }
     function displayName(id, fallback) {
         if (id === "user") return tr("我", "Me")
         if (id === "all") return tr("所有人", "Everyone")
@@ -259,10 +266,11 @@ Rectangle {
             if (method === "groupChatSearch" && entry.searchGeneration !== root.searchGeneration) return
             if (method === "groupChatSearch") root.searchReading = false
             if (method === "groupChatSend") root.sending = false
-            if (method === "groupChatAddMember") memberPicker.submitting = false
+            const membershipForm = method === "groupChatAddMember" || method === "groupChatRenameMember"
+            if (membershipForm) renameMember.submitting = false
             if (!value.ok) {
                 const message = value.error || root.tr("操作失败", "Operation failed")
-                if (method === "groupChatAddMember" && memberPicker.visible) memberPicker.errorText = message
+                if (membershipForm && renameMember.visible) renameMember.errorText = message
                 else root.error = message
                 return
             }
@@ -281,9 +289,10 @@ Rectangle {
                 root.refreshSoon()
             } else if (method === "groupChatAddMember") {
                 root.error = ""
-                if (root.active && memberPicker.opened) {
-                    memberPicker.addedSessionId = entry.addedSessionId
-                    memberPicker.close()
+                renameMember.close()
+                if (root.active) {
+                    detailsPopup.highlightedMember = "agent:" + entry.addedSessionId
+                    detailsPopup.open()
                 }
             } else if (method === "groupChatRenameMember") {
                 root.error = ""
@@ -476,7 +485,10 @@ Rectangle {
                 quiet: true
                 hint: root.tr("群聊详情", "Group details")
                 Accessible.name: hint
-                onClicked: detailsPopup.open()
+                onClicked: {
+                    if (detailsPopup.visible) detailsPopup.close()
+                    else detailsPopup.open()
+                }
             }
         }
         Caption {
@@ -495,8 +507,11 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 color: root.c.muted
+                objectName: "groupChatEmptyHint"
                 visible: !root.shownMessages.length
                 text: {
+                    if (!root.searchQuery && root.managesSessions && !root.members.length)
+                        return root.tr("在右上角 ... 中邀请智能体加入群聊吧", "Invite agents from the … menu in the upper right.")
                     if (!root.searchQuery) return root.tr("输入 @，开始群聊。", "Type @ to start the group chat.")
                     if (root.searchReading || searchDelay.running) return root.tr("正在查找…", "Searching…")
                     return root.tr("没有找到匹配的消息", "No matching messages")
@@ -505,6 +520,7 @@ Rectangle {
             ListView {
                 id: list
                 objectName: "groupChatMessages"
+                acceptedButtons: Qt.NoButton
                 property bool followLatest: true
                 function followEnd() {
                     if (visible && followLatest && !moving && !messageScroll.pressed) positionViewAtEnd()
@@ -846,6 +862,7 @@ Rectangle {
         padding: 10 * root.scale
         margins: 8
         focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         property string highlightedMember: ""
 
         function revealAddedMember() {
@@ -1013,9 +1030,8 @@ Rectangle {
             text: root.tr("设置群备注", "Set group nickname")
             onTriggered: {
                 const id = root.managedMember?.id || ""
-                renameInput.text = root.agentById(id).alias || ""
                 detailsPopup.close()
-                renameMember.open()
+                renameMember.begin(null, root.agentById(id).alias || "")
             }
         }
         Umeko.ContextAction {
@@ -1031,52 +1047,83 @@ Rectangle {
     }
     GroupMemberPicker {
         id: memberPicker
-        property string addedSessionId: ""
         candidates: root.sessionCandidates || []
         english: root.sdk.language === "en"
-        onMemberSelected: sessionId => {
-            memberPicker.errorText = ""
-            memberPicker.submitting = root.request("groupChatAddMember", {id: sessionId})
-            if (!memberPicker.submitting) memberPicker.errorText = root.error
-        }
-        onClosed: {
-            const sessionId = addedSessionId
-            addedSessionId = ""
-            if (sessionId && root.active) {
-                detailsPopup.highlightedMember = "agent:" + sessionId
-                detailsPopup.open()
-            }
-        }
+        onMemberSelected: sessionId => root.inviteSession(sessionId)
     }
     Popup {
         id: renameMember
         objectName: "groupChatRenameDialog"
         parent: root
         anchors.centerIn: parent
-        width: Math.min(365 * root.scale, root.width - 20)
+        width: Math.min(390 * root.scale, root.width - 20)
         focus: true; modal: true; padding: 16
+        closePolicy: submitting ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        property var candidate: null
+        property bool submitting: false
+        property string errorText: ""
         background: Rectangle { radius: 12; color: root.c.surface; border.color: root.c.line }
         onOpened: { renameInput.forceActiveFocus(); renameInput.selectAll() }
+        function begin(member, alias) {
+            if (submitting) return
+            candidate = member
+            errorText = ""
+            renameInput.text = member ? "" : alias
+            open()
+        }
         function save() {
-            if (root.managedMember) root.request("groupChatRenameMember", {
-                id: root.managedMember.id.slice(6), alias: renameInput.text.trim()
-            })
+            const id = candidate?.id || root.managedMember?.id.slice(6)
+            if (!id || submitting) return
+            errorText = ""
+            submitting = root.request(candidate ? "groupChatAddMember" : "groupChatRenameMember",
+                                      {id, alias: renameInput.text.trim()})
+            if (!submitting) errorText = root.error
         }
         contentItem: ColumnLayout {
             spacing: 10 * root.scale
-            Caption { text: root.tr("设置群备注", "Set group nickname"); font.weight: Font.DemiBold }
-            TextField {
+            Caption {
+                text: root.tr("设置群昵称", "Set group nickname")
+                font.weight: Font.DemiBold
+            }
+            Caption {
+                visible: !!renameMember.candidate
+                Layout.fillWidth: true
+                text: renameMember.candidate?.name || ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: root.c.muted
+            }
+            Umeko.InputField {
                 id: renameInput
                 objectName: "groupChatRenameInput"
                 Layout.fillWidth: true
                 placeholderText: root.tr("留空使用会话名称", "Leave blank to use the conversation name")
                 maximumLength: 80
+                enabled: !renameMember.submitting
                 onAccepted: renameMember.save()
+            }
+            Caption {
+                Layout.fillWidth: true
+                visible: !!renameMember.errorText
+                text: renameMember.errorText
+                textFormat: Text.PlainText
+                color: root.c.danger
+                wrapMode: Text.Wrap
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Umeko.ActionButton { text: root.tr("取消", "Cancel"); quiet: true; onClicked: renameMember.close() }
-                Umeko.ActionButton { objectName: "groupChatSaveNickname"; text: root.tr("保存", "Save"); primary: true; onClicked: renameMember.save() }
+                Umeko.ActionButton {
+                    objectName: "groupChatCancelNickname"
+                    text: root.tr("取消", "Cancel"); quiet: true
+                    enabled: !renameMember.submitting
+                    onClicked: renameMember.close()
+                }
+                Umeko.ActionButton {
+                    objectName: "groupChatSaveNickname"
+                    text: renameMember.candidate ? root.tr("加入群聊", "Join group chat") : root.tr("保存", "Save")
+                    primary: true; enabled: !renameMember.submitting
+                    onClicked: renameMember.save()
+                }
             }
         }
     }

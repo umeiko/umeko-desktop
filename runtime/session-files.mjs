@@ -1,9 +1,10 @@
 // Filesystem work for session import/deletion runs in a separate Node process.
 // Imported history is data: this module never loads extensions or runs tools.
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -185,7 +186,54 @@ export async function deleteSession({ profile, session }) {
   return { id: session.id, files: related };
 }
 
+// Move the conversation's working directory without losing its identity or tree.
+async function transferSession({ operation, profile, session, cwd }) {
+  profile = await fs.realpath(profile);
+  const root = join(profile, 'pi/sessions');
+  await owned(join(root, 'boundary'), profile);
+  const source = await owned(session.file, root);
+  const before = await fs.lstat(source);
+  if (!before.isFile() || !source.toLowerCase().endsWith('.jsonl')) throw new Error('原始 Pi 会话文件无效');
+  if (!(await fs.stat(cwd)).isDirectory()) throw new Error('目标工作目录不存在');
+  const buffer = Buffer.alloc(64 * 1024);
+  const input = await fs.open(source, 'r');
+  let bytesRead;
+  try { ({ bytesRead } = await input.read(buffer, 0, buffer.length, 0)); }
+  finally { await input.close(); }
+  const end = buffer.subarray(0, bytesRead).indexOf(10);
+  if (end < 0) throw new Error('Pi 会话头不完整');
+  const header = JSON.parse(buffer.toString('utf8', 0, end));
+  if (header?.type !== 'session' || header.id !== session.id) throw new Error('原始 Pi 会话已变更');
+  header.cwd = resolve(cwd);
+  const clone = operation === 'clone';
+  const token = randomUUID();
+  const now = new Date().toISOString();
+  if (clone) {
+    header.id = token;
+    header.timestamp = now;
+    delete header.parentSession;
+  }
+  const target = clone ? join(dirname(source), now.replace(/[:.]/g, '-') + '_' + token + '.jsonl') : source;
+  const temporary = join(dirname(source), '.transfer-' + token + '.part');
+  try {
+    await fs.writeFile(temporary, JSON.stringify(header) + '\n', { flag: 'wx', mode: 0o600 });
+    if (before.size > end + 1)
+      await pipeline(createReadStream(source, { start: end + 1 }), createWriteStream(temporary, { flags: 'a' }));
+    const after = await fs.lstat(source);
+    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+      throw new Error('会话文件在操作期间发生变化，请重试');
+    const output = await fs.open(temporary, 'r+');
+    try { await output.sync(); } finally { await output.close(); }
+    await fs.rename(temporary, target);
+    return { id: header.id, file: target, workspace: header.cwd };
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
 export async function execute(input) {
+  if (input.operation === 'move' || input.operation === 'clone')
+    return { session: await transferSession(input) };
   if (input.operation === 'import') {
     if (input.profile) await owned(join(input.sessionDir, 'boundary'), await fs.realpath(input.profile));
     await fs.mkdir(input.sessionDir, { recursive: true });
