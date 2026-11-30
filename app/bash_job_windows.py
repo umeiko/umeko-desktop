@@ -311,6 +311,12 @@ class ResidentCommand:
         except queue.Full:
             self.emit({**reply, "error": "Command input queue is full"})
 
+    def write_input(self, fd):
+        try:
+            drain_input(fd, self.cancelled, self.incoming, lambda reply: self.emit({"type": "write_ack", **reply}))
+        finally:
+            os.close(fd)
+
     def run(self):
         code = 1
         result = {"cleanup": "failed", "remaining": None}
@@ -326,26 +332,36 @@ class ResidentCommand:
                     if info is not None:
                         self.emit({"type": "ready", "pid": info.pid, "ppid": os.getpid()})
                         if write_fd is not None:
-                            writer = threading.Thread(target=drain_input, daemon=True, args=(
-                                write_fd, self.cancelled, self.incoming,
-                                lambda reply: self.emit({"type": "write_ack", **reply})))
+                            writer = threading.Thread(target=self.write_input, args=(write_fd,), daemon=True)
                             writer.start()
+                            write_fd = None  # The writer owns its descriptor.
                         code = wait_session(info, self.cancelled)
                     self.cancelled.set()
                     result = cleanup(job)
                 except (OSError, ValueError) as error:
-                    result = {**cleanup(job), "error": getattr(error, "winerror", None)}
+                    result = {**cleanup(job), "error": resident_error(error)}
         except (OSError, ValueError) as error:
-            result["error"] = getattr(error, "winerror", None)
+            result["error"] = resident_error(error)
         finally:
             # The job closes before the writer is joined so a full stdin pipe
             # unblocks even when a descendant still held its read handle.
             self.cancelled.set()
-            if writer is not None:
-                writer.join()
-            if write_fd is not None:
-                os.close(write_fd)
-            self.finished({"type": "exit", "exitCode": code, **result})
+            try:
+                if write_fd is not None:
+                    os.close(write_fd)
+                elif writer is not None:
+                    writer.join(timeout=0.15)
+            finally:
+                self.finished({"type": "exit", "exitCode": code, **result})
+
+
+def resident_error(error):
+    # Report invalid arguments without exposing executable paths or environment values.
+    if isinstance(error, UnicodeError):
+        return error.reason
+    if isinstance(error, ValueError):
+        return str(error)
+    return getattr(error, "winerror", None) or error.errno
 
 
 _MAX_CONTROL_LINE = 2 * 1024 * 1024
@@ -364,7 +380,7 @@ def resident_main():
     try:
         emit({"type": "host_ready", "pid": os.getpid()})
         while raw := control.readline(_MAX_CONTROL_LINE + 1):
-            if len(raw) > _MAX_CONTROL_LINE or not raw.endswith("\n"):
+            if not raw.endswith("\n") or len(raw.encode("utf-8")) > _MAX_CONTROL_LINE:
                 raise ValueError("Invalid command host control line")
             message = json.loads(raw)
             kind = message["type"]
@@ -381,7 +397,10 @@ def resident_main():
                     command.thread.start()
                     active[cmd_id] = command
                 elif kind == "write":
-                    if command is not None:
+                    if command is None:
+                        emit({"cmdId": cmd_id, "type": "write_ack", "writeId": message["writeId"],
+                              "error": "Standard input is closed for this command."})
+                    else:
                         command.write(message)
                 elif kind == "stop":
                     if command is not None:

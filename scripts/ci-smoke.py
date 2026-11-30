@@ -326,8 +326,12 @@ def main():
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':
             command.append(str(executable))
-        subprocess.run(command, env=environment, check=True, timeout=45,
-                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        log = report_dir / 'background-jobs-smoke.log'
+        try:
+            result = run_logged(command, log, env=environment, timeout=45)
+        finally:
+            print(log.read_text(encoding='utf-8', errors='replace'), end='', flush=True)
+        result.check_returncode()
     if sys.platform == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(output / "Umeko.app")], check=True)
     (report_dir / "result.json").write_text(json.dumps({"scope": "preview" if args.preview else "full", "gui": "passed", "pi": "passed", "terminal":"passed", "cli": "passed", "build": metadata}, indent=2), encoding="utf-8")

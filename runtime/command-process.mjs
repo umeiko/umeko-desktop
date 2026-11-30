@@ -92,18 +92,16 @@ const closedInput = "Standard input is closed for this command.";
 const failedHost = { code: 1, error: "Windows 命令宿主意外退出，当前命令已中断。", cleanup: "failed", remaining: null };
 
 function commandEnvironment(env) {
-  // Match Node's Windows spawn behavior for case-insensitive duplicate keys.
-  const seen = new Set(["PYINSTALLER_RESET_ENVIRONMENT"]);
-  const entries = [];
-  for (const key of Object.keys(env).sort()) {
+  // A later override wins regardless of how the Windows name is cased.
+  const entries = new Map();
+  for (const [key, input] of Object.entries(env)) {
     const folded = key.toUpperCase();
-    if (env[key] === undefined || seen.has(folded)) continue;
-    seen.add(folded);
-    const value = String(env[key]);
+    if (input === undefined || folded === "PYINSTALLER_RESET_ENVIRONMENT") continue;
+    const value = String(input);
     if (key.includes("\0") || value.includes("\0")) throw new Error("Windows 命令环境变量包含空字符。");
-    entries.push([key, value]);
+    entries.set(folded, [key, value]);
   }
-  return Object.fromEntries(entries);
+  return Object.fromEntries(entries.values());
 }
 
 class WindowsCommandHost {
@@ -154,8 +152,6 @@ class WindowsCommandHost {
         if (reply.type === "exit") {
           command.finish({ cleanup: reply.cleanup, remaining: reply.remaining, code: reply.exitCode,
             ...(Object.hasOwn(reply, "error") ? { error: "Windows 命令启动或运行失败（" + (reply.error ?? "未知错误") + "）。" } : {}) });
-          this.commands.delete(reply.cmdId);
-          this.scheduleIdle();
         }
       }
     });
@@ -187,6 +183,7 @@ class WindowsCommandHost {
     if (ref) this.setReferenced(true);
     if (!this.closing) {
       this.closing = true;
+      this.restartAfterClose = true;
       clearTimeout(this.idleTimer);
       this.child.stdin.end('{"type":"shutdown"}\n');
       this.shutdownTimer = setTimeout(() => this.child.kill(), hostShutdownMs);
@@ -198,6 +195,11 @@ class WindowsCommandHost {
   }
 
   launch({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen }) {
+    if (this.closing || this.exited) return undefined;
+    if (!this.child.stdin.writable) {
+      void this.close();
+      return undefined;
+    }
     const cmdId = ++this.sequence;
     const ready = Promise.withResolvers();
     const done = Promise.withResolvers();
@@ -207,6 +209,8 @@ class WindowsCommandHost {
       if (settled) return;
       settled = true;
       clearTimeout(cleanupTimer);
+      this.commands.delete(cmdId);
+      this.scheduleIdle();
       ready.resolve();
       for (const pending of writes.values()) pending.reject(new Error(closedInput));
       writes.clear();
@@ -225,10 +229,15 @@ class WindowsCommandHost {
     this.commands.set(cmdId, { ready, acknowledge, finish });
     try {
       this.send({ type: "launch", cmdId, args: [file, ...fileArgs], cwd,
-        env: commandEnvironment(env ?? process.env), stdoutPath: logPath, stderrPath: errPath, stdinOpen: stdinOpen === true });
+        env: commandEnvironment(env ?? process.env), stdoutPath: logPath, stderrPath: errPath, stdinOpen: stdinOpen === true },
+        error => {
+          if (!error) return;
+          // A failed write can have reached the host in part. Close the
+          // broken connection and report the result without replaying it.
+          void this.close();
+          finish(this.failure || failedHost);
+        });
     } catch (error) {
-      this.commands.delete(cmdId);
-      this.scheduleIdle();
       finish({ code: 1, error: error.message, ...clean });
     }
 
@@ -238,10 +247,15 @@ class WindowsCommandHost {
       terminate: () => {
         if (settled || stopping) return;
         stopping = true;
-        this.send({ type: "stop", cmdId });
         cleanupTimer = setTimeout(() => {
           finish({ code: 1, cleanup: "timed_out", remaining: null });
         }, cleanupDeadlineMs);
+        if (this.closing || this.exited || !this.child.stdin.writable) return;
+        try {
+          this.send({ type: "stop", cmdId });
+        } catch {
+          // The close event or the deadline settles only this command.
+        }
       },
       write: async input => {
         if (!stdinOpen || settled || stopping) throw new Error(closedInput);
@@ -272,30 +286,39 @@ class WindowsCommandHost {
 
 async function getCommandHost(options) {
   const key = JSON.stringify([options.host, options.hostScript ?? null]);
-  let host = commandHosts.get(key);
-  if (host?.closing) {
-    await host.close();
-    return getCommandHost(options);
-  }
-  if (!host) {
-    try {
-      host = new WindowsCommandHost(options, () => commandHosts.delete(key));
-    } catch {
-      return undefined;
+  while (true) {
+    let host = commandHosts.get(key);
+    if (host?.closing || host?.exited) {
+      await host.close();
+      continue;
     }
-    commandHosts.set(key, host);
+    if (!host) {
+      try {
+        host = new WindowsCommandHost(options, () => commandHosts.delete(key));
+      } catch {
+        return undefined;
+      }
+      commandHosts.set(key, host);
+    }
+    const ready = await host.ready.promise;
+    if (!ready && !host.restartAfterClose) return undefined;
+    if (!host.closing && !host.exited) return host;
+    await host.close();
   }
-  return await host.ready.promise ? host : undefined;
 }
 
 function launchWindowsSession(options) {
   let stopping = false, active;
   const cancelled = Promise.withResolvers();
-  const command = Promise.race([cancelled.promise, getCommandHost(options).then(host => {
-    if (stopping) return undefined;
-    active = host ? host.launch(options) : launchWindowsHost(options);
-    return active;
-  })]);
+  async function launch() {
+    while (!stopping) {
+      const host = await getCommandHost(options);
+      if (stopping) return undefined;
+      active = host ? host.launch(options) : launchWindowsHost(options);
+      if (active) return active;
+    }
+  }
+  const command = Promise.race([cancelled.promise, launch()]);
   return {
     ready: command.then(handle => handle?.ready, () => undefined),
     exit: command.then(handle => handle?.exit ?? { code: 1, ...clean },

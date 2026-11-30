@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -145,8 +145,15 @@ test("Windows command host isolates environment and unicode cwd and supports ind
   assert.deepEqual(JSON.parse(await read(second)), [folder, "丙 丁", null, "二", null, "second"]);
   await rm(folder, { recursive: true });
 
-  // Like rg/cat with no path, this reader drains stdin through EOF.
-  const cat = join(process.env.ProgramFiles, "Git", "usr", "bin", "cat.exe");
+  for (const [index, names] of [{ PATH: "old", Path: "new" }, { Path: "old", PATH: "new" }].entries()) {
+    const override = start(cwd, "path-case-" + index, 'import os; print(os.environ["PATH"])',
+      { env: { ...env, ...names } });
+    assert.equal((await override.exit).code, 0);
+    assert.equal((await read(override)).trim(), "new");
+  }
+
+  const { stdout: gitExecPath } = await execute("git.exe", ["--exec-path"], { windowsHide: true });
+  const cat = resolve(gitExecPath.trim(), "../../../usr/bin/cat.exe");
   const eof = start(cwd, "no-stdin", "", { file: cat, fileArgs: [] });
   await assert.rejects(eof.write("refused\n"), /input is closed/);
   assert.equal((await eof.exit).code, 0);
@@ -201,7 +208,8 @@ test("Windows bridge graceful shutdown closes the live command host within one s
   const cwd = await workspace(t);
   const bridge = new URL("../runtime/releases/coding-1.5.2/bridge.mjs", import.meta.url);
   const mark = join(cwd, "host-pid");
-  const source = "import os, time; from pathlib import Path; Path(" + JSON.stringify(mark) + ").write_text(str(os.getppid())); time.sleep(60)";
+  const source = "import json, os, time; from pathlib import Path; Path(" + JSON.stringify(mark) +
+    ").write_text(json.dumps([os.getpid(), os.getppid()])); time.sleep(60)";
   const script = [
     "await import(" + JSON.stringify(bridge.href) + ");",
     'void globalThis[Symbol.for("umeko:bash-job")]({ shellConfig: { shell: ' + JSON.stringify(python) +
@@ -222,12 +230,104 @@ test("Windows bridge graceful shutdown closes the live command host within one s
     assert.equal(child.exitCode, null, error);
     return ready;
   }, "Bridge did not start its command host", 25_000);
-  const ppid = await until(async () => Number((await read({ logPath: mark })).trim()),
-    "Bridge did not launch its command", 10_000);
-  assert.ok(alive(ppid));
+  const [pid, ppid] = await until(async () => {
+    const value = (await read({ logPath: mark })).trim();
+    return value.endsWith("]") && JSON.parse(value);
+  }, "Bridge did not launch its command", 10_000);
+  assert.ok(alive(pid) && alive(ppid));
   const startTime = performance.now();
   child.stdin.write('{"type":"shutdown"}\n');
   assert.deepEqual(await exited, [0, null], error);
   assert.ok(performance.now() - startTime < 1_000, "Bridge shutdown took over one second");
   assert.equal(alive(ppid), false);
+  assert.equal(alive(pid), false);
+});
+
+test("Windows command host starts a fresh process at idle exit and during shutdown", { skip: !windows, timeout: 20_000 }, async t => {
+  const cwd = await workspace(t);
+  const armTimer = globalThis.setTimeout;
+  let idle;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (ms === 120_000) idle = callback;
+    return armTimer(callback, ms, ...args);
+  });
+
+  async function completed(name) {
+    const command = start(cwd, name, 'print("ran once")');
+    const { ppid } = await command.ready;
+    assert.equal((await command.exit).code, 0);
+    assert.equal((await read(command)).trim(), "ran once");
+    return ppid;
+  }
+  const first = await completed("first");
+  assert.equal(typeof idle, "function");
+  // Acquisition has reached the ready await. Fire the actual idle callback
+  // before its continuation can return the old host.
+  const atIdle = completed("idle-boundary");
+  idle();
+  const second = await atIdle;
+  assert.notEqual(second, first);
+
+  const atShutdown = completed("shutdown-boundary");
+  // Let acquisition return its ready host, then close it before launch runs.
+  const closing = new Promise(resolve => queueMicrotask(() => resolve(closeCommandHost())));
+  const [, third] = await Promise.all([closing, atShutdown]);
+  assert.notEqual(third, second);
+  await assertGone([first, second]);
+});
+
+test("Windows command host forgets a stopped command after its deadline and still goes idle", { skip: !windows, timeout: 20_000 }, async t => {
+  const cwd = await workspace(t);
+  const armTimer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout",
+    (callback, ms, ...args) => armTimer(callback, ms === 120_000 ? 500 : ms, ...args));
+  const proxy = join(cwd, "drop_stop.py");
+  // The worker and both command processes are real. This relay withholds the
+  // stop to emulate a worker that missed the deadline while stdin is full.
+  await writeFile(proxy, [
+    "import json, subprocess, sys",
+    "sys.stdin.reconfigure(encoding='utf-8')",
+    "worker = subprocess.Popen([sys.executable, " + JSON.stringify(main) + ", sys.argv[1]],",
+    "    stdin=subprocess.PIPE, stdout=sys.stdout, creationflags=subprocess.CREATE_NO_WINDOW)",
+    "try:",
+    "    for line in sys.stdin:",
+    "        if json.loads(line)['type'] != 'stop':",
+    "            worker.stdin.write(line.encode('utf-8'))",
+    "            worker.stdin.flush()",
+    "finally:",
+    "    worker.stdin.close()",
+    "    worker.wait(timeout=5)",
+  ].join("\n"));
+  const blocker = start(cwd, "blocked-stop", processTree.replace("creationflags=", "stdin=sys.stdin, creationflags="),
+    { hostScript: proxy, stdinOpen: true });
+  const { pid, ppid } = await blocker.ready;
+  const descendant = await until(async () => Number((await read(blocker)).trim()), "Grandchild did not start");
+  await assert.rejects(blocker.write("x".repeat(65_536)), /deadline/);
+  blocker.terminate();
+  assert.deepEqual(await blocker.exit, { code: 1, cleanup: "timed_out", remaining: null });
+  assert.ok(alive(ppid) && alive(pid) && alive(descendant));
+
+  const next = start(cwd, "after-timeout", 'print("host alive")', { hostScript: proxy });
+  assert.equal((await next.ready).ppid, ppid);
+  assert.equal((await next.exit).code, 0);
+  assert.equal((await read(next)).trim(), "host alive");
+  await assertGone([ppid, pid, descendant]);
+});
+
+test("Windows command host does not hold an idle Node child open", { skip: !windows, timeout: 15_000 }, async t => {
+  const cwd = await workspace(t);
+  const script = [
+    "import { launchCommand } from " + JSON.stringify(new URL("../runtime/command-process.mjs", import.meta.url).href) + ";",
+    "const options = " + JSON.stringify({ host: python, hostScript: main, file: python, fileArgs: ["-c", "pass"],
+      cwd, logPath: join(cwd, "out"), errPath: join(cwd, "err") }) + ";",
+    "const command = launchCommand(options);",
+    "const info = await command.ready;",
+    "if ((await command.exit).code !== 0) process.exitCode = 1;",
+    "console.log(info.ppid);",
+  ].join("\n");
+  const { stdout } = await execute(process.execPath, ["--input-type=module", "-e", script],
+    { cwd, windowsHide: true, timeout: 5_000 });
+  const ppid = Number(stdout.trim());
+  assert.ok(ppid);
+  await assertGone([ppid]);
 });
