@@ -385,7 +385,13 @@ ApplicationWindow {
         onAccepted: { backend.cowork.selectLaunchFolder(selectedFolder.toString()); Qt.callLater(composer.focusInput) }
         onRejected: Qt.callLater(composer.focusInput)
     }
-    FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
+    FolderDialog {
+        id: folderDialog
+        objectName: "localProjectFolderDialog"
+        title: I18n.t("选择工作目录")
+        onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString())
+        onRejected: if (!workspacePicker.newConversation) workspacePicker.open()
+    }
     WorkspacePicker {
         id: workspacePicker
         allowRemote: backend.desktopSettings.remoteWorkspaceEnabled === true
