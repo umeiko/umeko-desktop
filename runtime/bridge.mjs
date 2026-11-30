@@ -17,6 +17,7 @@ import { configureCoworkSubagents, coworkSubagentFromPrompt, coworkSubagentResou
 import { createInputQueue } from "./input-queue.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
+import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
@@ -1441,6 +1442,7 @@ async function shutdown() {
   piCommands.clear();
   clearDialogs();
   await backgroundJobs.disposeAll();
+  await closeCommandHost();
   await runtime?.dispose();
   await gatewayDispatcher?.close?.();
   unsubscribe?.();

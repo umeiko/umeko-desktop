@@ -323,8 +323,11 @@ def main():
     if pi.returncode or '"ok":true' not in pi.stdout or '"version":"' + PINNED_VERSION + '"' not in pi.stdout:
         raise RuntimeError("Packaged Pi self-test failed: " + pi.stdout[-1500:] + pi.stderr[-1500:])
     if not args.preview:
-        subprocess.run([str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)],
-                       env=environment, check=True, timeout=45)
+        command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
+        if sys.platform == 'win32':
+            command.append(str(executable))
+        subprocess.run(command, env=environment, check=True, timeout=45,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if sys.platform == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(output / "Umeko.app")], check=True)
     (report_dir / "result.json").write_text(json.dumps({"scope": "preview" if args.preview else "full", "gui": "passed", "pi": "passed", "terminal":"passed", "cli": "passed", "build": metadata}, indent=2), encoding="utf-8")
