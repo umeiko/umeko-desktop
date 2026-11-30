@@ -2032,8 +2032,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return active['path']
         return str(self.store.default_workspace)
 
-    @Slot(str, bool, result=str)
-    def selectLocalProjectDirectory(self, raw, create):
+    @Slot(str, bool, bool, result=str)
+    def selectLocalProjectDirectory(self, raw, create, recursive):
         from stat import S_ISDIR
 
         if self._cowork.active or self._view.cowork:
@@ -2056,18 +2056,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except FileNotFoundError:
                 if path.is_symlink():
                     return 'not_directory'
-                try:
-                    parent_mode = path.parent.stat().st_mode
-                except (FileNotFoundError, NotADirectoryError):
-                    return 'missing_parent'
-                if not S_ISDIR(parent_mode):
+                for parent in path.parents if recursive else (path.parent,):
+                    try:
+                        parent_mode = parent.stat().st_mode
+                    except FileNotFoundError:
+                        if not recursive or parent.is_symlink():
+                            return 'missing_parent'
+                        continue
+                    except NotADirectoryError:
+                        return 'not_directory' if recursive else 'missing_parent'
+                    if not S_ISDIR(parent_mode):
+                        return 'not_directory' if recursive else 'missing_parent'
+                    break
+                else:
                     return 'missing_parent'
                 if not create:
                     return 'missing'
                 try:
-                    # Only the one explicitly confirmed leaf is created. A
-                    # concurrent replacement is not a reason to overwrite it.
-                    path.mkdir()
+                    path.mkdir(parents=recursive)
                 except FileExistsError:
                     return 'changed'
                 mode = path.stat().st_mode

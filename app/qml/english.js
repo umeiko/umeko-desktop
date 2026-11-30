@@ -244,6 +244,8 @@ var strings = {
     "所选：": "Selected: ",
     "未选择": "None",
     "选用此路径": "Use this path",
+    "目录不存在。要创建此目录和缺失的上级目录吗？": "This directory does not exist. Create it and any missing parent folders?",
+    "创建目录并新建会话": "Create folder and start conversation",
     "Enter 进入目录  Esc 返回路径输入": "Enter opens a folder  Esc returns to the path input",
     "此目录下没有子目录": "No subdirectories here",
     "正在加载…": "Loading…",
