@@ -230,6 +230,12 @@ jobs:
         if: runner.os != 'Windows'
         run: bash setup.sh
 
+      - name: Resident command host
+        shell: bash
+        run: |
+          python scripts/build-command-host.py
+          node --test tests/native-command-host.test.mjs
+
       - name: Native platform regressions
         shell: bash
         run: |

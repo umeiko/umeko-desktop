@@ -209,6 +209,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     approvalChanged = Signal()
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
+    backgroundJobsChanged = Signal()
     reasoningChanged = Signal()
     reasoningDetectionChanged = Signal()
     retryChanged = Signal()
@@ -599,6 +600,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.contextUsageChanged.emit()
         self.reasoningChanged.emit()
         self.retryChanged.emit()
+        self.backgroundJobsChanged.emit()
         self.viewChanged.emit()
         self.agentResourcesChanged.emit()
         if record.transcript is not None and record.transcript.partial:
@@ -1800,6 +1802,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         usage = self._view.context_usage
         return usage if usage.get("model") == self._view.model else {}
 
+    @Property("QVariantList", notify=backgroundJobsChanged)
+    def backgroundJobs(self):
+        return self._view.background_jobs
+
+    @Slot(str)
+    def stopBackgroundJob(self, job_id):
+        record = self._view
+        if record.ready and record.process and any(
+            job["id"] == job_id and not job.get("stopping") for job in record.background_jobs
+        ):
+            self._write_pi({"type": "stop-background-job", "sessionId": record.background_jobs_session, "id": job_id}, record)
+
     @Property("QVariantList", notify=chatChanged)
     def sessionTree(self):
         return self._view.tree
@@ -1999,6 +2013,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def refreshAgent(self):
         if not self._view.busy:
+            if self._view.background_jobs_active:
+                self._view.stale = True
+                return self._command_pi("inspect")
             self._pool.retire(self._view)
             return self._command_pi("inspect")
         return False

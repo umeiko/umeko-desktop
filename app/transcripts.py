@@ -57,6 +57,20 @@ def automatic_vision_view(entry):
             'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
 
 
+def background_job_view(entry):
+    if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-background-job-result':
+        return None
+    details = entry.get('details')
+    if not isinstance(details, dict) or details.get('version') != 1 or not isinstance(details.get('jobs'), list):
+        return None
+    jobs = [job for job in details['jobs'] if isinstance(job, dict) and isinstance(job.get('id'), str)
+            and isinstance(job.get('command'), str) and job.get('status') in ('completed', 'failed', 'killed')]
+    if not jobs:
+        return None
+    return {'role': 'notice', 'text': '', 'customType': entry['customType'], 'backgroundJobs': jobs,
+            'entryId': entry['id'], 'timestamp': entry.get('timestamp')}
+
+
 def compaction_view(entry):
     """Read legacy receipts and typed transitions without changing native data."""
     if entry.get("type") != "custom" or entry.get("customType") != "umeko-compaction":
@@ -141,9 +155,9 @@ def present(entries, cwd, active_compactions=()):
     results = {e["message"].get("toolCallId"): e["message"] for e in entries if e.get("type") == "message" and e.get("message", {}).get("role") == "toolResult"}
     deliveries = [e["data"] for e in entries if e.get("type") == "custom" and e.get("customType") == "umeko-chatbox" and isinstance(e.get("data"), dict) and e["data"].get("version") == 1 and isinstance(e["data"].get("toolCallId"), str) and isinstance(e["data"].get("items"), list)]
     for entry in entries:
-        vision = automatic_vision_view(entry)
-        if vision:
-            messages.append(vision)
+        operation = automatic_vision_view(entry) or background_job_view(entry)
+        if operation:
+            messages.append(operation)
             continue
         receipt = compaction_view(entry)
         if receipt:

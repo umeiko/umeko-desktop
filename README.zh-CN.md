@@ -131,7 +131,7 @@ bash setup.sh
 bash Start-Umeko.sh
 ```
 
-Windows 使用 `./build.ps1`，macOS/Linux 使用 `bash build.sh` 打包。CI 在各平台的原生环境中构建，检查打包后的应用再上传。
+打包需要 Rust 1.88 或更新版本。Windows 使用 `./build.ps1`，macOS/Linux 使用 `bash build.sh`。CI 在各平台的原生环境中构建，检查打包后的应用再上传。
 
 [构建详情](docs/user-guide.md#build) · [测试方法](docs/user-guide.md#validation) · [CI 流水线](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 

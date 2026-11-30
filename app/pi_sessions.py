@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
 import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from .npm_config import npm_overrides
@@ -101,6 +103,9 @@ class SessionState:
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)
+    background_jobs: list = field(default_factory=list)
+    background_jobs_session: str = ""
+    background_job_reporting: bool = False
     auto_compaction_serial: int = 0
     compaction_running: bool = False
     compaction_event_id: str = ""
@@ -122,6 +127,10 @@ class SessionState:
     projection_dirty_from: int | None = None
     subagents: dict = field(default_factory=dict)
     subagents_active: bool = False
+
+    @property
+    def background_jobs_active(self):
+        return bool(self.background_jobs or self.background_job_reporting)
 
     @property
     def busy(self):
@@ -147,6 +156,9 @@ class PiSessionPool(QObject):
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
         self._admission_broken = set()
+        self._command_host = None
+        self._command_host_directory = None
+        self._command_host_auth = secrets.token_hex(32)
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -216,6 +228,33 @@ class PiSessionPool(QObject):
                 process.kill()
         QTimer.singleShot(0, stop)
 
+    def _configure_command_host(self, environment):
+        bundle = getattr(sys, "_MEIPASS", None)
+        directory = Path(bundle) / "command-host" if bundle else Path(__file__).resolve().parents[1] / "build/command-host"
+        executable = directory / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
+        if not executable.is_file():
+            return
+        if self._command_host_directory is None:
+            self._command_host_directory = TemporaryDirectory(prefix="umeko-command-host-")
+        endpoint = Path(self._command_host_directory.name) / "endpoint"
+        if self._command_host is None or self._command_host.state() == QProcess.NotRunning:
+            if self._command_host is not None:
+                self._command_host.deleteLater()
+            endpoint.unlink(missing_ok=True)
+            host = QProcess(self)
+            host_environment = QProcessEnvironment()
+            if os.name == "nt":
+                host_environment.insert("SystemRoot", os.environ.get("SystemRoot", r"C:\Windows"))
+            host_environment.insert("UMEKO_COMMAND_HOST_AUTH", self._command_host_auth)
+            host.setProcessEnvironment(host_environment)
+            host.setStandardOutputFile(QProcess.nullDevice())
+            host.setStandardErrorFile(QProcess.nullDevice())
+            host.start(str(executable), ["--serve", str(endpoint)])
+            self._command_host = host
+        environment.insert("UMEKO_COMMAND_HOST", str(executable))
+        environment.insert("UMEKO_COMMAND_HOST_ENDPOINT", str(endpoint))
+        environment.insert("UMEKO_COMMAND_HOST_AUTH", self._command_host_auth)
+
     def start(self, record, program, bridge, payload):
         from .windows_job import manage_qprocess
         process = manage_qprocess(QProcess(self))
@@ -240,6 +279,7 @@ class PiSessionPool(QObject):
             environment.insert("UMEKO_BASH_JOB_HOST", executable)
             if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
+        self._configure_command_host(environment)
         process.setProcessEnvironment(environment)
         process.setProgram(program)
         process.setArguments([str(bridge)])
@@ -307,6 +347,8 @@ class PiSessionPool(QObject):
         self.subagent_admission.remove_waiters(process)
         self.write(record, {"type": "shutdown"})
         record.process, record.ready, record.stale = None, False, False
+        if record.background_jobs_active:
+            self.event.emit(record, {"type": "background_jobs", "jobs": []})
         self.retiring.add(process)
         timer = QTimer(process)
         timer.setSingleShot(True)
@@ -315,7 +357,7 @@ class PiSessionPool(QObject):
 
     @staticmethod
     def protected(record):
-        return record.busy or record.subagents_active or bool(record.approval)
+        return record.busy or record.subagents_active or record.background_jobs_active or bool(record.approval)
 
     @staticmethod
     def _has_resources(record):
@@ -392,5 +434,12 @@ class PiSessionPool(QObject):
             if process.state() != QProcess.NotRunning:
                 process.kill()
                 process.waitForFinished(5000)
+        if self._command_host is not None:
+            self._command_host.closeWriteChannel()
+            if self._command_host.state() != QProcess.NotRunning and not self._command_host.waitForFinished(800):
+                self._command_host.kill()
+                self._command_host.waitForFinished(200)
+        if self._command_host_directory is not None:
+            self._command_host_directory.cleanup()
         for record in self.records.values():
             record.process = None

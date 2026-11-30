@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -89,7 +92,7 @@ const hostStartupMs = 5_000;
 const hostShutdownMs = 800;
 const maxControlLine = 2 * 1024 * 1024;
 const closedInput = "Standard input is closed for this command.";
-const failedHost = { code: 1, error: "Windows 命令宿主意外退出，当前命令已中断。", cleanup: "failed", remaining: null };
+const failedHost = { code: 1, error: "命令宿主意外退出，当前命令已中断。", cleanup: "failed", remaining: null };
 
 function commandEnvironment(env) {
   // A later override wins regardless of how the Windows name is cased.
@@ -104,23 +107,34 @@ function commandEnvironment(env) {
   return Object.fromEntries(entries.values());
 }
 
-class WindowsCommandHost {
-  constructor({ host, hostScript }, forget) {
-    this.child = spawn(host, [...(hostScript ? [hostScript] : []), "--umeko-command-host"], {
-      cwd: tmpdir(), env: { ...process.env, PYINSTALLER_RESET_ENVIRONMENT: "1" },
-      windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-    });
+class CommandHost {
+  constructor({ host, hostScript, nativeHost, port, commandHostAuth }, forget) {
+    if (port) {
+      const socket = createConnection({ host: "127.0.0.1", port });
+      this.child = socket;
+      this.input = this.output = socket;
+      this.kill = () => socket.destroy();
+      socket.write(JSON.stringify({ auth: commandHostAuth }) + "\n");
+    } else {
+      this.child = spawn(nativeHost || host, nativeHost ? [] : [...(hostScript ? [hostScript] : []), "--umeko-command-host"], {
+        cwd: tmpdir(), env: nativeHost ? process.env : { ...process.env, PYINSTALLER_RESET_ENVIRONMENT: "1" },
+        windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      });
+      this.input = this.child.stdin;
+      this.output = this.child.stdout;
+      this.kill = () => this.child.kill();
+    }
     this.commands = new Map();
     this.sequence = 0;
     this.ready = Promise.withResolvers();
     this.closed = Promise.withResolvers();
-    const lines = createInterface({ input: this.child.stdout });
+    const lines = createInterface({ input: this.output });
     const startupTimer = setTimeout(() => {
       this.closing = true;
-      this.child.kill();
+      this.kill();
     }, hostStartupMs);
-    this.child.stdin.on("error", () => {});
-    this.child.stdout.on("error", () => {});
+    this.input.on("error", () => {});
+    this.output.on("error", () => {});
     this.child.on("error", () => {});
     this.child.once("close", () => {
       clearTimeout(startupTimer);
@@ -131,7 +145,14 @@ class WindowsCommandHost {
       lines.close();
       this.ready.resolve(false);
       forget();
-      for (const command of this.commands.values()) command.finish(this.failure || failedHost);
+      for (const command of this.commands.values()) {
+        if (!windows && command.pid) {
+          // A forced Unix host exit does not close a Windows-style job handle.
+          // Reap known process groups before reporting the interrupted request.
+          try { terminateGroup(command.pid); } catch { /* Report unconfirmed cleanup. */ }
+        }
+        command.finish(this.failure || failedHost);
+      }
       this.commands.clear();
       this.closed.resolve();
     });
@@ -147,11 +168,14 @@ class WindowsCommandHost {
       } else {
         const command = this.commands.get(reply.cmdId);
         if (!command) return;
-        if (reply.type === "ready") command.ready.resolve({ pid: reply.pid, ppid: reply.ppid });
+        if (reply.type === "ready") {
+          command.pid = reply.pid;
+          command.ready.resolve({ pid: reply.pid, ppid: reply.ppid });
+        }
         if (reply.type === "write_ack") command.acknowledge(reply);
         if (reply.type === "exit") {
-          command.finish({ cleanup: reply.cleanup, remaining: reply.remaining, code: reply.exitCode,
-            ...(Object.hasOwn(reply, "error") ? { error: "Windows 命令启动或运行失败（" + (reply.error ?? "未知错误") + "）。" } : {}) });
+          command.finish({ cleanup: reply.cleanup, remaining: reply.remaining, code: reply.exitCode, signal: reply.signal,
+            ...(Object.hasOwn(reply, "error") ? { error: "命令启动或运行失败（" + (reply.error ?? "未知错误") + "）。" } : {}) });
         }
       }
     });
@@ -160,8 +184,8 @@ class WindowsCommandHost {
   setReferenced(ref) {
     const method = ref ? "ref" : "unref";
     this.child[method]();
-    this.child.stdin[method]?.();
-    this.child.stdout[method]?.();
+    this.input[method]?.();
+    this.output[method]?.();
   }
 
   scheduleIdle() {
@@ -174,8 +198,8 @@ class WindowsCommandHost {
 
   send(message, callback) {
     const line = JSON.stringify(message) + "\n";
-    if (Buffer.byteLength(line) > maxControlLine) throw new Error("Windows 命令宿主消息超过长度上限。");
-    this.child.stdin.write(line, callback);
+    if (Buffer.byteLength(line) > maxControlLine) throw new Error("命令宿主消息超过长度上限。");
+    this.input.write(line, callback);
   }
 
   close(ref = true) {
@@ -185,8 +209,8 @@ class WindowsCommandHost {
       this.closing = true;
       this.restartAfterClose = true;
       clearTimeout(this.idleTimer);
-      this.child.stdin.end('{"type":"shutdown"}\n');
-      this.shutdownTimer = setTimeout(() => this.child.kill(), hostShutdownMs);
+      this.input.end('{"type":"shutdown"}\n');
+      this.shutdownTimer = setTimeout(() => this.kill(), hostShutdownMs);
       if (!ref) this.shutdownTimer.unref();
     } else if (ref) {
       this.shutdownTimer?.ref();
@@ -196,7 +220,7 @@ class WindowsCommandHost {
 
   launch({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen }) {
     if (this.closing || this.exited) return undefined;
-    if (!this.child.stdin.writable) {
+    if (!this.input.writable) {
       void this.close();
       return undefined;
     }
@@ -229,7 +253,7 @@ class WindowsCommandHost {
     this.commands.set(cmdId, { ready, acknowledge, finish });
     try {
       this.send({ type: "launch", cmdId, args: [file, ...fileArgs], cwd,
-        env: commandEnvironment(env ?? process.env), stdoutPath: logPath, stderrPath: errPath, stdinOpen: stdinOpen === true },
+        env: windows ? commandEnvironment(env ?? process.env) : (env ?? process.env), stdoutPath: logPath, stderrPath: errPath, stdinOpen: stdinOpen === true },
         error => {
           if (!error) return;
           // A failed write can have reached the host in part. Close the
@@ -250,7 +274,7 @@ class WindowsCommandHost {
         cleanupTimer = setTimeout(() => {
           finish({ code: 1, cleanup: "timed_out", remaining: null });
         }, cleanupDeadlineMs);
-        if (this.closing || this.exited || !this.child.stdin.writable) return;
+        if (this.closing || this.exited || !this.input.writable) return;
         try {
           this.send({ type: "stop", cmdId });
         } catch {
@@ -285,7 +309,7 @@ class WindowsCommandHost {
 }
 
 async function getCommandHost(options) {
-  const key = JSON.stringify([options.host, options.hostScript ?? null]);
+  const key = JSON.stringify([options.port, options.nativeHost, options.host, options.hostScript ?? null]);
   while (true) {
     let host = commandHosts.get(key);
     if (host?.closing || host?.exited) {
@@ -294,7 +318,7 @@ async function getCommandHost(options) {
     }
     if (!host) {
       try {
-        host = new WindowsCommandHost(options, () => commandHosts.delete(key));
+        host = new CommandHost(options, () => commandHosts.delete(key));
       } catch {
         return undefined;
       }
@@ -307,14 +331,29 @@ async function getCommandHost(options) {
   }
 }
 
-function launchWindowsSession(options) {
+async function sharedHostPort(path, auth, cancelled) {
+  if (!path || !auth) return undefined;
+  const deadline = Date.now() + 2_000;
+  while (!cancelled() && Date.now() < deadline) {
+    try {
+      const port = Number(await readFile(path, "utf8"));
+      if (Number.isInteger(port) && port > 0 && port <= 65_535) return port;
+    } catch { /* The desktop may still be opening its listener. */ }
+    await delay(25);
+  }
+}
+
+function launchHostedSession(options) {
   let stopping = false, active;
   const cancelled = Promise.withResolvers();
   async function launch() {
+    const port = await sharedHostPort(options.commandHostEndpoint, options.commandHostAuth, () => stopping);
     while (!stopping) {
-      const host = await getCommandHost(options);
+      const shared = port ? await getCommandHost({ ...options, port }) : undefined;
       if (stopping) return undefined;
-      active = host ? host.launch(options) : launchWindowsHost(options);
+      const host = shared || await getCommandHost(options);
+      if (stopping) return undefined;
+      active = host ? host.launch(options) : windows && options.host ? launchWindowsHost(options) : launchDirect(options);
       if (active) return active;
     }
   }
@@ -398,6 +437,7 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
 }
 
 export function launchCommand(options) {
-  if (!windows || !options.host) return launchDirect(options);
-  return options.logPath && options.errPath ? launchWindowsSession(options) : launchWindowsHost(options);
+  if ((options.nativeHost || (windows && options.host)) && options.logPath && options.errPath)
+    return launchHostedSession(options);
+  return windows && options.host ? launchWindowsHost(options) : launchDirect(options);
 }

@@ -322,6 +322,12 @@ def main():
     (report_dir / "pi.log").write_text(pi.stdout + pi.stderr, encoding="utf-8")
     if pi.returncode or '"ok":true' not in pi.stdout or '"version":"' + PINNED_VERSION + '"' not in pi.stdout:
         raise RuntimeError("Packaged Pi self-test failed: " + pi.stdout[-1500:] + pi.stderr[-1500:])
+    command_host = resources / "command-host" / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
+    host_test = subprocess.run([str(node), "--test", str(ROOT / "tests/native-command-host.test.mjs")],
+        env={**environment, "UMEKO_TEST_COMMAND_HOST": str(command_host)}, timeout=45, capture_output=True)
+    (report_dir / "command-host.log").write_bytes(host_test.stdout + host_test.stderr)
+    if host_test.returncode:
+        raise RuntimeError("Packaged resident command host failed. See " + str(report_dir / "command-host.log"))
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':
