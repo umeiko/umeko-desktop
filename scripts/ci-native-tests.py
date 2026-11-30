@@ -11,6 +11,7 @@ import threading
 
 COMMON = [
     'tests.test_platform',
+    'tests.test_data_location',
     'tests.test_terminal_widget',
     'tests.test_skill_import',
     'tests.test_update',

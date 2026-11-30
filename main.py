@@ -58,12 +58,14 @@ def diagnostic(message):
         print(message, flush=True)
 
 
-def create_application():
+def create_application(data_location=None, *, owns_profile_lock=False):
     configure_qml_gc()
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     from app.webview import configure, configure_engine
     from app.desktop_preferences import configure_graphics, startup_settings
-    settings = startup_settings()
+    from app.data_location import resolve_data_location
+    data_location = data_location or resolve_data_location()
+    settings = startup_settings(data_location)
     configure_graphics(settings)
     configure(root, enabled=settings['webDisplay'] == 'embedded')
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -91,7 +93,16 @@ def create_application():
         if not engine.rootObjects(): raise RuntimeError("安装器界面加载失败")
         QTimer.singleShot(0, installer.begin)
         return app, engine, installer
-    controller = Controller(root)
+    controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
+    if data_location.unavailable is not None:
+        message = ('The saved data directory is unavailable. Umeko started in the default directory.'
+                   if controller.language == 'en' else '已保存的数据目录不可用，Umeko 已使用默认目录启动。')
+        QTimer.singleShot(0, lambda message=message: controller.toast.emit(message))
+    cleanup_source = os.environ.pop('UMEKO_DATA_MOVE_CLEANUP', '')
+    if cleanup_source:
+        message = (f'Data moved. Some old files could not be removed from {cleanup_source}'
+                   if controller.language == 'en' else f'数据已迁移，部分旧文件未能清理：{cleanup_source}')
+        QTimer.singleShot(0, lambda message=message: controller.toast.emit(message))
     launch_error = os.environ.pop('UMEKO_PREVIEW_LAUNCH_ERROR', '')
     if launch_error:
         QTimer.singleShot(0, lambda: controller.toast.emit(launch_error))
@@ -165,9 +176,16 @@ if __name__ == "__main__":
         import faulthandler
         _smoke_stacks = open(os.environ['UMEKO_SMOKE_STACKS'], 'w', encoding='utf-8')
         faulthandler.dump_traceback_later(30, file=_smoke_stacks)
-    from app.login_session import instance_for_launch
-    from app.preview_launch import profile_directory
-    instance_lock, continue_launch = instance_for_launch(profile_directory(), sys.argv)
+    from app.login_session import instance_for_launch, migration_in_progress
+    from app.data_location import resolve_data_location
+    data_location = resolve_data_location()
+    is_installer = "--install-update" in sys.argv
+    if not is_installer and migration_in_progress(data_location.anchor):
+        sys.exit(0)
+    instance_lock, continue_launch = instance_for_launch(data_location.directory, sys.argv)
+    if not is_installer and (migration_in_progress(data_location.anchor)
+                             or resolve_data_location().directory != data_location.directory):
+        sys.exit(0)
     if not continue_launch or ('--cli-host' in sys.argv and instance_lock is None):
         sys.exit(0)
     if instance_lock is None and not any(arg in sys.argv for arg in (
@@ -189,7 +207,7 @@ if __name__ == "__main__":
         if sys.platform == 'win32' and '--install-update' not in sys.argv:
             from app.windows_job import ensure_managed_job
             ensure_managed_job()
-        app, engine, controller = create_application()
+        app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
     except Exception as exc:
         diagnostic(str(exc))
         if not remote_smoke and not workdir_smoke and "--smoke" not in sys.argv and os.name == "nt":
