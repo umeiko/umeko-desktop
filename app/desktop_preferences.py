@@ -3,7 +3,8 @@ import json
 import os
 import sys
 from pathlib import Path
-from .platform_support import data_directory, legacy_data_directory
+from .data_location import resolve_data_location
+from .platform_support import legacy_data_directory
 from .subagent_admission import valid_subagent_limit
 
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
@@ -47,9 +48,12 @@ def validate_patch(value):
     return value
 
 
-def startup_settings():
-    custom = os.environ.get('UMEKO_DATA_DIR')
-    paths = [Path(custom)] if custom else [data_directory(), legacy_data_directory()]
+def startup_settings(location=None):
+    location = location or resolve_data_location()
+    paths = [location.directory]
+    if (location.directory == location.anchor and location.unavailable is None
+            and not os.environ.get('UMEKO_DATA_DIR')):
+        paths.append(legacy_data_directory())
     for directory in paths:
         path = directory / 'settings.json'
         if not path.is_file():

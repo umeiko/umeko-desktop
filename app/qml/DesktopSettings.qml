@@ -313,6 +313,12 @@ Column {
         }
     }
     Loader {
+        active: backend.dataLocation !== undefined
+        visible: active
+        width: parent.width
+        sourceComponent: DataDirectorySettings {}
+    }
+    Loader {
         active: Qt.platform.os === "windows"
         visible: active
         width: parent.width

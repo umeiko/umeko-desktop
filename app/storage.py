@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from ctypes import wintypes
 from .platform_support import data_directory, legacy_data_directory, migrate_profile, normalize_projects
+from .data_location import DataLocation, resolve_data_location
 from .api_keys import make_key
 from PySide6.QtCore import QLocale
 from .desktop_preferences import DEFAULTS as DESKTOP_DEFAULTS, normalize as desktop_settings
@@ -128,15 +129,15 @@ class Store:
     def default_workspace(self):
         return self.directory / 'workspace'
 
-    def __init__(self, directory: Path | None = None):
-        self.directory = directory
-        custom = os.environ.get("UMEKO_DATA_DIR")
-        if self.directory is None and custom:
-            self.directory = Path(custom)
-        if self.directory is None:
-            self.directory = data_directory()
-            previous = legacy_data_directory()
-            migrate_profile(previous, self.directory)
+    def __init__(self, directory: Path | None = None, *, location=None):
+        if directory is not None:
+            self.location = DataLocation(Path(directory), Path(directory))
+        else:
+            self.location = location or resolve_data_location()
+            if (self.location.directory == self.location.anchor and self.location.unavailable is None
+                    and not os.environ.get("UMEKO_DATA_DIR")):
+                migrate_profile(legacy_data_directory(), self.location.directory)
+        self.directory = self.location.directory
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "settings.json"
         self.data = copy.deepcopy(DEFAULTS)

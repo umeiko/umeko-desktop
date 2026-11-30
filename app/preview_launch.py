@@ -8,11 +8,11 @@ import subprocess
 import sys
 import time
 
-from .platform_support import data_directory
+from .data_location import resolve_data_location
 
 
 def profile_directory():
-    return Path(os.environ.get('UMEKO_DATA_DIR') or data_directory())
+    return resolve_data_location().directory
 
 
 def channel_state(directory):
@@ -52,7 +52,8 @@ def start_channel(directory, state, arguments=()):
         else:
             environment['LD_LIBRARY_PATH'] = original
     environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
-    environment['UMEKO_DATA_DIR'] = str(directory)
+    if Path(directory).resolve() != profile_directory():
+        environment['UMEKO_DATA_DIR'] = str(directory)
     return subprocess.Popen(command + list(arguments), cwd=working, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,

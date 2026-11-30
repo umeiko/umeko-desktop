@@ -81,6 +81,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
     remoteBrowseFinished = Signal(str, 'QVariantMap')
@@ -279,11 +280,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     proxyKeysChanged = Signal()
     editorText = Signal(str)
 
-    def __init__(self, root: Path, parent=None):
+    def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
         self._app_about = AppAbout(self)
-        self.store = Store()
+        self.store = Store(location=data_location)
+        self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
         self.store.external_change = self._settings_changed_externally
         self._remote_environments = RemoteEnvironments(self.store, self.remoteEnvironmentsChanged.emit)

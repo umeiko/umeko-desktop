@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRectF
 
-from .platform_support import data_directory
+from .data_location import resolve_data_location
 
 
 def native_rectangle(rectangle, factor):
@@ -49,7 +49,7 @@ class InputMethodTrace(QObject):
     def __init__(self, app):
         super().__init__(app)
         self._app = app
-        profile = Path(os.environ["UMEKO_DATA_DIR"]) if os.environ.get("UMEKO_DATA_DIR") else data_directory()
+        profile = resolve_data_location().directory
         self.path = profile / "logs" / "ime-geometry.log"
         self._event = "startup"
         self._failed = False

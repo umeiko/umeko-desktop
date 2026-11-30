@@ -8,16 +8,21 @@ ApplicationWindow {
     visible: true
     width: 360; height: Math.max(380, content.implicitHeight + 64)
     minimumWidth: 320; minimumHeight: 360
-    title: english ? "Umeko Update" : "Umeko 更新"
+    title: migrating ? (english ? "Umeko Data Migration" : "Umeko 数据迁移") : (english ? "Umeko Update" : "Umeko 更新")
     color: "#f7f9fd"
     readonly property string state: installer.status.state || "waiting"
     readonly property bool english: installer.language === "en"
+    readonly property bool migrating: installer.migration === true
     readonly property bool settled: state === "complete" || state === "error"
     readonly property string statusText: {
         switch (state) {
-        case "complete": return installer.status.launchError || (english ? "Installed" : "安装完成")
+        case "complete": return installer.status.launchError || (migrating
+            ? (english ? "Migration complete" : "迁移完成") : (english ? "Installed" : "安装完成"))
         case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
         case "waiting": return english ? "Waiting for Umeko…" : "等待退出…"
+        case "scanning": return english ? "Scanning data…" : "正在读取目录…"
+        case "copying": return english ? "Copying data…" : "正在迁移数据…"
+        case "activating": return english ? "Saving the new location…" : "正在切换目录…"
         case "verifying": return english ? "Verifying…" : "校验中…"
         default: return english ? "Installing…" : "安装中…"
         }
@@ -71,7 +76,9 @@ ApplicationWindow {
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 112; implicitHeight: 36
             visible: window.settled; enabled: window.settled
-            text: window.state === "complete" ? (window.english ? "Launch" : "启动") : (window.english ? "Close" : "关闭")
+            text: window.state === "complete" ? (window.english ? "Launch" : "启动")
+                  : installer.canReturn === true ? (window.english ? "Return to Umeko" : "返回 Umeko")
+                  : (window.english ? "Close" : "关闭")
             onClicked: installer.finish()
             background: Rectangle { radius: 7; color: parent.down ? "#436aa9" : parent.hovered ? "#5d85c4" : "#527bbd" }
             contentItem: Text {
