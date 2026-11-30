@@ -233,8 +233,12 @@ class PiSessionPool(QObject):
             environment.insert(key, value)
         environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
         if os.name == "nt":
-            environment.insert("UMEKO_BASH_JOB_HOST", sys.executable)
-            if not getattr(sys, "frozen", False):
+            frozen = getattr(sys, "frozen", False)
+            # The venv redirector starts a second process on Windows. The
+            # stdlib-only command host can run directly under the base Python.
+            executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
+            environment.insert("UMEKO_BASH_JOB_HOST", executable)
+            if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
         process.setProcessEnvironment(environment)
         process.setProgram(program)

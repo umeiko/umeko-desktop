@@ -158,7 +158,7 @@ finally:
     # retain actual process/filesystem/tool branches, not the shared Node suite.
     if sys.platform in ('win32', 'darwin'):
         if os.name == 'nt':
-            os.environ['UMEKO_TEST_PYTHON'] = sys.executable
+            os.environ['UMEKO_TEST_PYTHON'] = getattr(sys, '_base_executable', sys.executable)
         cases = NODE_HOST + (NODE_WINDOWS if os.name == 'nt' else NODE_MAC)
         pattern = '^(?:' + '|'.join(re.escape(name) for _, name in cases) + ')$'
         files = list(dict.fromkeys(f'tests/{module}.test.mjs' for module, _ in cases))

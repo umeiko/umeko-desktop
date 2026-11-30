@@ -13,15 +13,18 @@ import unittest
 from tests.test_windows_desktop_job import ROOT, _wait_json
 
 
+HOST_PYTHON = getattr(sys, "_base_executable", sys.executable)
+
+
 @unittest.skipUnless(sys.platform == "win32", "requires Windows Job Objects")
 class WindowsCommandHostTests(unittest.TestCase):
     def test_legacy_host_wire_format(self):
         with tempfile.TemporaryDirectory(prefix="umeko-legacy-host-") as directory:
-            with subprocess.Popen([sys.executable, str(ROOT / "main.py"), "--umeko-bash-job"],
+            with subprocess.Popen([HOST_PYTHON, str(ROOT / "main.py"), "--umeko-bash-job"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=directory,
                                   creationflags=subprocess.CREATE_NO_WINDOW) as proc:
                 try:
-                    request = {"cwd": directory, "args": [sys.executable, "-c",
+                    request = {"cwd": directory, "args": [HOST_PYTHON, "-c",
                                "import sys; sys.stdout.buffer.write(b'legacy')"]}
                     proc.stdin.write(json.dumps(request).encode() + b"\n")
                     proc.stdin.flush()
@@ -43,7 +46,7 @@ class WindowsCommandHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="umeko-host-pi-") as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
             marker = root / "pids.json"
-            python = json.dumps(sys.executable)
+            python = json.dumps(HOST_PYTHON)
             process_tree = """
 import json, os, subprocess, sys, time
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
