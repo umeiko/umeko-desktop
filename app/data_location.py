@@ -173,7 +173,9 @@ def copy_profile(source, target, stage, entries, publish):
         else:
             digest = hashlib.sha256()
             with old.open('rb') as reader, new.open('xb') as writer:
-                if file_identity(os.fstat(reader.fileno())) != identity:
+                opened = os.fstat(reader.fileno())
+                # Windows only adds executable permission bits to path-based stat.
+                if not stat.S_ISREG(opened.st_mode) or file_identity(opened)[1:] != identity[1:]:
                     raise OSError(f'迁移期间文件发生变化：{relative}')
                 for chunk in iter(lambda: reader.read(CHUNK_SIZE), b''):
                     writer.write(chunk)

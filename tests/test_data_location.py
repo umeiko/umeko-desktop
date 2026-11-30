@@ -36,6 +36,7 @@ class DataLocationTests(unittest.TestCase):
         self.session.write_text(json.dumps({'type': 'session', 'cwd': str(self.workspace)}) + '\n'
                                 + json.dumps(self.session_body) + '\n' + json.dumps(attachment) + '\n', encoding='utf-8')
         (self.workspace / 'report.txt').write_bytes(b'unchanged report')
+        (self.workspace / 'runtime-helper.exe').write_bytes(b'owned runtime file fixture')
         self.external = self.root / 'external'
         self.external.mkdir()
         (self.external / 'kept.txt').write_text('outside', encoding='utf-8')
@@ -62,6 +63,7 @@ class DataLocationTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.anchor.iterdir()], [LOCATION_FILE])
         self.assertEqual(resolve_data_location(self.anchor).directory, self.target)
         self.assertEqual((self.target / 'workspace/report.txt').read_bytes(), b'unchanged report')
+        self.assertEqual((self.target / 'workspace/runtime-helper.exe').read_bytes(), b'owned runtime file fixture')
         pointer = json.loads((self.anchor / LOCATION_FILE).read_text(encoding='utf-8'))
         identity = json.loads((self.target / IDENTITY_FILE).read_text(encoding='utf-8'))
         self.assertEqual(pointer['id'], identity['id'])
