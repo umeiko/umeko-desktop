@@ -32,6 +32,7 @@ import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills } from "./coordinator-skills.mjs";
+import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -74,6 +75,8 @@ function configureGatewayFetch(gatewayUrl) {
 const { isRetryableAssistantError, isContextOverflow } = await import("@earendil-works/pi-ai/compat");
 const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
+const { prepareCompaction, compact: compactContext, estimateMessagesTokens, estimateProjectedContextTokens } =
+  await import(new URL("./core/compaction/index.js", entry));
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -131,6 +134,8 @@ const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
 let pendingMemberModel;
 let windowsSandbox;
+let asyncAutoCompactionEnabled = false;
+let activeAsyncCompaction = null;
 const powerShellEnabled = () => windowsPowerShellEnabled(windowsSandbox);
 const desktopBlockedTools = () => powerShellEnabled() ? [] : ["powershell"];
 const shellHints = name => windowsShellHints(name, { powerShellEnabled: powerShellEnabled() });
@@ -360,18 +365,6 @@ async function bindSession(session) {
     return blockedSessions.has(session) ? {block:true,reason:"This run was stopped"} : result;
   };
   const originalPrepareRequest = session.agent.prepareRequest;
-  if (config.globalCoordinator) {
-    session.agent.prepareRequest = async (request, signal) => {
-      const next = pendingMemberModel;
-      if (next && !signal?.aborted) {
-        pendingMemberModel = undefined;
-        await selectModel(next.model);
-        if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
-        emit({type:"member_model_applied", model:next.model, reasoningEffort:next.reasoningEffort});
-      }
-      return await originalPrepareRequest?.({...request,model:session.model}, signal);
-    };
-  }
   let activeCompaction;
   const publishCompaction = data => {
     const entryId = session.sessionManager.appendCustomEntry("umeko-compaction", data);
@@ -416,6 +409,36 @@ async function bindSession(session) {
     const usage = contextUsage(session), serialized = JSON.stringify(usage);
     if (serialized !== lastContext) { lastContext = serialized; emit({ type: "context_usage", usage }); }
   };
+  const asyncCompaction = createAsyncCompactionController({
+    session,
+    compactionApi: {
+      prepareCompaction,
+      compact: compactContext,
+      estimateMessagesTokens,
+      estimateProjectedContextTokens,
+    },
+    isEnabled: () => asyncAutoCompactionEnabled && !closing,
+    isCurrentSession: () => runtime?.session === session,
+    emit,
+    publishContext,
+  });
+  activeAsyncCompaction = asyncCompaction;
+  if (originalPrepareRequest) {
+    session.agent.prepareRequest = async (request, signal) => {
+      asyncCompaction.beforePrepareRequest();
+      if (config.globalCoordinator) {
+        const next = pendingMemberModel;
+        if (next && !signal?.aborted) {
+          pendingMemberModel = undefined;
+          await selectModel(next.model);
+          if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
+          emit({type:"member_model_applied", model:next.model, reasoningEffort:next.reasoningEffort});
+        }
+        return await originalPrepareRequest?.({...request,model:session.model}, signal);
+      }
+      return await originalPrepareRequest?.(request, signal);
+    };
+  }
   const originalPayload = session.agent.onPayload;
   const configurePayload = async (payload, model) => {
     const optional = ['stream', 'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
@@ -525,8 +548,11 @@ async function bindSession(session) {
       if (retryState.active) retry({ active: false });
     }
     if (["entry_appended", "message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
+    asyncCompaction.observeEvent(event);
   });
   unsubscribe = () => {
+    asyncCompaction.dispose();
+    if (activeAsyncCompaction === asyncCompaction) activeAsyncCompaction = null;
     session.sendCustomMessage = originalSendCustomMessage;
     session.agent.beforeToolCall = originalBeforeToolCall;
     session.agent.prepareRequest = originalPrepareRequest;
@@ -802,6 +828,7 @@ async function init(input) {
     allowedTools: input.pluginSessionPolicy.allowedTools, pluginApprovalRequired: input.pluginSessionPolicy.mode === 'ask', dangerousAllowed: false};
   configureUmekoDocs({directory: input.docsDir || join(input.agentDir, "cache", "umeko-docs"), models: input.models});
   reasoningEffort = validEffort(input.reasoningEffort) ? input.reasoningEffort : "off";
+  asyncAutoCompactionEnabled = input.agent?.asyncAutoCompaction === true;
   setGateway(input.gateway);
   configureGatewayFetch(input.gateway);
   process.env.PI_CODING_AGENT_DIR = input.agentDir;
@@ -1111,6 +1138,7 @@ async function selectModel(alias) {
   }
   const model = modelRuntime.getModel("umeko", alias);
   if (!model) throw new Error("模型未配置");
+  activeAsyncCompaction?.cancel("cancelled");
   await runtime.session.setModel(model);
   selectedModel = model;
   runtime.session.settingsManager?.applyOverrides?.({ retry: { ...NETWORK_RETRY, maxRetries, provider: { maxRetries: 0 } } });
@@ -1162,6 +1190,7 @@ function adoptAgentRun(session) {
 function stopRun() {
   if (stopWork) return stopWork;
   const session = runtime?.session;
+  activeAsyncCompaction?.cancel("cancelled");
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
@@ -1269,6 +1298,12 @@ async function execute(input) {
   if (input.type === "tool_permission_mode") {
     if (!["auto", "ask"].includes(input.mode)) { emit({ type: "error", message: "Invalid tool permission mode" }); return; }
     permissionPolicy = { ...permissionPolicy, mode: config?.pluginSessionPolicy?.mode === 'ask' ? 'ask' : input.mode, language: input.language || permissionPolicy.language, dataDir: input.dataDir || permissionPolicy.dataDir };
+    return;
+  }
+  if (input.type === "async_auto_compaction") {
+    asyncAutoCompactionEnabled = input.enabled === true;
+    if (config?.agent) config.agent.asyncAutoCompaction = asyncAutoCompactionEnabled;
+    activeAsyncCompaction?.setEnabled(asyncAutoCompactionEnabled);
     return;
   }
   if (input.type === "windows_sandbox") {
@@ -1392,8 +1427,8 @@ async function execute(input) {
       await subagents.command(input.command);
     }
     else if (input.type === "fork") await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
-    else if (input.type === "navigate") { clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
-    else if (input.type === "compact") await runtime.session.compact(input.customInstructions);
+    else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
+    else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
     else if (input.type === "reload") await reloadSession(runtime.session);
     else if (input.type === "rename") runtime.session.setSessionName(input.title);
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
@@ -1432,6 +1467,8 @@ let rl;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  activeAsyncCompaction?.dispose();
+  activeAsyncCompaction = null;
   sandboxPreparation.close();
   loopReview.clear();
   umekoControl.clear();

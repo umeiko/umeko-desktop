@@ -1197,10 +1197,11 @@ Item {
                     property var modelData: rowShell.modelData
                     property int index: rowShell.index
                     readonly property bool compactionNotice: modelData.customType === "umeko-compaction"
+                    readonly property bool asyncCompactionNotice: modelData.customType === "umeko-async-compaction"
                     readonly property bool dshInterruptionNotice: modelData.customType === "umeko-dsh-interruption"
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
-                    readonly property bool statusNotice: compactionNotice || dshInterruptionNotice || gatewayContinuationNotice || networkRetryNotice
+                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || dshInterruptionNotice || gatewayContinuationNotice || networkRetryNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
@@ -1341,6 +1342,53 @@ Item {
                         font.pixelSize: Theme.font(12, visible, chatSelection)
                     }
                     Loader {
+                        id: asyncCompactionLoader
+                        active: !modelData._loading && messageRow.asyncCompactionNotice
+                        visible: active
+                        x: 33
+                        width: parent.width - 33
+                        sourceComponent: Rectangle {
+                            id: asyncCompactionTag
+                            objectName: "asyncCompactionTag_" + messageRow.index
+                            implicitWidth: Math.min(parent.width, asyncTagRow.implicitWidth + 20)
+                            implicitHeight: Theme.control(24)
+                            width: implicitWidth
+                            height: implicitHeight
+                            radius: height / 2
+                            color: Theme.hover
+                            border.width: 1
+                            border.color: Theme.line
+                            Row {
+                                id: asyncTagRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Rectangle {
+                                    id: asyncPulseDot
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    color: Theme.muted
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    SequentialAnimation on opacity {
+                                        running: asyncCompactionTag.visible
+                                        loops: Animation.Infinite
+                                        NumberAnimation { from: 0.9; to: 0.25; duration: 800; easing.type: Easing.InOutSine }
+                                        NumberAnimation { from: 0.25; to: 0.9; duration: 800; easing.type: Easing.InOutSine }
+                                    }
+                                }
+                                Text {
+                                    objectName: "asyncCompactionTagText_" + messageRow.index
+                                    font.family: Theme.fontFamily
+                                    text: I18n.t("正在后台压缩中")
+                                    textFormat: Text.PlainText
+                                    color: Theme.muted
+                                    font.pixelSize: Theme.font(11, visible, chatSelection)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                        }
+                    }
+                    Loader {
                         id: compactionLoader
                         active: !modelData._loading && messageRow.compactionNotice
                         visible: active
@@ -1350,19 +1398,25 @@ Item {
                             id: compactionEvent
                             objectName: "compactionEvent_" + messageRow.index
                             readonly property var record: modelData.compaction || ({})
+                            readonly property bool isAsync: record.async === true
                             readonly property string eventState: record.state || "success"
-                            readonly property string heading: eventState === "running" ? I18n.t("正在压缩上下文") : eventState === "failure" ? I18n.t("上下文压缩失败") : I18n.t("上下文已压缩")
+                            readonly property string heading: isAsync && eventState === "success" ? I18n.t("已完成压缩") : eventState === "running" ? I18n.t("正在压缩上下文") : eventState === "failure" ? I18n.t("上下文压缩失败") : I18n.t("上下文已压缩")
                             property bool expanded: false
                             spacing: 6
                             onExpandedChanged: if (!expanded)
                                 chatSelection.hideDetails(messageRow.index, 0, 1)
-                            Item {
-                                width: Math.min(parent.width, compactionHeading.implicitWidth)
+                            Rectangle {
+                                width: Math.min(parent.width, compactionHeading.implicitWidth + (compactionEvent.isAsync ? 20 : 0))
                                 height: Theme.control(24)
+                                radius: compactionEvent.isAsync ? height / 2 : 0
+                                color: compactionEvent.isAsync ? Theme.hover : "transparent"
+                                border.width: compactionEvent.isAsync ? 1 : 0
+                                border.color: Theme.line
                                 Row {
                                     id: compactionHeading
+                                    x: compactionEvent.isAsync ? 10 : 0
                                     height: parent.height
-                                    spacing: 7
+                                    spacing: compactionEvent.isAsync ? 5 : 7
                                     ActivitySpinner {
                                         visible: compactionEvent.eventState === "running"
                                         width: Theme.icon(12)
@@ -1370,16 +1424,17 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
+                                        objectName: "compactionEventHeading_" + messageRow.index
                                         font.family: Theme.fontFamily
                                         text: compactionEvent.heading
                                         color: compactionHover.interactionHovered ? Theme.ink : Theme.muted
-                                        font.pixelSize: Theme.font(12, visible, chatSelection)
+                                        font.pixelSize: Theme.font(compactionEvent.isAsync ? 11 : 12, visible, chatSelection)
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Glyph {
                                         name: compactionEvent.expanded ? "chevron-down" : "chevron-right"
-                                        width: Theme.icon(12)
-                                        height: Theme.icon(12)
+                                        width: Theme.icon(compactionEvent.isAsync ? 11 : 12)
+                                        height: Theme.icon(compactionEvent.isAsync ? 11 : 12)
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }

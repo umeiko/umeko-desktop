@@ -115,6 +115,7 @@ DEFAULTS = {
     "auxiliaryVision": VISION_DEFAULTS,
     "desktop": DESKTOP_DEFAULTS,
     "agent": {"maxTokens": 32768, "maxContextImages": 3, "outputLimitDefaultVersion": 1, "instructions": "", "autoCompaction": True,
+              "asyncAutoCompaction": False,
               "agentDir": "", "skillPaths": [], "extensionPaths": [], "safeMode": False, "toolPermissionMode": "auto",
               "automaticWorktrees": False,
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
