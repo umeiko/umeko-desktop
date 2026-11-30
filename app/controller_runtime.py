@@ -32,6 +32,31 @@ def _clear_network_activity(record):
     return start
 
 
+def _clear_async_compaction_notice(record):
+    first = next((i for i, row in enumerate(record.messages)
+                  if row.get('customType') == 'umeko-async-compaction'), None)
+    if first is not None:
+        record.messages[first:] = [row for row in record.messages[first:]
+                                   if row.get('customType') != 'umeko-async-compaction']
+    return first
+
+
+def _inject_async_compaction_notice(record):
+    if not record.async_compaction_running or not record.async_compaction_notice:
+        return
+    if any(row.get('customType') == 'umeko-async-compaction' for row in record.messages):
+        return
+    notice = copy.deepcopy(record.async_compaction_notice)
+    anchor = (notice.get('asyncCompaction') or {}).get('anchorEntryId') or ''
+    if anchor:
+        position = next((i for i, row in enumerate(record.messages)
+                         if row.get('entryId') == anchor), None)
+        if position is not None:
+            record.messages.insert(position + 1, notice)
+            return
+    record.messages.append(notice)
+
+
 class PiControllerMixin:
     def _turn_status(self, record):
         """Execution is live only in this process; terminal UI metadata survives reopening."""
@@ -81,7 +106,9 @@ class PiControllerMixin:
         def build():
             snapshot = self.transcripts.open(file, leaf=leaf, cancelled=lambda: self._closing, focus=focus)
             entries = snapshot.covered_ids(message.get('entryId') for message in captured)
-            covered = {id(message) for message in captured if canonical or message.get('entryId') in entries}
+            covered = {id(message) for message in captured
+                       if message.get('customType') != 'umeko-async-compaction'
+                       and (canonical or message.get('entryId') in entries)}
             return {'snapshot':snapshot, 'captured':covered, 'file':file, 'request':request}
         self._job('transcript:' + record.key, build)
 
@@ -181,9 +208,6 @@ class PiControllerMixin:
             metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
             self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
-        if record.draft_model_roles:
-            self.store.data["sessionMeta"][record.id].setdefault("modelRoles", record.draft_model_roles)
-            record.draft_model_roles = {}
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -225,8 +249,7 @@ class PiControllerMixin:
             self._pool.retire(record)
 
     def _pi_command_payload(self, record, action, **values):
-        roles = self.model_roles_for(record) if not record.global_agent else {}
-        return {"type": action, "model": record.model or self.store.data["selectedModel"], "modelRoles": roles,
+        return {"type": action, "model": record.model or self.store.data["selectedModel"],
                 "reasoningEffort": record.reasoning_effort, **values,
                 "systemPromptEnabled": self._desktop_plugins.system_prompt_enabled(record),
                 "widgetPrompts": self._desktop_plugins.prompt_sources(record)}
@@ -269,7 +292,7 @@ class PiControllerMixin:
             ssh_command = os.environ.get('UMEKO_TEST_SSH_COMMAND')
             if ssh_command:
                 payload['remoteTestSshCommand'] = json.loads(ssh_command)
-        if record.provider == GROUP_PROVIDER or record.global_agent or GROUP_MODEL in payload.get("modelRoles", {}).values():
+        if record.provider == GROUP_PROVIDER or record.global_agent:
             group = self.gateway.model_group_descriptor()
             if group is None and record.provider == GROUP_PROVIDER:
                 raise RuntimeError("模型组没有可用模型")
@@ -365,7 +388,7 @@ class PiControllerMixin:
             self._finish_turn(record, failed=True)
             record.prompt_started = None
             self.toast.emit(str(error))
-            if record.messages and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
+            if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                 record.messages[-1].update(text=str(error), error=True)
             self.chatChanged.emit()
             return False
@@ -435,7 +458,6 @@ class PiControllerMixin:
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
             self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
-                "modelRoles": self.model_roles_for(record),
                 "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
             if terminal_record is None:
                 record.attachments, record.draft = [], ""
@@ -691,23 +713,64 @@ class PiControllerMixin:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
             self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])])
+        elif kind == "async_compaction":
+            state = event.get("state", "")
+            if state == "running":
+                if (removed := _clear_async_compaction_notice(record)) is not None:
+                    dirty = min(dirty, removed)
+                record.async_compaction_running = True
+                record.async_compaction_event_id = event.get("eventId", "")
+                notice = {
+                    "role": "notice",
+                    "text": "",
+                    "error": False,
+                    "customType": "umeko-async-compaction",
+                    "asyncCompaction": {
+                        "eventId": record.async_compaction_event_id,
+                        "state": "running",
+                        "before": event.get("before"),
+                        "threshold": event.get("threshold"),
+                        "contextWindow": event.get("contextWindow"),
+                        "anchorEntryId": event.get("anchorEntryId", ""),
+                    },
+                    "timestamp": event.get("timestamp", ""),
+                }
+                record.async_compaction_notice = notice
+                record.messages.append(copy.deepcopy(notice))
+                transcript = True
+            else:
+                if not record.async_compaction_event_id or event.get("eventId") in ("", None, record.async_compaction_event_id):
+                    record.async_compaction_running = False
+                    record.async_compaction_event_id = ""
+                    record.async_compaction_notice = None
+                    if (removed := _clear_async_compaction_notice(record)) is not None:
+                        dirty, transcript = min(dirty, removed), True
         elif kind == "compaction_event":
             if event.get("mode") == "auto" and event.get("state") == "success":
                 record.auto_compaction_serial += 1
             row = compaction_view({"type": "custom", "customType": "umeko-compaction",
                 "data": event, "id": event.get("entryId"), "timestamp": event.get("timestamp")})
             if row:
-                found = next((i for i, message in enumerate(record.messages)
-                    if message.get("compaction", {}).get("eventId") == event.get("eventId")), None)
-                if found is None:
+                if event.get("async") is True:
+                    if (removed := _clear_async_compaction_notice(record)) is not None:
+                        dirty = min(dirty, removed)
+                    record.async_compaction_running = False
+                    record.async_compaction_event_id = ""
+                    record.async_compaction_notice = None
                     record.messages.append(row)
+                    transcript = True
                 else:
-                    record.messages[found]["compaction"] = row["compaction"]
-                    dirty = min(dirty, found)
-                record.compaction_running = event.get("state") == "running"
-                record.compaction_event_id = event.get("eventId", "") if record.compaction_running else ""
-                record.tool_status = "正在压缩上下文" if record.compaction_running else ""
-                transcript = True
+                    found = next((i for i, message in enumerate(record.messages)
+                        if message.get("compaction", {}).get("eventId") == event.get("eventId")), None)
+                    if found is None:
+                        record.messages.append(row)
+                    else:
+                        record.messages[found]["compaction"] = row["compaction"]
+                        dirty = min(dirty, found)
+                    record.compaction_running = event.get("state") == "running"
+                    record.compaction_event_id = event.get("eventId", "") if record.compaction_running else ""
+                    record.tool_status = "正在压缩上下文" if record.compaction_running else ""
+                    transcript = True
         elif kind == "message" and event.get("role") == "assistant":
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
@@ -861,6 +924,7 @@ class PiControllerMixin:
             else:
                 active = {record.compaction_event_id} if record.process and record.compaction_running else set()
                 record.messages = [compaction_status(message, active) for message in event["messages"]]
+                _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True
             self._update_pi_resources(record, event["resources"])
@@ -931,6 +995,11 @@ class PiControllerMixin:
             if kind == "done":
                 self._subagents.process_ready(record)
             if kind == "exit":
+                if (removed := _clear_async_compaction_notice(record)) is not None:
+                    dirty, transcript = min(dirty, removed), True
+                record.async_compaction_running = False
+                record.async_compaction_event_id = ""
+                record.async_compaction_notice = None
                 for child in list(record.subagents.values()):
                     if child.get("status") in ("queued", "running"):
                         self._subagents.merge(record, {**child, "status": "stopped"})
@@ -938,7 +1007,7 @@ class PiControllerMixin:
                 if was_busy:
                     record.failed = True
                     message = event.get("message") or "Pi 内核已退出，原生会话保存在本机"
-                    if record.messages and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
+                    if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                         record.messages[-1].update(text=message, error=True)
                         transcript = True
                     if visible:

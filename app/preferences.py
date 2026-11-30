@@ -5,8 +5,8 @@ import math
 import sys
 import urllib.parse
 from pathlib import Path
-from PySide6.QtCore import Slot, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QObject, Property, QProcess, Slot, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from .gateway import (
     validate_base_url,
     validate_request_max_retries,
@@ -17,6 +17,91 @@ from umeko_provider_sdk.network import validate_ca_file
 
 
 class PreferencesMixin:
+    @Property('QVariantMap', constant=True)
+    def dataLocation(self):
+        location = self.store.location
+        return {'directory': str(location.directory), 'defaultDirectory': str(location.anchor),
+                'fallback': location.unavailable is not None, 'unavailableDirectory': location.unavailable or ''}
+
+    @Slot(QObject)
+    def chooseDataDirectory(self, window):
+        from PySide6.QtWidgets import QFileDialog
+        from .native_folder_dialog import linux_folder_command
+        from .update import update_environment
+        if getattr(self, '_data_directory_dialog', None) is not None:
+            return
+        title = ('Choose Umeko data directory' if self.language == 'en' else '选择 Umeko 数据目录')
+        current = self.store.location.directory
+        x11_window = int(window.winId()) if window and QGuiApplication.platformName() == 'xcb' else 0
+        command = linux_folder_command(current, title, x11_window=x11_window)
+
+        def qt_dialog():
+            selected = QFileDialog.getExistingDirectory(None, title, str(current), QFileDialog.ShowDirsOnly)
+            if selected:
+                self.dataDirectoryPicked.emit(selected)
+
+        if not command:
+            qt_dialog()
+            return
+        picker = QProcess(self)
+        self._data_directory_dialog = picker
+        picker.setProcessEnvironment(update_environment())
+
+        def finished(code, status):
+            selected = bytes(picker.readAllStandardOutput()).decode('utf-8', errors='replace').rstrip('\r\n')
+            self._data_directory_dialog = None
+            picker.deleteLater()
+            if code == 0 and status == QProcess.NormalExit and selected:
+                self.dataDirectoryPicked.emit(selected)
+
+        def failed(error):
+            if error == QProcess.FailedToStart:
+                self._data_directory_dialog = None
+                picker.deleteLater()
+                qt_dialog()
+
+        picker.finished.connect(finished)
+        picker.errorOccurred.connect(failed)
+        picker.start(command[0], command[1:])
+
+    @Slot(str, result='QVariantMap')
+    def inspectDataDirectory(self, path):
+        try:
+            if not path.strip() or '\0' in path:
+                raise ValueError('请输入有效的绝对目录路径。')
+            target = Path(path).expanduser()
+            if not target.is_absolute():
+                raise ValueError('请输入有效的绝对目录路径。')
+            target = target.resolve()
+            if target.exists() and not target.is_dir():
+                raise ValueError('该路径指向文件。请选择或输入目录。')
+            return {'directory': str(target), 'missing': not target.is_dir()}
+        except (OSError, ValueError, RuntimeError) as error:
+            self.toast.emit(str(error))
+            return {}
+
+    @Slot(str, bool, result=bool)
+    def moveDataLocation(self, path, create_missing):
+        if not self._owns_profile_lock:
+            self.toast.emit('请在主 Umeko 窗口中迁移数据目录。')
+            return False
+        if not Path(path).is_absolute():
+            return False
+        if self.appAbout.busy or self.appAbout.preview.busy:
+            self.toast.emit('请等当前应用更新操作结束后再迁移。')
+            return False
+        return self.appAbout.updater.migrate(Path(path), create_missing=create_missing)
+
+    @Slot(str, result=int)
+    def checkGitBash(self, path):
+        if sys.platform != 'win32':
+            return 0
+        from .git_for_windows import probe_git_bash
+        serial = getattr(self, '_git_bash_check_serial', 0) + 1
+        self._git_bash_check_serial = serial
+        self._job(f'desktop-git-bash-check:{serial}', lambda: probe_git_bash(path.strip()))
+        return serial
+
     @Slot()
     def configureCliPath(self):
         from .cli_path import configure_path, packaged_cli
@@ -138,8 +223,12 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
-        if sys.platform == 'win32' and any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
-            self.windowsSandbox.publish()
+        if sys.platform == 'win32':
+            power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
+            if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
+                self.windowsSandbox.publish()
+            if power_shell_changed:
+                self._restart_pi()
         if (pool := getattr(self, '_pool', None)):
             limit = self.desktopSettings['subagentConcurrency']
             if pool.subagent_admission.limit != limit:

@@ -33,6 +33,7 @@ from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor
+from .multimodal_settings import is_generation_plugin
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
@@ -219,6 +220,8 @@ class Gateway:
     def models(self):
         rows = []
         for p in self.store.data["providers"]:
+            if is_generation_plugin(p):
+                continue
             if p["api"] == "internal" and getattr(self.adapter, "ready", True) is False:
                 continue
             for model in p["models"]:
@@ -346,12 +349,14 @@ class Gateway:
 
     def supports_vision(self, alias, provider_id=None):
         return any(m["alias"] == alias and normalize_vision(m)["vision"]
-                   for p in self.store.data["providers"] if provider_id is None or p["id"] == provider_id for m in p["models"])
+                   for p in self.store.data["providers"]
+                   if (provider_id is None or p["id"] == provider_id) and not is_generation_plugin(p)
+                   for m in p["models"])
 
     def resolve(self, alias, provider_id=None):
         providers = [self.provider(provider_id)] if provider_id else self.store.data["providers"]
         for p in providers:
-            if p:
+            if p and not is_generation_plugin(p):
                 for m in p["models"]:
                     if m["alias"] == alias:
                         return p, m["upstream"]

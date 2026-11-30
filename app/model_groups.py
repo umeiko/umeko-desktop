@@ -2,12 +2,29 @@
 
 from .model_capabilities import normalize_model
 from .model_reasoning import reasoning_levels, reconcile_effort
+from .multimodal_settings import is_generation_plugin
 
 GROUP_PROVIDER = "@umeko-model-group"
 # Physical model aliases cannot contain whitespace.
 GROUP_MODEL = "@umeko/model group"
 GROUP_SELECTION = (GROUP_PROVIDER, GROUP_MODEL)
 MAX_MEMBERS = 16
+
+
+def model_choices(gateway):
+    rows = [dict(row, label=row["id"], group=False) for row in gateway.models()]
+    group = getattr(gateway, "model_group_descriptor", lambda: None)()
+    if group is not None:
+        rows.append(dict(group, providerID=GROUP_PROVIDER, owned_by="", label="Model group", group=True))
+    return rows
+
+
+def select_route(gateway, alias):
+    # Match the exact routes offered by the host, including the virtual group.
+    route = next((row for row in model_choices(gateway) if row["id"] == alias), None)
+    if route is None:
+        raise ValueError("请选择已配置的模型或已启用的模型组")
+    return route
 
 
 def member_key(row):
@@ -18,7 +35,8 @@ def configured_members(data, *, internal_ready=True):
     """Resolve members in priority order, retaining stale rows for settings."""
     group = data.get("modelGroup", {})
     providers = {p["id"]: p for p in data["providers"]
-                 if p["api"] not in ("image", "speech", "video") and (p["api"] != "internal" or internal_ready)}
+                 if p["api"] not in ("image", "speech", "video") and not is_generation_plugin(p)
+                 and (p["api"] != "internal" or internal_ready)}
     for member in group.get("members", [])[:MAX_MEMBERS]:
         provider, alias = member_key(member)
         account = providers.get(provider)
@@ -53,7 +71,8 @@ def settings(data, *, internal_ready=True):
     choices = [{"provider": provider["id"], "providerName": provider["name"],
                 "model": model["alias"], "levels": reasoning_levels(model)}
                for provider in data["providers"]
-               if provider["api"] not in ("image", "speech", "video") and (provider["api"] != "internal" or internal_ready)
+               if provider["api"] not in ("image", "speech", "video") and not is_generation_plugin(provider)
+               and (provider["api"] != "internal" or internal_ready)
                for model in provider["models"]]
     return {"enabled": enabled, "ready": enabled and any(row["available"] for row in members),
             "members": members, "choices": choices, "limit": MAX_MEMBERS}

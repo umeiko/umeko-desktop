@@ -14,10 +14,11 @@ import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
 import { configureCoworkSubagents, coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
-import { createInputQueue, createModelRoles } from "./input-queue.mjs";
+import { createInputQueue } from "./input-queue.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { createBackgroundJobsExtension } from "./background-jobs.mjs";
-import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand, windowsShellHints } from "./windows-sandbox.mjs";
+import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
+  windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
@@ -31,6 +32,7 @@ import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills } from "./coordinator-skills.mjs";
+import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -73,6 +75,8 @@ function configureGatewayFetch(gatewayUrl) {
 const { isRetryableAssistantError, isContextOverflow } = await import("@earendil-works/pi-ai/compat");
 const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
+const { prepareCompaction, compact: compactContext, estimateMessagesTokens, estimateProjectedContextTokens } =
+  await import(new URL("./core/compaction/index.js", entry));
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -130,6 +134,11 @@ const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
 let pendingMemberModel;
 let windowsSandbox;
+let asyncAutoCompactionEnabled = false;
+let activeAsyncCompaction = null;
+const powerShellEnabled = () => windowsPowerShellEnabled(windowsSandbox);
+const desktopBlockedTools = () => powerShellEnabled() ? [] : ["powershell"];
+const shellHints = name => windowsShellHints(name, { powerShellEnabled: powerShellEnabled() });
 const sandboxPreparation = createSandboxPreparation({
   getPolicy: () => windowsSandbox,
   request: () => emit({ type: "windows_sandbox_prepare" }),
@@ -143,7 +152,7 @@ const getBashConfig = (shellPath, signal) => resolveLocalBash({ shellPath, getSh
   prepareBundle: sandboxPreparation.wait, signal });
 if (process.platform === "win32") {
   globalThis[Symbol.for("umeko:bash-config")] = getBashConfig;
-  globalThis[Symbol.for("umeko:shell-hints")] = name => " " + windowsShellHints(name);
+  globalThis[Symbol.for("umeko:shell-hints")] = name => " " + shellHints(name);
 }
 function createBridgeSandboxMcp(loadConfig) {
   return createWindowsSandboxMcp({
@@ -250,7 +259,6 @@ const gatewayContinuations = new WeakMap();
 const promptControllers = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
-const modelRoles = createModelRoles();
 const QUOTA_MARKER = "[Umeko:model_quota]";
 let checkpointLocked = false;
 const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpointLocked, host: bashHost, hostScript: bashHostScript,
@@ -276,7 +284,8 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
-const permissionExtension = createToolPermissionExtension({ getPolicy: () => permissionPolicy, suggestPrefixes: true });
+const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
+const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
   emit({type:"dangerous_approval_cleared"});
@@ -337,9 +346,12 @@ const ui = {
 };
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: () => permissionPolicy, ui };
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui };
 
-globalThis[Symbol.for("umeko:tool-visibility-host")] = { getBlockedTools: () => blockedToolNames(config?.blockedTools) };
+globalThis[Symbol.for("umeko:tool-visibility-host")] = {
+  getBlockedTools: () => blockedToolNames(config?.blockedTools),
+  getDesktopBlockedTools: desktopBlockedTools,
+};
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 const autoCompactionEnabled = input => input?.agent?.autoCompaction !== false;
 globalThis[Symbol.for("umeko:subagent-compaction-policy")] = () => autoCompactionEnabled(config);
@@ -355,18 +367,6 @@ async function bindSession(session) {
     return blockedSessions.has(session) ? {block:true,reason:"This run was stopped"} : result;
   };
   const originalPrepareRequest = session.agent.prepareRequest;
-  if (config.globalCoordinator) {
-    session.agent.prepareRequest = async (request, signal) => {
-      const next = pendingMemberModel;
-      if (next && !signal?.aborted) {
-        pendingMemberModel = undefined;
-        await selectModel(next.model);
-        if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
-        emit({type:"member_model_applied", model:next.model, reasoningEffort:next.reasoningEffort});
-      }
-      return await originalPrepareRequest?.({...request,model:session.model}, signal);
-    };
-  }
   let activeCompaction;
   const publishCompaction = data => {
     const entryId = session.sessionManager.appendCustomEntry("umeko-compaction", data);
@@ -411,6 +411,36 @@ async function bindSession(session) {
     const usage = contextUsage(session), serialized = JSON.stringify(usage);
     if (serialized !== lastContext) { lastContext = serialized; emit({ type: "context_usage", usage }); }
   };
+  const asyncCompaction = createAsyncCompactionController({
+    session,
+    compactionApi: {
+      prepareCompaction,
+      compact: compactContext,
+      estimateMessagesTokens,
+      estimateProjectedContextTokens,
+    },
+    isEnabled: () => asyncAutoCompactionEnabled && !closing,
+    isCurrentSession: () => runtime?.session === session,
+    emit,
+    publishContext,
+  });
+  activeAsyncCompaction = asyncCompaction;
+  if (originalPrepareRequest) {
+    session.agent.prepareRequest = async (request, signal) => {
+      asyncCompaction.beforePrepareRequest();
+      if (config.globalCoordinator) {
+        const next = pendingMemberModel;
+        if (next && !signal?.aborted) {
+          pendingMemberModel = undefined;
+          await selectModel(next.model);
+          if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
+          emit({type:"member_model_applied", model:next.model, reasoningEffort:next.reasoningEffort});
+        }
+        return await originalPrepareRequest?.({...request,model:session.model}, signal);
+      }
+      return await originalPrepareRequest?.(request, signal);
+    };
+  }
   const originalPayload = session.agent.onPayload;
   const configurePayload = async (payload, model) => {
     const optional = ['stream', 'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
@@ -520,8 +550,11 @@ async function bindSession(session) {
       if (retryState.active) retry({ active: false });
     }
     if (["entry_appended", "message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
+    asyncCompaction.observeEvent(event);
   });
   unsubscribe = () => {
+    asyncCompaction.dispose();
+    if (activeAsyncCompaction === asyncCompaction) activeAsyncCompaction = null;
     session.sendCustomMessage = originalSendCustomMessage;
     session.agent.beforeToolCall = originalBeforeToolCall;
     session.agent.prepareRequest = originalPrepareRequest;
@@ -607,10 +640,11 @@ function enableGroupChatTool(session) {
 function exposeNativeTools(session) {
   // Use Pi's registry, schemas and execution. Deferred/codemode tools remain reachable
   // through the native discovery tools; explicitly hidden tools stay hidden.
+  const blocked = new Set(desktopBlockedTools());
   if (config?.cowork) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     const selected = coworkToolNames(config);
-    session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name))
+    session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name) && !blocked.has(name))
       .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.available(session.model)));
     return;
   }
@@ -620,12 +654,12 @@ function exposeNativeTools(session) {
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.petReminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
-      .filter(name => available.has(name)));
+      .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
   const declared = session.getAllTools().filter(tool => ["direct", "model-only"].includes(tool.exposure));
   session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), ...declared.map(tool => tool.name)])]
-    .filter(name => !config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name))
+    .filter(name => !blocked.has(name) && (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(name)))
     .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.available(session.model))
     .filter(name => name !== APPLY_PATCH || applyPatchEnabled(session.model)));
 }
@@ -743,7 +777,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
       { name: "tool-permissions", hidden: true, replaceable: false,
-        factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(permissionPolicy)}) },
+        factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
@@ -764,7 +798,7 @@ async function restoreSubagentSession(child, context, customTools) {
   await loader.reload();
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
-    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",...blockedToolNames(config.blockedTools)],
+    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       context?.tools || (readonly ? ["read","grep","find","ls"] : undefined)});
   auxiliaryVision.guardSession(session);
@@ -798,6 +832,7 @@ async function init(input) {
     allowedTools: input.pluginSessionPolicy.allowedTools, pluginApprovalRequired: input.pluginSessionPolicy.mode === 'ask', dangerousAllowed: false};
   configureUmekoDocs({directory: input.docsDir || join(input.agentDir, "cache", "umeko-docs"), models: input.models});
   reasoningEffort = validEffort(input.reasoningEffort) ? input.reasoningEffort : "off";
+  asyncAutoCompactionEnabled = input.agent?.asyncAutoCompaction === true;
   setGateway(input.gateway);
   configureGatewayFetch(input.gateway);
   process.env.PI_CODING_AGENT_DIR = input.agentDir;
@@ -866,8 +901,8 @@ async function init(input) {
     ].join(" ") : "";
     const shellPrompt = process.platform === "win32" ? [
       "The local operating system is Windows.",
-      settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool uses Git Bash.",
-      windowsShellHints("bash"), windowsShellHints("powershell"),
+      settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
+      shellHints("bash"), shellHints("powershell"),
     ].join(" ") : "";
     const promptController = await createSystemPromptController({ cwd, agentDir,
       stateDir: input.systemPromptStateDir || join(input.agentDir, "umeko-system-prompts"),
@@ -926,7 +961,6 @@ async function init(input) {
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
-          { name: "model-roles", hidden: true, replaceable: false, factory: modelRoles.extension },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
@@ -948,7 +982,7 @@ async function init(input) {
     services.settingsManager = settings;
     const unavailable = [...blockedToolNames(input.blockedTools), ...excludedSessionTools(input.piCapabilities)];
     const result = await Pi.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: selectedModel,
-      excludeTools: input.globalCoordinator || input.cowork ? undefined : [...new Set(unavailable)] });
+      excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || input.cowork ? [] : unavailable)])] });
     await promptController.attach(result.session, services.resourceLoader);
     promptControllers.set(result.session, promptController);
     auxiliaryVision.guardSession(result.session);
@@ -1084,7 +1118,7 @@ async function capabilities() {
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
     toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...collectToolCatalog(session)].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure})),
-    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities)]),
+    allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools()]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
     extensions: session.resourceLoader.getExtensions().extensions.map(e => ({ name: extensionName(e.path, session.resourceLoader.resourceMetadataByPath?.get(e.path)), path: e.path })),
     prompts: session.resourceLoader.getPrompts().prompts.map(p => ({ name: p.name, description: p.description, path: p.filePath })),
@@ -1108,6 +1142,7 @@ async function selectModel(alias) {
   }
   const model = modelRuntime.getModel("umeko", alias);
   if (!model) throw new Error("模型未配置");
+  activeAsyncCompaction?.cancel("cancelled");
   await runtime.session.setModel(model);
   selectedModel = model;
   runtime.session.settingsManager?.applyOverrides?.({ retry: { ...NETWORK_RETRY, maxRetries, provider: { maxRetries: 0 } } });
@@ -1136,15 +1171,9 @@ async function promptWithInterrupts(first) {
     }
     if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
     const generation = commandCancellation;
-    const modelOptions = next.modelRoles || first.modelRoles;
-    if (modelOptions?.planningModel || modelOptions?.executionModel || modelOptions?.coordinatorModel) {
-      await modelRoles.prompt(runtime.session, {...next, model: next.model || first.model, modelRoles: modelOptions}, selectModel,
-        () => !closing && generation === commandCancellation);
-    } else {
-      await selectModel(next.model || first.model);
-      emit({type:"active_model",model:runtime.session.model.id});
-      await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
-    }
+    await selectModel(next.model || first.model);
+    emit({type:"active_model",model:runtime.session.model.id});
+    await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
       if (!reports.length || closing || generation !== commandCancellation || inputQueue.hasInterrupts) break;
@@ -1165,6 +1194,7 @@ function adoptAgentRun(session) {
 function stopRun() {
   if (stopWork) return stopWork;
   const session = runtime?.session;
+  activeAsyncCompaction?.cancel("cancelled");
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
@@ -1274,10 +1304,17 @@ async function execute(input) {
     permissionPolicy = { ...permissionPolicy, mode: config?.pluginSessionPolicy?.mode === 'ask' ? 'ask' : input.mode, language: input.language || permissionPolicy.language, dataDir: input.dataDir || permissionPolicy.dataDir };
     return;
   }
+  if (input.type === "async_auto_compaction") {
+    asyncAutoCompactionEnabled = input.enabled === true;
+    if (config?.agent) config.agent.asyncAutoCompaction = asyncAutoCompactionEnabled;
+    activeAsyncCompaction?.setEnabled(asyncAutoCompactionEnabled);
+    return;
+  }
   if (input.type === "windows_sandbox") {
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
     sandboxPreparation.changed();
+    if (runtime && windowsPowerShellEnabled(previous) && !powerShellEnabled()) exposeNativeTools(runtime.session);
     if (["enabled", "allowNetwork", "elevated", "gitRoot", "preferGitBash", "ordinaryBash"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
       shellSnapshots.invalidate();
     }
@@ -1346,11 +1383,7 @@ async function execute(input) {
     const promptController = promptControllers.get(runtime.session);
     if (config.widgetPrompts) promptController?.setWidgetPrompts(config.widgetPrompts);
     promptController?.setEnabled(config.systemPromptEnabled === true);
-    if (input.type !== "prompt") {
-      const model = input.type === "widget-notify"
-        ? input.modelRoles?.executionModel || input.modelRoles?.coordinatorModel || input.model : input.model;
-      await selectModel(model);
-    }
+    if (input.type !== "prompt") await selectModel(input.model);
     if (input.type === "system-prompt") {
       const snapshot = input.promptOperation === "inspect" ? await promptController.refresh()
         : await promptController.mutate({ action: input.promptOperation, id: input.id, text: input.text, enabled: input.enabled });
@@ -1398,8 +1431,8 @@ async function execute(input) {
       await subagents.command(input.command);
     }
     else if (input.type === "fork") await forkSession(input.entryId || runtime.session.sessionManager.getLeafId(), { position: "at" });
-    else if (input.type === "navigate") { clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
-    else if (input.type === "compact") await runtime.session.compact(input.customInstructions);
+    else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
+    else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
     else if (input.type === "reload") await reloadSession(runtime.session);
     else if (input.type === "rename") runtime.session.setSessionName(input.title);
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
@@ -1438,6 +1471,8 @@ let rl;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  activeAsyncCompaction?.dispose();
+  activeAsyncCompaction = null;
   sandboxPreparation.close();
   loopReview.clear();
   umekoControl.clear();
@@ -1477,6 +1512,11 @@ async function selfTest() {
       agentDir: join(temp, "agent"), sessionDir: join(temp, "sessions"), models: [{ id: "test" }], model: "test", agent: {} });
     await runtime.session.prompt("Write proof.txt");
     if (calls !== 2 || readFileSync(join(temp, "proof.txt"), "utf8") !== "native-pi") throw new Error("Native Pi tool loop failed");
+    const readTool = createReadToolDefinition(temp);
+    const page = await readTool.execute("read-self-test", { path: "proof.txt", charLimit: 6 });
+    if (page.details?.lineSlice?.nextCharOffset !== 6 || !page.structuredContent.startsWith("native\n")) {
+      throw new Error("Pi read tool character pagination failed");
+    }
     const file = runtime.session.sessionManager.getSessionFile();
     if (!file || !Pi.SessionManager.open(file).getEntries().some(e => e.type === "message" && e.message.role === "toolResult")) throw new Error("Native session persistence failed");
     const response = await fetch(`http://127.0.0.1:${web.address().port}/`);

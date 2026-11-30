@@ -63,53 +63,117 @@ def migrate_profile(previous, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.with_name(target.name + '-migrate-' + uuid.uuid4().hex)
     shutil.copytree(previous, staging, symlinks=True)
-    def remap(path):
-        if not isinstance(path, str) or not path:
-            return path
-        try:
-            return str(target / Path(path).relative_to(previous))
-        except ValueError:
-            # The stored path may use /var on macOS, a Windows short name, or
-            # another alias for the now-canonical source profile directory.
-            try:
-                return str(target / Path(path).expanduser().resolve().relative_to(previous))
-            except (ValueError, OSError):
-                return path
-    def rewrite(path, transform):
-        if path.is_file():
-            data = json.loads(path.read_text(encoding='utf-8'))
-            transform(data)
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    def settings(data):
-        data['workspace'] = remap(data.get('workspace', ''))
-        if isinstance(data.get('agent'), dict):
-            data['agent']['agentDir'] = remap(data['agent'].get('agentDir', ''))
-        for project in data.get('projects', []):
-            for key in ('path', 'workspace'):
-                if key in project: project[key] = remap(project[key])
-        normalize_projects(data)
-    def sessions(data):
-        for session in data:
-            for key in ('file', 'workspace'):
-                if key in session: session[key] = remap(session[key])
-    rewrite(staging / 'settings.json', settings)
-    rewrite(staging / 'sessions.json', sessions)
-    for path in (staging / 'pi/sessions').rglob('*.jsonl'):
-        if path.is_symlink(): continue
-        with path.open('rb') as source:
-            first, remainder = source.readline(), source.read()
-        try:
-            header = json.loads(first)
-        except (ValueError, UnicodeError):
-            continue
-        if header.get('type') != 'session': continue
-        changed = False
-        for key in ('cwd', 'parentSession'):
-            if key in header and remap(header[key]) != header[key]:
-                header[key] = remap(header[key]); changed = True
-        if changed:
-            path.write_bytes(json.dumps(header, ensure_ascii=False).encode() + b'\n' + remainder)
+    rewrite_profile_paths(previous, target, staging)
     staging.rename(target)
+
+
+def rewrite_profile_paths(previous, target, staging, *, full=False):
+    def remap(value):
+        if not isinstance(value, str) or not value or '\0' in value:
+            return value
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            return value
+        try:
+            return str(target / path.relative_to(previous))
+        except ValueError:
+            try:
+                return str(target / path.resolve().relative_to(previous))
+            except (ValueError, OSError, RuntimeError):
+                return value
+
+    # Only relocate structured path fields, preserving ordinary chat text,
+    # credentials, and absolute paths outside the managed profile.
+    names = {'cwd', 'path', 'file', 'workspace', 'workingDirectory', 'parentSession', 'file_path'}
+    def rewrite_fields(value):
+        if isinstance(value, list):
+            return [rewrite_fields(item) for item in value]
+        if isinstance(value, dict):
+            return {key: remap(item) if key in names or key.endswith(('Path', 'Dir', 'File')) and isinstance(item, str)
+                    else rewrite_fields(item) for key, item in value.items()}
+        return value
+
+    def rewrite_entry(entry):
+        result = rewrite_fields(entry)
+        message = result.get('message') if isinstance(result, dict) else None
+        if full and isinstance(message, dict) and message.get('role') == 'user':
+            from .message_attachments import attachment_prompt, split_attachments
+            for block in message.get('content', []) if isinstance(message.get('content'), list) else []:
+                if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str):
+                    text, attachments = split_attachments(block['text'])
+                    relocated = rewrite_fields(attachments)
+                    if relocated != attachments:
+                        block['text'] = attachment_prompt(text, relocated)
+        return result
+
+    for name in ('settings.json', 'sessions.json'):
+        path = staging / name
+        if path.is_file() and not path.is_symlink():
+            data = rewrite_fields(json.loads(path.read_text(encoding='utf-8')))
+            if name == 'settings.json':
+                normalize_projects(data)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    roots = ('pi/sessions', 'cowork/sessions', 'global-agents/sessions', 'dsh/transcripts') if full else ('pi/sessions',)
+    for root in roots:
+        directory = staging / root
+        if not directory.resolve().is_relative_to(staging.resolve()):
+            continue
+        for path in directory.rglob('*.jsonl'):
+            if not path.is_symlink():
+                _rewrite_session(path, rewrite_entry, full=full)
+
+    tasks = staging / 'tasks.sqlite3'
+    if full and tasks.is_file() and not tasks.is_symlink():
+        _rewrite_task_paths(tasks, remap)
+
+
+def _rewrite_session(path, rewrite_fields, *, full):
+    # Rewrite one record at a time and leave unchanged records byte-for-byte.
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            changed = False
+            with path.open('rb') as stream:
+                for index, raw in enumerate(stream):
+                    if index and not full:
+                        output.write(raw)
+                        shutil.copyfileobj(stream, output)
+                        break
+                    try:
+                        entry = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        output.write(raw)
+                        continue
+                    rewritten = rewrite_fields(entry)
+                    if rewritten == entry:
+                        output.write(raw)
+                    else:
+                        output.write(json.dumps(rewritten, ensure_ascii=False).encode() + b'\n')
+                        changed = True
+            output.close()
+            if changed:
+                shutil.copystat(path, temporary)
+                temporary.replace(path)
+        finally:
+            output.close()
+            temporary.unlink(missing_ok=True)
+
+
+def _rewrite_task_paths(path, remap):
+    from contextlib import closing
+    import sqlite3
+    with closing(sqlite3.connect(path)) as database, database:
+        for table, columns in (('tasks', ('project',)), ('attempts', ('cwd', 'session_file')), ('files', ('path',))):
+            available = {row[1] for row in database.execute(f'PRAGMA table_info({table})')}
+            for column in columns:
+                if column not in available:
+                    continue
+                for row_id, value in database.execute(f'SELECT rowid, {column} FROM {table}'):
+                    relocated = remap(value)
+                    if relocated != value:
+                        database.execute(f'UPDATE {table} SET {column} = ? WHERE rowid = ?', (relocated, row_id))
 
 
 def configure_input_method(platform=None, environment=None, plugin_directory=None):

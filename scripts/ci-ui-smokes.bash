@@ -50,6 +50,7 @@ smokes=(
   tests/cowork_widgets_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
   tests/session_workspace_ui_smoke.py
+  tests/local_project_creation_ui_smoke.py
   tests/sidebar_project_workspace_ui_smoke.py
   tests/global_agents_ui_smoke.py
   tests/global_group_chat_ui_smoke.py
@@ -114,6 +115,7 @@ smokes=(
   tests/pid_thread_ui_smoke.py
   tests/input_method_ui_smoke.py
   tests/update_notes_ui_smoke.py
+  tests/group_chat_polling_ui_smoke.py
 )
 
 mkdir -p build

@@ -15,6 +15,12 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class DesktopPreferencesTests(unittest.TestCase):
+    def test_power_shell_remains_enabled_for_existing_profiles(self):
+        self.assertTrue(normalize({})['powerShellEnabled'])
+        self.assertFalse(normalize(validate_patch({'powerShellEnabled': False}))['powerShellEnabled'])
+        with self.assertRaises(ValueError):
+            validate_patch({'powerShellEnabled': 'false'})
+
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(ROOT)
@@ -146,31 +152,20 @@ class DesktopPreferencesTests(unittest.TestCase):
             finally:
                 record.process = None; record.phase = 'idle'; controller.close()
 
-    def test_team_switch_disables_saved_roles_without_discarding_them(self):
+    def test_upgrade_ignores_retired_team_preferences(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            path = Path(temp) / 'settings.json'
+            path.write_text(json.dumps({'desktop': {'teamCollaborationEnabled': True, 'chatWidthHints': False}}))
             controller = Controller(ROOT)
             try:
-                view = controller._view
-                view.draft_model_roles = {'planningModel': 'planned-before-upgrade'}
-                self.assertEqual(controller.sessionModelRoles, {})
-                self.assertFalse(controller.selectRoleModel('planningModel', ''))
-                board = controller.desktopPlugins.global_agents.team_board
-                with self.assertRaisesRegex(ValueError, '开启团队协作'):
-                    board.execute('team_members', {})
-                self.assertTrue(controller.saveDesktopSettings('{"teamCollaborationEnabled":true}'))
-                self.assertEqual(controller.sessionModelRoles, view.draft_model_roles)
-                bus = controller.desktopPlugins.global_agents
-                member = {'id': 'fixture-member', 'name': 'Reviewer', 'model': 'prior'}
-                bus.agents[member['id']] = member
-                routes = [{'id': 'replacement', 'providerID': 'fixture'}]
-                with patch.object(controller.gateway, 'models', return_value=routes):
-                    self.assertTrue(controller.selectRoleModel('executionModel', 'replacement'))
-                    self.assertTrue(controller.selectTeamMemberModel(member['id'], 'replacement'))
-                    self.assertEqual(controller.teamMemberModels, [{'id': member['id'], 'name': member['name'], 'model': 'replacement'}])
-                self.assertTrue(controller.saveDesktopSettings('{"teamCollaborationEnabled":false}'))
-                self.assertEqual(controller.sessionModelRoles, {})
-                self.assertEqual(view.draft_model_roles,
-                                 {'planningModel': 'planned-before-upgrade', 'executionModel': 'replacement'})
+                record = controller._view
+                record.id = 'legacy-team-session'
+                controller.store.data['sessionMeta'][record.id] = {'modelRoles': {'planningModel': 'planner'}}
+                self.assertNotIn('teamCollaborationEnabled', controller.desktopSettings)
+                self.assertFalse(controller.desktopSettings['chatWidthHints'])
+                self.assertNotIn('modelRoles', controller._pi_command_payload(record, 'prompt'))
+                self.assertNotIn('models.roles.set', controller._umeko_control.operations)
+                self.assertNotIn('agent_bus.team_create', controller._umeko_control.operations)
             finally:
                 controller.close()
 

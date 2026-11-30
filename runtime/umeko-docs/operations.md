@@ -26,8 +26,6 @@
 | `models.applyPatch`（仅 python） | `provider: string`, `model: string`, `enabled: boolean` | 无 | 否 |
 | `pluginSessions.setModel`（仅 python） | `plugin: string`, `profile: string`, `model: string=""`, `provider: string=""`, `reasoningEffort: string=""` | 无 | 否 |
 | `models.select`（仅 python） | `provider: string`, `model: string`, `sessionId: string=""` | target | 否 |
-| `models.roles.get`（仅 python） | 无 | 无 | 否 |
-| `models.roles.set`（仅 python） | `role: string`, `model: string` | 无 | 否 |
 | `sessions.reasoning`（仅 python） | `value: string`, `sessionId: string=""` | target | 否 |
 | `agent.defaultReasoning`（仅 python） | `value: string` | 无 | 否 |
 | `themes.import` | `path: string` | 无 | 否 |
@@ -143,10 +141,6 @@
 | `agent_bus.requests` | 无 | 无 | 否 |
 | `agent_bus.dispatch` | `targetId: string`, `text: string`, `access: string=""` | 无 | 否 |
 | `agent_bus.reply` | `requestId: string`, `result: string`, `status: string="completed"` | 无 | 否 |
-| `agent_bus.team_create`（仅 python） | `name: string`, `coordinatorName: string="lead"`, `members: json` | 无 | 否 |
-| `agent_bus.team_members`（仅 python） | `teamId: string=""` | 无 | 否 |
-| `agent_bus.team_board`（仅 python） | `teamId: string`, `after: integer=0`, `limit: integer=20` | 无 | 否 |
-| `agent_bus.team_post`（仅 python） | `teamId: string`, `event: json` | 无 | 否 |
 
 等待空闲范围 `target` 表示指定的 `sessionId`，省略时使用调用会话。
 

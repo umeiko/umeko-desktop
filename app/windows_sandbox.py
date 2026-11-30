@@ -113,6 +113,7 @@ class WindowsSandbox(QObject):
             from .git_for_windows import find_git_bash
             ordinary_bash = find_git_bash(desktop.get("gitBashPath", "")) or ""
         return {"enabled": state["enabled"], "allowNetwork": state["allowNetwork"], "elevated": self._elevated,
+                "powerShellEnabled": desktop.get("powerShellEnabled") is not False,
                 "preferGitBash": prefer_git, "ordinaryBash": ordinary_bash,
                 "launcher": str(self.launcher), "home": str(self.home), "temp": str(self.temp),
                 "gitRoot": state["gitRoot"], "gitReady": bool(self.git),

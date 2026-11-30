@@ -51,6 +51,7 @@ class ConversationState(QObject):
     turnStatus = Property('QVariantMap', lambda self: {'state': 'running' if self.busy_value else 'finished'}, notify=chatChanged)
     contextUsage = Property('QVariantMap', lambda self: self.usage, notify=chatChanged)
     compactionAvailable = Property(bool, lambda self: self.available, notify=chatChanged)
+    asyncCompacting = Property(bool, lambda self: False, notify=chatChanged)
     activeSession = Property(bool, lambda self: bool(self.token), notify=chatChanged)
     sessionBackend = Property(str, lambda self: 'pi', constant=True)
     loading = Property(bool, lambda self: self.loading_value, notify=chatChanged)

@@ -37,7 +37,6 @@ from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, GROUP_SELECTION, MAX_MEMBERS, configured_members, member_key, settings as group_settings
-from .model_roles import SESSION_ROLES, model_choices, select_route, session_model_roles
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
 from .thinking_formats import FORMAT_OPTIONS
@@ -82,6 +81,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
     remoteBrowseFinished = Signal(str, 'QVariantMap')
@@ -202,6 +202,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     widgetDocumentRequested = Signal(str, str, str, str)
     taskFinished = Signal(str, str, bool, bool)
     jobDone = Signal(str, object)
+    gitBashChecked = Signal(int, "QVariantMap")
     jobStarted = Signal(str)
     piCommandStarted = Signal(object, str)
     approvalRequested = Signal(object)
@@ -279,11 +280,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     proxyKeysChanged = Signal()
     editorText = Signal(str)
 
-    def __init__(self, root: Path, parent=None):
+    def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
         self._app_about = AppAbout(self)
-        self.store = Store()
+        self.store = Store(location=data_location)
+        self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
         self.store.external_change = self._settings_changed_externally
         self._remote_environments = RemoteEnvironments(self.store, self.remoteEnvironmentsChanged.emit)
@@ -1449,6 +1451,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def compacting(self):
         return self._view.compaction_running or (self._view.busy and self._view.action == "compact")
 
+    @Property(bool, notify=chatChanged)
+    def asyncCompacting(self):
+        return self._view.async_compaction_running
+
     def _reasoning_levels(self, record=None):
         if record and record.provider == GROUP_PROVIDER:
             return []
@@ -1841,6 +1847,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if record.process is not None:
                 self._pool.write(record, payload)
 
+    @Slot(bool, result=bool)
+    def setAsyncAutoCompaction(self, enabled):
+        """Toggle experimental background auto-compaction without restarting Pi."""
+        enabled = bool(enabled)
+        agent = self.store.data["agent"]
+        previous = agent.get("asyncAutoCompaction", False) is True
+        if enabled == previous:
+            return True
+        agent["asyncAutoCompaction"] = enabled
+        try:
+            self.store.save()
+        except (OSError, RuntimeError) as exc:
+            agent["asyncAutoCompaction"] = previous
+            self.toast.emit("异步自动压缩设置保存失败：" + str(exc))
+            return False
+        self.changed.emit()
+        payload = {"type": "async_auto_compaction", "enabled": enabled}
+        for record in self._pool.records.values():
+            if record.process is not None:
+                self._pool.write(record, payload)
+        return True
+
     @Slot(str)
     def saveAgent(self, raw):
         if self._view.busy:
@@ -2030,8 +2058,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return active['path']
         return str(self.store.default_workspace)
 
-    @Slot(str, bool, result=str)
-    def selectLocalProjectDirectory(self, raw, create):
+    @Slot(str, bool, bool, result=str)
+    def selectLocalProjectDirectory(self, raw, create, recursive):
         from stat import S_ISDIR
 
         if self._cowork.active or self._view.cowork:
@@ -2054,18 +2082,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except FileNotFoundError:
                 if path.is_symlink():
                     return 'not_directory'
-                try:
-                    parent_mode = path.parent.stat().st_mode
-                except (FileNotFoundError, NotADirectoryError):
-                    return 'missing_parent'
-                if not S_ISDIR(parent_mode):
+                for parent in path.parents if recursive else (path.parent,):
+                    try:
+                        parent_mode = parent.stat().st_mode
+                    except FileNotFoundError:
+                        if not recursive or parent.is_symlink():
+                            return 'missing_parent'
+                        continue
+                    except NotADirectoryError:
+                        return 'not_directory' if recursive else 'missing_parent'
+                    if not S_ISDIR(parent_mode):
+                        return 'not_directory' if recursive else 'missing_parent'
+                    break
+                else:
                     return 'missing_parent'
                 if not create:
                     return 'missing'
                 try:
-                    # Only the one explicitly confirmed leaf is created. A
-                    # concurrent replacement is not a reason to overwrite it.
-                    path.mkdir()
+                    path.mkdir(parents=recursive)
                 except FileExistsError:
                     return 'changed'
                 mode = path.stat().st_mode
@@ -2438,83 +2472,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not group:
             self.store.data.update(selectedProvider=provider, selectedModel=model)
 
-    def model_roles_for(self, record):
-        if not self.store.data['desktop']['teamCollaborationEnabled']:
-            return {}
-        return session_model_roles(record, self.store.data)
-
-    def set_model_role(self, record, role, alias):
-        if not self.store.data['desktop']['teamCollaborationEnabled']:
-            raise ValueError("请先在 Umeko Desktop 设置中开启团队协作")
-        if record.global_agent or record.cowork or is_dsh(record) or self.store.data["sessionMeta"].get(record.id, {}).get("pluginSession"):
-            raise ValueError("模型分工适用于普通 Pi 会话")
-        if role not in SESSION_ROLES:
-            raise ValueError("未知模型角色")
-        if alias:
-            select_route(self.gateway, alias)
-        if alias == GROUP_MODEL and record.process:
-            record.stale = True
-        roles = self.model_roles_for(record)
-        if alias:
-            roles[role] = alias
-        else:
-            roles.pop(role, None)
-        if record.id:
-            self.store.data["sessionMeta"].setdefault(record.id, {})["modelRoles"] = roles
-            self.store.save()
-        else:
-            record.draft_model_roles = roles
-        self.changed.emit()
-        return roles
-
-    @Property('QVariantMap', notify=desktopSettingsChanged)
-    def sessionModelRoles(self):
-        return self.model_roles_for(self._view)
-
-    @Property(bool, notify=changed)
-    def sessionModelRolesAvailable(self):
-        record = self._view
-        return not (record.global_agent or record.cowork or is_dsh(record) or
-                    self.store.data["sessionMeta"].get(record.id, {}).get("pluginSession"))
-
-    @Property('QVariantList', notify=changed)
-    def teamModelChoices(self):
-        return [{'id': row['id'], 'label': row['label'], 'group': row['group']}
-                for row in model_choices(self.gateway)]
-
-    @Property('QVariantList', notify=changed)
-    def teamMemberModels(self):
-        bus = self.desktopPlugins.global_agents
-        return [{'id': row['id'], 'name': row['name'],
-                 'model': bus.pending_models.get(row['id'], (row.get('model', ''),))[0]}
-                for row in bus.agents.values() if not row.get('managedBy')]
-
-    @Slot(str, str, result=bool)
-    def selectTeamMemberModel(self, identifier, model):
-        if not self.store.data['desktop']['teamCollaborationEnabled']:
-            return False
-        bus = self.desktopPlugins.global_agents
-        row = bus.agents.get(identifier)
-        if not row or row.get('managedBy'):
-            return False
-        try:
-            effort = row.get('reasoningEffort', '') if row.get('model') == model else ''
-            bus.switch_member_model(identifier, model, effort)
-        except ValueError as error:
-            self.toast.emit(str(error))
-            return False
-        self.changed.emit()
-        return True
-
-    @Slot(str, str, result=bool)
-    def selectRoleModel(self, role, model):
-        try:
-            self.set_model_role(self._view, role, model)
-        except ValueError as error:
-            self.toast.emit(str(error))
-            return False
-        return True
-
     def _repair_model_group_selection(self, record):
         if record.provider != GROUP_PROVIDER or record.busy or (not is_dsh(record) and self.modelGroupReady):
             return False
@@ -2535,7 +2492,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool, str, result=bool)
     def saveModelGroup(self, enabled, raw):
-        if any((record.provider == GROUP_PROVIDER or GROUP_MODEL in self.model_roles_for(record).values())
+        if any(record.provider == GROUP_PROVIDER
                and (record.busy or record.subagents_active)
                for record in self._pool.records.values()):
             self.toast.emit("请等待模型组任务结束后再修改")
@@ -2573,7 +2530,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.gateway.reset_model_group()
         if descriptor != self.gateway.model_group_descriptor():
             for record in self._pool.records.values():
-                if record.provider == GROUP_PROVIDER or record.global_agent or GROUP_MODEL in self.model_roles_for(record).values():
+                if record.provider == GROUP_PROVIDER or record.global_agent:
                     if record.process:
                         record.stale = True
                     record.context_usage = {}
@@ -3018,6 +2975,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name.startswith('desktop-git-bash-check:'):
+            result_map = result['value'] if result['ok'] else {'status': 'unusable'}
+            self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
             return
         if name.startswith('group-chat:'):
             # GroupChat delivers its own results without changing desktop settings.

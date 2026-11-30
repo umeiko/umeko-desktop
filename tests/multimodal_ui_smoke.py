@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -20,11 +21,12 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 
-from PySide6.QtCore import Q_ARG, QBuffer, QByteArray, QCoreApplication, QEventLoop, QIODevice, QMetaObject, QTimer, Qt
+from PySide6.QtCore import Q_ARG, QBuffer, QByteArray, QCoreApplication, QEventLoop, QIODevice, QMetaObject, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QImage, QPainter
 from app.multimodal_settings import DEFAULTS
 from app.storage import Store
 from app.transcripts import preview
+from umeko_provider_sdk.packages import pack_package
 
 
 def until(predicate, detail):
@@ -198,6 +200,12 @@ def run():
                 name = 'auxiliaryVisionModel' if kind == 'vision' else kind + 'GenerationModel'
                 until(lambda: find(window, name).isVisible(), lambda: str(warnings))
 
+            def visible(name):
+                try:
+                    return find(window, name).isVisible()
+                except AssertionError:
+                    return False
+
             assert not find(window, 'apiProvidersSection').isVisible()
             for kind in ('vision', 'image', 'speech', 'video'):
                 assert find(window, 'multimodalCategory_' + kind).isVisible()
@@ -205,6 +213,40 @@ def run():
                 if kind != 'vision':
                     assert find(window, kind + 'GenerationModel').property('count') == 1
                 click('backMultimodalSettings')
+
+            fixture = Path(profile) / 'provider-fixture'
+            shutil.copytree(ROOT / 'provider_dev/examples/echo-provider', fixture)
+            manifest_path = fixture / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            archive = Path(profile) / 'provider-fixture.zip'
+            manager = backend.providerPlugins
+            url = QUrl.fromLocalFile(str(archive)).toString()
+            pack_package(fixture, archive)
+            assert manager.importChatZip(url)
+            language_package = 'uninstallPlugin_' + manifest['id'] + '_' + manifest['version']
+            manifest.update(id='fixture-image', generationCapabilities=['image'])
+            manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+            pack_package(fixture, archive)
+            assert manager.importZip(url)
+            generation_id = backend.multimodalProviders[0]['id']
+            generation_package = 'uninstallPlugin_fixture-image_' + manifest['version']
+            click('backMultimodalSettings')
+            assert visible(language_package) and not visible(generation_package)
+            assert not visible('mappingProvider_' + generation_id)
+            click('multimodalSettingsEntry')
+            category('speech')
+            assert not visible(generation_package)
+            click('backMultimodalSettings')
+            category('image')
+            assert visible(generation_package) and not visible(language_package)
+            assert visible('editGenerationProvider_' + generation_id)
+            manager.remove(generation_id)
+            assert visible(generation_package), 'An installed package remains manageable without accounts'
+            click('addPluginAccount_fixture-image_' + manifest['version'])
+            added = backend.multimodalProviders[0]['id']
+            assert added != generation_id and visible('editGenerationProvider_' + added)
+            assert manager.uninstall('fixture-image', manifest['version'])
+            click('backMultimodalSettings')
 
             assert backend.saveCustomMultimodalProvider('image', json.dumps({
                 'name': 'Test provider', 'baseUrl': base_url, 'model': 'test-image-model', 'key': 'local-test-key'}))

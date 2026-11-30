@@ -11,8 +11,7 @@ Rectangle {
     required property var sdk
     required property var agents
     required property bool active
-    required property bool collaborationEnabled
-    readonly property bool pollingActive: active && visible && collaborationEnabled && !!root.Window.window
+    readonly property bool pollingActive: active && visible && !!root.Window.window
         && root.Window.window.visibility !== Window.Hidden && root.Window.window.visibility !== Window.Minimized
     property var sessionCandidates: null
     readonly property bool managesSessions: sessionCandidates !== null
@@ -73,7 +72,13 @@ Rectangle {
     radius: 14
 
     function tr(zh, en) { return sdk.language === "en" ? en : zh }
-    function agentById(id) { return agents.find(row => "agent:" + row.id === id) || ({}) }
+    readonly property var agentIndex: {
+        const index = {}
+        for (const agent of agents)
+            index["agent:" + agent.id] = agent
+        return index
+    }
+    function agentById(id) { return agentIndex[id] || ({}) }
     function displayName(id, fallback) {
         if (id === "user") return tr("我", "Me")
         if (id === "all") return tr("所有人", "Everyone")
@@ -148,7 +153,7 @@ Rectangle {
         }
     }
     function request(method, args) {
-        if (!active || !collaborationEnabled) return false
+        if (!active) return false
         const id = sdk.call(method, args || {})
         if (!id) {
             error = tr("服务忙，请稍后重试", "The service is busy. Try again shortly.")
@@ -428,7 +433,6 @@ Rectangle {
         RowLayout {
             id: groupHeader
             Layout.fillWidth: true
-            visible: root.collaborationEnabled
             Item { Layout.fillWidth: true }
             Umeko.InputField {
                 id: searchField
@@ -491,10 +495,8 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 color: root.c.muted
-                visible: !root.collaborationEnabled || !root.shownMessages.length
+                visible: !root.shownMessages.length
                 text: {
-                    if (!root.collaborationEnabled)
-                        return root.tr("请先在 Umeko Desktop 设置中开启团队协作。", "Enable Team collaboration in Umeko Desktop settings.")
                     if (!root.searchQuery) return root.tr("输入 @，开始群聊。", "Type @ to start the group chat.")
                     if (root.searchReading || searchDelay.running) return root.tr("正在查找…", "Searching…")
                     return root.tr("没有找到匹配的消息", "No matching messages")
@@ -512,7 +514,7 @@ Rectangle {
                 anchors.bottom: parent.bottom
                 height: Math.min(parent.height, Math.max(96 * root.scale, contentHeight))
                 clip: true
-                visible: root.collaborationEnabled && root.shownMessages.length > 0
+                visible: root.shownMessages.length > 0
                 model: root.searchQuery ? searchModel : historyModel
                 spacing: 10 * root.scale
                 onHeightChanged: Qt.callLater(followEnd)
@@ -672,7 +674,6 @@ Rectangle {
             id: composerFrame
             Layout.fillWidth: true
             implicitHeight: controls.implicitHeight + 16 * root.scale
-            visible: root.collaborationEnabled
             radius: 12 * root.scale
             color: root.c.surface
             border.color: composer.activeFocus ? root.c.accent : root.c.line
@@ -828,7 +829,7 @@ Rectangle {
         objectName: "groupChatDropArea"
         anchors.fill: parent
         z: 5
-        enabled: root.active && root.collaborationEnabled
+        enabled: root.active
         chatWindow: root
         overlayName: "groupChatDropOverlay"
         mascotName: "groupChatDropMascot"
@@ -1041,7 +1042,7 @@ Rectangle {
         onClosed: {
             const sessionId = addedSessionId
             addedSessionId = ""
-            if (sessionId && root.active && root.collaborationEnabled) {
+            if (sessionId && root.active) {
                 detailsPopup.highlightedMember = "agent:" + sessionId
                 detailsPopup.open()
             }

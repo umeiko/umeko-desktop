@@ -404,6 +404,76 @@ def patch_subagent_admission(release: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
+def patch_read_tool(release: Path, bridge_source: Path):
+    path = release / 'node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js'
+    if not path.is_file():
+        return  # The runtime self-test handles missing SDK files.
+    copy_runtime_file(bridge_source.parent / 'read-text.mjs', release / 'read-text.mjs')
+    text = path.read_text(encoding='utf-8')
+    hook = 'from "../../../../../../read-text.mjs";'
+    if hook in text:
+        return
+    replacements = {
+        'const readSchema = Type.Object({':
+            'import { buffer as collectReadBytes } from "node:stream/consumers";\n'
+            f'import {{ readDecodedText, readLineSlice, withEncodingNote }} {hook}\n'
+            'const readSchema = Type.Object({\n'
+            '    charOffset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Zero-based Unicode character offset within the line selected by offset; reads only that line" })),\n'
+            '    charLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Maximum characters to return from one line, also bounded by the byte cap" })),',
+        'When you need the full file, continue with offset until complete.':
+            'When you need the full file, follow the continuation notice. For long lines, use offset to select '
+            'the line and charOffset/charLimit to read a character range within it.',
+        'async execute(_toolCallId, { path, offset, limit }, signal, _onUpdate, ctx)':
+            'async execute(_toolCallId, { path, offset, limit, charOffset, charLimit }, signal, _onUpdate, ctx)',
+        '                            // Read text content. Convert offset from 1-indexed input to 0-indexed line access.':
+            '''                            const characterRange = charOffset !== undefined || charLimit !== undefined;
+                            const streamable = isStreamableRange(offset, limit);
+                            const chunks = ops.createReadStream && (streamable || characterRange)
+                                ? () => ops.createReadStream(absolutePath, { signal })
+                                : async function* () { yield await ops.readFile(absolutePath); };
+                            const slice = line => readLineSlice(chunks, { line, charOffset, charLimit, maxBytes: DEFAULT_MAX_BYTES, signal });
+                            if (characterRange) {
+                                const page = await slice(offset ?? 1);
+                                if (aborted) return;
+                                signal?.removeEventListener("abort", onAbort);
+                                resolve({ content: [{ type: "text", text: page.text }], details: page.details });
+                                return;
+                            }
+                            // Read text content. Convert offset from 1-indexed input to 0-indexed line access.''',
+        '''const { totalFileLines, truncation, firstLineBytes } = ops.createReadStream && isStreamableRange(offset, limit)
+                                ? await selectLinesFromStream(ops.createReadStream(absolutePath, { signal }), startLine, limit, signal)
+                                : selectLinesFromBuffer(await ops.readFile(absolutePath), startLine, limit);''':
+            '''const { value, encoding } = await readDecodedText(chunks, streamable
+                                ? source => selectLinesFromStream(source, startLine, limit, signal)
+                                : async source => selectLinesFromBuffer(await collectReadBytes(source), startLine, limit));
+                            const { totalFileLines, truncation } = value;''',
+        '''                                // First line alone exceeds the byte limit. Point the model at a bash fallback.
+                                const firstLineSize = formatSize(firstLineBytes);
+                                outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
+                                details = { truncation };''':
+            '''                                const page = await slice(Math.floor(startLineDisplay));
+                                outputText = page.text;
+                                details = { truncation, ...page.details };''',
+        '                            content = [{ type: "text", text: outputText }];':
+            '''                            if (!details?.lineSlice && encoding) {
+                                outputText = withEncodingNote(outputText, encoding);
+                                details = { ...details, encoding };
+                            }
+                            content = [{ type: "text", text: outputText }];''',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError('Pi read tool interface changed; update the text reader adapter')
+        text = text.replace(original, replacement, 1)
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(text)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def verify_runtime(release: Path, bridge_source: Path):
     node_release = ordinary_path(release)
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
@@ -418,8 +488,9 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_windows_shell_selection(release)
     patch_command_previews(release, bridge_source)
     patch_search_sandbox(release)
+    patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
-    for name in ("tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    for name in ("async-compaction.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')

@@ -14,10 +14,12 @@ import uuid
 from pathlib import Path
 from ctypes import wintypes
 from .platform_support import data_directory, legacy_data_directory, migrate_profile, normalize_projects
+from .data_location import DataLocation, resolve_data_location
 from .api_keys import make_key
 from PySide6.QtCore import QLocale
 from .desktop_preferences import DEFAULTS as DESKTOP_DEFAULTS, normalize as desktop_settings
 from .multimodal_settings import DEFAULTS as MULTIMODAL_DEFAULTS, normalize as multimodal_settings
+from .multimodal_settings import migrate_generation_providers
 from .auxiliary_vision import DEFAULTS as VISION_DEFAULTS, normalize as vision_settings
 
 
@@ -113,6 +115,7 @@ DEFAULTS = {
     "auxiliaryVision": VISION_DEFAULTS,
     "desktop": DESKTOP_DEFAULTS,
     "agent": {"maxTokens": 32768, "maxContextImages": 3, "outputLimitDefaultVersion": 1, "instructions": "", "autoCompaction": True,
+              "asyncAutoCompaction": False,
               "agentDir": "", "skillPaths": [], "extensionPaths": [], "safeMode": False, "toolPermissionMode": "auto",
               "automaticWorktrees": False,
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
@@ -127,15 +130,15 @@ class Store:
     def default_workspace(self):
         return self.directory / 'workspace'
 
-    def __init__(self, directory: Path | None = None):
-        self.directory = directory
-        custom = os.environ.get("UMEKO_DATA_DIR")
-        if self.directory is None and custom:
-            self.directory = Path(custom)
-        if self.directory is None:
-            self.directory = data_directory()
-            previous = legacy_data_directory()
-            migrate_profile(previous, self.directory)
+    def __init__(self, directory: Path | None = None, *, location=None):
+        if directory is not None:
+            self.location = DataLocation(Path(directory), Path(directory))
+        else:
+            self.location = location or resolve_data_location()
+            if (self.location.directory == self.location.anchor and self.location.unavailable is None
+                    and not os.environ.get("UMEKO_DATA_DIR")):
+                migrate_profile(legacy_data_directory(), self.location.directory)
+        self.directory = self.location.directory
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "settings.json"
         self.data = copy.deepcopy(DEFAULTS)
@@ -185,6 +188,7 @@ class Store:
         self.data['agent']['maxContextImages'] = max(1, image_limit) if type(image_limit) is int else 3
         self.data['desktop'] = desktop_settings(self.data.get('desktop'))
         self.data['multimodal'] = multimodal_settings(self.data.get('multimodal'))
+        migrate_generation_providers(self.data)
         try:
             self.data['auxiliaryVision'] = vision_settings(self.data.get('auxiliaryVision', {}))
         except ValueError:
@@ -256,6 +260,7 @@ class Store:
         except ValueError:
             base = {}
         merged = merge_external(base, saved, theirs)
+        migrate_generation_providers(merged)
         changed = []
         for key in sorted(set(merged) | set(saved)):
             if merged.get(key, _MISSING) == saved.get(key, _MISSING):

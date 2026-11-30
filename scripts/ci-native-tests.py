@@ -11,6 +11,7 @@ import threading
 
 COMMON = [
     'tests.test_platform',
+    'tests.test_data_location',
     'tests.test_terminal_widget',
     'tests.test_skill_import',
     'tests.test_update',
@@ -131,6 +132,9 @@ if __name__ == '__main__':
             reporter.join()
         result.check_returncode()
 
+    if os.name == 'nt':
+        run_suite([sys.executable, '-u', 'tests/desktop_settings_ui_smoke.py'], 'desktop-settings-ui')
+
     suites = COMMON + (WINDOWS if os.name == 'nt' else UNIX)
     # Keep unittest's module loader and its load_tests isolation hooks while
     # emitting stacks before a stalled native runner reaches the job deadline.
@@ -150,3 +154,5 @@ finally:
         pattern = '^(?:' + '|'.join(re.escape(name) for _, name in cases) + ')$'
         files = list(dict.fromkeys(f'tests/{module}.test.mjs' for module, _ in cases))
         run_suite(['node', '--test', '--test-name-pattern=' + pattern, *files], 'node')
+    if os.name == 'nt':
+        run_suite(['node', '--test', 'tests/read-tool.test.mjs'], 'read-tool')

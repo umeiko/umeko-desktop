@@ -7,7 +7,6 @@ Shared.GroupChat {
     signal previewDocument(var item)
     agents: backend.sessionGroup.memberRows
     sessionCandidates: backend.sessionGroup.candidates
-    collaborationEnabled: true
     sdk: bridge
 
     QtObject {

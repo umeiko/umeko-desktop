@@ -33,7 +33,6 @@ def run(directory):
         "models": [{"upstream": "fixture", "alias": "fixture"}],
     }])
     store.data["agent"]["agentDir"] = str(profile / "pi")
-    store.data["desktop"]["teamCollaborationEnabled"] = True
     store.save()
     settings = profile / "desktop-plugins/settings.json"
     settings.parent.mkdir(exist_ok=True)
@@ -316,7 +315,7 @@ def run(directory):
         click("groupChatClearHistory")
         wait(lambda: not evaluate("groupChat", "reading"), "Initial history request did not settle")
         chat = service.group_chat
-        chat.append(service.team_board.storage(), "user", "all", "Stale before clear")
+        chat.append(service.group_chat_store(), "user", "all", "Stale before clear")
         started, release = Event(), Event()
         original_history = chat.history
 

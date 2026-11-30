@@ -132,7 +132,7 @@ test("editing and deleting deferred inputs retain the remaining FIFO model snaps
 
 test("terminal steering batches queued text and draft in arrival order", async () => {
   const f = fixture();
-  const input = { model: "choice-a", reasoningEffort: "off", modelRoles: {} };
+  const input = { model: "choice-a", reasoningEffort: "off" };
   try {
     for (const text of ["First", "Second"]) {
       await f.queue.submit({ ...input, type: "terminal-follow-up", messageId: text, text });

@@ -53,9 +53,7 @@ class GroupChat(QObject):
             bus.b.jobDone.connect(self.job_finished)
 
     def handle(self, method, args, reply=None):
-        if not self.bus.team_board.enabled:
-            raise ValueError('请先在 Umeko Desktop 设置中开启团队协作')
-        store = self.bus.team_board.storage()
+        store = self.bus.group_chat_store()
         if method in ('groupChatHistory', 'groupChatSearch'):
             query = self.bus.text(args, 'query', 256) if method == 'groupChatSearch' else ''
             after, before = args.get('after', 0), args.get('before', 0)
@@ -324,12 +322,10 @@ class GroupChat(QObject):
         )
         if 'quote' in message:
             instruction += ' The user is replying to the earlier message in data.quote.'
-        self.bus.enqueue_team_message(
-            'global-group-chat', {'targetId': author, 'name': sender}, member,
-            {'sequence': message['id'], 'kind': 'group_chat', 'text': message['text'], 'task': None},
-            group_chat={'instruction': instruction, 'chain': chain, 'members': aliases,
-                        'poke': message['poke'], 'quote': message.get('quote'),
-                        'files': [{'name': file['name'], 'path': file['path']} for file in message['files']]})
+        self.bus.enqueue_group_message(member, message, sender, {
+            'instruction': instruction, 'chain': chain, 'members': aliases,
+            'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
+        })
 
     def delivered(self, record, item):
         if item['target'] == 'agent:' + record.global_agent:
@@ -359,7 +355,7 @@ class GroupChat(QObject):
         entries = self.active.get(record.key) or {}
         message_id = args.get('messageId', next(reversed(entries), None))
         context = entries.get(message_id) if type(message_id) is int else None
-        if not self.bus.team_board.enabled or not context or record.global_agent not in self.bus.agents:
+        if not context or record.global_agent not in self.bus.agents:
             raise ValueError('只有收到群聊消息的当前轮次可以回复群聊')
         if context['replied'] or context.get('posting'):
             raise ValueError('这条群聊消息已经回复')
@@ -373,7 +369,7 @@ class GroupChat(QObject):
             raise ValueError('请输入消息或添加文件')
         target = self.bus.text(args, 'recipient', 80, False) or 'user'
         target = target.removeprefix('@')
-        store = self.bus.team_board.storage()
+        store = self.bus.group_chat_store()
         identity = 'agent:' + record.global_agent
         members = self.members()
         member = next((row for row in members if target in (row['targetId'], row['name'])
@@ -385,7 +381,7 @@ class GroupChat(QObject):
         recipient = member['targetId'] if member else 'user'
 
         def post(files, folder):
-            if (not self.bus.team_board.enabled or record.global_agent not in self.bus.agents
+            if (not self.bus.active or record.global_agent not in self.bus.agents
                     or self.active.get(record.key, {}).get(message_id) is not context
                     or (member and recipient.removeprefix('agent:') not in self.bus.agents)):
                 if folder is not None:

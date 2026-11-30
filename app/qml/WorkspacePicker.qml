@@ -139,7 +139,10 @@ Popup {
     function localProjectText(code) {
         const english = backend.language === "en"
         switch (code) {
-        case "missing": return english ? "This directory does not exist." : "目录不存在。"
+        case "missing":
+            return root.newConversation
+                ? I18n.t("目录不存在。要创建此目录和缺失的上级目录吗？")
+                : (english ? "This directory does not exist." : "目录不存在。")
         case "invalid": return english ? "Enter a valid absolute local path." : "请输入有效的本机绝对路径。"
         case "not_directory": return english ? "The path is not a directory." : "该路径不是目录。"
         case "missing_parent": return english ? "Choose an existing parent directory." : "请使用已有的父目录。"
@@ -152,18 +155,20 @@ Popup {
     function chooseTypedLocal(create) {
         const value = localPathInput.text.trim()
         if (!value) return
-        if (root.newConversation) {
-            root.chooseLocalUrl(value)
-            return
-        }
         if (create && value !== pendingLocalProjectPath) return
-        const result = backend.selectLocalProjectDirectory(value, create)
+        const result = backend.selectLocalProjectDirectory(value, create, root.newConversation)
         if (result === "selected") {
             root.finishSelection()
             return
         }
         localProjectStatus = result
         pendingLocalProjectPath = result === "missing" || (create && result === "permission") ? value : ""
+    }
+
+    function cancelLocalCreation() {
+        localProjectStatus = ""
+        pendingLocalProjectPath = ""
+        localPathInput.forceActiveFocus()
     }
 
     function rebuildHostChoices() {
@@ -486,6 +491,10 @@ Popup {
     }
 
     function handleEscape() {
+        if (activeTab === "local" && newConversation && pendingLocalProjectPath) {
+            cancelLocalCreation()
+            return
+        }
         if (mkdirOpen) {
             mkdirOpen = false
             mkdirName = ""
@@ -817,10 +826,18 @@ Popup {
                     Layout.fillWidth: true
                     Item { Layout.fillWidth: true }
                     ActionButton {
+                        objectName: "localCancelCreateButton"
+                        visible: root.newConversation && root.pendingLocalProjectPath.length > 0
+                        text: I18n.t("取消")
+                        quiet: true
+                        onClicked: root.cancelLocalCreation()
+                    }
+                    ActionButton {
                         objectName: "localCreateProjectButton"
-                        visible: !root.newConversation && root.pendingLocalProjectPath.length > 0
+                        visible: root.pendingLocalProjectPath.length > 0
                         enabled: visible
-                        text: backend.language === "en" ? "Create folder and project" : "创建目录并新建项目"
+                        text: root.newConversation ? I18n.t("创建目录并新建会话")
+                            : (backend.language === "en" ? "Create folder and project" : "创建目录并新建项目")
                         primary: true
                         onClicked: root.chooseTypedLocal(true)
                     }

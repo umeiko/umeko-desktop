@@ -17,7 +17,9 @@ Item {
     CommonProviderDialog { id: commonProviders }
     property string mappingSignature: ""
     property string mappingProviderId: ""
-    readonly property var mappingAccount: backend.config.providers.find(p => p.id === mappingProviderId) || null
+    readonly property var mappingProviders: backend.config.providers.filter(p =>
+        !p.generationOnly && !["image", "speech", "video"].includes(p.api))
+    readonly property var mappingAccount: mappingProviders.find(p => p.id === mappingProviderId) || null
     property bool modelGroupOpen: false
     property real providersScrollPosition: 0
     function openModelGroup(value) {
@@ -75,15 +77,15 @@ Item {
         })
     }
     function reloadMappings() {
-        const signature = JSON.stringify(backend.config.providers.map(p => ({id:p.id, name:p.name, models:p.models})))
+        const signature = JSON.stringify(mappingProviders.map(p => ({id:p.id, name:p.name, models:p.models})))
         if (signature === mappingSignature) return
         mappingSignature = signature
-        if (mappingProviderId && !backend.config.providers.some(p => p.id === mappingProviderId)) mappingProviderId = ""
+        if (mappingProviderId && !mappingProviders.some(p => p.id === mappingProviderId)) mappingProviderId = ""
         mappingRows.clear()
-        backend.config.providers.forEach(p => p.models.forEach(m => mappingRows.append({provider:p.id, providerName:p.name, upstream:m.upstream, alias:m.alias, contextWindowText:String(m.contextWindow), contextWindowAuto:m.contextWindowAuto, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision, visionAuto:m.visionAuto, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", api:p.api || ""})))
+        mappingProviders.forEach(p => p.models.forEach(m => mappingRows.append({provider:p.id, providerName:p.name, upstream:m.upstream, alias:m.alias, contextWindowText:String(m.contextWindow), contextWindowAuto:m.contextWindowAuto, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision, visionAuto:m.visionAuto, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", api:p.api || ""})))
     }
     Component.onCompleted: reloadMappings()
-    Connections { target: backend; function onChanged() { root.reloadMappings() } }
+    onMappingProvidersChanged: Qt.callLater(reloadMappings)
     ListModel { id: mappingRows }
     ModelReasoningDialog {
         id: mappingReasoning; objectName: "mappingModelReasoning"
@@ -244,8 +246,8 @@ Item {
                                 HelpButton { objectName: "mappingHelp"; help: I18n.t("左侧填写供应商的原始模型名称，右侧是聊天与 API 代理服务使用的别名。每个供应商可有多条映射，别名必须唯一。插件供应商的模型 ID 由模型发现提供。") }
                             }
                             ColumnLayout { visible: !root.mappingAccount; Layout.fillWidth: true; spacing: 8
-                                Text { font.family: Theme.fontFamily; visible: !backend.config.providers.some(p => !["image", "speech", "video"].includes(p.api)); text: I18n.t("添加供应商后设置模型别名"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                                Repeater { model: backend.config.providers.filter(p => !["image", "speech", "video"].includes(p.api))
+                                Text { font.family: Theme.fontFamily; visible: !root.mappingProviders.length; text: I18n.t("添加供应商后设置模型别名"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+                                Repeater { model: root.mappingProviders
                                     ItemDelegate {
                                         required property var modelData
                                         objectName: "mappingProvider_" + modelData.id

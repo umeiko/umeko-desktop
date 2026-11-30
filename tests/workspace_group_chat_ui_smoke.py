@@ -136,7 +136,7 @@ def run(folder):
         QTest.qWait(90)
 
     def messages():
-        return group.chat.history(group.storage(), 0, 0)['messages']
+        return group.chat.history(group.group_chat_store(), 0, 0)['messages']
 
     try:
         click('workspaceGroupChatButton')

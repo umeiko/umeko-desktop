@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -17,6 +18,43 @@ from app.project_info import VERSION
 from app.sandbox_git_bash import COMPONENT_MANIFEST, component_metadata
 from macos_dmg import create_dmg
 from package_size import write_report, markdown
+
+
+def verify_macos_update(archive, bundle, build, checksum):
+    """Verify that the updater can install the actual release ZIP with its signature intact."""
+    resources = bundle / 'Contents/Frameworks'
+    node = resources / 'runtime/node/bin/node'
+    worker = resources / 'runtime/update-engine.mjs'
+    with TemporaryDirectory(prefix='umeko-update-install-') as directory:
+        cache = Path(directory).resolve()
+        target = cache / 'installed/Umeko.app'
+        executable = target / 'Contents/MacOS/Umeko'
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        installed_resources = target / 'Contents/Frameworks'
+        installed_resources.mkdir()
+        (installed_resources / 'build-info.json').write_text('{}', encoding='utf-8')
+        parent = subprocess.Popen(['/usr/bin/true'])
+        parent.wait(timeout=10)
+        job = cache / 'job.json'
+        job.write_text(json.dumps({
+            'repo': 'umeko-desktop', 'version': 'v' + build['version'],
+            'archive': str(archive), 'archiveName': archive.name, 'sha256': checksum,
+            'cache': str(cache), 'installDir': str(target), 'executable': str(executable),
+            'payloadRelative': 'Umeko.app', 'resourceRelative': 'Contents/Frameworks',
+            'parentPid': parent.pid,
+        }), encoding='utf-8')
+        for mode, state in (('prepare', 'prepared'), ('install', 'complete')):
+            if mode == 'install':
+                job.with_suffix('.json.commit').touch()
+            result = subprocess.run([str(node), str(worker), mode, str(job)], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=240)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            if result.returncode or not any(event.get('state') == state for event in events):
+                raise RuntimeError(f'Mac update {mode} failed: {result.stdout[-1500:]}{result.stderr}')
+        installed = json.loads((installed_resources / 'build-info.json').read_text(encoding='utf-8'))
+        if installed['commit'] != build['commit']:
+            raise RuntimeError('Mac updater installed a different build')
 
 
 def main():
@@ -53,7 +91,11 @@ def main():
         for chunk in iter(lambda: source.read(1024 * 1024), b""): digest.update(chunk)
     checksum = digest.hexdigest()
     archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n", encoding="utf-8")
-    disk_image = {"diskImage": create_dmg(ROOT / "dist/Umeko.app", Path(str(base) + ".dmg"), "Umeko")} if sys.platform == "darwin" else {}
+    disk_image = {}
+    if sys.platform == "darwin":
+        bundle = ROOT / 'dist/Umeko.app'
+        verify_macos_update(archive, bundle, report['build'], checksum)
+        disk_image['diskImage'] = create_dmg(bundle, Path(str(base) + ".dmg"), "Umeko")
     (output / "build.json").write_text(json.dumps({**report, "platform": args.platform, "archive": archive.name, "sha256": checksum, **disk_image}, indent=2), encoding="utf-8")
     size_report = write_report(archive, ROOT / 'build/ci-smoke/package-size.json')
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

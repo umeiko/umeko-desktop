@@ -41,6 +41,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import {APPLY_PATCH, preparePatchPermission} from './apply-patch.mjs';
+import {POWERSHELL_DISABLED} from './windows-sandbox.mjs';
 
 // Upstream command-position guard, retained as the common rule entry guard.
 const AT_CMD = String.raw`(?:^|(?<!\\)[;&|({\x60!]|\$\(|-c\s+["'])\s*(?:(?:sudo|doas|env|nohup|time|exec|nice|xargs|command|builtin|then|do|else)\s+(?:-\S+\s+)*)*`;
@@ -472,6 +473,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        if(name==='umeko_desktop'||name==='pi'||name==='pi_commands')return undefined;
        const input=event.input||{};
        const backgroundStart=name==='background_job'&&input.action==='start';
+       if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
+         return {block:true,reason:POWERSHELL_DISABLED};
        const backgroundWrite=name==='background_job'&&input.action==='write';
        const commandStart=name==='bash'||name==='powershell'||backgroundStart;
        const remoteStart=(name==='remote_command'&&input.action==='run')||

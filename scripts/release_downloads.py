@@ -37,8 +37,9 @@ def download_buttons(repo, tag, assets, section='release', language='bilingual',
     edition_label = {'en': 'Minimal', 'zh': '精简版', 'bilingual': 'Minimal / 精简版'}[language]
     edition = ' · ' + edition_label if tag.endswith('-minimal') else ''
     heading = f'Download {tag}{edition}' if language == 'en' else f'下载 {tag}{edition} · 点击下载' if language == 'zh' else f'Download {tag}{edition} · 点击下载'
-    return (f'<!-- umeko-downloads:{section}:start -->\n\n'
-            f'**{heading}**\n\n' + '\n'.join(links) +
+    heading_line = '' if repo == 'umeiko/umeko-desktop' and section == 'standard' else f'**{heading}**\n\n'
+    return (f'<!-- umeko-downloads:{section}:start -->\n\n{heading_line}'
+            + '\n'.join(links) +
             f'\n\n<!-- umeko-downloads:{section}:end -->')
 
 

@@ -13,10 +13,21 @@ Item {
         return !root.selectedModel || current.model === root.selectedModel ? current : ({})
     }
     readonly property bool known: usage.tokens !== undefined && usage.tokens !== null && usage.contextWindow > 0 && typeof usage.percent === "number"
+    readonly property bool asyncCompacting: !!(root.controller && root.controller.asyncCompacting === true)
     readonly property real fraction: known ? Math.max(0, Math.min(1, usage.percent / 100)) : 0
     readonly property color ringColor: !known ? Theme.muted : usage.percent >= 90 ? Theme.danger : usage.percent >= 75 ? (Theme.dark ? "#d6b66c" : "#b98a37") : Theme.accent
-    readonly property string description: known ? I18n.t("上下文约使用 ") + usage.percent.toFixed(1) + "%\n" + Math.round(usage.tokens).toLocaleString(Qt.locale(), "f", 0) + " / " + usage.contextWindow.toLocaleString(Qt.locale(), "f", 0) + " tokens" : usage.contextWindow > 0 ? I18n.t("上下文用量待更新\n窗口：") + usage.contextWindow.toLocaleString(Qt.locale(), "f", 0) + " tokens" : I18n.t("上下文用量待更新")
+    readonly property string baseDescription: known ? I18n.t("上下文约使用 ") + usage.percent.toFixed(1) + "%\n" + Math.round(usage.tokens).toLocaleString(Qt.locale(), "f", 0) + " / " + usage.contextWindow.toLocaleString(Qt.locale(), "f", 0) + " tokens" : usage.contextWindow > 0 ? I18n.t("上下文用量待更新\n窗口：") + usage.contextWindow.toLocaleString(Qt.locale(), "f", 0) + " tokens" : I18n.t("上下文用量待更新")
+    readonly property string description: asyncCompacting ? baseDescription + "\n" + I18n.t("正在后台压缩中") : baseDescription
     width: Theme.control(25); height: Theme.control(31)
+    Rectangle {
+        id: breathHalo; objectName: "contextUsageBreathHalo"
+        width: ring.width; height: ring.height; radius: width / 2
+        anchors.centerIn: parent
+        color: root.ringColor
+        visible: root.asyncCompacting
+        opacity: 0
+        scale: 1.0
+    }
     Canvas {
         id: ring; objectName: "contextUsageRing"
         width: Theme.icon(14); height: Theme.icon(14); anchors.centerIn: parent
@@ -34,6 +45,29 @@ Item {
                 ctx.beginPath(); ctx.strokeStyle = stroke
                 ctx.arc(center, center, radius, -Math.PI / 2, -Math.PI / 2 + root.fraction * 2 * Math.PI); ctx.stroke()
             }
+        }
+    }
+    SequentialAnimation {
+        id: breathAnimation; objectName: "contextUsageBreathAnimation"
+        running: root.asyncCompacting && root.visible
+        loops: Animation.Infinite
+        onRunningChanged: if (!running) {
+            ring.opacity = 1.0
+            ring.scale = 1.0
+            breathHalo.opacity = 0.0
+            breathHalo.scale = 1.0
+        }
+        ParallelAnimation {
+            NumberAnimation { target: ring; property: "opacity"; from: 1.0; to: 0.42; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: ring; property: "scale"; from: 1.0; to: 1.09; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: breathHalo; property: "opacity"; from: 0.08; to: 0.34; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: breathHalo; property: "scale"; from: 1.0; to: 1.55; duration: 950; easing.type: Easing.InOutSine }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: ring; property: "opacity"; from: 0.42; to: 1.0; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: ring; property: "scale"; from: 1.09; to: 1.0; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: breathHalo; property: "opacity"; from: 0.34; to: 0.08; duration: 950; easing.type: Easing.InOutSine }
+            NumberAnimation { target: breathHalo; property: "scale"; from: 1.55; to: 1.0; duration: 950; easing.type: Easing.InOutSine }
         }
     }
     onFractionChanged: ring.requestPaint()
@@ -66,6 +100,58 @@ Item {
                 Text { font.family: Theme.fontFamily;
                     Layout.fillWidth: true; text: root.description
                     color: Theme.muted; font.pixelSize: Theme.font(11, visible); lineHeight: 1.5; wrapMode: Text.Wrap
+                }
+                Rectangle {
+                    visible: root.controller === backend && backend.sessionBackend !== "dsh"
+                    Layout.fillWidth: true; height: 1; color: Theme.line
+                }
+                ColumnLayout {
+                    objectName: "asyncAutoCompactionSection"
+                    visible: root.controller === backend && backend.sessionBackend !== "dsh"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Row {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                font.family: Theme.fontFamily
+                                text: I18n.t("异步自动压缩")
+                                color: Theme.ink
+                                font.pixelSize: Theme.font(12, visible)
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            ExperimentalBadge {
+                                objectName: "asyncAutoCompactionBadge"
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                        Toggle {
+                            id: asyncCompactionToggle
+                            objectName: "asyncAutoCompactionToggle"
+                            checked: backend.config.agent.asyncAutoCompaction === true
+                            enabled: backend.config.agent.autoCompaction !== false
+                            Accessible.name: I18n.t("异步自动压缩")
+                            onClicked: {
+                                const value = checked
+                                checked = Qt.binding(function() { return backend.config.agent.asyncAutoCompaction === true })
+                                backend.setAsyncAutoCompaction(value)
+                            }
+                        }
+                    }
+                    Text {
+                        font.family: Theme.fontFamily
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: backend.config.agent.autoCompaction === false
+                            ? I18n.t("需先在设置中开启自动压缩上下文。")
+                            : I18n.t("上下文接近阈值时在后台自动压缩，不打断当前对话。")
+                        color: Theme.muted
+                        font.pixelSize: Theme.font(10, visible)
+                        lineHeight: 1.4
+                    }
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
                 ActionButton {
