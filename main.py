@@ -124,6 +124,11 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.math_render import MathImageProvider, PROVIDER, shared as math_renderer
+    formulas = math_renderer()
+    engine.addImageProvider(PROVIDER, MathImageProvider(formulas))
+    engine.rootContext().setContextProperty("mathRenderer", formulas)
+    app.aboutToQuit.connect(formulas.close)
     from app.chatbox_audio import ChatboxAudio
     audio = ChatboxAudio(engine)
     engine.rootContext().setContextProperty("chatboxAudio", audio)

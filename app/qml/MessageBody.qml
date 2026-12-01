@@ -15,6 +15,27 @@ Column {
     property var preparedBlocks: null
     readonly property var blocks: root.text.length ? (preparedBlocks || Markdown.blocks(root.text, root.markdown, root.compact)) : []
     spacing: compact ? 6 : 12
+    // Formulas become images once rendered; until then they stay as source.
+    // The binding only follows the renderer while one of its formulas is missing.
+    function markup(text, editor) {
+        const spans = Markdown.mathSpans(text)
+        if (!spans.length || typeof mathRenderer === "undefined") return Markdown.forQt(text)
+        mathRenderer.styleRevision
+        const table = mathRenderer.table(Markdown.mathRequests(spans), editor.font.pixelSize, root.textColor)
+        for (const span of spans) {
+            if (!(((span.display ? "D" : "I") + span.tex) in table)) { mathRenderer.revision; break }
+        }
+        const markup = Markdown.forQt(text, table, editor.mathHeld)
+        if (mathRenderer.tracing) {
+            let states = ""
+            for (const span of spans) {
+                const name = (span.display ? "D" : "I") + span.tex, held = editor.mathHeld[span.start]
+                states += span.start + (table[name] || held && held.display === span.display ? ":img," : ":src,")
+            }
+            mathRenderer.trace(root.messageIndex, editor.blockIndex, states)
+        }
+        return markup
+    }
     Repeater {
         model: root.blocks.length
         Loader {
@@ -29,7 +50,9 @@ Column {
                     id: proseText
                     conversationLinks: true
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
-                    text: part.modelData.html !== undefined ? part.modelData.html : root.markdown ? Markdown.forQt(part.modelData.text) : part.modelData.text
+                    // Last image shown at each formula position while this block streams.
+                    property var mathHeld: ({})
+                    text: part.modelData.html !== undefined ? part.modelData.html : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
