@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from app.global_agents import GlobalAgents
 from app.im_widget_channel import ImWidgetChannel, OPERATIONS
@@ -19,13 +20,16 @@ class AgentService:
         self.pet_assistant_id = ''
         self.active = True
         self.started = []
+        self.b = SimpleNamespace(_pool=SimpleNamespace(write=Mock()))
+        self.m = SimpleNamespace(workers={'welink-cli': {'ready': True}}, enabled=lambda _: True, send=Mock())
 
     def record(self, identifier):
         return self.records[identifier.removeprefix('agent:')]
 
-    def start_direct_turn(self, record, text):
+    def start_direct_turn(self, record, text, *, im_turn=''):
         record.phase = 'running'
         self.started.append((record, text))
+        record.ready = True
 
     def retire_turn(self, record):
         record.phase = 'idle'
@@ -73,3 +77,36 @@ class ImWidgetChannelTests(unittest.TestCase):
         result = self.request('status', id='b' * 32)
         self.assertEqual((result['state'], result['reply']), ('cancelled', ''))
         self.assertFalse(self.channel.active)
+
+    def test_interactive_turn_steers_and_acknowledges_separate_tool_sends(self):
+        identifier = 'a' * 32
+        stamp = '2026-12-01T15:00:00+08:00'
+        first, other = self.service.records.values()
+        self.request('startInteractive', id=identifier, agent='release', sender='Member',
+                     group='WeLink group', text='Question', timestamp=stamp)
+        self.assertIn('send_to_welink', self.service.started[0][1])
+        self.assertIn(stamp, self.service.started[0][1])
+        arguments = dict(id=identifier, inputId='b' * 32, sender='Other member', text='Update', timestamp=stamp)
+        self.assertEqual(self.request('steer', **arguments), {'state': 'pending'})
+        self.assertEqual(self.request('steer', **arguments), {'state': 'pending'})
+        self.service.b._pool.write.assert_called_once()
+        record, payload = self.service.b._pool.write.call_args.args
+        self.assertIs(record, first)
+        self.assertIn(stamp, payload['text'])
+        self.channel.observe(first, {'type':'im_steered','turn':identifier,'messageId':'b' * 32,'accepted':True})
+        self.assertEqual(self.request('steer', **arguments), {'state': 'steered'})
+
+        replies = Mock()
+        self.assertFalse(self.channel.send(other, {'turn': identifier, 'text': 'Wrong group'}, replies)['ok'])
+        self.assertFalse(self.channel.send(first, {'turn': 'c' * 32, 'text': 'Stale turn'}, replies)['ok'])
+        for update in ('A partial result', 'A second result'):
+            self.assertIsNone(self.channel.send(first, {'turn': identifier, 'text': update}, replies))
+            target, frame = self.service.m.send.call_args.args
+            self.assertEqual(target, 'welink-cli')
+            event = frame['arguments']['data']
+            self.assertEqual((event['id'], event['text']), (identifier, update))
+            self.request('sent', id=identifier, deliveryId=event['deliveryId'], ok=True, error='')
+        self.assertEqual(replies.call_count, 2)
+        self.channel.observe(first, {'type':'message','role':'assistant','text':'Do not send','stopReason':'stop'})
+        self.channel.observe(first, {'type':'done'})
+        self.assertEqual(self.request('status', id=identifier), {'state':'completed','reply':'','error':''})
