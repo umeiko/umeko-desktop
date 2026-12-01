@@ -21,12 +21,22 @@ function tryGbk(bytes) {
   try { return (strictGbkDecoder ??= new TextDecoder("gbk", { fatal: true })).decode(bytes); }
   catch { return undefined; }
 }
+function decodeGbk(bytes) {
+  return (gbkDecoder ??= new TextDecoder("gbk")).decode(bytes);
+}
+function decodeDamagedOutput(bytes) {
+  const utf8 = bytes.toString("utf8");
+  const gbk = decodeGbk(bytes);
+  const replacements = text => text.match(/\ufffd/g)?.length ?? 0;
+  // 两种严格解码都失败时，保留替代字符较少的文本。
+  return replacements(gbk) < replacements(utf8) ? gbk : utf8;
+}
 // Follow Codex protocol/src/exec_output.rs: accept UTF-8, then try the
-// Windows legacy encoding, and keep a lossy UTF-8 fallback. This port
-// recognizes GBK (CP936); explicit output_encoding bypasses detection.
+// Windows legacy encoding. This port recognizes GBK (CP936), and explicit
+// output_encoding bypasses detection.
 function decodeOutput(bytes, encoding) {
-  if (encoding === "gbk") return (gbkDecoder ??= new TextDecoder("gbk")).decode(bytes);
-  if (encoding === "auto" && !isUtf8(bytes)) return tryGbk(bytes) ?? bytes.toString("utf8");
+  if (encoding === "gbk") return decodeGbk(bytes);
+  if (encoding === "auto" && !isUtf8(bytes)) return tryGbk(bytes) ?? decodeDamagedOutput(bytes);
   return bytes.toString("utf8");
 }
 function gbkPageSize(buffer, count, bytesRead, finished) {
@@ -181,6 +191,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           const legacyCount = gbkPageSize(buffer, limit, bytesRead, finished);
           const legacy = tryGbk(buffer.subarray(0, legacyCount));
           if (legacy !== undefined) return page(legacy, legacyCount);
+          if (legacyCount === count) return page(decodeDamagedOutput(utf8), count);
         }
         return page(utf8.toString("utf8"), count);
       } finally { await handle.close(); }
