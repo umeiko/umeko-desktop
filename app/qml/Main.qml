@@ -24,6 +24,9 @@ ApplicationWindow {
     font.family: Theme.fontFamily
     color: Theme.bg
     flags: Qt.Window | Qt.FramelessWindowHint
+    // Formula images follow the reply text colour, font and screen scale.
+    readonly property var mathStyle: [String(Theme.ink), Theme.fontFamily, Theme.font(13), Screen.devicePixelRatio]
+    onMathStyleChanged: mathRenderer.setStyle(mathStyle[0], mathStyle[1], mathStyle[2], mathStyle[3])
     property string page: "chat"
     readonly property var settingsPage: settingsLoader.item
     property bool settingsPreload: false
@@ -320,7 +323,10 @@ ApplicationWindow {
         webPane.dismiss()
     }
     onConversationVisibleChanged: backend.setConversationVisible(conversationVisible)
-    Component.onCompleted: backend.setConversationVisible(conversationVisible)
+    Component.onCompleted: {
+        backend.setConversationVisible(conversationVisible)
+        mathRenderer.setStyle(mathStyle[0], mathStyle[1], mathStyle[2], mathStyle[3])
+    }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
     Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }

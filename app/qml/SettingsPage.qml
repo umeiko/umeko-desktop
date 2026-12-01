@@ -18,7 +18,7 @@ Item {
     property string mappingSignature: ""
     property string mappingProviderId: ""
     readonly property var mappingProviders: backend.config.providers.filter(p =>
-        !p.generationOnly && !["image", "speech", "video"].includes(p.api))
+        !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
     readonly property var mappingAccount: mappingProviders.find(p => p.id === mappingProviderId) || null
     property bool modelGroupOpen: false
     property real providersScrollPosition: 0

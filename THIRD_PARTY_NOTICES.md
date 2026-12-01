@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Chat formulas
+
+`runtime/math-service.mjs` is built from [MathJax 4.1.3](https://github.com/mathjax/MathJax-src/tree/4.1.3) (`@mathjax/src`) and its New Computer Modern SVG font data (`@mathjax/mathjax-newcm-font` 4.1.3), copyright The MathJax Consortium (Apache-2.0), bundled into one file by `runtime/math/build.mjs`. The complete license is in `licenses/mathjax-APACHE.txt`.
+
 ## Shell environment snapshot
 
 `runtime/shell-snapshot.mjs` adapts the session capture and replay design from OpenAI Codex `rust-v0.172.0` (Apache-2.0). See `licenses/codex-NOTICE.txt` for the source files and license.
