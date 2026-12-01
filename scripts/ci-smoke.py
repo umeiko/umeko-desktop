@@ -338,9 +338,22 @@ def main():
     if pi.returncode or '"ok":true' not in pi.stdout or '"version":"' + PINNED_VERSION + '"' not in pi.stdout:
         raise RuntimeError("Packaged Pi self-test failed: " + pi.stdout[-1500:] + pi.stderr[-1500:])
     verify_formula_service(node, resources, environment)
+    command_host = resources / "command-host" / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
+    host_test = subprocess.run([str(node), "--test", str(ROOT / "tests/native-command-host.test.mjs")],
+        env={**environment, "UMEKO_TEST_COMMAND_HOST": str(command_host)}, timeout=45, capture_output=True)
+    (report_dir / "command-host.log").write_bytes(host_test.stdout + host_test.stderr)
+    if host_test.returncode:
+        raise RuntimeError("Packaged resident command host failed. See " + str(report_dir / "command-host.log"))
     if not args.preview:
-        subprocess.run([str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)],
-                       env=environment, check=True, timeout=45)
+        command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
+        if sys.platform == 'win32':
+            command.append(str(executable))
+        log = report_dir / 'background-jobs-smoke.log'
+        try:
+            result = run_logged(command, log, env=environment, timeout=45)
+        finally:
+            print(log.read_text(encoding='utf-8', errors='replace'), end='', flush=True)
+        result.check_returncode()
     if sys.platform == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(output / "Umeko.app")], check=True)
     (report_dir / "result.json").write_text(json.dumps({"scope": "preview" if args.preview else "full", "gui": "passed", "pi": "passed", "terminal":"passed", "cli": "passed", "build": metadata}, indent=2), encoding="utf-8")
