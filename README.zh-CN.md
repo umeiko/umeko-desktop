@@ -21,9 +21,9 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.16/Umeko-0.7.16-windows-x64-06e6dd1.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.16/Umeko-0.7.16-macos-arm64-06e6dd1.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.16/Umeko-0.7.16-linux-x64-06e6dd1.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.17/Umeko-0.7.17-windows-x64-3e3a615.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.17/Umeko-0.7.17-macos-arm64-3e3a615.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.17/Umeko-0.7.17-linux-x64-3e3a615.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -131,7 +131,7 @@ bash setup.sh
 bash Start-Umeko.sh
 ```
 
-Windows 使用 `./build.ps1`，macOS/Linux 使用 `bash build.sh` 打包。CI 在各平台的原生环境中构建，检查打包后的应用再上传。
+打包需要 Rust 1.88 或更新版本。Windows 使用 `./build.ps1`，macOS/Linux 使用 `bash build.sh`。CI 在各平台的原生环境中构建，检查打包后的应用再上传。
 
 [构建详情](docs/user-guide.md#build) · [测试方法](docs/user-guide.md#validation) · [CI 流水线](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 

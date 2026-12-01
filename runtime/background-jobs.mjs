@@ -75,7 +75,7 @@ const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: 
   ...(job.sandboxNotice ? { sandboxNotice: job.sandboxNotice } : {}),
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
-export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, onCleanup, waitForSandbox,
+export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, onCleanup, onBackgroundChange, waitForSandbox,
   getBashConfig = getShellConfig } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
@@ -86,8 +86,18 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (!job) throw new Error("Unknown background job in this session");
     return job;
   }
+  function publishBackground(job) {
+    onBackgroundChange?.({ ...snapshot(job), stopping: job.status === "running" && !!job.stopping });
+  }
+  function detach(id) {
+    const job = owned(id);
+    if (!job.background) {
+      job.background = true;
+      publishBackground(job);
+    }
+  }
   async function start({ command, cwd: workingDirectory = cwd, workspace = cwd, env, shellPath: sessionShellPath = shellPath,
-    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, stdinOpen = false } = {}) {
+    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, stdinOpen = false, background = false } = {}) {
     if (disposed) throw new Error("Background job manager is closed");
     if (signal?.aborted) throw new Error("aborted");
     if (typeof command !== "string" || !command.trim()) throw new Error("A command is required");
@@ -112,7 +122,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
     let child;
     try {
-      child = launchCommand({ host, hostScript, file: launch.file, fileArgs: launch.args,
+      child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth,
+        file: launch.file, fileArgs: launch.args,
         cwd: workingDirectory, logPath, errPath, env: launch.env, stdinOpen });
     } catch (error) {
       launch.cleanup?.();
@@ -149,6 +160,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       job.status = result.cleanup !== "done" ? "failed" : job.reason ? "killed" : result.code === 0 ? "completed" : "failed";
       job.completedAt = Date.now();
       onCleanup?.(job);
+      if (job.background) publishBackground(job);
       return snapshot(job);
     });
     signal?.addEventListener("abort", abort, { once: true });
@@ -157,6 +169,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (ready) Object.assign(job, ready);
     if (signal?.aborted) throw new Error("aborted");
     if (!job.pid) throw new Error(job.error || "Failed to spawn command");
+    if (background) detach(id);
     return snapshot(job);
   }
   function status(id) { return snapshot(owned(id)); }
@@ -214,6 +227,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     const job = owned(id);
     if (job.status !== "running") return snapshot(job);
     if (job.killPromise) return job.killPromise;
+    job.stopping = true;
     job.killPromise = (async () => {
       job.reason = reason;
       try {
@@ -224,7 +238,17 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         return snapshot(job);
       } catch (error) { if (job.status === "running") job.reason = undefined; throw error; }
     })();
-    try { return await job.killPromise; } finally { job.killPromise = undefined; }
+    if (job.background) publishBackground(job);
+    try { return await job.killPromise; }
+    finally {
+      job.killPromise = undefined;
+      job.stopping = false;
+      if (job.background && job.status === "running") publishBackground(job);
+    }
+  }
+  async function stopBackground(id) {
+    if (!owned(id).background) throw new Error("This command is still running in the foreground");
+    return kill(id);
   }
   async function write(id, input) {
     const job = owned(id);
@@ -253,7 +277,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     })();
     return disposal;
   }
-  return { start, status, read, wait, kill, write, stopRunning,
+  return { start, status, read, wait, detach, kill, stopBackground, write, stopRunning,
     list: () => [...registry.jobs.values()].map(snapshot), dispose, directory };
 }
 
@@ -275,7 +299,10 @@ export function createBackgroundJobsExtension(options = {}) {
   const managers = new Map();
   const sessionId = ctx => ctx?.sessionManager?.getSessionId();
   const getManager = id => {
-    if (!managers.has(id)) managers.set(id, createJobManager({ ...options, onCleanup: job => options.onCleanup?.(id, job) }));
+    if (!managers.has(id)) managers.set(id, createJobManager({ ...options,
+      onCleanup: job => options.onCleanup?.(id, job),
+      onBackgroundChange: job => options.onBackgroundChange?.(id, job),
+    }));
     return managers.get(id);
   };
   async function dispose(id) {
@@ -309,6 +336,7 @@ export function createBackgroundJobsExtension(options = {}) {
         if (chunk.stdout) onData(Buffer.from(chunk.stdout));
         if (chunk.stderr) onData(Buffer.from(`${chunk.stdout ? "\n" : ""}${chunk.stderr}`));
         if (details.length) onData(Buffer.from(`\n${details.join("\n")}\n`));
+        jobs.detach(job.id);
         return { exitCode: null, commandSession: {
           id: job.id, status: "running", stdoutOffset: chunk.stdoutOffset, stderrOffset: chunk.stderrOffset,
           stdoutPath: job.stdoutPath, stderrPath: job.stderrPath, hasMore: chunk.hasMore,
@@ -343,7 +371,7 @@ export function createBackgroundJobsExtension(options = {}) {
     pi.on("session_before_switch", (_event, ctx) => dispose(sessionId(ctx)));
     pi.on("session_shutdown", (_event, ctx) => dispose(sessionId(ctx)));
     pi.registerTool({ name: "background_job", label: "Background job",
-      description: "Manage shell commands in this conversation. Use an ID returned by bash, PowerShell, or start. Read new output with the returned byte cursors, write text to stdin, wait for exit, or kill the command tree. Log files contain full stdout and stderr.",
+      description: "Manage shell commands in this conversation. Start returns as soon as the command launches. The main desktop session receives a message when a background command ends, so continue other work instead of polling or waiting unless the result is needed immediately. Use the ID returned by bash, PowerShell, or start to read output with byte cursors, write to stdin, wait for exit, or kill the command tree.",
       parameters,
       async execute(toolCallId, input, signal, _onUpdate, ctx) {
         try {
@@ -356,7 +384,7 @@ export function createBackgroundJobsExtension(options = {}) {
             const env = await options.getEnvironment?.(ctx, shellPath, shellName);
             const workspace = ctx?.cwd || options.cwd || process.cwd();
             result = await jobs.start({ command: input.command, env, shellPath, shellName, signal, toolCallId,
-              outputEncoding: input.output_encoding, stdinOpen: true,
+              outputEncoding: input.output_encoding, stdinOpen: true, background: true,
               workspace, cwd: resolve(workspace, input.cwd || ".") });
           }
           else if (input.action === "list") result = jobs.list();
