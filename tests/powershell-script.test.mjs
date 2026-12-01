@@ -13,15 +13,22 @@ const prefix = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n";
 test("PowerShell transports nested quotes and keeps Windows PowerShell errors as text", {
   skip: process.platform !== "win32",
 }, () => {
-  const script = `${prefix}$text = @'\n"中文" '引号'\n'@\nWrite-Output $text\nWrite-Error '中文错误'`;
+  const script = `${prefix}$text = @'\n"中文" '引号' ‘引号’\n'@\nWrite-Output $text\nWrite-Error '中文错误'`;
   const launch = preparePowerShellScript(powershell, options, script);
   assert.equal(launch.args.at(-2), "-EncodedCommand");
   const run = spawnSync(launch.file, launch.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
   assert.equal(run.error, undefined);
   assert.equal(run.status, 1);
-  assert.equal(run.stdout.trim(), `"中文" '引号'`);
+  assert.equal(run.stdout.trim(), `"中文" '引号' ‘引号’`);
   assert.match(run.stderr, /中文错误/);
   assert.doesNotMatch(run.stderr, /#< CLIXML/);
+  const invalid = preparePowerShellScript(powershell, options, "Get-Location |");
+  const parseError = spawnSync(invalid.file, invalid.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.equal(parseError.error, undefined);
+  assert.equal(parseError.status, 1);
+  assert.match(parseError.stderr, /Get-Location \|/);
+  assert.match(parseError.stderr, /FullyQualifiedErrorId\s*:\s*ParseException/);
+  assert.doesNotMatch(parseError.stderr, /#< CLIXML|\ufffd/);
 });
 
 test("PowerShell chooses a BOM script using the final Windows launcher argv length", {
