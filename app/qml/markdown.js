@@ -81,21 +81,32 @@ function mathRequests(spans) {
 }
 
 const BLOCK_MARKER = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/
+// A line that starts its own block ends the paragraph before it.
+const BLOCK_START = /^[ \t]*(?:$|>|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|```|~~~|\|)/
+const HARD_BREAK = /(?: {2,}|\\)$/
 const NON_SPACE = /\S/
-const BLANK_LINE = /\n[ \t]*\n/
+const SOFT_BREAK = /^[ \t]*\n[ \t]*/
 
-// [line break before, line break after]: only where paragraph text sits on
-// the same rendered line as the display formula.
+// Where a display formula needs line breaks so it sits on its own line inside
+// its paragraph: [before, after, characters of a soft line break to drop after].
 function displayBreaks(text, span) {
-    const lines = text.slice(Math.max(0, span.start - 2000), span.start).split("\n")
-    let before = NON_SPACE.test(lines[lines.length - 1].replace(BLOCK_MARKER, ""))
-    for (let i = lines.length - 2; i >= 0 && !before; i--) {
-        if (!NON_SPACE.test(lines[i])) break
-        before = true
+    const lineStart = text.lastIndexOf("\n", span.start - 1) + 1
+    let before = NON_SPACE.test(text.slice(lineStart, span.start).replace(BLOCK_MARKER, ""))
+    if (!before && lineStart > 0 && !BLOCK_START.test(text.slice(lineStart, span.start + 1))) {
+        // The formula begins a continuation line: the previous line flows into
+        // it unless it ended with a hard break or was blank.
+        const previous = text.slice(text.lastIndexOf("\n", lineStart - 2) + 1, lineStart - 1)
+        before = NON_SPACE.test(previous) && !HARD_BREAK.test(previous)
     }
-    const tail = text.slice(span.end, span.end + 2000)
-    const stop = tail.search(BLANK_LINE)
-    return [before, NON_SPACE.test(stop >= 0 ? tail.slice(0, stop) : tail)]
+    let lineEnd = text.indexOf("\n", span.end)
+    if (lineEnd < 0) lineEnd = text.length
+    const rest = text.slice(span.end, lineEnd)
+    if (NON_SPACE.test(rest)) return [before, true, 0]
+    if (lineEnd >= text.length || HARD_BREAK.test(rest)) return [before, false, 0]
+    const next = text.slice(lineEnd + 1, text.indexOf("\n", lineEnd + 1) < 0 ? text.length : text.indexOf("\n", lineEnd + 1))
+    if (BLOCK_START.test(next)) return [before, false, 0]
+    // A soft break into more paragraph text: break the line here instead.
+    return [before, true, SOFT_BREAK.exec(text.slice(span.end, span.end + 400))[0].length]
 }
 
 // A finished formula image becomes a self-closing <img>; anything else stays as
@@ -116,7 +127,7 @@ function mathMarkup(text, table, held) {
         }
         result += text.slice(copied, span.start)
         // A display formula gets its own line inside the paragraph.
-        const breaks = span.display && span.closed ? displayBreaks(text, span) : [false, false]
+        const breaks = span.display && span.closed ? displayBreaks(text, span) : [false, false, 0]
         if (breaks[0]) result += "<br/>"
         if (image) {
             // An <img> alone on its line (also after a list or quote marker) would
@@ -127,9 +138,8 @@ function mathMarkup(text, table, held) {
         copied = span.end
         if (breaks[1]) {
             result += "<br/>"
-            // The source line break after the formula would start the next line with a space.
-            const soft = /^[ \t]*\n[ \t]*/.exec(text.slice(span.end, span.end + 200))
-            if (soft) copied += soft[0].length
+            // Kept, the soft line break would start the next line with a space.
+            copied += breaks[2]
         }
     }
     return result + text.slice(copied)
