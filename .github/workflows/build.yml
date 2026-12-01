@@ -247,6 +247,11 @@ jobs:
             # Linux discovery already exercised this host's native unit tests.
             if [ "$RUNNER_OS" != Linux ]; then "$python_bin" scripts/ci-native-tests.py; fi
             "$python_bin" tests/input_method_ui_smoke.py
+            if [ "$RUNNER_OS" = Windows ]; then
+              for scale in 1.25 1.5; do
+                QT_SCALE_FACTOR=$scale "$python_bin" tests/composer_caret_ui_smoke.py
+              done
+            fi
           }
           export -f verify_desktop
           if [ "$RUNNER_OS" = Linux ]; then
