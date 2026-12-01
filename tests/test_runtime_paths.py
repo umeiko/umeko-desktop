@@ -1,18 +1,61 @@
 """Real Windows filesystem regressions for runtime preparation."""
+import ast
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from app.filesystem_paths import filesystem_path, ordinary_path
-from app.pi_runtime import PACKAGE, project_runtime, verify_runtime
+from app.pi_runtime import (
+    PACKAGE, patch_bash_job, patch_command_sessions, patch_powershell_output_encoding,
+    patch_shell_environment, project_runtime, verify_runtime,
+)
 
 
 class RuntimeReaderTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_powershell_reads_native_pipeline_with_explicit_gbk(self):
+        root = Path(__file__).resolve().parents[1]
+        tools = Path("node_modules") / PACKAGE / "dist/core/tools"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            (release / tools).mkdir(parents=True)
+            for name in ("bash.js", "powershell.js"):
+                shutil.copyfile(root / "runtime" / tools / name, release / tools / name)
+            bridge = root / "runtime/bridge.mjs"
+            patch_bash_job(release)
+            patch_shell_environment(release, bridge)
+            patch_command_sessions(release, bridge)
+            patch_powershell_output_encoding(release)
+            tool = release / tools / "powershell.js"
+            patched = tool.read_text(encoding="utf-8")
+            patch_powershell_output_encoding(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            self.assertIn('options.outputEncoding === "gbk" ? GB18030_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX', patched)
+            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            writer = release / "native.py"
+            writer.write_text("import sys\nsys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))\n", encoding="ascii")
+            binary = str(Path(sys.executable).resolve()).replace("'", "''")
+            for prefix, data, encoding in (
+                ("GB18030_OUTPUT_PREFIX", "d6d0cec4", "gb18030"),
+                ("UTF8_OUTPUT_PREFIX", "e4b8ade69687", "utf-8"),
+            ):
+                declaration = re.search(rf"^const {prefix} = (.+);$", patched, re.M)
+                command = ast.literal_eval(declaration[1]) + f"& '{binary}' native.py {data} | Select-String '中文' | ForEach-Object Line"
+                result = subprocess.run(
+                    [str(shell), "-NoProfile", "-NonInteractive", "-Command", command],
+                    cwd=release, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.decode(encoding).strip(), "中文")
+
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
             release=Path(temporary)/'release'

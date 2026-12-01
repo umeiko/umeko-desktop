@@ -187,6 +187,11 @@ def patch_powershell_output_encoding(release: Path):
     bash, powershell = tools / "bash.js", tools / "powershell.js"
     if not bash.is_file() or not powershell.is_file():
         return
+    old_description = "Force UTF-8 or GBK on both streams; omit to detect the encoding"
+    description = (
+        "Use gbk for known Windows CP936/GBK output, including native commands piped to PowerShell cmdlets. "
+        "Use utf8 for known UTF-8 output. Omit when the encoding is unknown."
+    )
     plans = [
         (bash, "supportsOutputEncoding ?", {
             'timeout, env, toolCallId }) => {': 'timeout, env, toolCallId, outputEncoding }) => {',
@@ -212,13 +217,27 @@ def patch_powershell_output_encoding(release: Path):
     pending = []
     for path, marker, replacements in plans:
         text = path.read_text(encoding="utf-8")
-        if marker in text:
-            continue
-        for original, replacement in replacements.items():
-            if text.count(original) != 1:
-                raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
-            text = text.replace(original, replacement)
-        pending.append((path, text))
+        original_text = text
+        if marker not in text:
+            for original, replacement in replacements.items():
+                if text.count(original) != 1:
+                    raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
+                text = text.replace(original, replacement)
+        if path == bash:
+            text = text.replace(old_description, description)
+        if path == powershell and "GB18030_OUTPUT_PREFIX" not in text:
+            anchor = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${UTF8_OUTPUT_PREFIX}${command}${suffix}`, cwd, options);'
+            if text.count(anchor) != 1:
+                raise RuntimeError("PowerShell 的命令包装已变更")
+            declaration = (
+                'const GB18030_OUTPUT_PREFIX = "[Console]::OutputEncoding=[System.Text.Encoding]::GetEncoding(54936)\\n";\n'
+            )
+            text = text.replace("const UTF8_OUTPUT_PREFIX", declaration + "const UTF8_OUTPUT_PREFIX", 1)
+            text = text.replace(anchor,
+                '            const outputPrefix = options.outputEncoding === "gbk" ? GB18030_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX;\n'
+                '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${outputPrefix}${command}${suffix}`, cwd, options);')
+        if text != original_text:
+            pending.append((path, text))
     for path, text in pending:
         path.write_text(text, encoding="utf-8")
 
