@@ -216,7 +216,9 @@ class MathRenderer(QObject):
     styleChanged = Signal()
     _landed = Signal()
 
-    def __init__(self, command=None, env=None, assign=None, workers=2, parent=None):
+    # One drawing thread: QtSvg drawing holds the Python lock, so two threads
+    # drew the 5,008 test formulas 11% slower than one.
+    def __init__(self, command=None, env=None, assign=None, workers=1, parent=None):
         super().__init__(parent)
         self.service = MathService(command, env, assign) if command else None
         self.cache = ImageCache()
