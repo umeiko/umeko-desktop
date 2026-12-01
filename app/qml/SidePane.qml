@@ -18,8 +18,8 @@ Rectangle {
         id: header; width: parent.width; height: Theme.control(64)
         Glyph { x: Theme.control(16); anchors.verticalCenter: parent.verticalCenter; name: "chat"; width: Theme.icon(17); height: width }
         Column { x: Theme.control(16) + Theme.icon(17) + 10; width: Math.max(0, parent.width - x - Theme.control(80)); anchors.verticalCenter: parent.verticalCenter; spacing: 5
-            Text { objectName: "sidePaneTitle"; font.family: Theme.fontFamily; width: parent.width; text: I18n.t("旁问") + " · " + root.statusText(root.side.mainStatus); textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-            Text { objectName: "sidePaneUsage"; font.family: Theme.fontFamily; width: parent.width; visible: text.length > 0
+            Text { objectName: "sidePaneTitle"; Accessible.role: Accessible.StaticText; Accessible.name: text; font.family: Theme.fontFamily; width: parent.width; text: I18n.t("旁问") + " · " + root.statusText(root.side.mainStatus); textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { objectName: "sidePaneUsage"; Accessible.role: Accessible.StaticText; Accessible.name: text; font.family: Theme.fontFamily; width: parent.width; visible: text.length > 0
                 text: root.side.totals && root.side.totals.session ? I18n.t("本会话累计：") + root.tokens(root.side.totals.session) + "\n" + I18n.t("其中旁问：") + root.tokens(root.side.totals.side) : ""
                 textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(10, visible); maximumLineCount: 2; wrapMode: Text.NoWrap }
         }
@@ -40,7 +40,7 @@ Rectangle {
         Text { anchors.centerIn: parent; width: parent.width - 48; font.family: Theme.fontFamily; text: I18n.t("就当前会话提一个问题。回答不写入主对话，也不打断正在进行的任务。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter }
     }
     Text {
-        id: activity; objectName: "sideActivity"; x: 20; width: Math.max(0, parent.width - 40); anchors.bottom: composer.top; anchors.bottomMargin: 8
+        id: activity; objectName: "sideActivity"; Accessible.role: Accessible.StaticText; Accessible.name: text; x: 20; width: Math.max(0, parent.width - 40); anchors.bottom: composer.top; anchors.bottomMargin: 8
         font.family: Theme.fontFamily; textFormat: Text.PlainText; maximumLineCount: 1; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
         text: root.side.retry && root.side.retry.attempt ? I18n.t("正在重新连接（第 %1/%2 次）").replace("%1", root.side.retry.attempt).replace("%2", root.side.retry.maxAttempts)
             : root.side.running ? I18n.t("正在回答…") + (root.side.queued ? " · " + I18n.t("还有 %1 条在等待").replace("%1", root.side.queued) : "") : ""

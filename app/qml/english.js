@@ -1058,6 +1058,7 @@ var strings = {
   "旁问：主任务运行时提问，不写入主对话（Ctrl+;）": "Side question: ask while the main task runs; nothing is added to the main conversation (Ctrl+;)",
   "就这段提问": "Ask about this",
   "插入主输入框": "Insert into main input",
+  "旁问有新回答": "New side question answer",
   "正在加载子代理上下文…": "Loading subagent context…",
   "子代理已开始工作…": "The subagent has started working…",
   "发送消息继续这个子代理的工作": "Send a message to continue this subagent",

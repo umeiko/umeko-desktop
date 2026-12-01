@@ -1187,7 +1187,7 @@ ApplicationWindow {
                     objectName: "sideChatButton"; visible: backend.sideChat.state.available && backend.sessionBackend !== "dsh"; height: Theme.control(28); quiet: true
                     text: I18n.t("旁问"); glyph: "chat"; hint: I18n.t("旁问：主任务运行时提问，不写入主对话（Ctrl+;）")
                     onClicked: window.toggleSideChat()
-                    Rectangle { objectName: "sideChatUnread"; visible: backend.sideChat.state.unread; width: 7; height: 7; radius: 3.5; color: Theme.accent; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 3 }
+                    Rectangle { objectName: "sideChatUnread"; Accessible.role: Accessible.StaticText; Accessible.name: I18n.t("旁问有新回答"); visible: backend.sideChat.state.unread; width: 7; height: 7; radius: 3.5; color: Theme.accent; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 3 }
                 }
                 ActionButton { objectName: "forkSessionButton"; visible: backend.messageCount > 0 && backend.sessionBackend !== "dsh"; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
             }
