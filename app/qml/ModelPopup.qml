@@ -11,7 +11,7 @@ AnchoredPidPopup {
     readonly property var sideModel: sideChat ? sideChat.state.model : null
     readonly property string selectedProvider: sideModel ? sideModel.provider : backend.config.selectedProvider
     readonly property string selectedModel: sideModel ? sideModel.alias : backend.config.selectedModel
-    readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected
+    readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected === true
     readonly property string currentEffort: sideModel ? sideModel.effort : backend.reasoningEffort
     function setEffort(value) { (sideChat || backend).setReasoningEffort(value) }
     readonly property bool useDshModels: !sideChat && backend.sessionBackend === "dsh" && backend.dshOwnConfig === true

@@ -1057,6 +1057,7 @@ var strings = {
   "还有 %1 条在等待": "%1 more waiting",
   "问一个问题，不打断主任务…": "Ask without interrupting the main task…",
   "停止这条旁问": "Stop this side question",
+  "停止生成": "Stop generating",
   "发送旁问": "Send side question",
   "回答不进入主对话 · Ctrl+; 收起": "Answers stay out of the main conversation · Ctrl+; hides",
   "旁问：主任务运行时提问，不写入主对话（Ctrl+;）": "Side question: ask while the main task runs; nothing is added to the main conversation (Ctrl+;)",
