@@ -108,10 +108,13 @@ Item {
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
             readonly property real minimumModelWidth: root.launchMode ? 0 : Theme.control(96)
+            // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
+            readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
+                : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
             readonly property bool permissionTextVisible: width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + gap * 3
-            // Keep the four utility gaps within the live width during pane motion.
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
-            readonly property real utilityGap: Math.min(5, Math.max(0, (width - (utilityIcons.naturalWidth - 15) - permissionButton.width) / 4))
+            readonly property real utilityGap: root.launchMode ? 0
+                : Math.min(5, Math.max(0, (width - utilityIcons.controlsWidth - permissionButton.width) / utilityIcons.gapCount))
             readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + gap * 2
             readonly property real trailingBudget: width - (stacked ? 0 : utilityRow.implicitWidth + gap) - minimumModelWidth - gap
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
@@ -124,11 +127,16 @@ Item {
                 y: (Theme.control(33) - height) / 2
                 Row {
                     id: utilityIcons; objectName: "composerUtilityIcons"; spacing: footer.utilityGap
-                    readonly property real naturalWidth: attachButton.width + directoryButton.width + utilityDivider.width + contextIndicator.width + 15
-                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
-                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
+                    readonly property int gapCount: backgroundJobs.visible ? 5 : 4
+                    readonly property real fixedWidth: root.launchMode ? 0 : utilityDivider.width + contextIndicator.width
+                        + (backgroundJobs.visible ? backgroundJobs.width : 0)
+                    readonly property real controlsWidth: attachButton.width + (root.launchMode ? 0 : directoryButton.width) + fixedWidth
+                    readonly property real naturalWidth: controlsWidth + (root.launchMode ? 0 : (gapCount - 1) * 5)
+                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
+                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
                     Rectangle { id: utilityDivider; visible: !root.launchMode; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
                     ContextUsage { id: contextIndicator; visible: !root.launchMode }
+                    BackgroundJobs { id: backgroundJobs; available: !root.launchMode }
                 }
                 ActionButton {
                     visible: !root.launchMode;
@@ -136,7 +144,7 @@ Item {
                     glyph: "lock"; quiet: true; height: Theme.control(31)
                     readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
-                    width: footer.permissionTextVisible ? implicitWidth : Theme.control(31)
+                    width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
                     onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))

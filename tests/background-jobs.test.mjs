@@ -300,10 +300,30 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
   const cwd = join(root, "workspace"), agentDir = join(root, "agent"), sessionDir = join(root, "sessions");
   for (const path of [cwd, agentDir, sessionDir]) await mkdir(path, { recursive: true });
   let tool = true;
+  const finishName = "finish-background";
+  const finishFile = join(cwd, finishName);
+  const reports = [];
+  let probeStarted = false, finishProbe;
+  const probeGate = new Promise(resolve => { finishProbe = resolve; });
   const server = createServer(async (request, response) => {
     let raw = ""; for await (const chunk of request) raw += chunk;
-    const delta = tool ? { role: "assistant", content: null, tool_calls: [{ id: "background", type: "function", function: { name: "background_job", arguments: JSON.stringify({ action: "start", command: nodeCommand("setInterval(()=>{},1000)") }) } }] } : { role: "assistant", content: "done" };
-    tool = !tool;
+    const lastMessage = JSON.stringify(JSON.parse(raw).messages.at(-1));
+    let delta = { role: "assistant", content: "done" };
+    if (lastMessage.includes("Background command results for this conversation")) reports.push(lastMessage);
+    else if (lastMessage.includes("Probe during background completion")) {
+      probeStarted = true;
+      await probeGate;
+    }
+    else {
+      if (tool) {
+        const code = lastMessage.includes("Start after releasing")
+          ? `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(finishName)})) process.exit(0) }, 30)`
+          : "setInterval(()=>{},1000)";
+        delta = { role: "assistant", content: null, tool_calls: [{ id: "background", type: "function",
+          function: { name: "background_job", arguments: JSON.stringify({ action: "start", command: nodeCommand(code) }) } }] };
+      }
+      tool = !tool;
+    }
     const message = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture" };
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.end(`data: ${JSON.stringify({ ...message, choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...message, choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
@@ -319,7 +339,11 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     let index;
     while ((index = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
-      if (line) events.push(JSON.parse(line));
+      if (line) {
+        const event = JSON.parse(line);
+        events.push(event);
+        if (event.type === "loop_review") send({ type: "loop_review_response", id: event.id });
+      }
     }
   });
   const send = value => child.stdin.write(JSON.stringify(value) + "\n");
@@ -361,7 +385,42 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     await wait(() => events.filter(event => event.type === "tool" && event.name === "background_job" && event.state === "done").length >= 2);
     assert.equal((await catalog("released")).value.jobs.length, 2);
     await wait(() => events.filter(event => event.type === "done" && event.action === "prompt").length >= 3);
+    const view = () => events.findLast(event => event.type === "background_jobs");
+    assert.deepEqual(view().jobs.map(job => job.id), (await catalog("all-running")).value.jobs.map(job => job.id));
+
+    const promptDoneCount = () => events.filter(event => event.type === "done" && event.action === "prompt").length;
+    send({ type: "prompt", text: "Probe during background completion" });
+    await wait(() => probeStarted);
+    await writeFile(finishFile, "");
+    await wait(() => events.some(event => event.type === "background_job_result" && event.status === "completed"));
+    assert.equal(promptDoneCount(), 3, "the active prompt was still streaming when the result arrived");
+    finishProbe();
+    await wait(() => reports.some(message => message.includes("completed")) && view().jobs.length === 1 && !view().reporting);
+    assert.ok(!events.some(event => event.type === "agent_run"), "completion should steer the active run");
+    await wait(() => promptDoneCount() === 4);
+    assert.ok(events.some(event => event.type === "background_job_receipt" &&
+      event.row.backgroundJobs.some(job => job.status === "completed" && Object.hasOwn(job.output, "stdout"))));
+    assert.ok(events.findLast(event => event.type === "state").messages.some(row =>
+      row.backgroundJobs?.some(job => job.status === "completed")));
+    assert.equal(view().jobs[0].id, jobId);
+    assert.equal(reports.length, 1);
+    send({ type: "stop-background-job", id: jobId, sessionId: "different-session" });
+    assert.equal((await catalog("after-mismatched-stop")).value.jobs[0].status, "running");
+    const sessionId = view().sessionId;
+    send({ type: "stop-background-job", id: jobId, sessionId });
+    send({ type: "stop-background-job", id: jobId, sessionId });
+    await wait(() => reports.some(message => message.includes(jobId) && message.includes("stopped")) &&
+      view().jobs.length === 0 && !view().reporting);
+    assert.equal(reports.length, 2);
+    assert.ok(events.some(event => event.type === "agent_run"));
+    assert.ok(events.some(event => event.type === "background_jobs" && event.jobs.some(job => job.id === jobId && job.stopping)));
+    assert.equal(events.some(event => event.type === "background_job_stop_failed"), false);
+    const sessionFile = events.findLast(event => event.type === "session" && event.session.file).session.file;
+    const transcript = (await readFile(sessionFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const stored = transcript.filter(entry => entry.customType === "umeko-background-job-result");
+    assert.deepEqual(stored.flatMap(entry => entry.details.jobs.map(job => job.status)), ["completed", "killed"]);
   } finally {
+    finishProbe();
     if (child.exitCode === null) {
       send({ type: "shutdown" });
       await Promise.race([new Promise(done => child.once("exit", done)), new Promise(done => setTimeout(done, 5000))]);

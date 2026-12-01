@@ -85,7 +85,37 @@ try:
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
     evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
     click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not open')
-    click('globalTool_read');click('globalTool_write')
+    def reveal_tool(name):
+        tool_list=find('globalAgentToolsList')
+        index,undefined=evaluate(tool_list,'model.findIndex(tool => tool.id === '+json.dumps(name)+')')
+        assert not undefined and index>=0,name
+        evaluate(tool_list,f'positionViewAtIndex({index}, ListView.Contain)')
+        QTest.qWait(100)
+        return find('globalTool_'+name)
+    for name in ('umeko_desktop','send_to_welink','reply_to_groupchat','send_to_user','reminder'):
+        automatic=reveal_tool(name)
+        assert automatic.property('checked') == (name == 'umeko_desktop') and not automatic.isEnabled(),name
+    window.grabWindow().save(str(out/'automatic-tools.png'))
+    record=g.ensure(identifier)
+    group_tool=reveal_tool('reply_to_groupchat')
+    target='agent:'+identifier
+    g.group_chat.delivered(record, {'target':target,'data':{'sequence':1,'files':[]},
+                                  'groupChat':{'chain':{'invited':{target},'forwarded':False}}})
+    wait(lambda:group_tool.property('checked'),'Delivered group turn did not enable its read-only tool')
+    assert not group_tool.isEnabled()
+    g.group_chat.active.pop(record.key)
+    wait(lambda:not group_tool.property('checked'),'Leaving the group turn did not clear its check')
+    from app.im_widget_channel import Turn
+    from time import monotonic
+    welink_tool=reveal_tool('send_to_welink')
+    g.im_channel.active[record.key]=Turn(record,monotonic(),interactive=True)
+    wait(lambda:welink_tool.property('checked'),'WeLink turn did not enable its read-only tool')
+    assert not welink_tool.isEnabled()
+    g.im_channel.active.pop(record.key)
+    wait(lambda:not welink_tool.property('checked'),'Leaving the WeLink turn did not clear its check')
+    reveal_tool('read');click('globalTool_read')
+    reveal_tool('write')
+    click('globalTool_write')
     window.grabWindow().save(str(out/'native-tools.png'))
     click('doneGlobalAgentTools');click('confirmCreateGlobalAgent')
     wait(lambda:g.agents[identifier].get('tools')==['read','write'],'Tool selection not saved')
@@ -97,7 +127,8 @@ try:
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
     evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
     click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not reopen')
-    assert find('globalTool_read').property('checked') and find('globalTool_write').property('checked')
+    assert reveal_tool('read').property('checked')
+    assert reveal_tool('write').property('checked')
     click('selectAllGlobalAgentTools')
     all_tools=['read','bash','powershell','edit','write','grep','find','ls']
     assert not find('selectAllGlobalAgentTools').isEnabled()

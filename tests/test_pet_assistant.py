@@ -49,6 +49,18 @@ class PetAssistantTests(unittest.TestCase):
     def speak(self, record, text='任务完成啦。', binding=None):
         return self.helper.send(record, {'text':text, 'binding':self.helper.binding if binding is None else binding})
 
+    def test_tool_status_uses_the_bound_pet_identity_and_visibility(self):
+        record = self.bind()
+        namesake = 'a' * 32
+        self.bus.agents[namesake] = {'name': record.title}
+        self.bus.records[namesake] = SessionState(global_agent=namesake, title=record.title)
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'send_to_user', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(namesake), ['umeko_desktop'])
+        self.pet.configure({'visible': False})
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'reminder'])
+        self.manager.setEnabled('desktop-pet', False)
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop'])
+
     def test_binding_is_idempotent_durable_and_never_claims_a_user_namesake(self):
         namesake = 'a'*32
         self.bus.agents[namesake] = {'id':namesake,'name':'悬浮小助手','character':'yanami','model':'fixture-model'}
