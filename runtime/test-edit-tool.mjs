@@ -68,11 +68,16 @@ test('ambiguous region, overlapping inputs and cancellation leave the entire fil
   assert.deepEqual(await fixture.read(), original);
 });
 
-test('preserves GBK and rejects unrepresentable replacement text', {skip: windowsAnsiCodePage() !== 936}, async t => {
+test('enforces the system ANSI policy and rejects unrepresentable GBK replacements', async t => {
   // CP936 pairs that are individually invalid under Big5 and Shift-JIS.
   const text = iconv.decode(Buffer.from('81ad', 'hex'), 'cp936') + '\r\nold = 1\r\n';
   const bytes = iconv.encode(text, 'cp936');
   const fixture = await workspace(t, bytes);
+  if (windowsAnsiCodePage() !== 936) {
+    await assert.rejects(fixture.run([replace('old = 1', 'old = 2')]), /requires Windows ANSI code page 936/);
+    assert.deepEqual(await fixture.read(), bytes);
+    return;
+  }
   await fixture.run([replace('old = 1', 'old = 2')]);
   const expected = iconv.encode(text.replace('old = 1', 'old = 2'), 'cp936');
   assert.deepEqual(await fixture.read(), expected);

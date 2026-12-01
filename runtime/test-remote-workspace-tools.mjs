@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as piTools from "@earendil-works/pi-coding-agent";
 import { createEditToolDefinition } from "./edit-tool.mjs";
+import { windowsAnsiCodePage } from "./editable-text.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { DEFAULT_RECONNECT_DELAYS_MS, RemoteConnection } from "./remote-transport.mjs";
@@ -202,11 +203,14 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       edits: [{ oldText: "beta needle", newText: "beta UPDATED" }],
     });
     assert.match(remote.files.get("/home/dev/app/hello.txt").toString("utf8"), /beta UPDATED/);
-    await registered.get("edit").execute("legacy", {
+    const legacyEdit = registered.get("edit").execute("legacy", {
       path: "legacy.txt", edits: [{oldText: "old", newText: "new"}],
     });
+    const legacyAllowed = windowsAnsiCodePage() === 936;
+    if (legacyAllowed) await legacyEdit;
+    else await assert.rejects(legacyEdit, /requires Windows ANSI code page 936/);
     assert.deepEqual(remote.files.get("/home/dev/app/legacy.txt"),
-      Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from("\r\nnew\r\n")]));
+      Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from(legacyAllowed ? "\r\nnew\r\n" : "\r\nold\r\n")]));
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
