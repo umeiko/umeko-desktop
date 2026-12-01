@@ -75,7 +75,11 @@ try:
         wait(lambda: find("sideConversation").property("count") == 2, "Side answer not shown")
         assert backend.messageCount == 2, "side content entered the main conversation"
         find("promptInput").setProperty("text", "")
-        backend.sideChat.insertToMain(1)
+        # Click the row's own button: it must reach SideChat, not the pane's ConversationState.
+        insert = find("sideInsertMessage_1")
+        insert.parentItem().parentItem().setProperty("opacity", 1)
+        wait(lambda: insert.isEnabled() and insert.isVisible(), "Insert button not shown")
+        insert.clicked.emit()
         wait(lambda: "旁问：入口文件是哪个？" in find("promptInput").property("text"), "Answer was not placed in the main input")
         assert not any(call.args[0].get("type") == "prompt" for call in write.call_args_list), "insert sent the draft"
         output = ROOT / "artifacts/screenshots"

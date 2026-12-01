@@ -1614,7 +1614,7 @@ Item {
                                 quiet: true
                                 enabled: parent.parent.opacity > 0
                                 hint: I18n.t("插入主输入框")
-                                onClicked: pane.controller.insertToMain(messageRow.index)
+                                onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
                         }
                     }
