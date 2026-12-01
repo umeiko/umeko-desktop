@@ -13,6 +13,7 @@ import sys
 import threading
 import urllib.request
 import uuid
+from collections import deque
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
@@ -368,9 +369,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._closing = False
         self._transcript_warmup = None
         self._copy_request = 0
+        self._side_quote_readers = deque()
         self._selection_attachment = None
         self._selection_epoch = 0
-        self.viewChanged.connect(self._invalidate_selection_attachment)
+        self.viewChanged.connect(self._invalidate_chat_selection)
         self._session_preview = SessionPreview(self)
         from .transcript_history import RecentHistory
         self._recent_history = RecentHistory(self)
@@ -381,6 +383,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        from .side_chat import SideChat
+        self._side_chat = SideChat(self)
         self._view.id = ""
         self._view.messages = []
         self._view.history = []
@@ -425,6 +429,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._umeko_control = UmekoControl(self)
         from .desktop_plugins import DesktopPlugins
         self._desktop_plugins = DesktopPlugins(self)
+        self._desktop_plugins.changed.connect(self._side_chat.changed)
+        self.reasoningChanged.connect(self._side_chat.changed)
+        self.reasoningDetectionChanged.connect(self._side_chat.changed)
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
@@ -513,6 +520,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def subagents(self):
         return self._subagents
+
+    @Property(QObject, constant=True)
+    def sideChat(self):
+        return self._side_chat
 
     @Property(QObject, constant=True)
     def providerPlugins(self):
@@ -843,17 +854,52 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             pieces.extend([prose or value.get('text', ''), *(item.get('name', '') for item in value.get('attachments', []))])
         self.copy('\n'.join(piece for piece in pieces if piece))
 
-    @Slot(str)
-    def copyChatSelection(self, raw):
+    def _chat_selection_reader(self, selection, *, preserve_loaded=False):
         from .chat_copy import selected_text
-        selection = json.loads(raw)
         model = self._chat_model
         snapshot, overlay = model.snapshot, list(model.rows)
-        script = (self.root / 'app/qml/markdown.js').read_text(encoding='utf-8')
-        self._copy_chat(lambda: selected_text(script, snapshot, overlay, selection['anchor'], selection['cursor'], selection.get('expanded', {})))
+        loaded = {}
+        if preserve_loaded and snapshot:
+            first, last = sorted((selection['anchor']['row'], selection['cursor']['row']))
+            for row in range(max(0, first), min(last + 1, snapshot.count)):
+                message = model._prepared.get(row) or snapshot.cached(row)
+                if message:
+                    loaded[row] = message
+        script_path = self.root / 'app/qml/markdown.js'
 
-    def _invalidate_selection_attachment(self):
+        def read():
+            return selected_text(script_path.read_text(encoding='utf-8'), snapshot, overlay,
+                                 selection['anchor'], selection['cursor'], selection.get('expanded', {}), loaded)
+
+        return read
+
+    @Slot(str)
+    def copyChatSelection(self, raw):
+        self._copy_chat(self._chat_selection_reader(json.loads(raw)))
+
+    @Slot(str)
+    def quoteChatSelection(self, raw):
+        if not self._side_chat.available(self._view):
+            return
+        try:
+            selection = json.loads(raw)
+            anchor, cursor = selection['anchor'], selection['cursor']
+            for point in (anchor, cursor):
+                if not all(isinstance(point[key], int) for key in ('row', 'block', 'offset')):
+                    return
+            if abs(anchor['row'] - cursor['row']) > 100:
+                return
+        except (ValueError, KeyError, TypeError):
+            return
+
+        # Keep clicks in order even when the selected text must come from disk.
+        self._side_quote_readers.append(self._chat_selection_reader(selection, preserve_loaded=True))
+        if len(self._side_quote_readers) == 1:
+            self._job(f'quote-chat-selection:{self._selection_epoch}', self._side_quote_readers[0])
+
+    def _invalidate_chat_selection(self):
         self._selection_epoch += 1
+        self._side_quote_readers.clear()
 
     @Property(bool, notify=attachmentsChanged)
     def selectionAttachmentBusy(self):
@@ -3012,6 +3058,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return self._selection_attachment_ready(result)
         if name == 'discard-selection-attachment':
             return
+        if name.startswith('quote-chat-selection:'):
+            epoch = int(name.split(':', 1)[1])
+            if epoch != self._selection_epoch or not self._side_quote_readers:
+                return
+            self._side_quote_readers.popleft()
+            if self._side_chat.available(self._view):
+                if result['ok']:
+                    self._side_chat.send_quote(result['value'])
+                else:
+                    self.toast.emit('暂时无法读取所选内容，请重新选择后再试')
+            if epoch == self._selection_epoch and self._side_quote_readers:
+                self._job(name, self._side_quote_readers[0])
+            return
         if name.startswith('copy-chat:'):
             if int(name.split(':', 1)[1]) != self._copy_request:
                 return
@@ -3192,6 +3251,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._conversation_views.close()
         self._document_preview.close()
         self._subagents.close()
+        self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
         self._remote_service.close()

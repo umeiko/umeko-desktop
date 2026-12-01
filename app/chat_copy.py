@@ -7,7 +7,44 @@ from PySide6.QtQml import QJSEngine
 from .transcript_index import connect, StaleIndex
 
 
-def selected_text(script, snapshot, overlay, anchor, cursor, expanded):
+def _indexed_selection(snapshot, first, last, loaded):
+    loaded = loaded or {}
+    positions = range(first, last + 1)
+    last_missing = next((row for row in reversed(positions) if row not in loaded), None)
+    if last_missing is None:
+        for row in positions:
+            yield row, loaded[row]
+        return
+
+    # Keep the original row coordinates throughout the read transaction.
+    offset = snapshot.row_offset
+    with connect(snapshot.database) as db:
+        db.execute('BEGIN')
+        meta = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('revision','prefix_revision','prefix_rows')"))
+        if int(meta.get('revision', -1)) != snapshot.revision:
+            # An append can update the index without changing every visible row.
+            same_prefix = (int(meta.get('prefix_revision', -1)) == snapshot.revision
+                           and last_missing + offset < int(meta.get('prefix_rows', 0)))
+            if not same_prefix:
+                raise StaleIndex('聊天内容已更新，请重新选择后再试')
+        rows = iter(db.execute('SELECT seq,body,continuation FROM display WHERE seq>=? AND seq<=? ORDER BY seq',
+                               (first + offset, last_missing + offset)))
+        entry = next(rows, None)
+        for row in positions:
+            if row in loaded:
+                yield row, loaded[row]
+                continue
+            seq = row + offset
+            while entry is not None and entry['seq'] < seq:
+                entry = next(rows, None)
+            if entry is None or entry['seq'] != seq:
+                raise StaleIndex('聊天内容已更新，请重新选择后再试')
+            message = json.loads(zlib.decompress(entry['body']))
+            message['continuation'] = bool(entry['continuation'])
+            yield row, message
+
+
+def selected_text(script, snapshot, overlay, anchor, cursor, expanded, loaded=None):
     def order(value):
         return value['row'], value['block'], value['offset']
     start, end = sorted((anchor, cursor), key=order)
@@ -48,18 +85,9 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded):
                 pieces.append(selected)
 
     if snapshot and start['row'] < base:
-        # One read transaction gives the copy a consistent branch while Pi can
-        # append and the index writer can publish its next revision in WAL.
-        with connect(snapshot.database) as db:
-            db.execute('BEGIN')
-            revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]
-            if int(revision) != snapshot.revision:
-                raise StaleIndex('聊天内容已更新，请重新选择后复制')
-            rows = db.execute('SELECT seq,body,continuation FROM display WHERE seq>=? AND seq<=? ORDER BY seq', (start['row'] + snapshot.row_offset, min(base - 1, end['row']) + snapshot.row_offset))
-            for row in rows:
-                message = json.loads(zlib.decompress(row['body']))
-                message['continuation'] = bool(row['continuation'])
-                append(row['seq'] - snapshot.row_offset, message)
+        first, last = max(0, start['row']), min(base - 1, end['row'])
+        for row, message in _indexed_selection(snapshot, first, last, loaded):
+            append(row, message)
     for row in range(max(base, start['row']), min(base + len(overlay), end['row'] + 1)):
         append(row, overlay[row - base])
     return '\n\n'.join(pieces).replace('\u2029', '\n').replace('\u2028', '\n')

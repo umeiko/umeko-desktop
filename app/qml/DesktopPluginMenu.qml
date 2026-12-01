@@ -6,14 +6,17 @@ Item {
     objectName: "desktopPluginLauncher"
     property var manager: backend.desktopPlugins
     readonly property var recent: manager.recentPlugin
-    readonly property bool recentOpen: !!recent.id && manager.page.id === recent.id
+    readonly property bool recentOpen: !!recent.id && (recent.id === "side-chat" ? backend.sideChat.state.open : manager.page.id === recent.id)
     readonly property bool popupVisible: menu.visible
     signal manageRequested()
+    signal sideChatDismissRequested()
+    signal sideChatFocusRequested()
     implicitWidth: Theme.control(66)
     implicitHeight: Theme.control(30)
     function openRecent() {
         menu.close()
-        if (recentOpen) manager.closePage()
+        if (recentOpen && recent.id === "side-chat") sideChatDismissRequested()
+        else if (recentOpen) manager.closePage()
         else if (recent.id) manager.openPage(recent.id)
         else manageRequested()
     }
@@ -21,7 +24,7 @@ Item {
     Connections { target: backend; function onViewChanged() { menu.close() } }
     Rectangle {
         anchors.fill: parent; radius: 7
-        color: root.manager.page.id ? Theme.accentBg : Theme.surface
+        color: (root.manager.page.id || backend.sideChat.state.open) ? Theme.accentBg : Theme.surface
         border.color: menu.desiredOpen ? Theme.accent : Theme.line
         Behavior on border.color { ColorAnimation { duration: 120 } }
     }
@@ -33,9 +36,14 @@ Item {
         Accessible.name: I18n.t(root.recentOpen ? "收起插件" : "打开最近使用的插件") + (root.recent.name ? " · " + I18n.widgetText(root.recent, root.recent.name) : "")
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle { radius: 5; color: recentButton.down ? Theme.accentBg : recentButton.hovered ? Theme.hover : "transparent" }
-        contentItem: Item { WidgetIcon { plugin:root.recent; color: root.manager.page.id ? Theme.accent : Theme.muted; anchors.centerIn: parent; width: Theme.icon(17); height: Theme.icon(17) } }
+        contentItem: Item { WidgetIcon { plugin:root.recent; color: (root.manager.page.id || backend.sideChat.state.open) ? Theme.accent : Theme.muted; anchors.centerIn: parent; width: Theme.icon(17); height: Theme.icon(17) } }
         HoverTip { active: recentButton.hovered && !recentButton.down; text: root.recent.name ? I18n.t(root.recentOpen ? "收起插件" : "打开最近使用的插件") + " · " + I18n.widgetText(root.recent, root.recent.name) : I18n.t("插件管理") }
         onClicked: root.openRecent()
+    }
+    Rectangle {
+        objectName: "sideChatUnread"; visible: root.recent.id === "side-chat" && backend.sideChat.state.unread
+        Accessible.role: Accessible.StaticText; Accessible.name: I18n.t("旁问有新回答")
+        x: recentButton.x + recentButton.width - 8; y: 4; width: 6; height: 6; radius: 3; color: Theme.accent
     }
     Rectangle { width: 1; height: parent.height - 12; x: moreButton.x - 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.line }
     Button {
@@ -54,6 +62,9 @@ Item {
     AnchoredPidPopup {
         id: menu
         objectName: "desktopPluginSessionMenu"
+        onAboutToShow: focus = true
+        onAboutToHide: focus = false
+        onClosed: if (backend.sideChat.state.open) root.sideChatFocusRequested()
         parent: root; alignRight: true; padding: 6
         fullWidth: Theme.control(240)
         fullHeight: Math.min(Theme.control(330), Math.max(1, root.manager.sessionPlugins.length) * Theme.control(34) + Theme.control(48) + 12)
@@ -72,15 +83,16 @@ Item {
                         id: entry
                         required property var modelData
                         objectName: "openDesktopPlugin_" + modelData.id
+                        readonly property bool pageOpen: modelData.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === modelData.id
                         text: I18n.widgetText(modelData, modelData.name)
                         width: pluginList.width; height: Theme.control(34); padding: 8
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle { radius: 6; color: root.manager.page.id === entry.modelData.id ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
+                        background: Rectangle { radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
                         contentItem: RowLayout {
                             spacing: 9
                             WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
                             Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Glyph { name: "check"; visible: root.manager.page.id === entry.modelData.id; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
+                            Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
                         }
                         onClicked: { const id = modelData.id; menu.close(); root.manager.openPage(id) }
                     }

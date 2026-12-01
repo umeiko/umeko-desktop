@@ -1604,6 +1604,18 @@ Item {
                                 hint: I18n.t("复制消息")
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
                             }
+                            ActionButton {
+                                objectName: "sideInsertMessage_" + messageRow.index
+                                visible: pane.messagePrefix === "side" && modelData.role === "assistant" && !!(modelData.text || "").trim() && !modelData.error
+                                selectionController: chatSelection
+                                glyph: "edit"
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                enabled: parent.parent.opacity > 0
+                                hint: I18n.t("插入主输入框")
+                                onClicked: backend.sideChat.insertToMain(messageRow.index)
+                            }
                         }
                     }
                     Loader {
