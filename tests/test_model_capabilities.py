@@ -31,3 +31,12 @@ class VisionTests(unittest.TestCase):
         for bad in ({"vision": "false"}, {"visionAuto": "false"}, {"visionAuto": False}):
             with self.assertRaises(ValueError):
                 normalize_vision({"upstream": "k3", **bad})
+
+    def test_apply_patch_preserves_an_explicit_off_choice_across_model_edits(self):
+        self.assertTrue(normalize_model({"upstream": "unlisted"}).get("applyPatch", True))
+        old = normalize_model({"upstream": "unlisted", "applyPatch": False})
+        self.assertIs(old["applyPatch"], False)
+        self.assertIs(normalize_model({"upstream": "renamed"}, old)["applyPatch"], False)
+        self.assertIs(normalize_model({"upstream": "renamed", "applyPatch": True}, old)["applyPatch"], True)
+        with self.assertRaisesRegex(ValueError, "applyPatch"):
+            normalize_model({"upstream": "unlisted", "applyPatch": "false"})
