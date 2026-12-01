@@ -380,6 +380,24 @@ class GlobalAgents(QObject):
         draft=next((self.creation_result(row) | {'sourceTitle':row['sourceTitle']} for row in self.creation_requests.values() if row['status']=='awaiting_approval'),{})
         return {'agents':agents,'appearances':appearances,'defaultCharacter':fallback,'models':model_choices(self.b.gateway),'defaultModel':self.b.store.data.get('selectedModel',''), 'targets':self.overview()['targets'],'projects':self.project_rows(),'hasPendingDispatch':bool(selected and any(row['source']=='agent:'+selected and row['status'] not in TERMINAL for row in self.requests.values())),'messages':messages,'revision':self._revision,'error':self.error,'approval':copy.deepcopy(selected_row.approval) if selected_row else {},'selectedId':selected,'currentTarget':self.identifier(self.b._view),'allowAutomaticCreation':self.allow_automatic_creation,'creationDraft':draft,'queue':[{key:row.get(key,'') for key in ('id','source','sourceTitle','text','created')} for row in self.pending_queue(selected)]}
 
+    def automatic_tools(self, identifier):
+        tools = ['umeko_desktop']
+        record = self.member_sessions.get(identifier) or self.records.get(identifier)
+        if record is None:
+            return tools
+        if self.group_chat.active.get(record.key):
+            tools.append('reply_to_groupchat')
+        run = self.im_channel.active.get(record.key)
+        if run and run.interactive and run.record is record:
+            tools.append('send_to_welink')
+        assistant = getattr(getattr(self.m, '_pet', None), 'assistant', None)
+        if assistant:
+            if assistant.binding_for(record):
+                tools.append('send_to_user')
+            if assistant.reminder_binding_for(record):
+                tools.append('reminder')
+        return tools
+
     def project_rows(self):
         return [{key:row.get(key,'') for key in ('id','name','path')} for row in self.b.store.data.get('projects',[]) if row.get('path')]
     def overview(self, caller=None):
@@ -463,8 +481,12 @@ class GlobalAgents(QObject):
             self.changed();self.save();self.notify_creation(row)
             return self.creation_result(row)
         if method=='snapshot':
-            if args.get('revision')==self._revision: return {'unchanged':True}
-            return self.snapshot(args.get('selected',''), include_messages=args.get('includeMessages') is not False)
+            result = ({'unchanged': True} if args.get('revision') == self._revision else
+                      self.snapshot(args.get('selected', ''), include_messages=args.get('includeMessages') is not False))
+            if 'toolsFor' in args:
+                identifier = self.text(args, 'toolsFor', 80, False)
+                result['automaticTools'] = {'agent': identifier, 'names': self.automatic_tools(identifier)}
+            return result
         if method in ('create','update'):
             if method=='create' and len(self.agents)>=16: raise ValueError('最多保留 16 个全局子智能体')
             name=self.text(args,'name',60,False); character=args.get('character') or self.b.characterStyle['id']; model=args.get('model') or self.b.store.data.get('selectedModel','')
@@ -568,10 +590,11 @@ class GlobalAgents(QObject):
             # Transcript files remain recoverable on disk; deleted agents cannot be addressed.
             self.changed(); self.save(); return {'status':'deleted'}
         raise ValueError('未知全局子智能体操作')
-    def start_direct_turn(self, record, text):
+    def start_direct_turn(self, record, text, *, im_turn=''):
         record.messages.extend([{'role': 'user', 'text': text}, {'role': 'assistant', 'text': ''}])
         record.optimistic_user = True
-        if not self.b._command_pi('prompt', record, text=text):
+        args = {'imTurn': im_turn} if im_turn else {}
+        if not self.b._command_pi('prompt', record, text=text, **args):
             record.optimistic_user = False
             del record.messages[-2:]
             raise ValueError('代理启动失败，请检查模型与内核')

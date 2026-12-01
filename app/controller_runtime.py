@@ -647,7 +647,10 @@ class PiControllerMixin:
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
-            result = self._umeko_control.execute(request, record, reply=respond)
+            if request['operation'] == 'im_widget.send':
+                result = self._desktop_plugins.global_agents.im_channel.send(record, request['arguments'], respond)
+            else:
+                result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
                 respond(result)
             return
