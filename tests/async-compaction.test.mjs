@@ -215,6 +215,62 @@ test("async compaction runs in background while new messages arrive and splices 
   controller.dispose();
 });
 
+test("a ready async summary preserves native recovery for the latest assistant response", async t => {
+  for (const [stopReason, startsRecovery] of [["error", true], ["length", true], ["error", false], ["stop", false]]) {
+    await t.test(`${stopReason}, native recovery: ${startsRecovery}`, async () => {
+      const session = createFakeSession();
+      for (let i = 0; i < 4; i++) {
+        session.sessionManager.appendMessage(makeMessage("user", "material ".repeat(55)));
+        session.sessionManager.appendMessage(makeMessage("assistant", "response ".repeat(55), 2700));
+      }
+      session.setReportedTokens(2700);
+      session.isIdle = false;
+      const events = [];
+      const compactionEvents = () => events.filter(event => event.type === "compaction_event");
+      session._checkCompaction = async message => {
+        assert.equal(message.stopReason, stopReason);
+        assert.equal(compactionEvents().length, stopReason === "stop" ? 1 : 0);
+        if (startsRecovery) controller.observeEvent({ type: "compaction_start", reason: "overflow" });
+        return startsRecovery;
+      };
+      const controller = createAsyncCompactionController({
+        session,
+        compactionApi: {
+          prepareCompaction,
+          estimateMessagesTokens,
+          estimateProjectedContextTokens,
+          compact: async preparation => ({
+            summary: "Background summary",
+            firstKeptEntryId: preparation.firstKeptEntryId,
+            tokensBefore: preparation.tokensBefore,
+          }),
+        },
+        isEnabled: () => true,
+        emit: event => events.push(event),
+      });
+      try {
+        assert.equal(controller.maybeTrigger(), true);
+        await controller.inFlightPromise;
+        const response = { ...makeMessage("assistant", "", 0), stopReason };
+        session.sessionManager.appendMessage(response);
+        assert.equal(await session._checkCompaction(response), startsRecovery);
+        if (startsRecovery) {
+          assert.equal(events.at(-1).state, "cancelled");
+          assert.equal(compactionEvents().length, 0);
+        } else {
+          session.isIdle = true;
+          controller.observeEvent({ type: "agent_settled" });
+          await new Promise(resolve => queueMicrotask(resolve));
+          assert.equal(compactionEvents().length, 1);
+        }
+        assert.equal(controller.active, false);
+      } finally {
+        controller.dispose();
+      }
+    });
+  }
+});
+
 test("manual or sync compaction cancels in-flight async compaction without double-committing", async () => {
   const session = createFakeSession({ contextWindow: 4000, reserveTokens: 500, keepRecentTokens: 200 });
   const events = [];
