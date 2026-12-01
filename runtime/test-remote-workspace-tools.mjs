@@ -4,6 +4,7 @@ import path from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as piTools from "@earendil-works/pi-coding-agent";
+import { createEditToolDefinition } from "./edit-tool.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { DEFAULT_RECONNECT_DELAYS_MS, RemoteConnection } from "./remote-transport.mjs";
@@ -139,7 +140,7 @@ function mountExtension(remote, { remotePath, host = "dev-host", platform = "lin
     getEntry: async () => remote.entry,
     emit: ev => statusEvents.push(ev),
     localCwd,
-    toolsApi: piTools,
+    toolsApi: {...piTools, createEditToolDefinition},
   });
   ext(pi);
   return { registered, events, statusEvents };
@@ -157,6 +158,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       homeDir: "/home/dev",
       initialFiles: {
         "/home/dev/app/hello.txt": "alpha\nbeta needle\ngamma\n",
+        "/home/dev/app/legacy.txt": Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from("\r\nold\r\n")]),
         "/home/dev/app/sub/nested.js": "export const value = 'needle here';\n",
         "/home/dev/app/logo.png": pngBytes,
       },
@@ -200,6 +202,11 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       edits: [{ oldText: "beta needle", newText: "beta UPDATED" }],
     });
     assert.match(remote.files.get("/home/dev/app/hello.txt").toString("utf8"), /beta UPDATED/);
+    await registered.get("edit").execute("legacy", {
+      path: "legacy.txt", edits: [{oldText: "old", newText: "new"}],
+    });
+    assert.deepEqual(remote.files.get("/home/dev/app/legacy.txt"),
+      Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from("\r\nnew\r\n")]));
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
