@@ -104,7 +104,9 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
     const wrap = (file, argv) => sandboxCommand({ file, args: argv, cwd: workingDirectory, env, workspace, policy, stdinOpen });
-    const launch = process.platform === "win32" && shellName.toLowerCase() === "powershell"
+    const usesPowerShellScript = process.platform === "win32" && shellName.toLowerCase() === "powershell" &&
+      args.at(-1)?.toLowerCase() === "-command";
+    const launch = usesPowerShellScript
       ? preparePowerShellScript(shell, args, command, { wrap, directory: policy?.enabled ? policy.temp : directory })
       : wrap(shell, [...args, command]);
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
