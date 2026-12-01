@@ -37,24 +37,27 @@ class RuntimeReaderTests(unittest.TestCase):
             patched = tool.read_text(encoding="utf-8")
             patch_powershell_output_encoding(release)
             self.assertEqual(tool.read_text(encoding="utf-8"), patched)
-            self.assertIn('options.outputEncoding === "gbk" ? GB18030_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX', patched)
+            self.assertIn('options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX', patched)
             shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             writer = release / "native.py"
             writer.write_text("import sys\nsys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))\n", encoding="ascii")
             binary = str(Path(sys.executable).resolve()).replace("'", "''")
-            for prefix, data, encoding in (
-                ("GB18030_OUTPUT_PREFIX", "d6d0cec4", "gb18030"),
-                ("UTF8_OUTPUT_PREFIX", "e4b8ade69687", "utf-8"),
+            for prefix, code_page, data, encoding in (
+                ("GBK_OUTPUT_PREFIX", "936", "d6d0cec4", "gbk"),
+                ("UTF8_OUTPUT_PREFIX", "65001", "e4b8ade69687", "utf-8"),
             ):
                 declaration = re.search(rf"^const {prefix} = (.+);$", patched, re.M)
-                command = ast.literal_eval(declaration[1]) + f"& '{binary}' native.py {data} | Select-String '中文' | ForEach-Object Line"
+                command = ast.literal_eval(declaration[1]) + (
+                    f"[Console]::OutputEncoding.CodePage; & '{binary}' native.py {data} "
+                    "| Select-String '中文' | ForEach-Object Line"
+                )
                 result = subprocess.run(
                     [str(shell), "-NoProfile", "-NonInteractive", "-Command", command],
                     cwd=release, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.decode(encoding).strip(), "中文")
+                self.assertEqual(result.stdout.decode(encoding).splitlines(), [code_page, "中文"])
 
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
