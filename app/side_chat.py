@@ -108,7 +108,7 @@ class SideChat(QObject):
             temporary.write_text(json.dumps({"version": 1, "items": state.items}, ensure_ascii=False), encoding="utf-8")
             temporary.replace(state.file)
         except OSError as error:
-            self.controller.toast.emit("旁问记录保存失败 / Could not save side questions: " + str(error)[:160])
+            self.controller.toast.emit("旁问记录保存失败：" + str(error)[:160])
 
     def _record(self, key):
         return next((record for record in self.controller._pool.records.values() if record.key == key), None) \
@@ -132,6 +132,7 @@ class SideChat(QObject):
                 "running": running is not None, "queued": sum(item.get("state") == "queued" for item in state.items),
                 "unread": state.unread, "count": len(state.items), "draft": state.draft,
                 "retry": dict(state.retry), "totals": dict(state.totals),
+                "last": state.items[-1].get("state", "") if state.items else "",
                 "mainStatus": "approval" if record.approval else "running" if record.busy else "idle"}
 
     def available(self, record):
@@ -143,7 +144,7 @@ class SideChat(QObject):
     def open(self):
         record = self.controller._view
         if not self.available(record):
-            self.controller.toast.emit("全局智能体不支持旁问 / Side questions are not available here")
+            self.controller.toast.emit("全局智能体不支持旁问")
             return
         state = self._state(record)
         state.unread = False
@@ -196,7 +197,7 @@ class SideChat(QObject):
     def ask(self, text):
         question = text.strip()
         if side_command(question) is not None:
-            self.controller.toast.emit("旁问里不能再开旁问，请直接输入问题 / A side question cannot start another one; type the question directly")
+            self.controller.toast.emit("旁问里不能再开旁问，请直接输入问题")
             return False
         return self._ask(self.controller._view, question)
 
@@ -207,7 +208,7 @@ class SideChat(QObject):
             return False
         record = self.controller._view
         if not self.available(record):
-            self.controller.toast.emit("全局智能体不支持旁问 / Side questions are not available here")
+            self.controller.toast.emit("全局智能体不支持旁问")
             return False
         self.open()
         if question:
@@ -328,7 +329,7 @@ class SideChat(QObject):
         view = self.controller._view
         view.draft = (view.draft.rstrip() + "\n\n" + block) if view.draft.strip() else block
         self.controller.editorText.emit(view.draft)
-        self.controller.toast.emit("已放入主输入框，未发送 / Added to the main input; not sent")
+        self.controller.toast.emit("已放入主输入框，未发送")
 
     # ----- bridge events ---------------------------------------------------------
     def handle(self, record, event):

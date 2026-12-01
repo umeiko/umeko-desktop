@@ -34,6 +34,9 @@ Rectangle {
         controller: backend.sideChat.conversation
         viewName: "sideConversation"; messagePrefix: "side"
         assistantName: I18n.t("旁问")
+        // The footer otherwise reads "finished" whenever nothing runs, as in SubagentPane.
+        turnStatusOverride: root.side.last === "cancelled" || root.side.last === "interrupted" ? ({state: "stopped"})
+            : root.side.last === "error" ? ({state: "failed"}) : null
     }
     Item {
         anchors.fill: chat; visible: root.side.count === 0

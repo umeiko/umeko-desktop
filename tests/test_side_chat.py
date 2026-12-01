@@ -161,7 +161,7 @@ class SideChatTests(unittest.TestCase):
         self.host.toast.connect(toasts.append)
         self.assertFalse(self.side.ask("/btw nested"))
         self.assertEqual(self.sent(), [])
-        self.assertIn("旁问里不能再开旁问", toasts[-1])
+        self.assertEqual(toasts[-1], "旁问里不能再开旁问，请直接输入问题")
 
     def test_insert_to_main_input_is_a_draft(self):
         record = self.host._view
@@ -191,6 +191,7 @@ class SideChatTests(unittest.TestCase):
         self.side.process_exit(record)
         self.assertFalse(record.side_running)
         self.assertEqual(self.side._state(record).items[-1]["state"], "interrupted")
+        self.assertEqual(self.side.state["last"], "interrupted")
 
     def test_pool_keeps_a_process_with_a_running_side_question(self):
         record = SessionState(id="idle", file="x.jsonl")
