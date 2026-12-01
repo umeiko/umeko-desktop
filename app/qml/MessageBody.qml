@@ -64,7 +64,8 @@ Column {
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
-                    TextSpacing { document: proseText.textDocument; factor: Theme.proseLineHeight }
+                    // The width lets a display formula wider than a narrow pane shrink to fit.
+                    TextSpacing { document: proseText.textDocument; factor: Theme.proseLineHeight; width: proseText.width - proseText.leftPadding - proseText.rightPadding }
                     // Selected formulas are drawn again in the selection text colour.
                     FormulaSelection {
                         id: formulaSelection

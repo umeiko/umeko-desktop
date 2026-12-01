@@ -1,6 +1,6 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
-from PySide6.QtCore import QObject, Property, Qt, Signal
-from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor
+from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal
+from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
 
 
 class TextSpacing(QObject):
@@ -10,6 +10,7 @@ class TextSpacing(QObject):
         super().__init__(parent)
         self._quick = self._document = None
         self._factor = 1.0
+        self._width = 0.0
         self._applying = False
 
     def get_document(self):
@@ -47,36 +48,92 @@ class TextSpacing(QObject):
         if not self._applying:
             self._apply()
 
+    def get_width(self):
+        return self._width
+
+    def set_width(self, width):
+        if width != self._width:
+            self._width = width
+            self._schedule()
+            self.changed.emit()
+
+    # Width the text is laid out in; 0 leaves wide display formulas at full size.
+    width = Property(float, get_width, set_width, notify=changed)
+
     def _apply(self):
         if self._document is None:
             return
         self._applying = True
         try:
-            block = self._document.begin()
-            cursor = QTextCursor(self._document)
-            cursor.beginEditBlock()
-            # Lines with a formula image add the same leading as text lines
-            # instead of scaling their taller height, like CSS line-height,
-            # which applies to the text and not to inline images.
-            leading = (self._factor - 1) * QFontMetricsF(self._document.defaultFont()).lineSpacing()
-            while block.isValid():
-                style = block.blockFormat()
-                formulas = formula_layout(block)
-                kind, height = ((QTextBlockFormat.LineDistanceHeight.value, leading) if formulas
-                                else (QTextBlockFormat.ProportionalHeight.value, self._factor * 100))
-                # A display formula paragraph is centred, as in MathJax and KaTeX.
-                alignment = Qt.AlignHCenter if formulas == DISPLAY else None
-                if (style.lineHeightType() != kind or style.lineHeight() != height
-                        or alignment is not None and style.alignment() != alignment):
-                    style.setLineHeight(height, kind)
-                    if alignment is not None:
-                        style.setAlignment(alignment)
-                    cursor.setPosition(block.position())
-                    cursor.setBlockFormat(style)
-                block = block.next()
-            cursor.endEditBlock()
+            apply_spacing(self._document, self._factor, self._width)
         finally:
             self._applying = False
+
+
+def apply_spacing(document, factor, width=0.0):
+    block = document.begin()
+    cursor = QTextCursor(document)
+    cursor.beginEditBlock()
+    # Lines with a formula image add the same leading as text lines
+    # instead of scaling their taller height, like CSS line-height,
+    # which applies to the text and not to inline images.
+    leading = (factor - 1) * QFontMetricsF(document.defaultFont()).lineSpacing()
+    while block.isValid():
+        style = block.blockFormat()
+        formulas = formula_layout(block)
+        kind, height = ((QTextBlockFormat.LineDistanceHeight.value, leading) if formulas
+                        else (QTextBlockFormat.ProportionalHeight.value, factor * 100))
+        # A display formula paragraph is centred, as in MathJax and KaTeX.
+        alignment = Qt.AlignHCenter if formulas == DISPLAY else None
+        if (style.lineHeightType() != kind or style.lineHeight() != height
+                or alignment is not None and style.alignment() != alignment):
+            style.setLineHeight(height, kind)
+            if alignment is not None:
+                style.setAlignment(alignment)
+            cursor.setPosition(block.position())
+            cursor.setBlockFormat(style)
+        if formulas == DISPLAY and width > 0:
+            fit_display(cursor, block, document, width)
+        block = block.next()
+    cursor.endEditBlock()
+
+
+# The formula image's own size, kept when it is drawn smaller to fit.
+NATURAL_SIZE = QTextFormat.UserProperty + 1
+
+
+def fit_display(cursor, block, document, width):
+    """Shrink a display formula wider than the text to the text width, like
+    MathJax's displayOverflow "scale" (output/common.js: scale = (container - 4) / w);
+    restore its own size when the text is wide enough again. A shrunk image
+    would otherwise be cut off at the edge of a narrow pane."""
+    style = block.blockFormat()
+    available = (width - 2 * document.documentMargin() - style.leftMargin() - style.rightMargin()
+                 - style.indent() * document.indentWidth() - style.textIndent() - 4)
+    images, natural_width = [], 0.0
+    iterator = block.begin()
+    while not iterator.atEnd():
+        fragment = iterator.fragment()
+        image = fragment.charFormat().toImageFormat()
+        if fragment.charFormat().isImageFormat() and image.name().startswith(FORMULA):
+            natural = image.property(NATURAL_SIZE)
+            size = natural if isinstance(natural, QSizeF) and natural.isValid() else QSizeF(image.width(), image.height())
+            images.append((fragment, image, size))
+            natural_width += size.width()
+        iterator += 1
+    if not images or natural_width <= 0 or available <= 0:
+        return
+    scale = min(1.0, available / natural_width)
+    for fragment, image, size in images:
+        target = QSizeF(size.width() * scale, size.height() * scale)
+        if abs(image.width() - target.width()) < 0.5 and abs(image.height() - target.height()) < 0.5:
+            continue
+        image.setProperty(NATURAL_SIZE, size)
+        image.setWidth(target.width())
+        image.setHeight(target.height())
+        cursor.setPosition(fragment.position())
+        cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
+        cursor.setCharFormat(image)
 
 
 FORMULA = 'image://umath/'

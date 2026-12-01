@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import math_render
 from app.pi_runtime import build_only_packages
-from app.text_spacing import DISPLAY, INLINE, formula_layout
+from app.text_spacing import DISPLAY, INLINE, apply_spacing, formula_layout
 from app.transcript_index import text_fragments
 
 
@@ -71,6 +71,38 @@ class FormulaMarkupTests(unittest.TestCase):
         self.assertEqual(cells, ['', 'a', 'b', '#', 'y', ''])
         markup = self.call('forQt', '计算得\n$$y=1', {}).toString()
         self.assertEqual(markup, '计算得\n\\$\\$y\\=1')
+
+
+class WideFormulaTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    @staticmethod
+    def sizes(document):
+        found, block = [], document.begin()
+        while block.isValid():
+            iterator = block.begin()
+            while not iterator.atEnd():
+                style = iterator.fragment().charFormat()
+                if style.isImageFormat():
+                    image = style.toImageFormat()
+                    found.append((image.name(), round(image.width(), 1), round(image.height(), 1)))
+                iterator += 1
+            block = block.next()
+        return found
+
+    def test_display_formula_shrinks_to_a_narrow_text_width_and_grows_back(self):
+        document = QTextDocument()
+        document.setMarkdown('计算 <img src="image://umath/i1" width="500" height="20" align="middle" /><!-- --> 得\n\n'
+                             ' <img src="image://umath/d2" width="900" height="40" align="middle" /><!-- -->')
+        apply_spacing(document, 1.2, 400)
+        # 400 - 2 * 4 (document margin) - 4 (MathJax's container allowance) = 388
+        self.assertEqual(self.sizes(document), [('image://umath/i1', 500, 20), ('image://umath/d2', 388, 17.2)])
+        apply_spacing(document, 1.2, 1200)
+        self.assertEqual(self.sizes(document), [('image://umath/i1', 500, 20), ('image://umath/d2', 900, 40)])
+        apply_spacing(document, 1.2, 0)
+        self.assertEqual(self.sizes(document), [('image://umath/i1', 500, 20), ('image://umath/d2', 900, 40)])
 
 
 class RestoreTests(unittest.TestCase):
