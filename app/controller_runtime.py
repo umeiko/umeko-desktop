@@ -1055,6 +1055,10 @@ class PiControllerMixin:
                 self._pool._clear_body(record)
             elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
                 self._pool.retire(record)
+                if record.mcp_reload_pending:
+                    record.mcp_reload_pending = False
+                    if visible and record.model and not self._closing:
+                        QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
             self._pool.trim()
         else:
             return

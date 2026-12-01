@@ -8,7 +8,7 @@ import { sessionSkillOptions, manageSkills } from "./skills.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_CONTINUATION_DELAYS, GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { bindHttpRetryBoundary } from "./http-retry-boundary.mjs";
-import { DESKTOP_PI_PROMPT, addMcpFromInput, createPiCommandController, piCommandsEnabled } from "./pi-commands.mjs";
+import { DESKTOP_PI_PROMPT, addMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
 import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, SEND_TO_WELINK, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
@@ -186,6 +186,23 @@ const sandboxMcp = createBridgeSandboxMcp(ctx => {
   return loaded;
 });
 const sandboxMcpAdapters = new Set([sandboxMcp]);
+
+// Pi registers the original server name as a namespace alias even when the
+// exported tool name is shortened or disambiguated.
+function trackMcpTools(extension, cowork = false) {
+  return pi => extension(new Proxy(pi, { get(target, key) {
+    if (key !== "registerTool") return target[key];
+    return tool => {
+      const server = tool.namespace?.aliases?.[0];
+      if (!server || !tool.name.startsWith("mcp__")) return target.registerTool(tool);
+      const entry = mcpEntries.find(entry => entry.name === server);
+      const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
+      mcpTools.set(tool.name, { owner, exposure: tool.exposure || "direct" });
+      const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
+      return target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
+    };
+  } }));
+}
 
 async function prepareCoworkCommand({ file, args, cwd }, signal) {
   const { policy } = await waitForWindowsSandbox(signal, { file });
@@ -367,6 +384,7 @@ globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.extensi
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
+const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
@@ -722,8 +740,12 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
       const ordinary = loadMcpConfig({ agentDir: input.agentDir, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
       const scoped = privateMcpEntries(input.cowork.mcpDir, ctx.cwd);
       const servers = [
-        ...ordinary.servers.filter(entry => [...selected].some(name => !owners?.[name]?.startsWith("cowork:mcp:") &&
-          name.startsWith(mcpNamespace(entry.name) + "__"))),
+        ...ordinary.servers.filter(entry => [...selected].some(name => {
+          const owner = owners?.[name];
+          if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
+          // Older Cowork profiles did not store ordinary server ownership.
+          return !owner?.startsWith("cowork:mcp:") && name.startsWith(mcpNamespace(entry.name) + "__");
+        })),
         ...scoped.servers.filter(entry => [...selected].some(name => owners?.[name] === "cowork:mcp:" + entry.displayName)),
       ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
       onLoad?.(servers);
@@ -917,6 +939,8 @@ async function restoreSubagentSession(child, context, customTools) {
 
 async function init(input) {
   config = input;
+  mcpEntries = [];
+  mcpTools.clear();
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};
@@ -1081,11 +1105,11 @@ async function init(input) {
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
-            ? coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
+            ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
               setMcpNetwork(mcpEntries);
-            })
-            : sandboxMcp.extension }] : []),
+            }), true)
+            : trackMcpTools(sandboxMcp.extension) }] : []),
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
         ],
       },
@@ -1233,27 +1257,34 @@ async function state() {
 
 async function capabilities() {
   const session = runtime.session;
-  if (session.extensionRunner.getCommand("mcp")) {
+  const runningMcp = session.extensionRunner.getCommand("mcp");
+  mcpStatus = "";
+  if (runningMcp) {
     capturingMcp = true;
     try { await session.prompt("/mcp"); } finally { capturingMcp = false; }
   }
-  const allTools = session.getAllTools(), active = session.getActiveToolNames();
+  const active = session.getActiveToolNames();
+  const catalog = collectToolCatalog(session, mcpTools);
+  const entries = runningMcp ? mcpEntries : config.agent?.safeMode || config.cowork || config.terminalOwned ? [] :
+    loadMcpConfig({ agentDir: config.agentDir, cwd: session.sessionManager.getCwd(), projectTrusted: true }).servers;
   return {
     tools: active,
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
-    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...collectToolCatalog(session)].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure})),
+    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure})),
     allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools()]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
     extensions: session.resourceLoader.getExtensions().extensions.map(e => ({ name: extensionName(e.path, session.resourceLoader.resourceMetadataByPath?.get(e.path)), path: e.path })),
     prompts: session.resourceLoader.getPrompts().prompts.map(p => ({ name: p.name, description: p.description, path: p.filePath })),
     commands: session.extensionRunner.getRegisteredCommands().map(command => ({ name: command.name, description: command.description || "" })),
-    mcp: mcpEntries.map(entry => {
+    mcp: entries.map(entry => {
       const line = mcpStatus.split("\n").find(line => line.startsWith(entry.name + ": "));
-      return { name: entry.name, scope: entry.scope, state: line ? line.slice(entry.name.length + 2) : entry.config.enabled === false ? "disabled" : "starting", exposure: entry.config.exposure || "codemode",
-        tools: allTools.filter(tool => tool.name.startsWith("mcp__" + entry.name.replace(/-/g, "_") + "__")).map(tool => ({ name: tool.name, description: tool.description })) };
+      const owner = (entry.displayName ? "cowork:mcp:" : "mcp:") + (entry.displayName || entry.name);
+      const state = line ? redactMcpDiagnostic(line.slice(entry.name.length + 2), [entry]) : !runningMcp || entry.config.enabled === false ? "disabled" : "starting";
+      return { name: entry.name, scope: entry.override ? "project" : entry.scope, state, exposure: entry.config.exposure || "codemode",
+        tools: catalog.filter(tool => tool.owner === owner).map(tool => ({ name: tool.name, description: tool.description })) };
     }),
-    mcpStatus,
+    mcpStatus: redactMcpDiagnostic(mcpStatus, entries),
     diagnostics: [...runtime.diagnostics, ...session.resourceLoader.getExtensions().errors].map(e => ({ message: e.message || e.error })),
   };
 }
@@ -1696,7 +1727,55 @@ async function selfTest() {
   }
 }
 
-if (process.argv.includes("--cowork-web-test")) {
+async function probeMcpConnections(servers, cwd, { transport, timeoutMs, requestCap, parseResult, credentials }) {
+  const { McpServerConnection } = await import(new URL("./extensions/mcp/runtime.js", entry));
+  return Promise.all(servers.map(async server => {
+    if (server.config.enabled === false) return parseResult(server, { state: "disabled", tools: [] }, false);
+    const timeout = requestCap === undefined ? timeoutMs / 1000 : Math.min(server.config.timeout ?? requestCap, requestCap);
+    const connection = new McpServerConnection({
+      entry: { ...server, config: { ...server.config, timeout } },
+      cwd, credentials, createTransport: transport, onTools: () => {},
+    });
+    let timer;
+    try {
+      const timedOut = await Promise.race([connection.getClient().then(() => false, () => false),
+        new Promise(resolve => { timer = setTimeout(() => resolve(true), timeoutMs); })]);
+      return parseResult(server, connection, timedOut);
+    } finally {
+      clearTimeout(timer);
+      await connection.close();
+    }
+  }));
+}
+
+async function checkMcpImport(input) {
+  for (const [name, value] of Object.entries(input.env || {})) if (!/^NODE_|^(HTTP|HTTPS|ALL)_PROXY$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$/i.test(name)) process.env[name] = value;
+  const checked = await addMcpFromInput({ ...input, check: true });
+  if (checked.conflicts.length && !input.replace || input.probe === false) return checked;
+  const { InMemoryAuthStorageBackend } = await import(new URL("./core/auth-storage.js", entry));
+  const { McpOAuthCredentialStore } = await import(new URL("./extensions/mcp/runtime.js", entry));
+  windowsSandbox = input.windowsSandbox;
+  const probeAdapter = createBridgeSandboxMcp(() => ({ servers: [], errors: [] }));
+  setMcpNetwork(checked.entries);
+  const probes = await probeMcpConnections(checked.entries, input.cwd, {
+    transport: probeAdapter.createTransport, timeoutMs: 30_000,
+    credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+    parseResult(server, connection, timedOut) {
+      const state = timedOut ? "timeout" : connection.state;
+      const reason = connection.stderrTail || connection.error || "";
+      return { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
+        detail: redactMcpDiagnostic(reason, checked.entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
+    },
+  });
+  return { ...checked, probes };
+}
+
+if (process.argv.includes("--mcp-check-add")) {
+  try {
+    let raw = ""; for await (const chunk of process.stdin) raw += chunk;
+    emit({ ok: true, ...await checkMcpImport(JSON.parse(raw)) });
+  } catch (error) { emit({ ok: false, issue: error.issue || { code: "unavailable" } }); process.exitCode = 1; }
+} else if (process.argv.includes("--cowork-web-test")) {
   try {
     let raw = "";
     for await (const chunk of process.stdin) raw += chunk;
@@ -1713,18 +1792,11 @@ if (process.argv.includes("--cowork-web-test")) {
     for (const [name, value] of Object.entries(input.env || {})) if (!/^NODE_/.test(name)) process.env[name] = value;
     const { servers, errors } = privateMcpEntries(input.scopeDir, input.cwd);
     if (errors.length) throw new Error(errors.join("\n").split(input.scopeDir).join("MCP"));
-    const { McpServerConnection, McpOAuthCredentialStore, createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
+    const { McpOAuthCredentialStore } = await import(new URL("./extensions/mcp/runtime.js", entry));
     const { getMcpToolExposure } = await import(new URL("./extensions/mcp/config.js", entry));
-    const credentials = new McpOAuthCredentialStore();
-    const catalog = await Promise.all(servers.slice(0, 16).map(async server => {
-      if (server.config.enabled === false) return { name: server.displayName, state: "disabled", tools: [] };
-      const connection = new McpServerConnection({
-        entry: { ...server, config: { ...server.config, timeout: Math.min(server.config.timeout ?? 5, 5) } },
-        cwd: input.cwd, credentials, createTransport: createDefaultTransport, onTools: () => {},
-      });
-      let timer;
-      try {
-        await Promise.race([connection.getClient().catch(() => {}), new Promise(resolve => { timer = setTimeout(resolve, 6500); })]);
+    const catalog = await probeMcpConnections(servers.slice(0, 16), input.cwd, {
+      transport: createDefaultTransport, timeoutMs: 6500, requestCap: 5, credentials: new McpOAuthCredentialStore(),
+      parseResult(server, connection) {
         const rawTools = connection.tools.slice(0, 512);
         const counts = new Map();
         for (const tool of rawTools) {
@@ -1737,11 +1809,8 @@ if (process.argv.includes("--cowork-web-test")) {
           description: (tool.description || "").slice(0, 500),
         }));
         return { name: server.displayName, state: connection.state, tools };
-      } finally {
-        clearTimeout(timer);
-        await connection.close();
-      }
-    }));
+      },
+    });
     emit({ ok: true, servers: catalog, added: !!input.text });
   } catch (error) {
     emit({ ok: false, error: error.message });
@@ -1749,19 +1818,12 @@ if (process.argv.includes("--cowork-web-test")) {
   }
 }
 else if (process.argv.includes("--check-mcp")) {
-  const temp = mkdtempSync(join(tmpdir(), "umeko-mcp-check-"));
   try {
     let raw = ""; for await (const chunk of process.stdin) raw += chunk;
     const input = JSON.parse(raw);
-    const agentDir = join(temp, "agent"), cwd = join(temp, "project");
-    mkdirSync(agentDir, { recursive: true }); mkdirSync(join(cwd, ".pi"), { recursive: true });
-    writeFileSync(join(agentDir, "mcp.json"), input.global);
-    writeFileSync(join(cwd, ".pi/mcp.json"), input.project);
-    const loaded = loadMcpConfig({ agentDir, cwd, projectTrusted: true });
-    if (loaded.errors.length) throw new Error(loaded.errors.join("\n").split(temp).join("MCP 配置"));
+    await checkMergedMcp(input.global, input.project);
     emit({ ok: true });
   } catch (error) { emit({ ok: false, error: error.message }); process.exitCode = 1; }
-  finally { rmSync(temp, { recursive: true, force: true }); }
 }
 else if (process.argv.includes("--session-action")) {
   try {

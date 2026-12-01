@@ -131,7 +131,8 @@ class DesktopPlugins(QObject):
     def hostServices(self):return self._host_services
     @Slot(str,str,result=str)
     def requestHost(self,operation,raw):
-        if len(raw.encode("utf-8"))>16384:return ""
+        limit = 6 * 1024 * 1024 if self._page == 'pi-manager' and operation == 'pi.mcpCheck' else 16384
+        if len(raw.encode("utf-8")) > limit:return ""
         try:args=json.loads(raw)
         except ValueError:return ''
         return self._host_services.request_for(self._page,{'operation':operation,'arguments':args,'session':self._session},page=True)

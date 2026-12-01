@@ -16,6 +16,7 @@ from .pi_runtime import CREATE_NO_WINDOW, RELEASE_NAME, installed_version, node_
 from .pi_terminal import console_runtime, prepare_terminal, launch_terminal
 from .pi_install import parse_install_command, install_package, remove_package
 from .npm_config import validate_npm_config, probe_npm, npm_environment
+from .mcp_import import issue_text, public_mcp_check
 from .storage import DEFAULTS
 from .filesystem_paths import filesystem_path, ordinary_path
 
@@ -71,6 +72,8 @@ class PiManagement(QObject):
         self._npm_status = ""
         self._extension_update = {}
         self._install_cancel = None
+        self._mcp_callback = None
+        self._mcp_name_prompt = {}
         self.installProgress.connect(self._progress_install)
         self._extension_details = {}
         self._global_target = None
@@ -151,9 +154,18 @@ class PiManagement(QObject):
             return self._cowork_capabilities(record)
         rows=[{'id':'builtin:pi-tools','path':'native','name':'Pi 原生工具','source':'native','scope':'session','enabled':True,
                'info':{'icon':'code','origin':'pi','bundled':True,'description':'read · bash · powershell · edit · write · grep · find · ls'}},*copy.deepcopy(self._extensions)]
+        total = next((i for i, row in enumerate(rows) if row['path'] == 'builtin:mcp'), None)
+        if total is not None:
+            for index, server in enumerate(record.resources.get('mcp', []), total + 1):
+                source = 'mcp:' + server['name']
+                rows.insert(index, {'id': source, 'path': source, 'name': 'mcp: ' + server['name'],
+                                    'source': 'mcp', 'scope': server.get('scope', ''), 'enabled': True,
+                                    'mcpState': server.get('state', ''), 'info': {'icon': 'package'}})
         for row in rows:
             source=row['path'];fallback=record.extension_modes.get(source,'session' if row.get('enabled') else 'disabled')=='session'
             row['sessionEnabled']=plugin_enabled(profile,source,fallback)
+            if total is not None and source.startswith('mcp:'):
+                row['sessionEnabled'] = rows[total]['sessionEnabled'] and row['sessionEnabled']
             owned=[t for t in tools if t['owner']==source]
             row['tools']=[{'name':t['name'],'description':str(t.get('description',''))[:1024],'visible':tool_enabled(profile,t,fallback) and t.get('exposure')!='hidden','editable':row['sessionEnabled'] and t.get('exposure')!='hidden'} for t in owned]
             row['toolCount']=len(owned);row['enabledToolCount']=sum(t['visible'] for t in row['tools'])
@@ -170,6 +182,8 @@ class PiManagement(QObject):
             native = owner == 'native'
             identifier = NATIVE_ID if native else 'cowork:' + sha256(owner.encode()).hexdigest()[:24]
             name = 'Pi 原生工具' if native else 'Umeko Cowork' if owner == 'builtin:cowork-tools' else Path(owner).stem.removeprefix('builtin:')
+            if owner.startswith(('cowork:mcp:', 'mcp:')):
+                name = 'mcp: ' + owner.removeprefix('cowork:').removeprefix('mcp:')
             active = sum(tool['enabled'] for tool in tools)
             rows.append({'id': identifier, 'path': owner, 'name': name, 'source': 'builtin' if native or owner.startswith('builtin:') else 'local',
                          'scope': 'session', 'sessionEnabled': bool(active), 'enabled': bool(active),
@@ -200,7 +214,7 @@ class PiManagement(QObject):
         if getattr(record, 'cowork', ''):raise ValueError('请在 Coworker 编辑器中调整角色工具')
         previous=copy.deepcopy((record.pi_capabilities,record.blocked_tools,record.resources,c.store.data['sessionMeta'].get(record.id,{})))
         try:
-            record.pi_capabilities=change(self.capability_profile(),action,args,self._extensions,record.resources)
+            record.pi_capabilities=change(self.capability_profile(),action,args,self.capability_extensions(),record.resources)
             definitions=catalog(record.resources)
             record.blocked_tools=[t['name'] for t in definitions if not tool_enabled(record.pi_capabilities,t)]
             for t in record.resources.get('allTools',[]):
@@ -230,6 +244,9 @@ class PiManagement(QObject):
 
     @Property(str, notify=changed)
     def installMessage(self): return self._install_message
+
+    @Property('QVariantMap', notify=changed)
+    def mcpNamePrompt(self): return self._mcp_name_prompt
 
     @Property(bool, notify=changed)
     def installCancellable(self): return self._install_state=='installing' and self._install_cancel is not None and not self._install_cancel.is_set()
@@ -358,6 +375,7 @@ class PiManagement(QObject):
     def resetInstall(self):
         if self._install_state == "installing": return
         self._install_state, self._install_message = "idle", ""
+        self._mcp_name_prompt = {}
         self.changed.emit()
 
     @Slot(str, bool)
@@ -401,26 +419,106 @@ class PiManagement(QObject):
         self._install_state, self._install_message = "installing", "正在安装到" + target + "…"
         self._start("install", self._install_message, install)
 
-    @Slot(str, bool)
-    def addMcp(self, text, local):
-        if self._busy or self.controller.kernelBusy: return
-        context = self._context()
-        if not text.strip() or len(text) > 1_000_000 or context[3].get('safeMode') or local and not self.controller._view.workspace:
-            self._install_state, self._install_message = 'failed', '请填写 MCP 命令或 JSON；项目范围需先打开项目，并关闭恢复模式'
-            self.changed.emit(); return
-        release, cwd, agent_dir, agent = context
-        extensions = copy.deepcopy(self._extensions)
-        def add():
+    def mcp_text(self, code, **values):
+        english = not self.controller.store.data.get('language', 'zh').startswith('zh')
+        return issue_text({'code': code, **values}, english)
+
+    def mcp_context(self, local):
+        c = self.controller
+        release, cwd, agent_dir, agent = self._context()
+        if agent.get('safeMode'):
+            raise ValueError(self.mcp_text('recovery'))
+        workspace = c._view.workspace
+        if local and (not workspace or not Path(workspace).is_dir()):
+            raise ValueError(self.mcp_text('workspace'))
+        return {'release': release, 'cwd': cwd, 'agentDir': agent_dir, 'agent': agent,
+                'record': c._view, 'workspace': workspace, 'local': local}
+
+    def _mcp_job(self, context, action, values, callback):
+        if self._busy or self.controller.kernelBusy:
+            raise ValueError(self.mcp_text('busy'))
+        checking = action == 'mcp-check'
+        payload = {'cwd': str(context['cwd']), 'agentDir': str(context['agentDir']),
+                   'workspace': bool(context['workspace']), 'local': context['local'], **values}
+        if checking:
+            sandbox = self.controller.windowsSandbox
+            payload['windowsSandbox'] = sandbox.policy() if sandbox else {'enabled': False}
+            references = re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}|--bearer-token-env-var[ =]["\']?([A-Za-z_][A-Za-z0-9_]*)', values['text'])
+            payload['env'] = {name: os.environ[name] for match in references for name in match if name and name in os.environ}
+        def run():
             from .windows_job import run_managed
-            result = run_managed([node_executable(), str(release/'pi-commands.mjs'), '--add-mcp'],
-                input=json.dumps({'text':text, 'local':local, 'cwd':str(cwd), 'agentDir':str(agent_dir)}),
-                capture_output=True, text=True, encoding='utf-8', timeout=25,
-                env=npm_environment(agent), creationflags=CREATE_NO_WINDOW)
-            payload = json.loads(result.stdout)
-            if result.returncode or not payload.get('ok'): raise ValueError(payload.get('error', 'MCP 添加失败'))
-            return {'extensions':extensions, 'message':payload['message']}
-        self._install_state, self._install_message = 'installing', '正在添加 MCP 服务器…'
-        self._start('mcp-add', self._install_message, add)
+            file, flag = ('bridge.mjs', '--mcp-check-add') if checking else ('pi-commands.mjs', '--add-mcp')
+            try:
+                result = run_managed([node_executable(), str(context['release'] / file), flag], input=json.dumps(payload),
+                    capture_output=True, text=True, encoding='utf-8', timeout=45 if checking else 25,
+                    env=npm_environment(context['agent']), creationflags=CREATE_NO_WINDOW)
+                return json.loads(result.stdout)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return {'ok': False, 'issue': {'code': 'unavailable'}}
+        self._mcp_callback = callback
+        self._start(action, self.mcp_text('connecting') if checking else '', run)
+
+    def check_mcp(self, args, callback):
+        local = args.get('project', False)
+        context = self.mcp_context(local)
+        def checked(result):
+            if not result.get('ok'):
+                issue = result.get('issue') or {'code': 'unavailable'}
+                callback(None, {'error': self.mcp_text(issue['code'], **{key: value for key, value in issue.items() if key != 'code'}),
+                                'code': issue['code'], 'suggestion': issue.get('suggestion', '')})
+                return
+            english = not self.controller.store.data.get('language', 'zh').startswith('zh')
+            preview = public_mcp_check(result, local, english)
+            entries = {row['name']: row['config'] for row in result['entries']}
+            prepared = {'context': context, 'text': json.dumps({'mcpServers': entries}),
+                        'snapshot': result['snapshot'], 'replace': args.get('replace', False)}
+            callback(prepared, preview)
+        self._mcp_job(context, 'mcp-check', {key: args[key] for key in ('text', 'name', 'replace', 'probe') if key in args}, checked)
+
+    def commit_mcp(self, prepared, callback):
+        context = prepared['context']
+        current = self.mcp_context(context['local'])
+        if current['record'] is not context['record'] or any(current[key] != context[key] for key in ('release', 'cwd', 'agentDir', 'workspace')):
+            raise ValueError(self.mcp_text('changed'))
+        def finished(result):
+            if result.get('ok'):
+                c = self.controller
+                scope = 'project' if context['local'] else 'global'
+                deferred = c._pool.protected(context['record'])
+                c._reload_mcp_scope(scope, context['workspace'])
+                callback({'ok': True, 'result': {'deferred': deferred}})
+            else:
+                issue = result.get('issue') or {'code': 'unavailable'}
+                callback({'ok': False, 'error': self.mcp_text(issue['code'], **{key: value for key, value in issue.items() if key != 'code'})})
+        self._mcp_job(context, 'mcp-add', {key: prepared[key] for key in ('text', 'name', 'snapshot', 'replace') if key in prepared}, finished)
+
+    @Slot(str, bool)
+    @Slot(str, bool, str)
+    def addMcp(self, text, local, name=''):
+        if self._busy or self.controller.kernelBusy:
+            return
+        def finished(result):
+            self._mcp_name_prompt = result.get('namePrompt', {})
+            self._install_state = 'succeeded' if result['ok'] else 'failed'
+            self._install_message = result.get('error', '')
+            self.changed.emit()
+        try:
+            self._install_state, self._install_message = 'installing', self.mcp_text('connecting')
+            def checked(prepared, preview):
+                if not prepared:
+                    finished({'ok': False, 'error': preview['error'], 'namePrompt': preview if preview['code'] == 'name-required' else {}})
+                    return
+                failed = [row for row in preview['probes'] if row['state'] not in ('connected', 'needs-auth', 'disabled')]
+                if preview['conflicts'] or failed:
+                    finished({'ok': False, 'error': (preview['conflicts'] or failed)[0]['message']})
+                    return
+                try:
+                    self.commit_mcp(prepared, finished)
+                except ValueError as error:
+                    finished({'ok': False, 'error': str(error)})
+            self.check_mcp({'text': text, 'project': local, 'name': name}, checked)
+        except ValueError as error:
+            finished({'ok': False, 'error': str(error)})
 
     @Slot()
     def openTerminal(self):
@@ -498,6 +596,13 @@ class PiManagement(QObject):
 
     def _finished(self, name, result):
         if not name.startswith("pi-admin:") or self.controller._closing: return
+        if name in ('pi-admin:mcp-check', 'pi-admin:mcp-add'):
+            callback, self._mcp_callback = self._mcp_callback, None
+            self._busy, self._status = False, ''
+            if callback:
+                callback(result['value'] if result['ok'] else {'ok': False, 'issue': {'code': 'unavailable'}})
+            self.changed.emit()
+            return
         outcome = dict(result)
         self._apply_finished(name, outcome)
         self.operationFinished.emit(name, outcome)
@@ -530,7 +635,7 @@ class PiManagement(QObject):
         if not result["ok"]:
             self._status = str(result["value"])
             if action == "npm": self._npm_status = self._status
-            if action in ("install", "mcp-add"):
+            if action == "install":
                 self._install_state, self._install_message = "cancelled" if action=="install" and self._install_cancel and self._install_cancel.is_set() else "failed", self._status
                 if action=="install":self._install_cancel=None
             c.toast.emit(self._status); self.changed.emit()
@@ -540,12 +645,12 @@ class PiManagement(QObject):
             value = result["value"]
             if action == "npm":
                 self._npm_status = str(value); self.changed.emit(); return
-            if action in ("install", "mcp-add"):
+            if action == "install":
                 self._install_state, self._install_message = "succeeded", value["message"]
                 if action=="install":self._install_cancel=None
                 c._restart_pi()
                 self._status = value["message"]
-                c.toast.emit("MCP 已添加；运行中的任务完成后应用" if action == "mcp-add" else "扩展安装成功；运行中的任务完成后应用")
+                c.toast.emit("扩展安装成功；运行中的任务完成后应用")
                 self._extensions = value["extensions"] if self._job_context == self._resource_key() else []
                 self._extensions_context = self._job_context if self._job_context == self._resource_key() else None
                 self.changed.emit()

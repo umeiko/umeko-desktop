@@ -2018,6 +2018,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         return {name: os.environ[name] for name in names if name in os.environ}
 
+    def _reload_mcp_scope(self, scope, workspace):
+        for record in self._pool.records.values():
+            if scope != 'global' and record.workspace != workspace:
+                continue
+            if self._pool.protected(record):
+                record.stale = record.mcp_reload_pending = True
+            else:
+                self._pool.retire(record)
+        record = self._view
+        if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
+            self._command_pi('inspect', record=record)
+        self.chatChanged.emit()
+
     @Slot()
     def pollCapabilities(self):
         if self._view.process and self._view.ready and not self._view.busy:
@@ -3051,14 +3064,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record, scope, workspace = self._mcp_jobs.pop(name)
             record.operation = False
             if result["ok"]:
-                for cached in self._pool.records.values():
-                    if scope == "global" or cached.workspace == workspace:
-                        if cached.busy:
-                            cached.stale = True
-                        else:
-                            self._pool.retire(cached)
-                if record is self._view and not record.busy:
-                    self._command_pi("inspect", record=record)
+                self._reload_mcp_scope(scope, workspace)
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))

@@ -73,6 +73,50 @@ class WidgetHostTests(unittest.TestCase):
         self.app.processEvents()
         return identifier
 
+    def test_mcp_preview_is_redacted_and_confirmation_consumes_it_once(self):
+        from app.mcp_import import public_mcp_check
+
+        widget = 'pi-manager'
+        self.manager.entries[widget] = {'name': widget, 'builtin': True, 'permissions': ['pi.read', 'pi.manage']}
+        self.manager.workers[widget] = {'ready': True}
+        app = self.manager.b.piManagement
+        secret = 'test-token-should-not-be-visible'
+        config = {'url': 'https://example.invalid/mcp?key=' + secret,
+                  'headers': {'Authorization': 'Bearer ' + secret, 'X-Token': 'Bearer ${TOKEN}'}}
+        committed = []
+
+        def check(args, callback):
+            checked = {'entries': [{'name': 'sample', 'config': config}], 'path': '/fixture/.pi/mcp.json',
+                       'issues': [], 'conflicts': []}
+            callback({'text': args['text'], 'replace': False}, public_mcp_check(checked, True, True))
+
+        app.check_mcp = check
+        app.commit_mcp = lambda value, callback: (committed.append(value), callback({'ok': True}))
+
+        def request(operation, arguments, *, owner=widget, page=True):
+            identifier = self.host.request_for(owner, {'operation': operation, 'arguments': arguments,
+                                                       'session': dict(self.manager._session)}, page=page)
+            self.app.processEvents()
+            return identifier
+
+        check_args = {'text': json.dumps(config), 'project': True}
+        rejected = request('pi.mcpCheck', check_args, owner='a')
+        self.assertFalse(self.manager.replies[rejected]['ok'])
+        rejected = request('pi.mcpCheck', check_args, page=False)
+        self.assertFalse(self.manager.replies[rejected]['ok'])
+        checked = self.manager.replies[request('pi.mcpCheck', check_args)]['result']
+        self.assertNotIn(secret, json.dumps(checked))
+        self.assertEqual(checked['configs']['sample']['headers'], {'Authorization': '••••', 'X-Token': 'Bearer ${TOKEN}'})
+        self.manager.b.busy = True
+        add = request('pi.mcpAdd', {'id': checked['id']})
+        self.assertEqual(committed, [])
+        self.assertNotIn(secret, self.host._approval['detail'])
+        self.host.respondApproval(True)
+        self.assertTrue(self.manager.replies[add]['ok'])
+        self.assertEqual(committed, [{'text': check_args['text'], 'replace': False}])
+        reused = request('pi.mcpAdd', {'id': checked['id']})
+        self.assertFalse(self.manager.replies[reused]['ok'])
+
     def test_im_calls_require_the_authorized_application_worker(self):
         from app.im_widget_channel import OPERATIONS, WIDGET_ID
 
