@@ -799,8 +799,15 @@ function exposeNativeTools(session) {
   const blocked = new Set(desktopBlockedTools());
   if (sideWorker) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
-    session.setActiveToolsByName([...new Set([...config.sideTools, SPEC_MAIN_CHAT])]
-      .filter(name => available.has(name) && !blocked.has(name)));
+    const patchAllowed = applyPatchEnabled(session.model) &&
+      (!config.cowork || config.cowork.allowedTools.includes(APPLY_PATCH)) &&
+      (!config.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(APPLY_PATCH));
+    const selected = new Set([...config.sideTools, SPEC_MAIN_CHAT]);
+    // The main model may have hidden apply_patch before the side model was selected.
+    if (patchAllowed) selected.add(APPLY_PATCH);
+    session.setActiveToolsByName([...selected]
+      .filter(name => available.has(name) && !blocked.has(name))
+      .filter(name => name !== APPLY_PATCH || patchAllowed));
     return;
   }
   if (config?.cowork) {
