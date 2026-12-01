@@ -2,11 +2,12 @@
 
 A resident Node process (runtime/math-service.mjs, MathJax 4) turns TeX into
 SVG; worker threads draw the SVG into a QImage in the current text colour and
-device pixel ratio; QML shows it through the ``image://umath/<key>`` provider.
-The provider only reads finished images, so markup never references a formula
-that is not ready: such formulas stay as their source text.
+device pixel ratio. Visible QML receives PNG data URLs, so Qt can load images
+on its render thread without calling Python. Prepared history keeps short
+references to the finished images.
 """
 import hashlib
+from html import escape
 import json
 import logging
 import math
@@ -19,16 +20,16 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
 
 import shiboken6
-from PySide6.QtCore import QByteArray, QObject, QRectF, QTimer, Qt, Property, Signal, Slot, qFormatLogMessage, qInstallMessageHandler
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRectF, QTimer, Qt, Property, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPainter
-from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtSvg import QSvgRenderer
 
 _log = logging.getLogger(__name__)
-PROVIDER = 'umath'
-URL_PREFIX = 'image://' + PROVIDER + '/'
+URL_PREFIX = 'image://umath/'  # short references in prepared history and copy documents
+PNG_PREFIX = 'data:image/png;umath='
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 IMAGE_BYTES = 96 * 1024 * 1024
 OBJECT_CHARACTER = '\ufffc'.encode('utf-16-le')
@@ -39,9 +40,7 @@ HEAP_LIMIT_MB = 256
 # A request whose service exits this many times is answered with an error, so
 # one formula that crashes Node cannot restart it forever.
 MAX_ATTEMPTS = 2
-# A formula image of a selection: "<key>@<rrggbb>" draws the key's image in that colour.
-SELECTED = '@'
-IMAGE_TAG = re.compile(r'<img\b[^>]*\bsrc="image://umath/([^"@]+)"[^>]*>', re.I)
+IMAGE_TAG = re.compile(r'<img\b[^>]*\bsrc="image://umath/([^"]+)"[^>]*>', re.I)
 
 
 def service_script():
@@ -59,7 +58,8 @@ class MathService:
     def __init__(self, command, env=None, assign=None):
         self.command, self.env, self.assign = command, env, assign
         self.lock = threading.Lock()        # pending map and process handle
-        self.write_lock = threading.Lock()  # never held while waiting for the reader
+        self.outgoing = SimpleQueue()
+        self.writer = None
         self.process = None
         self.pending = {}
         self.next_id = 0
@@ -67,25 +67,43 @@ class MathService:
         self.closed = False
 
     def _start_locked(self):
-        self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW, env=self.env)
+        try:
+            self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW, env=self.env)
+        except OSError:
+            _log.warning('could not start the formula service', exc_info=True)
+            return False
+        if self.writer is None:
+            self.writer = threading.Thread(target=self._write, daemon=True, name='math-service-writer')
+            self.writer.start()
         if self.assign:
             try:
                 self.assign(self.process)
             except Exception:  # a missing job object must not stop formulas
                 _log.debug('math service job assignment failed', exc_info=True)
         threading.Thread(target=self._read, args=(self.process,), daemon=True, name='math-service-reader').start()
+        return True
 
     def _read(self, process):
-        for line in process.stdout:
-            try:
-                reply = json.loads(line)
-            except ValueError:
-                continue
-            with self.lock:
-                entry = self.pending.pop(reply.get('id'), None)
-            if entry:
-                entry[1](reply)
+        with process.stdout:
+            for line in process.stdout:
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                with self.lock:
+                    entry = self.pending.pop(reply.get('id'), None)
+                if entry:
+                    entry[1](reply)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        try:
+            process.stdin.close()
+        except OSError:
+            pass  # a buffered write can still see the closed pipe
         failed = []
         with self.lock:
             if self.process is not process or self.closed:
@@ -95,40 +113,50 @@ class MathService:
                 entry[2] += 1
                 if entry[2] >= MAX_ATTEMPTS:
                     failed.append(self.pending.pop(request_id))
-            resend = sorted(self.pending.items())
-            if resend:
+            if self.pending:
                 self.restarts += 1
-                _log.warning('math service exited; restarting with %d pending formulas', len(resend))
-                self._start_locked()
-                process = self.process
+                _log.warning('math service exited; restarting with %d pending formulas', len(self.pending))
+                if self._start_locked():
+                    for request_id, (payload, _callback, _attempts) in self.pending.items():
+                        self.outgoing.put((self.process, request_id, payload))
+                else:
+                    failed.extend(self.pending.values())
+                    self.pending.clear()
         for _payload, callback, _attempts in failed:
             callback({'error': 'service exited'})
-        for request_id, (payload, _callback, _attempts) in resend:
-            self._send(process, request_id, payload)
 
-    def _send(self, process, request_id, payload):
-        line = (json.dumps(dict(payload, id=request_id), ensure_ascii=False) + '\n').encode('utf-8')
-        with self.write_lock:
+    def _write(self):
+        # A full pipe must never block the GUI or a history paging thread.
+        while (entry := self.outgoing.get()) is not None:
+            process, request_id, payload = entry
+            with self.lock:
+                if self.closed:
+                    return
+                if process is not self.process:
+                    continue
             try:
+                line = (json.dumps(dict(payload, id=request_id), ensure_ascii=False) + '\n').encode('utf-8')
                 process.stdin.write(line)
                 process.stdin.flush()
-            except (OSError, ValueError, AttributeError):
+            except (OSError, ValueError):
                 pass  # the reader sees the exit and resends
 
     def request(self, payload, callback):
         with self.lock:
             if self.closed:
                 return
-            if self.process is None or self.process.poll() is not None:
-                self._start_locked()
-            self.next_id += 1
-            request_id, process = self.next_id, self.process
-            self.pending[request_id] = [payload, callback, 0]
-        self._send(process, request_id, payload)
+            # The reader owns recovery until it has drained the replies and
+            # transferred pending requests, even if the child has exited.
+            if self.process is not None or self._start_locked():
+                self.next_id += 1
+                self.pending[self.next_id] = [payload, callback, 0]
+                self.outgoing.put((self.process, self.next_id, payload))
+                return
+        callback({'error': 'service unavailable'})
 
     def start(self):
         with self.lock:
-            if not self.closed and (self.process is None or self.process.poll() is not None):
+            if not self.closed and self.process is None:
                 self._start_locked()
 
     def close(self):
@@ -136,6 +164,8 @@ class MathService:
             self.closed = True
             process, self.process = self.process, None
             self.pending.clear()
+            if self.writer is not None:
+                self.outgoing.put(None)
         if process and process.poll() is None:
             process.kill()
 
@@ -168,10 +198,28 @@ def render_svg(svg, width, height, depth, color, dpr, lift):
     return image, logical_width, total, top
 
 
-def image_tag(entry):
+def formula_key(name):
+    if name.startswith(URL_PREFIX):
+        return name[len(URL_PREFIX):]
+    if name.startswith(PNG_PREFIX):
+        end = name.find(';', len(PNG_PREFIX))
+        if end != -1:
+            return name[len(PNG_PREFIX):end]
+    return ''
+
+
+def png_url(image, key):
+    output = QBuffer()
+    output.open(QIODevice.WriteOnly)
+    if not image.save(output, 'PNG'):
+        raise ValueError('could not encode formula image')
+    return PNG_PREFIX + key + ';base64,' + bytes(output.data().toBase64()).decode('ascii')
+
+
+def image_tag(entry, *, embedded=False):
     """The rich text tag of a formula image, including the alignment font size."""
     return ('<img src="%s" width="%d" height="%d" style="vertical-align: middle; font-size:%dpx;" />'
-            % (entry['src'], entry['w'], entry['h'], entry['f']))
+            % (entry['url' if embedded else 'src'], entry['w'], entry['h'], entry['f']))
 
 
 def recolored(image, color):
@@ -222,6 +270,7 @@ class MathRenderer(QObject):
         super().__init__(parent)
         self.service = MathService(command, env, assign) if command else None
         self.cache = ImageCache()
+        self.selected = ImageCache(8 * 1024 * 1024)
         self.svgs = OrderedDict()   # (tex, display, em, ex, family) -> Node reply
         self.sources = {}           # key -> (tex, display): copy and restyling read the source from the image name
         self.failed = set()
@@ -344,8 +393,9 @@ class MathRenderer(QObject):
                 else:
                     lift, font_px = self._line_middle(style['family'], style['px'])
                     image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr, lift)
-                    result = {'key': key, 'src': URL_PREFIX + key, 'w': w, 'h': h, 'f': font_px,
-                              'image': image, 'bytes': image.sizeInBytes()}
+                    url = png_url(image, key)
+                    result = {'key': key, 'src': URL_PREFIX + key, 'url': url, 'w': w, 'h': h, 'f': font_px,
+                              'image': image, 'bytes': image.sizeInBytes() + len(url)}
                     self.sources[key] = (tex, bool(display))
                     self.cache.put(key, result)
             except Exception:
@@ -389,7 +439,7 @@ class MathRenderer(QObject):
             tex, display = str(span.get('tex', '')), bool(span.get('display'))
             entry = self.ensure(tex, display, style)
             if entry is not None:
-                result[self._span_key(span)] = {'src': entry['src'], 'w': entry['w'], 'h': entry['h'], 'f': entry['f']}
+                result[self._span_key(span)] = {'src': entry['url'], 'w': entry['w'], 'h': entry['h'], 'f': entry['f']}
             elif self._entry(tex, display, style)[0] in self.failed:
                 result[self._span_key(span)] = None  # known: stays as source for good
         return result
@@ -404,15 +454,17 @@ class MathRenderer(QObject):
 
         def replace(match):
             nonlocal missing
-            source = self.sources.get(match.group(1))
+            key = match.group(1)
+            source = self.sources.get(key)
             if source is None:
-                return match.group(0)
+                return ''
             entry = self.ensure(source[0], source[1], style)
             if entry is None:
                 if self._entry(source[0], source[1], style)[0] not in self.failed:
                     missing = True
-                return match.group(0)
-            return image_tag(entry)
+                previous = self.cache.get(key)
+                return image_tag(previous, embedded=True) if previous else escape(self.source_text(URL_PREFIX + key))
+            return image_tag(entry, embedded=True)
         return {'html': IMAGE_TAG.sub(replace, html), 'missing': missing}
 
     def retag(self, html):
@@ -460,13 +512,24 @@ class MathRenderer(QObject):
 
     # ---- copy ------------------------------------------------------------------
     def source_text(self, name):
-        if not name.startswith(URL_PREFIX):
-            return None
-        source = self.sources.get(name[len(URL_PREFIX):].split(SELECTED, 1)[0])
+        source = self.sources.get(formula_key(name))
         if source is None:
             return None
         tex, display = source
         return ('$$' + tex.strip() + '$$') if display else ('$' + tex.strip() + '$')
+
+    def selected_url(self, name, color):
+        key = formula_key(name)
+        variant = (key, color)
+        ready = self.selected.get(variant)
+        if ready is not None:
+            return ready['url']
+        entry = self.cache.get(key)
+        if entry is None:
+            return None
+        url = png_url(recolored(entry['image'], color), key)
+        self.selected.put(variant, {'url': url, 'bytes': len(url)})
+        return url
 
     def image_sources(self, document):
         """[(position, LaTeX source)] for each formula image in a QTextDocument."""
@@ -523,7 +586,7 @@ def formula_images(document, start=0, end=None):
             while not iterator.atEnd():
                 fragment = iterator.fragment()
                 style = fragment.charFormat()
-                if style.isImageFormat() and style.toImageFormat().name().startswith(URL_PREFIX):
+                if style.isImageFormat() and formula_key(style.toImageFormat().name()):
                     for offset in range(fragment.length()):
                         position = fragment.position() + offset
                         if position >= start and (end is None or position < end):
@@ -608,7 +671,6 @@ class FormulaSelection(QObject):
         document = self._document
         if document is not None and shiboken6.isValid(document) and self._start < self._end:
             layout = document.documentLayout()
-            suffix = SELECTED + self._color.name()[1:]
             for position, style in formula_images(document, self._start, self._end):
                 block = document.findBlock(position)
                 lines = block.layout()
@@ -618,68 +680,18 @@ class FormulaSelection(QObject):
                 x = line.cursorToX(position - block.position())
                 x = x[0] if isinstance(x, tuple) else x
                 image = style.toImageFormat()
+                url = shared().selected_url(image.name(), self._color.name())
+                if not url:
+                    continue
                 width, height = image.width(), image.height()
                 # Qt Quick centres an AlignMiddle image on its line box
                 # (qquicktextnodeengine.cpp, addTextObject).
                 frame = layout.blockBoundingRect(block)
                 rects.append({'x': frame.x() + x, 'y': frame.y() + line.y() + (line.ascent() + line.descent() - height) / 2,
-                              'w': width, 'h': height, 'src': image.name() + suffix})
+                              'w': width, 'h': height, 'src': url})
         if rects != self._rects:
             self._rects = rects
             self.changed.emit()
-
-
-class MathImageProvider(QQuickImageProvider):
-    def __init__(self, renderer):
-        super().__init__(QQuickImageProvider.ImageType.Image)
-        self.renderer = renderer
-        self.selected = OrderedDict()
-
-    def requestImage(self, image_id, size, requested_size):
-        key, _, color = image_id.partition(SELECTED)
-        entry = self.renderer.cache.get(key)
-        if entry is None:
-            # Markup only references finished images; this happens only after
-            # an eviction. A transparent image keeps the reserved size.
-            image = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
-            image.fill(Qt.transparent)
-            return image
-        image = entry['image']
-        if color:
-            image = self.selected.get(image_id)
-            if image is None:
-                image = self.selected[image_id] = recolored(entry['image'], '#' + color)
-                while len(self.selected) > 256:
-                    self.selected.popitem(last=False)
-        if size is not None:
-            try:
-                size.setWidth(entry['w'])
-                size.setHeight(entry['h'])
-            except AttributeError:
-                pass
-        return image
-
-
-# Qt Quick prints this for every image a synchronous provider hands to a
-# TextEdit (QQuickPixmap is already ready when the text document connects to
-# it). The image is shown correctly; an asynchronous provider would leave the
-# image blank for a frame on every streamed update instead.
-_PIXMAP_NOTICE = 'QQuickPixmap: connectFinished() called when not loading.'
-_previous_handler = None
-
-
-def _message(kind, context, message):
-    if message == _PIXMAP_NOTICE:
-        return
-    if _previous_handler is not None:
-        _previous_handler(kind, context, message)
-    else:
-        sys.stderr.write(qFormatLogMessage(kind, context, message) + '\n')
-
-
-def quiet_pixmap_notice():
-    global _previous_handler
-    _previous_handler = qInstallMessageHandler(_message)
 
 
 _shared = None

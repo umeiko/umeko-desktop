@@ -1,6 +1,7 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
 from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal
 from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
+from .math_render import formula_key
 
 
 class TextSpacing(QObject):
@@ -115,7 +116,7 @@ def fit_display(cursor, block, document, width):
     while not iterator.atEnd():
         fragment = iterator.fragment()
         image = fragment.charFormat().toImageFormat()
-        if fragment.charFormat().isImageFormat() and image.name().startswith(FORMULA):
+        if fragment.charFormat().isImageFormat() and formula_key(image.name()):
             natural = image.property(NATURAL_SIZE)
             size = natural if isinstance(natural, QSizeF) and natural.isValid() else QSizeF(image.width(), image.height())
             images.append((fragment, image, size))
@@ -136,7 +137,6 @@ def fit_display(cursor, block, document, width):
         cursor.setCharFormat(image)
 
 
-FORMULA = 'image://umath/'
 INLINE, DISPLAY = 1, 2
 
 
@@ -152,9 +152,10 @@ def formula_layout(block):
         fragment = iterator.fragment()
         style = fragment.charFormat()
         name = style.toImageFormat().name() if style.isImageFormat() else ''
-        if name.startswith(FORMULA):
+        key = formula_key(name)
+        if key:
             found = True
-            display_only = display_only and name.startswith(FORMULA + 'd')
+            display_only = display_only and key.startswith('d')
         elif fragment.text().strip('\u200a \t\u2028'):
             display_only = False
         iterator += 1

@@ -2,8 +2,10 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QTextDocument
 from PySide6.QtQml import QJSEngine
@@ -128,7 +130,6 @@ class ServiceTests(unittest.TestCase):
         return math_render.MathService([sys.executable, '-c', script])
 
     def ask(self, service, payload):
-        import threading
         done, box = threading.Event(), {}
         service.request(payload, lambda reply: (box.update(reply), done.set()))
         self.assertTrue(done.wait(20))
@@ -148,6 +149,53 @@ class ServiceTests(unittest.TestCase):
         finally:
             service.close()
 
+    def test_requests_arriving_before_the_reader_recovers_are_replayed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'first-run'
+            service = self.service(
+                'from pathlib import Path\n'
+                f'marker = Path({str(marker)!r})\n'
+                'for line in sys.stdin:\n'
+                '    request = json.loads(line)\n'
+                '    if not marker.exists():\n'
+                '        marker.touch()\n'
+                '        sys.exit(1)\n'
+                '    print(json.dumps({"id": request["id"], "svg": request["tex"]}), flush=True)\n')
+            reader_started, release = threading.Event(), threading.Event()
+            complete = threading.Event()
+            replies = []
+            read = service._read
+
+            def delayed_read(process):
+                if not reader_started.is_set():
+                    reader_started.set()
+                    release.wait(10)
+                read(process)
+
+            def record(reply):
+                replies.append(reply.get('svg'))
+                if len(replies) == 2:
+                    complete.set()
+
+            try:
+                with patch.object(service, '_read', delayed_read):
+                    service.request({'tex': 'before exit'}, record)
+                    self.assertTrue(reader_started.wait(5))
+                    self.assertEqual(service.process.wait(5), 1)
+                    service.request({'tex': 'after exit'}, record)
+                    release.set()
+                    self.assertTrue(complete.wait(10))
+                self.assertEqual(replies, ['before exit', 'after exit'])
+            finally:
+                release.set()
+                service.close()
+
+    def test_missing_service_falls_back_to_source(self):
+        service = self.service('')
+        with patch.object(math_render.subprocess, 'Popen', side_effect=OSError('fixture: unavailable')):
+            with self.assertLogs('app.math_render', level='WARNING'):
+                self.assertEqual(self.ask(service, {'tex': 'x'}), {'error': 'service unavailable'})
+
 
 class RendererTests(unittest.TestCase):
     @classmethod
@@ -159,6 +207,7 @@ class RendererTests(unittest.TestCase):
         image = QImage(4, 4, QImage.Format_ARGB32_Premultiplied)
         image.fill(QColor('#000000'))
         entry = {'key': key, 'src': math_render.URL_PREFIX + key, 'w': 30, 'h': 20, 'f': 30, 'image': image, 'bytes': image.sizeInBytes()}
+        entry['url'] = math_render.png_url(image, key)
         renderer.cache.put(key, entry)
         renderer.sources[key] = (tex, display)
         return entry
@@ -171,9 +220,16 @@ class RendererTests(unittest.TestCase):
             self.assertTrue(light['key'].startswith('i') and light['key'] != dark['key'])
             html = '<p>a <img src="%s" width="30" height="20" style="vertical-align: middle;" /></p>' % light['src']
             result = renderer.restyle(html, 13, '#eeeeee')
-            self.assertIn(dark['src'], result['html'])
+            self.assertIn(dark['url'], result['html'])
+            self.assertNotIn('image://', result['html'])
             self.assertFalse(result['missing'])
-            self.assertEqual(renderer.source_text(dark['src'] + math_render.SELECTED + 'ffffff'), '$x$')
+            self.assertEqual(renderer.source_text(dark['url']), '$x$')
+            selected = renderer.selected_url(dark['url'], '#ffffff')
+            self.assertEqual(renderer.source_text(selected), '$x$')
+            document = QTextDocument()
+            document.setHtml(result['html'])
+            self.assertEqual(formula_layout(document.begin()), INLINE)
+            self.assertEqual(renderer.image_sources(document), [(2, '$x$')])
         finally:
             renderer.close()
 
