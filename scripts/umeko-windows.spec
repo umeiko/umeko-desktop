@@ -12,6 +12,7 @@ runtime_files = (
     'cowork-subagents.mjs',
     'skills.mjs',
     'markdown-preview.mjs',
+    'math-service.mjs',
     'session-capabilities.mjs',
     'tool-visibility.mjs',
     'conversation-search.mjs',

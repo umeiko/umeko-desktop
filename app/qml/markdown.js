@@ -80,43 +80,67 @@ function mathRequests(spans) {
     return result
 }
 
+// Leading quote markers and an optional list marker of a line.
 const BLOCK_MARKER = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/
-// A line that starts its own block ends the paragraph before it.
-const BLOCK_START = /^[ \t]*(?:$|>|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|```|~~~|\|)/
-const HARD_BREAK = /(?: {2,}|\\)$/
+const CONTAINER = /^[ \t]*(?:>[ \t]*)*/
+const LIST_MARKER = /[-*+]|\d{1,9}[.)]/
+// After its container prefix, a line that starts its own block (or is blank)
+// is not part of the paragraph before it.
+const BLOCK_START = /^(?:$|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}(?:[ \t]|$)|```|~~~|\||(?:=+|-+)[ \t]*$)/
 const NON_SPACE = /\S/
-const SOFT_BREAK = /^[ \t]*\n[ \t]*/
+const TRAILING_SPACE = /[ \t]+$/
+const ONLY_MARKERS = /^(?:\s|>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])|#{1,6}(?=[ \t]))*$/
+const ZERO_WIDTH = "​"
 
-// Where a display formula needs line breaks so it sits on its own line inside
-// its paragraph: [before, after, characters of a soft line break to drop after].
-function displayBreaks(text, span) {
-    const lineStart = text.lastIndexOf("\n", span.start - 1) + 1
-    let before = NON_SPACE.test(text.slice(lineStart, span.start).replace(BLOCK_MARKER, ""))
-    if (!before && lineStart > 0 && !BLOCK_START.test(text.slice(lineStart, span.start + 1))) {
-        // The formula begins a continuation line: the previous line flows into
-        // it unless it ended with a hard break or was blank.
-        const previous = text.slice(text.lastIndexOf("\n", lineStart - 2) + 1, lineStart - 1)
-        before = NON_SPACE.test(previous) && !HARD_BREAK.test(previous)
+function lineAt(text, start) {
+    const end = text.indexOf("\n", start)
+    return text.slice(start, end < 0 ? text.length : end)
+}
+
+// Where a display formula's paragraph begins, and the prefix that keeps a new
+// line inside the same quotes and list item: quote markers stay, a list marker
+// becomes spaces of the same width.
+function hasListMarker(line) {
+    return BLOCK_MARKER.exec(line)[0].length > CONTAINER.exec(line)[0].length
+}
+
+function paragraphOf(text, lineStart) {
+    let start = lineStart
+    // Walk up while the line continues the paragraph above it; a list item's
+    // first line is where its paragraph begins.
+    while (start > 0 && !hasListMarker(lineAt(text, start))) {
+        const previous = text.lastIndexOf("\n", start - 2) + 1
+        const line = lineAt(text, previous)
+        if (!hasListMarker(line) && BLOCK_START.test(line.replace(CONTAINER, ""))) break
+        start = previous
     }
-    let lineEnd = text.indexOf("\n", span.end)
-    if (lineEnd < 0) lineEnd = text.length
-    const rest = text.slice(span.end, lineEnd)
-    if (NON_SPACE.test(rest)) return [before, true, 0]
-    if (lineEnd >= text.length || HARD_BREAK.test(rest)) return [before, false, 0]
-    const next = text.slice(lineEnd + 1, text.indexOf("\n", lineEnd + 1) < 0 ? text.length : text.indexOf("\n", lineEnd + 1))
-    if (BLOCK_START.test(next)) return [before, false, 0]
-    // A soft break into more paragraph text: break the line here instead.
-    return [before, true, SOFT_BREAK.exec(text.slice(span.end, span.end + 400))[0].length]
+    const marker = BLOCK_MARKER.exec(lineAt(text, start))[0]
+    return {start: start, prefix: marker.replace(LIST_MARKER, m => " ".repeat(m.length))}
+}
+
+// Whether a display formula can be its own paragraph: not inside a heading or
+// a table row, where a paragraph break would end the heading or the table.
+function ownParagraph(text, lineStart, span) {
+    const line = lineAt(text, lineStart)
+    const body = line.replace(BLOCK_MARKER, "")
+    if (/^#{1,6}(?:[ \t]|$)/.test(body)) return false
+    const lineEnd = text.indexOf("\n", span.end)
+    return (text.slice(lineStart, span.start) + text.slice(span.end, lineEnd < 0 ? text.length : lineEnd)).indexOf("|") < 0
 }
 
 // A finished formula image becomes a self-closing <img>; anything else stays as
 // its literal source. `held` (optional, per text block while streaming) keeps the
 // last image shown at each formula position, so an edited or not yet finished
 // formula keeps its previous picture instead of falling back to source.
+//
+// A finished display formula becomes its own paragraph inside the same list item
+// or quote (blank lines with the container's prefix), so it is not merged into the
+// text around it, never gets a list marker of its own and can be centred. The
+// same paragraphs are produced whether the formula is an image or still source.
 function mathMarkup(text, table, held) {
     const spans = mathSpans(text)
     if (!spans.length) return text
-    let result = "", copied = 0
+    let result = "", copied = 0, fresh = false
     for (const span of spans) {
         const name = (span.display ? "D" : "I") + span.tex
         let image = table[name]
@@ -125,21 +149,57 @@ function mathMarkup(text, table, held) {
             if (image) held[span.start] = {image: image, display: span.display}
             else if (previous && previous.display === span.display) image = previous.image
         }
-        result += text.slice(copied, span.start)
-        // A display formula gets its own line inside the paragraph.
-        const breaks = span.display && span.closed ? displayBreaks(text, span) : [false, false, 0]
-        if (breaks[0]) result += "<br/>"
+        const lineStart = text.lastIndexOf("\n", span.start - 1) + 1
+        const own = span.display && span.closed && ownParagraph(text, lineStart, span)
+        // A new paragraph was just opened after the previous formula and only
+        // spaces lie between it and this one.
+        const opened = fresh && !NON_SPACE.test(text.slice(copied, span.start))
+        fresh = false
+        let prefix = ""
+        if (own) {
+            const paragraph = paragraphOf(text, lineStart)
+            prefix = paragraph.prefix
+            const blank = "\n" + prefix.replace(TRAILING_SPACE, "") + "\n" + prefix
+            if (opened) {
+                // Already at the start of a paragraph of its own.
+            } else if (NON_SPACE.test(text.slice(lineStart, span.start).replace(BLOCK_MARKER, ""))) {
+                result += text.slice(copied, span.start).replace(TRAILING_SPACE, "") + blank
+            } else if (lineStart > paragraph.start) {
+                result += text.slice(copied, lineStart) + blank.slice(1)
+            } else result += text.slice(copied, span.start)
+        } else result += text.slice(copied, span.start)
         if (image) {
+            // Qt's Markdown importer drops the list, quote or heading around the
+            // document's first inline content when that content is HTML; a zero
+            // width space before such a first image keeps the structure.
+            if (ONLY_MARKERS.test(result)) result += ZERO_WIDTH
             // An <img> alone on its line (also after a list or quote marker) would
             // start a raw HTML block that swallows the following lines; an empty
             // comment after it keeps it inside the paragraph.
-            result += '<img src="' + image.src + '" width="' + image.w + '" height="' + image.h + '" align="middle" /><!-- -->'
+            // The image's font size sets where Qt's middle alignment puts it, so
+            // the formula's baseline meets the text baseline (math_render.py).
+            result += '<img src="' + image.src + '" width="' + image.w + '" height="' + image.h + '" align="middle"'
+                + (image.f ? ' style="font-size:' + image.f + 'px"' : '') + ' /><!-- -->'
         } else result += text.slice(span.start, span.end).replace(MATH_ESCAPE, "\\$&")
         copied = span.end
-        if (breaks[1]) {
-            result += "<br/>"
-            // Kept, the soft line break would start the next line with a space.
-            copied += breaks[2]
+        if (!own) continue
+        const blank = "\n" + prefix.replace(TRAILING_SPACE, "") + "\n" + prefix
+        let lineEnd = text.indexOf("\n", span.end)
+        if (lineEnd < 0) lineEnd = text.length
+        const rest = text.slice(span.end, lineEnd)
+        if (NON_SPACE.test(rest)) {
+            result += blank
+            copied = span.end + rest.length - rest.replace(/^[ \t]+/, "").length
+            fresh = true
+        } else if (lineEnd < text.length) {
+            const next = lineAt(text, lineEnd + 1)
+            if (!BLOCK_START.test(next.replace(CONTAINER, ""))) {
+                // The paragraph goes on below the formula: start a new one there,
+                // with the container prefix in place of the line's own.
+                result += blank
+                copied = lineEnd + 1 + CONTAINER.exec(next)[0].length
+                fresh = true
+            }
         }
     }
     return result + text.slice(copied)

@@ -1,6 +1,6 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
-from PySide6.QtCore import QObject, Property, Signal
-from PySide6.QtGui import QTextBlockFormat, QTextCursor
+from PySide6.QtCore import QObject, Property, Qt, Signal
+from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor
 
 
 class TextSpacing(QObject):
@@ -55,15 +55,50 @@ class TextSpacing(QObject):
             block = self._document.begin()
             cursor = QTextCursor(self._document)
             cursor.beginEditBlock()
+            # Lines with a formula image add the same leading as text lines
+            # instead of scaling their taller height, like CSS line-height,
+            # which applies to the text and not to inline images.
+            leading = (self._factor - 1) * QFontMetricsF(self._document.defaultFont()).lineSpacing()
             while block.isValid():
                 style = block.blockFormat()
-                height = self._factor * 100
-                if (style.lineHeightType() != QTextBlockFormat.ProportionalHeight.value
-                        or style.lineHeight() != height):
-                    style.setLineHeight(height, QTextBlockFormat.ProportionalHeight.value)
+                formulas = formula_layout(block)
+                kind, height = ((QTextBlockFormat.LineDistanceHeight.value, leading) if formulas
+                                else (QTextBlockFormat.ProportionalHeight.value, self._factor * 100))
+                # A display formula paragraph is centred, as in MathJax and KaTeX.
+                alignment = Qt.AlignHCenter if formulas == DISPLAY else None
+                if (style.lineHeightType() != kind or style.lineHeight() != height
+                        or alignment is not None and style.alignment() != alignment):
+                    style.setLineHeight(height, kind)
+                    if alignment is not None:
+                        style.setAlignment(alignment)
                     cursor.setPosition(block.position())
                     cursor.setBlockFormat(style)
                 block = block.next()
             cursor.endEditBlock()
         finally:
             self._applying = False
+
+
+FORMULA = 'image://umath/'
+INLINE, DISPLAY = 1, 2
+
+
+def formula_layout(block):
+    """INLINE when the block shows a formula image, DISPLAY when it holds only
+    display formula images (outside a list item), else 0."""
+    text = block.text()
+    if '￼' not in text:
+        return 0
+    found, display_only = False, block.textList() is None
+    iterator = block.begin()
+    while not iterator.atEnd():
+        fragment = iterator.fragment()
+        style = fragment.charFormat()
+        name = style.toImageFormat().name() if style.isImageFormat() else ''
+        if name.startswith(FORMULA):
+            found = True
+            display_only = display_only and name.startswith(FORMULA + 'd')
+        elif fragment.text().strip('​ \t '):
+            display_only = False
+        iterator += 1
+    return (DISPLAY if display_only else INLINE) if found else 0

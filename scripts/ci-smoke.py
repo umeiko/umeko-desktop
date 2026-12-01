@@ -211,6 +211,21 @@ def verify_windows_preview(executable, environment, report_dir):
             server.shutdown()
 
 
+def verify_formula_service(node, resources, environment):
+    """Chat formulas need the bundled MathJax service and Qt's SVG module in the package."""
+    service = resources / "runtime/math-service.mjs"
+    if not service.is_file():
+        raise RuntimeError("Bundled formula service is missing")
+    qt = resources / "PySide6"
+    if sys.platform == "win32" and not ((qt / "QtSvg.pyd").is_file() and (qt / "Qt6Svg.dll").is_file()):
+        raise RuntimeError("Qt SVG module is missing from the package")
+    reply = subprocess.run([str(node), str(service)], input='{"id":1,"tex":"x^2","display":false,"em":16,"ex":8}\n',
+                           env=environment, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    lines = [json.loads(line) for line in reply.stdout.splitlines() if line.strip()]
+    if reply.returncode or not any(line.get("id") == 1 and line.get("svg", "").startswith("<svg") for line in lines):
+        raise RuntimeError("Packaged formula service failed: " + reply.stdout[-500:] + reply.stderr[-500:])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dist", default="dist")
@@ -322,6 +337,7 @@ def main():
     (report_dir / "pi.log").write_text(pi.stdout + pi.stderr, encoding="utf-8")
     if pi.returncode or '"ok":true' not in pi.stdout or '"version":"' + PINNED_VERSION + '"' not in pi.stdout:
         raise RuntimeError("Packaged Pi self-test failed: " + pi.stdout[-1500:] + pi.stderr[-1500:])
+    verify_formula_service(node, resources, environment)
     if not args.preview:
         subprocess.run([str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)],
                        env=environment, check=True, timeout=45)

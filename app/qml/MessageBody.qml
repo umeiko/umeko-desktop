@@ -36,6 +36,14 @@ Column {
         }
         return markup
     }
+    // Prepared history HTML follows the current text colour, font size and scale.
+    function prepared(html, editor) {
+        if (html.indexOf("image://umath/") < 0 || typeof mathRenderer === "undefined") return html
+        mathRenderer.styleRevision
+        const result = mathRenderer.restyle(html, editor.font.pixelSize, root.textColor)
+        if (result.missing) mathRenderer.revision
+        return result.html
+    }
     Repeater {
         model: root.blocks.length
         Loader {
@@ -52,11 +60,26 @@ Column {
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})
-                    text: part.modelData.html !== undefined ? part.modelData.html : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
+                    text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
                     TextSpacing { document: proseText.textDocument; factor: Theme.proseLineHeight }
+                    // Selected formulas are drawn again in the selection text colour.
+                    FormulaSelection {
+                        id: formulaSelection
+                        document: proseText.textDocument; color: proseText.selectedTextColor
+                        selectionStart: proseText.selectionStart; selectionEnd: proseText.selectionEnd
+                    }
+                    Repeater {
+                        model: formulaSelection.rects
+                        Rectangle {
+                            required property var modelData
+                            x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h
+                            color: proseText.selectionColor
+                            Image { anchors.fill: parent; source: parent.modelData.src }
+                        }
+                    }
                 }
             }
             Component {

@@ -114,6 +114,8 @@ class HistoryPresentation:
                         # worker's application default font into cached HTML.
                         html = re.sub(r'<body[^>]*>', '<body>', html)
                         html = IMAGE.sub(_keep_formula, html)
+                        if spans:
+                            html = renderer.retag(html)
                         block['html'] = html
             return self.cache.put(key(text, compact, complete if spans else None), result)
 

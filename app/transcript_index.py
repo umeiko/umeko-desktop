@@ -106,12 +106,17 @@ class WeightedLRU:
             self.weight -= weight
 
 
+# Display formula delimiters; an escaped dollar is not one.
+DISPLAY_MATH = re.compile(r'\\\\|\\\$|(\$\$|\\\[|\\\])')
+
+
 def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
     """Keep fences balanced and table headers available across large blocks."""
     if len(text) <= limit:
         yield (text, '', False) if with_metadata else text
         return
     pending, count, fence, table, previous = [], 0, '', (), ''
+    math = False  # inside a $$ or \[ display formula: split after it closes
     fence_has_text = False
     copy_prefix, copy_join = '', False
     fence_pattern = re.compile(r'^ {0,3}(`{3,}|~{3,})([^\r\n]*)')
@@ -121,7 +126,7 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
         for start in range(0, len(original), limit):
             line = original[start:start + limit]
             overhead = len(fence) + 1 if fence else sum(map(len, table))
-            if count + len(line) > limit and pending and count > overhead:
+            if count + len(line) > limit and pending and count > overhead and (not math or count + len(line) > 2 * limit):
                 # Move an opening fence with its first code line, so a prose
                 # preface never produces a separate empty code card.
                 trailing_header = bool(fence and not fence_has_text)
@@ -147,6 +152,9 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
             elif fence:
                 fence_has_text = True
             if not fence:
+                for token in DISPLAY_MATH.findall(line):
+                    if token:
+                        math = not math if token == '$$' else token == '\\['
                 if separator.match(line) and '|' in previous:
                     table = (previous, line)
                 elif not line.strip() or '|' not in line:

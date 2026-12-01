@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -19,8 +20,9 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QObject, QRectF, QTimer, Qt, Property, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QTextFormat
+import shiboken6
+from PySide6.QtCore import QByteArray, QObject, QRectF, QTimer, Qt, Property, Signal, Slot, qFormatLogMessage, qInstallMessageHandler
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtSvg import QSvgRenderer
 
@@ -30,16 +32,23 @@ URL_PREFIX = 'image://' + PROVIDER + '/'
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 IMAGE_BYTES = 96 * 1024 * 1024
 OBJECT_CHARACTER = '￼'.encode('utf-16-le')
+# V8 grows its heap lazily: 5,008 real formulas left an unlimited service at
+# 330 MB. A 256 MB old space keeps it near 230 MB at the same speed; 64 and
+# 128 MB save more memory but render about 25% slower.
+HEAP_LIMIT_MB = 256
+# A request whose service exits this many times is answered with an error, so
+# one formula that crashes Node cannot restart it forever.
+MAX_ATTEMPTS = 2
+# A formula image of a selection: "<key>@<rrggbb>" draws the key's image in that colour.
+SELECTED = '@'
+IMAGE_TAG = re.compile(r'<img\b[^>]*\bsrc="image://umath/([^"@]+)"[^>]*>', re.I)
 
 
 def service_script():
-    """The bundled service ships next to the package's own runtime release, never the Pi kernel's."""
-    from .pi_runtime import RELEASE_NAME
+    """The bundled service ships in the application's own runtime folder, never in a Pi kernel."""
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
-    for candidate in (root / 'runtime/releases' / RELEASE_NAME / 'math-service.mjs', root / 'runtime/math-service.mjs'):
-        if candidate.is_file():
-            return candidate
-    return None
+    script = root / 'runtime/math-service.mjs'
+    return script if script.is_file() else None
 
 
 class MathService:
@@ -77,18 +86,24 @@ class MathService:
                 entry = self.pending.pop(reply.get('id'), None)
             if entry:
                 entry[1](reply)
+        failed = []
         with self.lock:
             if self.process is not process or self.closed:
                 return
             self.process = None
+            for request_id, entry in list(self.pending.items()):
+                entry[2] += 1
+                if entry[2] >= MAX_ATTEMPTS:
+                    failed.append(self.pending.pop(request_id))
             resend = sorted(self.pending.items())
-            if not resend:
-                return
-            self.restarts += 1
-            _log.warning('math service exited; restarting with %d pending formulas', len(resend))
-            self._start_locked()
-            process = self.process
-        for request_id, (payload, _callback) in resend:
+            if resend:
+                self.restarts += 1
+                _log.warning('math service exited; restarting with %d pending formulas', len(resend))
+                self._start_locked()
+                process = self.process
+        for _payload, callback, _attempts in failed:
+            callback({'error': 'service exited'})
+        for request_id, (payload, _callback, _attempts) in resend:
             self._send(process, request_id, payload)
 
     def _send(self, process, request_id, payload):
@@ -108,7 +123,7 @@ class MathService:
                 self._start_locked()
             self.next_id += 1
             request_id, process = self.next_id, self.process
-            self.pending[request_id] = (payload, callback)
+            self.pending[request_id] = [payload, callback, 0]
         self._send(process, request_id, payload)
 
     def start(self):
@@ -147,6 +162,23 @@ def render_svg(svg, width, height, depth, color, dpr, x_height):
     return image, logical_width, total, top
 
 
+def image_tag(entry):
+    """The rich text tag of a formula image, including the alignment font size."""
+    return ('<img src="%s" width="%d" height="%d" style="vertical-align: middle; font-size:%dpx;" />'
+            % (entry['src'], entry['w'], entry['h'], entry['f']))
+
+
+def recolored(image, color):
+    """The same formula in one colour (selected text): keeps the shape's alpha."""
+    result = image.copy()
+    painter = QPainter(result)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter.fillRect(result.rect(), QColor(color))
+    painter.end()
+    result.setDevicePixelRatio(image.devicePixelRatio())
+    return result
+
+
 class ImageCache:
     def __init__(self, limit=IMAGE_BYTES):
         self.limit, self.size = limit, 0
@@ -183,7 +215,7 @@ class MathRenderer(QObject):
         self.service = MathService(command, env, assign) if command else None
         self.cache = ImageCache()
         self.svgs = OrderedDict()   # (tex, display, em, ex, family) -> Node reply
-        self.sources = {}           # key -> (tex, display): copy restores the source from the image name
+        self.sources = {}           # key -> (tex, display): copy and restyling read the source from the image name
         self.failed = set()
         self.inflight = {}
         self.lock = threading.Lock()
@@ -202,6 +234,28 @@ class MathRenderer(QObject):
         self._landed.connect(self._coalesce.start, Qt.QueuedConnection)
 
     # ---- style ---------------------------------------------------------------
+    def _alignment_font(self, family, lift):
+        """Pixel size of the font whose x-height makes Qt's AlignMiddle put the
+        image's own baseline on the text baseline without padding.
+
+        Qt gives an AlignMiddle image the ascent (H + xHeight / 2) / 2, where the
+        x-height belongs to the image's character format. With H = a + d (the
+        formula's part above and below its baseline) that ascent is exactly a
+        when xHeight = 2 * (a - d). The text's own font would need transparent
+        padding under most formulas, which makes their lines taller than in a
+        browser. render_svg pads the remainder of the integer x-height."""
+        target = 2 * lift
+        sizes = self._metrics.get((family, 'sizes'))
+        if sizes is None:
+            sizes = self._metrics[family, 'sizes'] = [(self._x_height(family, px), px) for px in range(1, 241)]
+        best = 1
+        for x_height, px in sizes:
+            if x_height <= target:
+                best = px
+            else:
+                break
+        return best
+
     def _x_height(self, family, px):
         key = family, px
         value = self._metrics.get(key)
@@ -222,6 +276,14 @@ class MathRenderer(QObject):
     def style(self):
         return dict(self._style)
 
+    def _with(self, px=0, color=''):
+        style = dict(self._style)
+        if px:
+            style['px'] = int(px)
+        if color:
+            style['color'] = QColor(color).name()
+        return style
+
     @Property(int, notify=styleChanged)
     def styleRevision(self):
         return self._style_revision
@@ -237,8 +299,9 @@ class MathRenderer(QObject):
     # ---- rendering -------------------------------------------------------------
     @staticmethod
     def key(tex, display, color, dpr, em, ex, family):
+        """Image name; display formulas start with "d" so layout can centre them."""
         raw = json.dumps([tex, bool(display), color, dpr, em, ex, family], ensure_ascii=False)
-        return hashlib.sha1(raw.encode('utf-8')).hexdigest()
+        return ('d' if display else 'i') + hashlib.sha1(raw.encode('utf-8')).hexdigest()
 
     def _entry(self, tex, display, style):
         px = style['px']
@@ -271,8 +334,12 @@ class MathRenderer(QObject):
                 if 'error' in reply:
                     self.failed.add(key)
                 else:
-                    image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr, ex)
-                    result = {'key': key, 'src': URL_PREFIX + key, 'w': w, 'h': h, 'image': image, 'bytes': image.sizeInBytes()}
+                    lift = reply['height'] - 2 * reply['depth']  # above minus below the baseline
+                    font_px = self._alignment_font(style['family'], lift)
+                    image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr,
+                                                  self._x_height(style['family'], font_px))
+                    result = {'key': key, 'src': URL_PREFIX + key, 'w': w, 'h': h, 'f': font_px,
+                              'image': image, 'bytes': image.sizeInBytes()}
                     self.sources[key] = (tex, bool(display))
                     self.cache.put(key, result)
             except Exception:
@@ -310,20 +377,45 @@ class MathRenderer(QObject):
     @Slot('QVariantList', int, str, result='QVariantMap')
     def table(self, spans, px=0, color=''):
         """Formula table for markdown.js forQt: ready images only; the rest is queued."""
-        style = dict(self._style)
-        if px:
-            style['px'] = int(px)
-        if color:
-            style['color'] = QColor(color).name()
+        style = self._with(px, color)
         result = {}
         for span in spans:
             tex, display = str(span.get('tex', '')), bool(span.get('display'))
             entry = self.ensure(tex, display, style)
             if entry is not None:
-                result[self._span_key(span)] = {'src': entry['src'], 'w': entry['w'], 'h': entry['h']}
+                result[self._span_key(span)] = {'src': entry['src'], 'w': entry['w'], 'h': entry['h'], 'f': entry['f']}
             elif self._entry(tex, display, style)[0] in self.failed:
                 result[self._span_key(span)] = None  # known: stays as source for good
         return result
+
+    @Slot(str, int, str, result='QVariantMap')
+    def restyle(self, html, px=0, color=''):
+        """Prepared history HTML with every formula image in the current colour,
+        font size and scale. Images that are not ready yet keep their previous
+        picture and are queued; `missing` tells QML to try again when they land."""
+        style = self._with(px, color)
+        missing = False
+
+        def replace(match):
+            nonlocal missing
+            source = self.sources.get(match.group(1))
+            if source is None:
+                return match.group(0)
+            entry = self.ensure(source[0], source[1], style)
+            if entry is None:
+                if self._entry(source[0], source[1], style)[0] not in self.failed:
+                    missing = True
+                return match.group(0)
+            return image_tag(entry)
+        return {'html': IMAGE_TAG.sub(replace, html), 'missing': missing}
+
+    def retag(self, html):
+        """QTextDocument.toHtml keeps a formula image's size but not its alignment
+        font; write the complete tags back."""
+        def replace(match):
+            entry = self.cache.get(match.group(1))
+            return image_tag(entry) if entry is not None else match.group(0)
+        return IMAGE_TAG.sub(replace, html)
 
     def wait_table(self, spans, timeout, style=None):
         """Worker-thread version: waits until every formula is finished or `timeout` passes."""
@@ -341,7 +433,7 @@ class MathRenderer(QObject):
         for name, span in unique.items():
             entry = self.cache.get(self._entry(str(span.get('tex', '')), bool(span.get('display')), style)[0])
             if entry is not None:
-                table[name] = {'src': entry['src'], 'w': entry['w'], 'h': entry['h']}
+                table[name] = {'src': entry['src'], 'w': entry['w'], 'h': entry['h'], 'f': entry['f']}
         if missing:
             _log.info('formula images not ready after %.1fs: %d of %d stay as source', timeout, missing, len(unique))
         return table, not missing
@@ -364,7 +456,7 @@ class MathRenderer(QObject):
     def source_text(self, name):
         if not name.startswith(URL_PREFIX):
             return None
-        source = self.sources.get(name[len(URL_PREFIX):])
+        source = self.sources.get(name[len(URL_PREFIX):].split(SELECTED, 1)[0])
         if source is None:
             return None
         tex, display = source
@@ -406,20 +498,140 @@ def restore(raw, sources, start=0):
     for pos, source in sources:
         index = pos - start
         if 0 <= index and index * 2 + 2 <= len(raw) and raw[index * 2:index * 2 + 2] == OBJECT_CHARACTER:
-            pieces.append(raw[last * 2:index * 2].decode('utf-16-le', errors='surrogatepass'))
+            before = raw[last * 2:index * 2].decode('utf-16-le', errors='surrogatepass')
+            # markdown.js may put a zero width space before a formula image.
+            pieces.append(before[:-1] if before.endswith('​') else before)
             pieces.append(source)
             last = index + 1
     pieces.append(raw[last * 2:].decode('utf-16-le', errors='surrogatepass'))
     return ''.join(pieces)
 
 
+def formula_images(document, start=0, end=None):
+    """(position, image format) of each formula image in [start, end)."""
+    found = []
+    block = document.findBlock(start)
+    while block.isValid() and (end is None or block.position() < end):
+        if '￼' in block.text():
+            iterator = block.begin()
+            while not iterator.atEnd():
+                fragment = iterator.fragment()
+                style = fragment.charFormat()
+                if style.isImageFormat() and style.toImageFormat().name().startswith(URL_PREFIX):
+                    for offset in range(fragment.length()):
+                        position = fragment.position() + offset
+                        if position >= start and (end is None or position < end):
+                            found.append((position, style))
+                iterator += 1
+        block = block.next()
+    return found
+
+
+class FormulaSelection(QObject):
+    """Where the selected formula images of a TextEdit are, so QML can draw them
+    again in the selection text colour. Qt draws selected inline images with a
+    half-transparent selection tint, which leaves dark formulas dark."""
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._quick = self._document = None
+        self._start = self._end = 0
+        self._color = QColor('#ffffff')
+        self._rects = []
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self._update)
+
+    def get_document(self):
+        return self._quick
+
+    def set_document(self, quick):
+        if quick is self._quick:
+            return
+        if self._document is not None and shiboken6.isValid(self._document):
+            self._document.contentsChanged.disconnect(self._schedule)
+            self._document.documentLayout().documentSizeChanged.disconnect(self._schedule)
+        self._quick = quick
+        self._document = quick.textDocument() if quick else None
+        if self._document is not None:
+            self._document.contentsChanged.connect(self._schedule)
+            self._document.documentLayout().documentSizeChanged.connect(self._schedule)
+        self._schedule()
+
+    document = Property(QObject, get_document, set_document, notify=changed)
+
+    def get_start(self):
+        return self._start
+
+    def set_start(self, value):
+        if value != self._start:
+            self._start = value
+            self._schedule()
+
+    selectionStart = Property(int, get_start, set_start, notify=changed)
+
+    def get_end(self):
+        return self._end
+
+    def set_end(self, value):
+        if value != self._end:
+            self._end = value
+            self._schedule()
+
+    selectionEnd = Property(int, get_end, set_end, notify=changed)
+
+    def get_color(self):
+        return self._color
+
+    def set_color(self, value):
+        if QColor(value) != self._color:
+            self._color = QColor(value)
+            self._schedule()
+
+    color = Property(QColor, get_color, set_color, notify=changed)
+    rects = Property('QVariantList', lambda self: self._rects, notify=changed)
+
+    def _schedule(self, *_args):
+        if self._rects or self._start != self._end:
+            self._timer.start()
+
+    def _update(self):
+        rects = []
+        document = self._document
+        if document is not None and shiboken6.isValid(document) and self._start < self._end:
+            layout = document.documentLayout()
+            suffix = SELECTED + self._color.name()[1:]
+            for position, style in formula_images(document, self._start, self._end):
+                block = document.findBlock(position)
+                lines = block.layout()
+                line = lines.lineForTextPosition(position - block.position())
+                if not line.isValid():
+                    continue
+                x = line.cursorToX(position - block.position())
+                x = x[0] if isinstance(x, tuple) else x
+                image = style.toImageFormat()
+                width, height = image.width(), image.height()
+                # The ascent Qt gives an AlignMiddle image (see render_svg).
+                ascent = (height + QFontMetrics(style.font()).xHeight() / 2) / 2
+                frame = layout.blockBoundingRect(block)
+                rects.append({'x': frame.x() + x, 'y': frame.y() + line.y() + line.ascent() - ascent,
+                              'w': width, 'h': height, 'src': image.name() + suffix})
+        if rects != self._rects:
+            self._rects = rects
+            self.changed.emit()
+
+
 class MathImageProvider(QQuickImageProvider):
     def __init__(self, renderer):
         super().__init__(QQuickImageProvider.ImageType.Image)
         self.renderer = renderer
+        self.selected = OrderedDict()
 
     def requestImage(self, image_id, size, requested_size):
-        entry = self.renderer.cache.get(image_id)
+        key, _, color = image_id.partition(SELECTED)
+        entry = self.renderer.cache.get(key)
         if entry is None:
             # Markup only references finished images; this happens only after
             # an eviction. A transparent image keeps the reserved size.
@@ -427,6 +639,12 @@ class MathImageProvider(QQuickImageProvider):
             image.fill(Qt.transparent)
             return image
         image = entry['image']
+        if color:
+            image = self.selected.get(image_id)
+            if image is None:
+                image = self.selected[image_id] = recolored(entry['image'], '#' + color)
+                while len(self.selected) > 256:
+                    self.selected.popitem(last=False)
         if size is not None:
             try:
                 size.setWidth(entry['w'])
@@ -434,6 +652,28 @@ class MathImageProvider(QQuickImageProvider):
             except AttributeError:
                 pass
         return image
+
+
+# Qt Quick prints this for every image a synchronous provider hands to a
+# TextEdit (QQuickPixmap is already ready when the text document connects to
+# it). The image is shown correctly; an asynchronous provider would leave the
+# image blank for a frame on every streamed update instead.
+_PIXMAP_NOTICE = 'QQuickPixmap: connectFinished() called when not loading.'
+_previous_handler = None
+
+
+def _message(kind, context, message):
+    if message == _PIXMAP_NOTICE:
+        return
+    if _previous_handler is not None:
+        _previous_handler(kind, context, message)
+    else:
+        sys.stderr.write(qFormatLogMessage(kind, context, message) + '\n')
+
+
+def quiet_pixmap_notice():
+    global _previous_handler
+    _previous_handler = qInstallMessageHandler(_message)
 
 
 _shared = None
@@ -450,7 +690,7 @@ def shared():
             if script is not None:
                 try:
                     from .pi_runtime import node_executable, node_environment
-                    command = [node_executable(), str(script)]
+                    command = [node_executable(), f'--max-old-space-size={HEAP_LIMIT_MB}', str(script)]
                     env = node_environment()
                 except Exception:
                     _log.warning('formula rendering unavailable: Node.js not found', exc_info=True)

@@ -124,7 +124,8 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
-    from app.math_render import MathImageProvider, PROVIDER, shared as math_renderer
+    from app.math_render import MathImageProvider, PROVIDER, quiet_pixmap_notice, shared as math_renderer
+    quiet_pixmap_notice()
     formulas = math_renderer()
     engine.addImageProvider(PROVIDER, MathImageProvider(formulas))
     engine.rootContext().setContextProperty("mathRenderer", formulas)
