@@ -58,6 +58,7 @@ smokes=(
   tests/desktop_plugins_ui_smoke.py
   tests/scheduled_tasks_ui_smoke.py
   tests/pi_management_ui_smoke.py
+  tests/side_chat_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py

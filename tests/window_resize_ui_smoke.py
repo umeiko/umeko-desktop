@@ -135,16 +135,19 @@ try:
     QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point + QPoint(50, 0))
     assert move_probe.calls == ['restore', 'move'], move_probe.calls
     title.setProperty('targetWindow', window)
-    # A preview must not reduce the conversation below its usable width.
+    # A wide preview can use the new compact chat layout with the project sidebar open.
     pane = find('webPane')
     sidebar_width = backend.sidebarWidth
     window.resize(1060, 700)
+    window.setProperty('webPreferredWidth', window.width())
     pane.setProperty('mode', 'document')
     pane.setProperty('opened', True)
     QTest.qWait(1200)
-    assert find('chatPage').width() >= 639
+    chat_width = find('chatPage').width()
+    assert abs(chat_width - 320) < 2, chat_width
     assert pane.width() >= 319
-    assert window.property('previewSidebarCollapsed')
+    assert not window.property('previewSidebarCollapsed')
+    assert find('mainArea').x() > 100
     assert not backend.sidebarCollapsed and backend.sidebarWidth == sidebar_width
     # Native browser child windows leave the splitter and outer resize targets free.
     surface = find('webSurfaceLoader')
@@ -169,7 +172,7 @@ try:
     QTest.keyClick(window, Qt.Key_C)
     assert prompt.property('text').lower() == 'abc'
     assert not warnings, "\n".join(warnings)
-    print("WINDOW_RESIZE_UI_OK: eight directions, restore, preview width and temporary sidebar collapse, native web insets, popup typing focus")
+    print("WINDOW_RESIZE_UI_OK: eight directions, restore, compact preview width with sidebar, native web insets, popup typing focus")
 finally:
     backend.close()
     import shiboken6
