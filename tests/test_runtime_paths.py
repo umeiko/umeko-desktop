@@ -33,6 +33,7 @@ class RuntimeReaderTests(unittest.TestCase):
             suffix = ast.literal_eval(re.search(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = (.+);$", patched, re.M)[1])
             workspace = release / "中文 目录"
             workspace.mkdir()
+            workspace = workspace.resolve()
 
             def run(command):
                 return subprocess.run(
