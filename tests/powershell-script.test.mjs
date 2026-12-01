@@ -41,11 +41,12 @@ test("PowerShell chooses a BOM script using the final Windows launcher argv leng
     rmdirSync(directory);
   });
   const script = `${prefix}Write-Output '中文'; $null = 42\n#${"a".repeat(6_000)}`;
+  assert.equal(windowsArgvUnits("pwsh.exe", ["", "has space"]), '"pwsh.exe" "" "has space"'.length + 1);
   const plain = preparePowerShellScript(powershell, options, script, { directory });
   assert.equal(plain.args.at(-2), "-EncodedCommand");
   const wrapper = "C:\\Program Files\\sandbox.exe";
   const wrapperUnits = windowsArgvUnits(wrapper, [powershell, ...plain.args]);
-  const overhead = "a".repeat(32_767 - wrapperUnits - 1);
+  const overhead = "a".repeat(32_767 - wrapperUnits - 3);
   const wrap = (file, args, excess = "") => ({ file: wrapper, args: [file, ...args, overhead + excess] });
   const lastInline = preparePowerShellScript(powershell, options, script, { directory, wrap });
   assert.equal(lastInline.args.at(-3), "-EncodedCommand");

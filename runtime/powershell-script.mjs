@@ -17,10 +17,9 @@ const legacyTextErrors = `& {
 }
 `;
 
-// CreateProcessW 的上限计入空字符。用 Windows 原生参数加引号规则计算长度。
+// 按常驻宿主的规则计算每项参数的引号，并计入 CreateProcessW 的终止空字符。
 export function windowsArgvUnits(file, args) {
   return [file, ...args].reduce((units, arg) => {
-    if (arg && !/[ \t"]/.test(arg)) return units + arg.length + 1;
     const quoted = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&');
     return units + quoted.length + 3;
   }, 0);
