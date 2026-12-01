@@ -130,6 +130,7 @@ class SessionState:
     projection_dirty_from: int | None = None
     subagents: dict = field(default_factory=dict)
     subagents_active: bool = False
+    side_running: bool = False
 
     @property
     def background_jobs_active(self):
@@ -362,9 +363,12 @@ class PiSessionPool(QObject):
         timer.start(2500)
 
     @staticmethod
-    def protected(record):
+    def protected(record, side=True):
+        # A running side question keeps its process; it is cancelled only by
+        # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
-                or bool(record.approval) or record.async_compaction_running)
+                or bool(record.approval) or record.async_compaction_running
+                or (side and record.side_running))
 
     @staticmethod
     def _has_resources(record):

@@ -226,15 +226,18 @@ Item {
         }
         return pieces.join("\n\n").replace(/\u2029|\u2028/g, "\n")
     }
+    function serializeSelection() {
+        return JSON.stringify({anchor: anchor, cursor: cursor, expanded: expandedDetails})
+    }
     function copy() {
         if (!hasSelection) return
         if (dataSource.messageModel.paged || Math.abs(anchor.row - cursor.row) > 100)
-            dataSource.copyChatSelection(JSON.stringify({anchor:anchor, cursor:cursor, expanded:expandedDetails}))
+            dataSource.copyChatSelection(serializeSelection())
         else backend.copy(selectedText())
     }
     function attachToChat() {
         if (hasSelection && dataSource === backend)
-            backend.attachChatSelection(JSON.stringify({anchor:anchor, cursor:cursor, expanded:expandedDetails}))
+            backend.attachChatSelection(serializeSelection())
     }
     function selectAll() {
         const count = dataSource.messageCount
@@ -267,6 +270,12 @@ Item {
         id: selectionMenu; objectName: "selectionContextMenu"
         ContextAction { objectName: "copySelectedText"; text: I18n.t("复制"); glyph: "copy"; enabled: root.hasSelection; onTriggered: root.copy() }
         ContextAction { objectName: "attachSelectedText"; text: I18n.t("附加到聊天"); glyph: "plus"; visible: root.dataSource === backend; enabled: root.hasSelection && !backend.selectionAttachmentBusy; onTriggered: root.attachToChat() }
+        ContextAction {
+            objectName: "askAboutSelection"; text: I18n.t("在侧边提问这个"); glyph: "quote"
+            visible: root.dataSource === backend && !!backend.sideChat && backend.sideChat.state.available
+            enabled: root.hasSelection && Math.abs(root.anchor.row - root.cursor.row) <= 100
+            onTriggered: backend.quoteChatSelection(root.serializeSelection())
+        }
         ContextAction { objectName: "selectAllChatText"; text: I18n.t("全选"); onTriggered: root.selectAll() }
         onClosed: if (root.visible) root.forceActiveFocus()
     }

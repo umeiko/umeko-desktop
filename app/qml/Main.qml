@@ -210,7 +210,7 @@ ApplicationWindow {
     }
     property real webPreferredWidth: 0
     readonly property real webMinimumWidth: 320
-    readonly property real chatMinimumWidth: 640
+    readonly property real chatMinimumWidth: 320
     readonly property bool groupPageOpen: page === "sessionGroup"
     onGroupPageOpenChanged: if (!groupPageOpen) webPane.dismiss()
     readonly property bool previewSidebarCollapsed: webPane.opened && (page === "chat" || groupPageOpen) && width - Math.min(sidebarPreferredWidth, sidebarMaximumWidth) < chatMinimumWidth + webMinimumWidth
@@ -329,12 +329,15 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
-    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
+    Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty && backend.sideChat.state.available; onActivated: window.toggleSideChat() }
+    function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.desktopPlugins.openPage("side-chat") }
     Shortcut { sequence: "Ctrl+,"; onActivated: window.settings(0) }
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
-    Shortcut { sequence: "Escape"; enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible; onActivated: { if (window.searchVisible) window.closeConversationSearch(false); else if (window.page === "settings") window.page = "chat"; else modelPopup.close() } }
+    Shortcut { sequence: "Escape"; enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible; onActivated: { if (window.searchVisible) window.closeConversationSearch(false); else if (window.page === "settings") window.page = "chat"; else modelPopup.close() } }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() { window.avatarChatKey = String(Math.random()); if (backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss() }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
@@ -428,6 +431,7 @@ ApplicationWindow {
         function onImportRequested() { window.settingsTab=3;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
+    Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }
     Rectangle {
         id: sidebar; objectName: "sidebar"
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
@@ -1194,6 +1198,8 @@ ApplicationWindow {
                 anchors.right: parent.right; anchors.bottom: parent.bottom
                 anchors.rightMargin: 12 + Math.max(0, pluginDockMotion.value.x); anchors.bottomMargin: 12; z: 45
                 onManageRequested: window.settings(7)
+                onSideChatFocusRequested: Qt.callLater(webPane.focusSideInput)
+                onSideChatDismissRequested: { webPane.dismiss(); composer.focusInput() }
             }
             PidMotion {
                 id: pluginDockMotion
@@ -1219,6 +1225,7 @@ ApplicationWindow {
 
         WebPane {
             id: webPane
+            onSideConfigureProvider: window.settings(0)
             visible: (window.page === "chat" || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
             preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.resizing ? webResizeHandle.dragWidth : window.webPreferredWidth > 0 ? window.webPreferredWidth : Math.min(540, Math.max(350, parent.width * 0.46))))
@@ -1291,6 +1298,12 @@ ApplicationWindow {
     SubagentMatrix { id: subagentMatrix; parent: Overlay.overlay }
     Connections { target: backend; function onViewChanged() { subagentMatrix.close() } }
     ApprovalDialog { parent: Overlay.overlay }
+    ApprovalDialog {
+        objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
+        approvalBackend: backend.sideChat
+        visible: backend.sideChat.pendingApproval.id !== undefined && backend.pendingApproval.id === undefined
+                 && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+    }
     ApprovalDialog { objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay; approvalBackend: backend.desktopPlugins.hostServices }
     Rectangle {
         visible: !!window.draggedSession
