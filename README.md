@@ -131,7 +131,7 @@ bash setup.sh
 bash Start-Umeko.sh
 ```
 
-Build with `./build.ps1` on Windows or `bash build.sh` on macOS/Linux. CI builds each platform on its native runner and checks the packaged app before uploading it.
+Install Rust 1.88 or later for packaging, then build with `./build.ps1` on Windows or `bash build.sh` on macOS/Linux. CI builds each platform on its native runner and checks the packaged app before uploading it.
 
 [Build and platform details](docs/user-guide.md#build) · [Tests](docs/user-guide.md#validation) · [CI packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
 

@@ -11,6 +11,7 @@ export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
 export const REMINDER = 'reminder';
 export const REPLY_TO_GROUPCHAT = 'reply_to_groupchat';
+export const SEND_TO_WELINK = 'send_to_welink';
 export const SUBMIT_TO_CHATGROUP = 'submit_to_chatgroup';
 export const coordinatorNativeTools = value => Array.isArray(value)
   ? [...new Set(value.filter(name => CORE_TOOLS.includes(name)))] : [];
@@ -72,7 +73,18 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         },
       });
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, getWelinkTurn = () => '' } = {}) {
+      if (globalCoordinator) pi.registerTool({
+        name: SEND_TO_WELINK, label: '发送到 WeLink', exposure: 'direct',
+        description: 'Send one visible text update to the WeLink group that started this turn. Use it when you have a useful idea, progress, a question, or an answer. Multiple timely updates are welcome. Ordinary assistant text stays in Umeko.',
+        parameters: Type.Object({text: Type.String({minLength: 1, maxLength: 2600})}),
+        execute: async (_id, args, signal) => {
+          const turn = getWelinkTurn();
+          const result = turn ? await this.request('im_widget.send', {turn, text: args.text}, signal)
+            : {ok: false, error: '当前没有可回群的 WeLink 回合。'};
+          return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
+        },
+      });
       if (globalCoordinator) pi.registerTool({
         name: REPLY_TO_GROUPCHAT, label: '回复群聊', exposure: 'direct',
         description: 'Post one visible reply to the group chat during a tagged (from group chat) turn. Provide text, local attachments in items, or both. Attach files from your working directory or from the current group message. Images display inline. Address one recipient, default user, or use the listed member ID for a handoff. Never address everyone. Replies to the user end the chain. A teammate already invited to the same user message will not be woken again.',
@@ -188,9 +200,11 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, reminderAssistant = false, skillReader = false, nativeTools = []} = {}) {
+export function coordinatorToolGate(event, {petAssistant = false, reminderAssistant = false, skillReader = false,
+  nativeTools = [], getWelinkTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
+  if (event.toolName === SEND_TO_WELINK && getWelinkTurn()) return;
   if (petAssistant && event.toolName === SEND_TO_USER) return;
   if (reminderAssistant && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;

@@ -350,3 +350,69 @@ class DataLocationTests(unittest.TestCase):
                 self.assertEqual(record.file, str(ok_file))
             finally:
                 controller.close()
+
+    def test_existing_empty_target_activates_in_place_without_rmdir(self):
+        original_inode = self.target.stat().st_ino
+        original_rmdir = Path.rmdir
+
+        def forbid_target_rmdir(path_self):
+            if path_self.resolve() == self.target:
+                raise AssertionError('Existing empty target must not be rmdir-ed before activation')
+            return original_rmdir(path_self)
+
+        with patch.object(Path, 'rmdir', forbid_target_rmdir):
+            self.assertTrue(self.move())
+        self.assertEqual(self.target.stat().st_ino, original_inode)
+        self.assertEqual(resolve_data_location(self.anchor).directory, self.target)
+        self.assertEqual((self.target / 'workspace/report.txt').read_bytes(), b'unchanged report')
+
+    def test_transient_windows_access_denied_retries_and_succeeds(self):
+        target = self.root / 'fresh-target' / 'Umeko'
+        original_rename = Path.rename
+        failures = []
+
+        def flaky_rename(path_self, destination):
+            if Path(destination) == target and len(failures) < 3:
+                error = PermissionError(13, '拒绝访问。', str(path_self))
+                error.winerror = 5
+                failures.append(error)
+                raise error
+            return original_rename(path_self, destination)
+
+        with (patch('app.data_location.RENAME_RETRY_DELAY', 0),
+              patch.object(Path, 'rename', flaky_rename)):
+            self.assertTrue(move_data(resolve_data_location(self.anchor), target, self.install,
+                                      lambda *_: None, create_missing=True))
+        self.assertEqual(len(failures), 3)
+        self.assertEqual(resolve_data_location(self.anchor).directory, target)
+        self.assertEqual((target / 'workspace/report.txt').read_bytes(), b'unchanged report')
+
+    def test_persistent_windows_access_denied_reports_guidance_and_cleans_readonly_stage(self):
+        import stat as stat_mod
+
+        readonly_file = self.workspace / 'readonly-object.txt'
+        readonly_file.write_bytes(b'immutable')
+        os.chmod(readonly_file, stat_mod.S_IREAD)
+        self.addCleanup(lambda: os.chmod(readonly_file, stat_mod.S_IWRITE | stat_mod.S_IREAD) if readonly_file.exists() else None)
+
+        target = self.root / 'locked-target' / 'Umeko'
+        original_rename = Path.rename
+
+        def always_locked(path_self, destination):
+            if Path(destination) == target:
+                error = PermissionError(13, '拒绝访问。', str(path_self))
+                error.winerror = 5
+                raise error
+            return original_rename(path_self, destination)
+
+        with (patch('app.data_location.RENAME_RETRY_ATTEMPTS', 3),
+              patch('app.data_location.RENAME_RETRY_DELAY', 0),
+              patch.object(Path, 'rename', always_locked)):
+            with self.assertRaisesRegex(PermissionError, '正被其他程序.*占用.*原数据未受影响'):
+                move_data(resolve_data_location(self.anchor), target, self.install,
+                          lambda *_: None, create_missing=True)
+
+        self.assertEqual(resolve_data_location(self.anchor).directory, self.anchor)
+        self.assertEqual((self.workspace / 'report.txt').read_bytes(), b'unchanged report')
+        self.assertFalse(target.exists())
+        self.assertEqual([p.name for p in target.parent.iterdir() if p.name.startswith('.umeko-migration-')], [])

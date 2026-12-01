@@ -146,6 +146,11 @@ def test():
             click('coworkToolsTab')
             assert find('coworkToolsTab').property('text').startswith('Tools')
             assert find('coworkToolGroup_bundled').isVisible()
+            tool_results = find('coworkCapabilityList_tools')
+            assert tool_results.property('count') > 0
+            editor = window.findChild(QObject, 'coworkEditor')
+            results_on_close = []
+            editor.closed.connect(lambda: results_on_close.append(tool_results.property('count')))
             search = find('coworkCapabilityFilter_tools')
             for scale in (1.0, 1.7):
                 backend.setFontScale(scale)
@@ -211,6 +216,8 @@ def test():
             click('coworkSubagentDelete_planner')
             assert not find('coworkSubagentEdit_planner')
             click('coworkSaveRole')
+            wait(lambda: results_on_close, 'close role editor')
+            assert results_on_close == [0], results_on_close
             assert 'umeko_desktop' in cowork.role['tools']
             assert 'umeko_desktop' not in {row['id'] for row in cowork.subagentToolOptions}
             expected = ['researcher', 'reviewer', 'child-']

@@ -102,6 +102,7 @@ jobs:
       - name: Node tests
         run: |
           node --test tests/read-tool.test.mjs
+          node --test tests/async-compaction.test.mjs
           node --test tests/apply-patch.test.mjs tests/apply-patch-bridge.test.mjs
           node --test tests/model-selection-queue.test.mjs
           node --test tests/cowork-subagents.test.mjs tests/cowork-web-network.test.mjs
@@ -229,6 +230,12 @@ jobs:
       - name: Set up Unix
         if: runner.os != 'Windows'
         run: bash setup.sh
+
+      - name: Resident command host
+        shell: bash
+        run: |
+          python scripts/build-command-host.py
+          node --test tests/native-command-host.test.mjs
 
       - name: Native platform regressions
         shell: bash
