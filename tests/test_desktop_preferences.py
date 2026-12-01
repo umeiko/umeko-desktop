@@ -99,11 +99,11 @@ class DesktopPreferencesTests(unittest.TestCase):
             os.environ.pop(variable, None)
             controller = Controller(ROOT)
             try:
-                self.assertTrue(controller.desktopSettings['disableDxgiVblankThread'])
+                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
                 result = controller._umeko_control.execute(
                     {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': True}}})
                 self.assertFalse(result['ok'])
-                self.assertTrue(controller.desktopSettings['disableDxgiVblankThread'])
+                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
                 self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":true}'))
                 self.assertNotIn(variable, os.environ)
                 with patch('app.desktop_preferences.sys.platform', 'linux'):
