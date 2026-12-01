@@ -21,7 +21,7 @@ import urllib.request
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
-from .multimodal_settings import normalize
+from .multimodal_settings import MULTIMODAL_APIS, normalize
 from .provider_errors import format_http_error, safe_text
 
 MAX_RESPONSE = 48 * 1024 * 1024
@@ -41,7 +41,7 @@ class VideoJobFailed(ProviderError):
 
 def capabilities(provider):
     api = provider.get('api')
-    if api in ('image', 'speech', 'video'):
+    if api in MULTIMODAL_APIS:
         return [api]
     return provider.get('generationCapabilities', []) if api == 'plugin' else []
 

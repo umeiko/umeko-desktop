@@ -34,7 +34,7 @@ class VideoSettingsTests(unittest.TestCase):
             store.data['multimodal'] = copy.deepcopy(legacy)
             store.save()
             loaded = Store(Path(directory)).data['multimodal']
-            self.assertEqual(loaded, {**legacy, 'video': VIDEO_DEFAULTS})
+            self.assertEqual(loaded, {**legacy, 'video': VIDEO_DEFAULTS, 'transcription': DEFAULTS['transcription']})
 
     def test_optional_video_values_remain_strings(self):
         for seconds, size in [('', ''), ('8', '1280x720'), (' 12 ', ' 720x1280 ')]:
