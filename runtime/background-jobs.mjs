@@ -36,9 +36,19 @@ function gbkPageSize(buffer, count, bytesRead, finished) {
     if (lead < 0x81 || lead > 0xfe) { i++; continue; }
     if (i + 1 >= bytesRead) return finished ? i + 1 : i;
     const trail = buffer[i + 1];
-    if (trail < 0x40 || trail === 0x7f || trail > 0xfe) { i++; continue; }
-    if (i + 2 > count) return i === 0 ? 2 : i;
-    i += 2;
+    let width = 1;
+    if (trail >= 0x30 && trail <= 0x39) {
+      // GB18030 四字节字符的第二和第四个字节都是数字。
+      const third = buffer[i + 2];
+      const fourth = buffer[i + 3];
+      const thirdIsLead = third >= 0x81 && third <= 0xfe;
+      if (!finished && (i + 2 >= bytesRead || (thirdIsLead && i + 3 >= bytesRead))) return i;
+      if (thirdIsLead && fourth >= 0x30 && fourth <= 0x39) width = 4;
+    } else if (trail >= 0x40 && trail !== 0x7f && trail <= 0xfe) {
+      width = 2;
+    }
+    if (i + width > count) return i === 0 ? width : i;
+    i += width;
   }
   return i;
 }
