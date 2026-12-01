@@ -217,9 +217,6 @@ class SideChat(QObject):
     def _ask(self, record, question):
         if not question or not self.available(record):
             return False
-        if len(question) > 65536:
-            self.controller.toast.emit("请输入问题，长度不得超过 64K 字符 / Questions are limited to 64K characters")
-            return False
         state = self._state(record)
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}

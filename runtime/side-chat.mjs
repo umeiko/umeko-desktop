@@ -16,22 +16,17 @@ export const SIDE_TIMEOUT_MS = 300_000;
 // Claude Code replays the last 20 side questions; dsh-btw 0.6.6 replays 20.
 export const SIDE_HISTORY_LIMIT = 20;
 export const SIDE_USAGE_KIND = "side_chat";
-const TEXT_EXCERPT = 600;
-const ARGUMENT_EXCERPT = 200;
 
 const textOf = content => typeof content === "string" ? content
   : Array.isArray(content) ? content.filter(block => block?.type === "text").map(block => block.text || "").join("\n") : "";
 const toolCallsOf = message => message?.role === "assistant" && Array.isArray(message.content)
   ? message.content.filter(block => block?.type === "toolCall") : [];
-const excerpt = (text, limit) => {
-  const value = String(text || "").trim();
-  return value.length > limit ? "…" + value.slice(-limit) : value;
-};
-function argumentSummary(args) {
-  if (!args || typeof args !== "object") return "";
-  let value;
-  try { value = JSON.stringify(args); } catch { return ""; }
-  return value.length > ARGUMENT_EXCERPT ? value.slice(0, ARGUMENT_EXCERPT) + "…" : value;
+// The pending tool call is sent in full, as the main request will send it next: Claude Code's /btw
+// sees the turn in progress (CHANGELOG 2.1.285) and VS Code's includes "a response in progress"
+// (docs/agents/run/sessions/manage-sessions.md:232); neither names a shorter excerpt.
+function argumentText(args) {
+  if (args === undefined || args === null) return "";
+  try { return typeof args === "string" ? args : JSON.stringify(args); } catch { return ""; }
 }
 
 /** Split messages at the first assistant tool call that has no result yet. */
@@ -47,9 +42,9 @@ export function describePending(pending, { running, approval }) {
   const assistant = [...pending].reverse().find(message => message?.role === "assistant");
   const resolved = new Set(pending.filter(message => message?.role === "toolResult").map(message => message.toolCallId));
   const calls = toolCallsOf(assistant).filter(call => !resolved.has(call.id));
-  const text = excerpt(textOf(assistant?.content), TEXT_EXCERPT);
+  const text = textOf(assistant?.content).trim();
   if (calls.length) {
-    const names = calls.map(call => `${call.name}(${argumentSummary(call.arguments)})`).join(", ");
+    const names = calls.map(call => `${call.name}(${argumentText(call.arguments)})`).join(", ");
     lines.push(running
       ? (approval ? `The main task is waiting for the user's approval to run: ${names}. Its result has not returned yet.`
         : `The main task is currently running a tool: ${names}. Its result has not returned yet.`)
