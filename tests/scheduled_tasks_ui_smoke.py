@@ -198,6 +198,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         screenshot('prompt')
         click('scheduledPromptClose')
         until(lambda: not find('scheduledPromptDialog').property('visible'), 'Prompt preview did not close')
+        until(lambda: (button := find('scheduledNewOrBack')) is not None and button.property('enabled')
+              and panel.property('readyForInteraction') and not panel.property('pending')
+              and not panel.property('hostRequest'), 'History navigation did not become ready')
         click('scheduledNewOrBack')
         until(lambda: not panel.property('pending'), 'List did not refresh')
         assert {task['id']: color(task) for task in tasks} == colors
