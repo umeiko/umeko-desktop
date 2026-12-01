@@ -66,29 +66,18 @@ function legacyEncodingProblem(bytes) {
   // Strict GB18030 decoding has already validated these character boundaries.
   let pairs = 0;
   let gb2312Pairs = 0;
-  let couldBeEucKr = true;
   for (let i = 0; i < bytes.length; i++) {
     const lead = bytes[i];
-    if (lead < 0x81) {
-      if (lead === 0x80) couldBeEucKr = false;
-      continue;
-    }
+    if (lead < 0x81) continue;
     const trail = bytes[++i];
     if (trail >= 0x30 && trail <= 0x39) {
       i += 2;
-      couldBeEucKr = false;
       continue;
     }
     pairs++;
     if (lead >= 0xa1 && lead <= 0xf7 && trail >= 0xa1 && trail <= 0xfe) gb2312Pairs++;
-    if (lead < 0xa1 || trail < 0xa1) couldBeEucKr = false;
   }
   if (gb2312Pairs >= minimumGb2312Share * pairs) return null;
-
-  // GBK extension pairs can occur in small files, too short to score. Exclude
-  // alternative byte layouts before identifying these as GB by structure.
-  if (!couldBeEucKr && ['big5', 'cp950', 'shift_jis'].every(encoding =>
-    malformed.test(iconv.decode(bytes, encoding, {stripBOM: false})))) return null;
   return 'Too few byte pairs are in the GB2312 region to infer GB18030.';
 }
 

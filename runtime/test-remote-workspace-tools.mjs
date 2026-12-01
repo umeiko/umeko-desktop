@@ -159,7 +159,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
       homeDir: "/home/dev",
       initialFiles: {
         "/home/dev/app/hello.txt": "alpha\nbeta needle\ngamma\n",
-        "/home/dev/app/legacy.txt": Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from("\r\nold\r\n")]),
+        "/home/dev/app/legacy.txt": Buffer.from("d6d0cec4cec4bcfe0d0a6f6c640d0a", "hex"),
         "/home/dev/app/sub/nested.js": "export const value = 'needle here';\n",
         "/home/dev/app/logo.png": pngBytes,
       },
@@ -210,7 +210,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
     if (legacyAllowed) await legacyEdit;
     else await assert.rejects(legacyEdit, /requires Windows ANSI code page 936/);
     assert.deepEqual(remote.files.get("/home/dev/app/legacy.txt"),
-      Buffer.concat([Buffer.from("81ad", "hex"), Buffer.from(legacyAllowed ? "\r\nnew\r\n" : "\r\nold\r\n")]));
+      Buffer.from(legacyAllowed ? "d6d0cec4cec4bcfe0d0a6e65770d0a" : "d6d0cec4cec4bcfe0d0a6f6c640d0a", "hex"));
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
