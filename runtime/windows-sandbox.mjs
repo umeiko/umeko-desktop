@@ -117,7 +117,9 @@ export function windowsPowerShellEnabled(policy, platform = process.platform) {
 export function windowsShellHints(name, { platform = process.platform, powerShellEnabled = true } = {}) {
   if (platform !== 'win32') return '';
   if (name === 'bash') return bashHints;
-  return name === 'powershell' && powerShellEnabled ? powershellHints : '';
+  return name === 'powershell' && powerShellEnabled
+    ? `${powershellHints} New text files and native stdin use UTF-8. Use Add-Content -LiteralPath to append to an existing text file and keep its encoding.`
+    : '';
 }
 
 // Prepare a native argv launch. The existing caller continues to own stdio,

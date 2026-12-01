@@ -84,6 +84,7 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-text-files', 'Windows PowerShell writes UTF-8 and appends using the existing file encoding'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),
