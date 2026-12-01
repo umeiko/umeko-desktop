@@ -292,6 +292,7 @@ Rectangle {
         function onSessionChanged() {root.initialize()}
         function onHostResponse(id,value) {
             const entry=root.pending[id];if(!entry)return
+            if(entry.operation==="pi.mcpCheck" && value.progress) { mcpDialog.updateProbes(value.progress); return }
             const next=Object.assign({},root.pending);delete next[id];root.pending=next
             const op=entry.operation
             if(op==="pi.mcpCheck" || op==="pi.mcpAdd") { mcpDialog.receive(op,value); return }
@@ -377,24 +378,53 @@ Rectangle {
         property bool submitting: false
         property bool replacing: false
         property bool showDetails: false
+        property var probes: []
         readonly property bool failed: !!preview && (preview.probes || []).some(row=>!["connected","needs-auth","disabled"].includes(row.state))
-        onOpened: { mcpScope.currentIndex=0; mcpProbe.checked=true; mcpInput.forceActiveFocus() }
-        onClosed: { preview=null; error=""; nameRequired=false; submitting=false; replacing=false; showDetails=false; mcpInput.text=""; mcpName.text="" }
+        onOpened: { mcpScope.currentIndex=0; mcpSkipProbe.checked=false; mcpInput.forceActiveFocus() }
+        onClosed: { preview=null; probes=[]; error=""; nameRequired=false; submitting=false; replacing=false; showDetails=false; mcpInput.text=""; mcpName.text="" }
         function check(replace) {
             error=""
+            probes=[]
             replacing=replace
-            submitting=!!root.request("pi.mcpCheck",{text:mcpInput.text,project:mcpScope.currentIndex===1,name:mcpName.text,replace:replace,probe:mcpProbe.checked})
+            submitting=!!root.request("pi.mcpCheck",{text:mcpInput.text,project:mcpScope.currentIndex===1,name:mcpName.text,replace:replace,probe:!mcpSkipProbe.checked})
+        }
+        function updateProbes(rows) {
+            if (!opened) return
+            const next=probes.slice()
+            for (const row of rows) {
+                const index=next.findIndex(current=>current.name===row.name)
+                if (index < 0) next.push(row)
+                else next[index]=row
+            }
+            probes=next
+        }
+        function add() {
+            submitting=!!root.request("pi.mcpAdd",{id:preview.id})
+        }
+        function probeText(row) {
+            if (row.state==="connecting") return root.t("连接中", "Connecting")
+            if (row.state==="connected") return root.t("已连接 · %1 个工具", "Connected · %1 tools").replace("%1",row.count)
+            if (row.state==="needs-auth") return root.t("需要登录", "Sign-in required")+"\n"+row.message
+            if (row.state==="disabled") return root.t("已停用", "Disabled")
+            const failure=root.t("失败：%1", "Failed: %1").replace("%1",row.detail)
+            return row.message===failure ? failure : failure+"\n"+row.message
         }
         function receive(operation, reply) {
             submitting=false
             if (!opened) return
             if (!reply.ok) {
-                error=reply.error || "TODO-TEXT"
+                error=reply.error || root.t("MCP 管理暂时不可用：%1", "MCP management is not available right now: %1").replace("%1",operation)
                 preview=null
+                probes=[]
                 if (reply.code==="name-required") { nameRequired=true; mcpName.text=reply.suggestion || ""; mcpName.forceActiveFocus() }
                 return
             }
-            if (operation==="pi.mcpCheck") { preview=reply.result; return }
+            if (operation==="pi.mcpCheck") {
+                preview=reply.result
+                probes=preview.probes || []
+                if (preview.id && !failed) add()
+                return
+            }
             root.mcpDeferred=!!reply.result.deferred
             close()
             root.status(false)
@@ -417,7 +447,7 @@ Rectangle {
                 spacing: 12
                 Text {text:root.t("添加 MCP 服务器", "Add MCP server");color:root.sdk.colors.ink;font.pixelSize:18*root.sdk.scale}
                 ScrollView {
-                    visible: !mcpDialog.preview
+                    visible: !mcpDialog.preview && !mcpDialog.probes.length
                     Layout.fillWidth: true
                     Layout.preferredHeight: 130*root.sdk.scale
                     contentWidth: availableWidth
@@ -431,22 +461,21 @@ Rectangle {
                         onTextChanged: { mcpDialog.nameRequired=false; mcpName.text=""; mcpDialog.error="" }
                     }
                 }
-                TextField {id:mcpName;objectName:"piManagerMcpName";Layout.fillWidth:true;visible:mcpDialog.nameRequired && !mcpDialog.preview;enabled:!mcpDialog.submitting;selectByMouse:true}
-                ScopePicker {id:mcpScope;objectName:"piManagerMcpScope";Layout.fillWidth:true;visible:!mcpDialog.preview;model:root.scopeChoices;enabled:!mcpDialog.submitting && !!root.mcpInstall.projectPath && !root.mcpInstall.recovery}
-                CheckBox {id:mcpProbe;visible:!mcpDialog.preview;text:"TODO-TEXT";enabled:!mcpDialog.submitting && !root.mcpInstall.recovery}
+                TextField {id:mcpName;objectName:"piManagerMcpName";Layout.fillWidth:true;visible:mcpDialog.nameRequired && !mcpDialog.preview && !mcpDialog.probes.length;enabled:!mcpDialog.submitting;selectByMouse:true}
+                ScopePicker {id:mcpScope;objectName:"piManagerMcpScope";Layout.fillWidth:true;visible:!mcpDialog.preview && !mcpDialog.probes.length;model:root.scopeChoices;enabled:!mcpDialog.submitting && !!root.mcpInstall.projectPath && !root.mcpInstall.recovery}
+                CheckBox {id:mcpSkipProbe;objectName:"piManagerMcpSkipProbe";visible:!mcpDialog.preview && !mcpDialog.probes.length;text:root.t("不试连，直接添加", "Add without testing the connection");enabled:!mcpDialog.submitting && !root.mcpInstall.recovery}
                 Text {Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;text:root.t("将写入：", "Will write to: ")+(mcpDialog.preview ? mcpDialog.preview.path : (mcpScope.currentIndex===1 ? root.mcpInstall.projectPath : root.mcpInstall.globalPath) || "")}
                 Text {Layout.fillWidth:true;visible:text!=="";wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale;text:root.mcpInstall.recovery ? root.t("恢复模式下不加载 MCP 配置，请先关闭恢复模式", "MCP configuration is not loaded in recovery mode. Turn off recovery mode first") : mcpDialog.error}
-                Text {visible:mcpDialog.submitting;text:root.t("连接中", "Connecting");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
                 Repeater {
                     model:mcpDialog.preview ? (mcpDialog.preview.conflicts || []).map(row=>row.message).concat(mcpDialog.preview.issues || []) : []
                     Text {required property string modelData;Layout.fillWidth:true;text:modelData;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
                 }
                 Repeater {
-                    model:mcpDialog.preview ? mcpDialog.preview.probes || [] : []
+                    model:mcpDialog.probes
                     Text {
                         required property var modelData
                         Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale
-                        text:modelData.name + " · " + (modelData.state==="connected" ? root.t("已连接 · %1 个工具", "Connected · %1 tools").replace("%1",modelData.count) : modelData.state==="needs-auth" ? root.t("需要登录", "Sign-in required")+"\n"+modelData.message : modelData.state==="disabled" ? root.t("已停用", "Disabled") : modelData.message)
+                        text:modelData.name + " · " + mcpDialog.probeText(modelData)
                     }
                 }
                 SmallButton {visible:!!mcpDialog.preview;text:root.t("详情", "Details");onClicked:mcpDialog.showDetails=!mcpDialog.showDetails}
@@ -458,7 +487,7 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth:true
                     Item {Layout.fillWidth:true}
-                    SmallButton {text:mcpDialog.preview ? root.t("返回修改", "Back to edit") : root.t("取消", "Cancel");enabled:!mcpDialog.submitting;onClicked:if(mcpDialog.preview){mcpDialog.preview=null;mcpDialog.showDetails=false}else mcpDialog.close()}
+                    SmallButton {text:mcpDialog.preview ? root.t("返回修改", "Back to edit") : root.t("取消", "Cancel");enabled:!mcpDialog.submitting;onClicked:if(mcpDialog.preview){mcpDialog.preview=null;mcpDialog.probes=[];mcpDialog.showDetails=false}else mcpDialog.close()}
                     SmallButton {visible:mcpDialog.failed;text:root.t("重试", "Retry");enabled:!mcpDialog.submitting;onClicked:mcpDialog.check(mcpDialog.replacing)}
                     SmallButton {
                         objectName:"piManagerMcpConfirm"
@@ -467,7 +496,7 @@ Rectangle {
                         onClicked: {
                             if (!mcpDialog.preview) mcpDialog.check(false)
                             else if (!mcpDialog.preview.id) mcpDialog.check(true)
-                            else mcpDialog.submitting=!!root.request("pi.mcpAdd",{id:mcpDialog.preview.id})
+                            else mcpDialog.add()
                         }
                     }
                 }

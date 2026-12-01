@@ -42,12 +42,35 @@ TEXT = {
     "project-secret": ("项目文件可能被提交到 git", "Project files may be committed to git"),
     "deferred": ("当前任务结束后加载", "Loads when the current task ends"),
     "connecting": ("连接中", "Connecting"),
+    "shape": ("无法识别这段配置。请粘贴包含 mcpServers 的 JSON、单个服务器的配置，或 pi mcp add 命令",
+              "This configuration is not recognized. Paste JSON with mcpServers, the configuration of one server, or a pi mcp add command"),
+    "command": ("pi mcp add 命令无法解析：{details}", "The pi mcp add command could not be parsed: {details}"),
+    "field-type": ("服务器「{name}」的 {field} 应为 {type}", 'For server "{name}", {field} must be {type}'),
+    "name-length": ("服务器名超过 32 个字符，工具名可能被截短，建议换一个更短的名字",
+                    "The server name is longer than 32 characters, so tool names may be shortened. A shorter name is recommended"),
+    "server-limit": ("一次最多添加 16 个服务器，这段配置包含 {count} 个，请分批粘贴",
+                     "You can add up to 16 servers at a time. This configuration has {count}. Paste them in smaller batches"),
+    "existing-config": ("现有的 MCP 配置文件有误，无法合并：{path}，{details}。请先修正该文件",
+                        "The existing MCP configuration file has an error and cannot be merged: {path}, {details}. Fix that file first"),
+    "workspace": ("当前没有打开工作区，只能添加到全局", "No workspace is open, so the server can only be added globally"),
+    "busy": ("上一次添加还在进行，请稍后再试", "The previous add is still in progress. Try again in a moment"),
+    "changed": ("检查结果已失效（配置文件或工作区有变化），请重新检查",
+                "The check result is no longer valid because the configuration file or workspace changed. Check again"),
+    "unavailable": ("MCP 管理暂时不可用：{details}", "MCP management is not available right now: {details}"),
+    "unclassified": ("「{name}」的试连结果无法判断：{details}。可以点「重试」或「仍然添加」",
+                     'The connection test for "{name}" returned a result that could not be classified: {details}. Choose Retry or Add anyway'),
 }
+FIELD_TYPES = {"string": ("字符串", "string"), "strings": ("字符串数组", "array of strings"),
+               "object": ("对象", "object"), "number": ("数字", "number"), "boolean": ("布尔值", "true or false")}
 
 
 def issue_text(issue, english=False):
     code = issue.get("code")
-    return TEXT.get(code, ("TODO-TEXT", "TODO-TEXT"))[bool(english)].format(**issue)
+    locale = bool(english)
+    values = {"details": code or "MCP", **issue}
+    if code == "field-type":
+        values["type"] = FIELD_TYPES[issue["type"]][locale]
+    return TEXT.get(code, TEXT["unavailable"])[locale].format(**values)
 
 
 def _redacted_value(value):
@@ -97,6 +120,18 @@ def redacted_mcp_config(config):
     return result
 
 
+def public_mcp_probe(probe, english):
+    state = probe["state"]
+    details = probe.get("detail") or state
+    if state in ("connecting", "connected", "disabled"):
+        message = ""
+    else:
+        code = "stdio-failed" if state == "failed" and probe.get("stdio") else state
+        message = issue_text({"code": code if code in ("stdio-failed", "failed", "timeout", "needs-auth") else "unclassified",
+                              "name": probe["name"], "details": details}, english)
+    return {"name": probe["name"], "state": state, "count": probe["count"], "message": message, "detail": details}
+
+
 def public_mcp_check(checked, local, english):
     configs = {entry["name"]: redacted_mcp_config(entry["config"]) for entry in checked["entries"]}
     conflicts = [
@@ -104,12 +139,6 @@ def public_mcp_check(checked, local, english):
          "message": issue_text({"code": "duplicate-project" if local else "duplicate-global", "name": row["name"]}, english)}
         for row in checked["conflicts"]
     ]
-    probes = []
-    for probe in checked.get("probes", []):
-        state = probe["state"]
-        code = "stdio-failed" if state == "failed" and probe["stdio"] else state
-        detail = probe["detail"] or "TODO-TEXT"
-        message = issue_text({"code": code, "name": probe["name"], "details": detail}, english)
-        probes.append({"name": probe["name"], "state": state, "count": probe["count"], "message": message})
+    probes = [public_mcp_probe(probe, english) for probe in checked.get("probes", [])]
     return {"path": checked["path"], "configs": configs, "conflicts": conflicts, "probes": probes,
             "issues": list(dict.fromkeys(issue_text(issue, english) for issue in checked["issues"]))}

@@ -159,15 +159,21 @@ test('native MCP probes classify stdio, OAuth challenges and rejected credential
     bad: {command:process.execPath, args:['-e','console.error(process.env.FIXTURE_KEY); process.exit(1)'], env:{FIXTURE_KEY:secret}},
   };
   try {
-    const payload = await new Promise((resolve, reject) => {
+    const events = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [bridge, '--mcp-check-add'], { cwd:root, windowsHide:true });
       let output='', stderr='';
       child.stdout.on('data', data=>output+=data);
       child.stderr.on('data', data=>stderr+=data);
       child.on('error',reject);
-      child.on('close', code=>code ? reject(new Error(stderr || output)) : resolve(JSON.parse(output)));
-      child.stdin.end(JSON.stringify({cwd:root, agentDir, text:JSON.stringify(config)}));
+      child.on('close', code=>code ? reject(new Error(stderr || output)) : resolve(output.trim().split('\n').map(line => JSON.parse(line))));
+      child.stdin.end(JSON.stringify({cwd:root, agentDir, text:JSON.stringify(config), progress:true}));
     });
+    const payload = events.pop();
+    assert.deepEqual(events.shift().progress, Object.keys(config).map(name => ({ name, state: 'connecting', count: 0 })));
+    assert.equal(events.length, Object.keys(config).length);
+    assert.deepEqual(events.flatMap(event => event.progress).sort((a,b)=>a.name.localeCompare(b.name)),
+      [...payload.probes].sort((a,b)=>a.name.localeCompare(b.name)));
+    assert.ok(!JSON.stringify(events).includes(secret));
     assert.deepEqual(payload.probes.map(({name,state,count})=>[name,state,count]), [
       ['reachable','connected',2], ['oauth','needs-auth',0], ['rejected','failed',0], ['bad','failed',0],
     ]);

@@ -1752,6 +1752,7 @@ async function checkMcpImport(input) {
   for (const [name, value] of Object.entries(input.env || {})) if (!/^NODE_|^(HTTP|HTTPS|ALL)_PROXY$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$/i.test(name)) process.env[name] = value;
   const checked = await addMcpFromInput({ ...input, check: true });
   if (checked.conflicts.length && !input.replace || input.probe === false) return checked;
+  if (input.progress) emit({ progress: checked.entries.map(({ name }) => ({ name, state: "connecting", count: 0 })) });
   const { InMemoryAuthStorageBackend } = await import(new URL("./core/auth-storage.js", entry));
   const { McpOAuthCredentialStore } = await import(new URL("./extensions/mcp/runtime.js", entry));
   windowsSandbox = input.windowsSandbox;
@@ -1763,8 +1764,10 @@ async function checkMcpImport(input) {
     parseResult(server, connection, timedOut) {
       const state = timedOut ? "timeout" : connection.state;
       const reason = connection.stderrTail || connection.error || "";
-      return { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
+      const result = { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
         detail: redactMcpDiagnostic(reason, checked.entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
+      if (input.progress) emit({ progress: [result] });
+      return result;
     },
   });
   return { ...checked, probes };

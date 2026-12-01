@@ -16,7 +16,7 @@ from .pi_runtime import CREATE_NO_WINDOW, RELEASE_NAME, installed_version, node_
 from .pi_terminal import console_runtime, prepare_terminal, launch_terminal
 from .pi_install import parse_install_command, install_package, remove_package
 from .npm_config import validate_npm_config, probe_npm, npm_environment
-from .mcp_import import issue_text, public_mcp_check
+from .mcp_import import issue_text, public_mcp_check, public_mcp_probe
 from .storage import DEFAULTS
 from .filesystem_paths import filesystem_path, ordinary_path
 
@@ -63,6 +63,7 @@ class PiManagement(QObject):
     changed = Signal()
     operationFinished = Signal(str, object)
     installProgress = Signal(str)
+    mcpProgress = Signal(object)
 
     def __init__(self, controller):
         super().__init__(controller)
@@ -73,8 +74,10 @@ class PiManagement(QObject):
         self._extension_update = {}
         self._install_cancel = None
         self._mcp_callback = None
+        self._mcp_progress = None
         self._mcp_name_prompt = {}
         self.installProgress.connect(self._progress_install)
+        self.mcpProgress.connect(self._progress_mcp)
         self._extension_details = {}
         self._global_target = None
         self._extensions_context = None
@@ -434,7 +437,35 @@ class PiManagement(QObject):
         return {'release': release, 'cwd': cwd, 'agentDir': agent_dir, 'agent': agent,
                 'record': c._view, 'workspace': workspace, 'local': local}
 
-    def _mcp_job(self, context, action, values, callback):
+    @Slot(object)
+    def _progress_mcp(self, rows):
+        if self._mcp_progress and not self.controller._closing:
+            self._mcp_progress(rows)
+
+    def _read_mcp_progress(self, command, payload, options):
+        from .windows_job import assign_subprocess
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, **options) as process:
+            assign_subprocess(process)
+            deadline = threading.Timer(45, process.kill)
+            deadline.start()
+            try:
+                process.stdin.write(payload)
+                process.stdin.close()
+                for line in process.stdout:
+                    event = json.loads(line)
+                    if 'progress' not in event:
+                        process.wait()
+                        return event
+                    self.mcpProgress.emit(event['progress'])
+                raise ValueError('Missing MCP result')
+            except BaseException:
+                process.kill()
+                raise
+            finally:
+                deadline.cancel()
+
+    def _mcp_job(self, context, action, values, callback, progress=None):
         if self._busy or self.controller.kernelBusy:
             raise ValueError(self.mcp_text('busy'))
         checking = action == 'mcp-check'
@@ -443,37 +474,48 @@ class PiManagement(QObject):
         if checking:
             sandbox = self.controller.windowsSandbox
             payload['windowsSandbox'] = sandbox.policy() if sandbox else {'enabled': False}
+            payload['progress'] = progress is not None
             references = re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}|--bearer-token-env-var[ =]["\']?([A-Za-z_][A-Za-z0-9_]*)', values['text'])
             payload['env'] = {name: os.environ[name] for match in references for name in match if name and name in os.environ}
         def run():
             from .windows_job import run_managed
             file, flag = ('bridge.mjs', '--mcp-check-add') if checking else ('pi-commands.mjs', '--add-mcp')
+            command = [node_executable(), str(context['release'] / file), flag]
+            data = json.dumps(payload)
+            options = dict(text=True, encoding='utf-8', env=npm_environment(context['agent']), creationflags=CREATE_NO_WINDOW)
             try:
-                result = run_managed([node_executable(), str(context['release'] / file), flag], input=json.dumps(payload),
-                    capture_output=True, text=True, encoding='utf-8', timeout=45 if checking else 25,
-                    env=npm_environment(context['agent']), creationflags=CREATE_NO_WINDOW)
+                if progress is not None:
+                    return self._read_mcp_progress(command, data, options)
+                result = run_managed(command, input=data, capture_output=True, timeout=45 if checking else 25, **options)
                 return json.loads(result.stdout)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return {'ok': False, 'issue': {'code': 'unavailable'}}
         self._mcp_callback = callback
+        self._mcp_progress = progress
         self._start(action, self.mcp_text('connecting') if checking else '', run)
 
-    def check_mcp(self, args, callback):
+    def check_mcp(self, args, callback, progress=None):
         local = args.get('project', False)
         context = self.mcp_context(local)
+        english = not self.controller.store.data.get('language', 'zh').startswith('zh')
         def checked(result):
             if not result.get('ok'):
                 issue = result.get('issue') or {'code': 'unavailable'}
                 callback(None, {'error': self.mcp_text(issue['code'], **{key: value for key, value in issue.items() if key != 'code'}),
                                 'code': issue['code'], 'suggestion': issue.get('suggestion', '')})
                 return
-            english = not self.controller.store.data.get('language', 'zh').startswith('zh')
             preview = public_mcp_check(result, local, english)
             entries = {row['name']: row['config'] for row in result['entries']}
             prepared = {'context': context, 'text': json.dumps({'mcpServers': entries}),
-                        'snapshot': result['snapshot'], 'replace': args.get('replace', False)}
+                        'snapshot': result['snapshot'], 'replace': args.get('replace', False),
+                        'loading': [{'name': row['name'], 'scope': row['scope'],
+                                     'state': 'disabled' if row['config'].get('enabled') is False else 'starting'}
+                                    for row in result['entries']]}
             callback(prepared, preview)
-        self._mcp_job(context, 'mcp-check', {key: args[key] for key in ('text', 'name', 'replace', 'probe') if key in args}, checked)
+        def report(rows):
+            progress([public_mcp_probe(row, english) for row in rows])
+        self._mcp_job(context, 'mcp-check', {key: args[key] for key in ('text', 'name', 'replace', 'probe') if key in args},
+                      checked, report if progress is not None else None)
 
     def commit_mcp(self, prepared, callback):
         context = prepared['context']
@@ -485,7 +527,7 @@ class PiManagement(QObject):
                 c = self.controller
                 scope = 'project' if context['local'] else 'global'
                 deferred = c._pool.protected(context['record'])
-                c._reload_mcp_scope(scope, context['workspace'])
+                c._reload_mcp_scope(scope, context['workspace'], prepared['loading'])
                 callback({'ok': True, 'result': {'deferred': deferred}})
             else:
                 issue = result.get('issue') or {'code': 'unavailable'}
@@ -598,6 +640,7 @@ class PiManagement(QObject):
         if not name.startswith("pi-admin:") or self.controller._closing: return
         if name in ('pi-admin:mcp-check', 'pi-admin:mcp-add'):
             callback, self._mcp_callback = self._mcp_callback, None
+            self._mcp_progress = None
             self._busy, self._status = False, ''
             if callback:
                 callback(result['value'] if result['ok'] else {'ok': False, 'issue': {'code': 'unavailable'}})

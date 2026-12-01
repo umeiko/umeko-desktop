@@ -30,6 +30,7 @@ class Manager(QObject):
             pendingApproval={}, _view=SimpleNamespace(extension_modes={}, resources={},busy=False,action='idle'), _umeko_control=SimpleNamespace(execute=self.execute))
         self.b.store = SimpleNamespace(data={'desktop': {'remoteWorkspaceEnabled': False}})
         management.controller = self.b
+        management.mcp_text = lambda code, **values: PiManagement.mcp_text(management, code, **values)
         management.inventory_current = lambda record: PiManagement.inventory_current(management, record)
         from app.tool_visibility import catalog
         management.capability_extensions=lambda:catalog(self.b._view,management.extensions)
@@ -85,9 +86,13 @@ class WidgetHostTests(unittest.TestCase):
                   'headers': {'Authorization': 'Bearer ' + secret, 'X-Token': 'Bearer ${TOKEN}'}}
         committed = []
 
-        def check(args, callback):
+        progress_events = []
+        self.manager.hostResponse.connect(lambda _, ticket, value: progress_events.append((ticket, value)) if 'progress' in value else None)
+
+        def check(args, callback, progress):
             checked = {'entries': [{'name': 'sample', 'config': config}], 'path': '/fixture/.pi/mcp.json',
                        'issues': [], 'conflicts': []}
+            progress([{'name': 'sample', 'state': 'connecting', 'count': 0}])
             callback({'text': args['text'], 'replace': False}, public_mcp_check(checked, True, True))
 
         app.check_mcp = check
@@ -104,7 +109,9 @@ class WidgetHostTests(unittest.TestCase):
         self.assertFalse(self.manager.replies[rejected]['ok'])
         rejected = request('pi.mcpCheck', check_args, page=False)
         self.assertFalse(self.manager.replies[rejected]['ok'])
-        checked = self.manager.replies[request('pi.mcpCheck', check_args)]['result']
+        ticket = request('pi.mcpCheck', check_args)
+        checked = self.manager.replies[ticket]['result']
+        self.assertEqual(progress_events, [(ticket, {'progress': [{'name': 'sample', 'state': 'connecting', 'count': 0}]})])
         self.assertNotIn(secret, json.dumps(checked))
         self.assertEqual(checked['configs']['sample']['headers'], {'Authorization': '••••', 'X-Token': 'Bearer ${TOKEN}'})
         self.manager.b.busy = True

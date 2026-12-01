@@ -469,11 +469,11 @@ class WidgetHost(QObject):
                     raise ValueError('project must be boolean')
             if operation in ('pi.mcpCheck', 'pi.mcpAdd'):
                 if identifier != 'pi-manager' or not self.m.entries[identifier].get('builtin') or not request['page']:
-                    raise ValueError('TODO-TEXT')
+                    raise ValueError(self.b.piManagement.mcp_text('unavailable', details='pi-manager'))
                 if operation == 'pi.mcpCheck' and (not isinstance(args.get('text'), str) or not 0 < len(args['text']) <= 1000000
                         or not isinstance(args.get('name', ''), str) or len(args.get('name', '')) > 4096
                         or any(type(args.get(key, False)) is not bool for key in ('project', 'replace', 'probe'))):
-                    raise ValueError('TODO-TEXT')
+                    raise ValueError(self.b.piManagement.mcp_text('shape'))
                 if operation == 'pi.mcpAdd':
                     self._prepared_mcp(request)
             if operation in DIRECT_SKILL_IMPORTS and type(args.get('project')) is not bool:
@@ -499,6 +499,8 @@ class WidgetHost(QObject):
                 self._execute(request);return
             if requires_confirmation(operation):
                 if (self.b.busy and operation != 'pi.mcpAdd') or self.b.piManagement.busy or self.b.kernelBusy:
+                    if operation == 'pi.mcpAdd':
+                        raise ValueError(self.b.piManagement.mcp_text('busy'))
                     raise ValueError('Pi is busy; Agent installs must use umeko_desktop with pi.run and its native queued reload')
                 if self._pending or self.b.pendingApproval:
                     raise ValueError('Another confirmation is pending')
@@ -512,7 +514,9 @@ class WidgetHost(QObject):
                     review = {'mcpServers': preview['configs']}
                     if preview['conflicts']:
                         review = {'before': {row['name']: row['before'] for row in preview['conflicts']}, **review}
-                    approval['detail'] = preview['path'] + '\n' + json.dumps(review, ensure_ascii=False, indent=2)
+                    notes = [row['message'] for row in preview['conflicts'] + preview['probes'] if row['message']]
+                    approval['detail'] = '\n'.join([preview['path'], *preview['issues'], *notes,
+                                                   json.dumps(review, ensure_ascii=False, indent=2)])
                 self._pending = request
                 if permission == 'skills.manage' or identifier == 'skill-manager':
                     # Only the host surface receives these controls. The SDK has
@@ -700,18 +704,27 @@ class WidgetHost(QObject):
         preview = self._mcp_preview
         if not preview or preview['id'] != request['arguments'].get('id') or preview['worker'] is not request['worker'] or any(
                 preview['session'].get(key) != request['session'].get(key) for key in ('token', 'workspace')):
-            raise ValueError('TODO-TEXT')
+            raise ValueError(self.b.piManagement.mcp_text('changed'))
         return preview
 
     def _check_mcp(self, request):
         if self._pending and self._pending['operation'] == 'pi.mcpAdd':
-            raise ValueError('TODO-TEXT')
+            raise ValueError(self.b.piManagement.mcp_text('busy'))
         self._mcp_preview = None
+        def report(rows):
+            if (request['widget'], request['id']) not in self.requests:
+                return
+            try:
+                widget = self._owner(request)
+            except ValueError:
+                return
+            self.m.hostResponse.emit(widget, request['id'], {'progress': rows})
+
         def checked(prepared, preview):
             try:
                 self._owner(request)
-            except ValueError as error:
-                self._reply(request, {'ok': False, 'error': str(error)})
+            except ValueError:
+                self._reply(request, {'ok': False, 'error': self.b.piManagement.mcp_text('changed')})
                 return
             if not prepared:
                 self._reply(request, {'ok': False, **preview})
@@ -722,7 +735,7 @@ class WidgetHost(QObject):
                                      'prepared': prepared, 'preview': preview}
                 preview = {**preview, 'id': token}
             self._reply(request, {'ok': True, 'result': preview})
-        self.b.piManagement.check_mcp(request['arguments'], checked)
+        self.b.piManagement.check_mcp(request['arguments'], checked, report)
 
     def _execute(self, request):
         identifier = self._owner(request)  # Revalidate after the user spends time in confirmation.

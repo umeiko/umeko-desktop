@@ -2018,14 +2018,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         return {name: os.environ[name] for name in names if name in os.environ}
 
-    def _reload_mcp_scope(self, scope, workspace):
-        for record in self._pool.records.values():
+    def _reload_mcp_scope(self, scope, workspace, loading=()):
+        record = self._view
+        records = list(self._pool.records.values())
+        if all(current is not record for current in records):
+            records.append(record)
+        for record in records:
             if scope != 'global' and record.workspace != workspace:
                 continue
             if self._pool.protected(record):
                 record.stale = record.mcp_reload_pending = True
             else:
                 self._pool.retire(record)
+            if loading and not record.cowork:
+                servers = {server['name']: server for server in record.resources.get('mcp', [])}
+                for server in loading:
+                    if scope != 'global' or servers.get(server['name'], {}).get('scope') != 'project':
+                        servers[server['name']] = server
+                record.resources['mcp'] = list(servers.values())
         record = self._view
         if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
