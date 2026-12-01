@@ -13,7 +13,7 @@ const isSide = body => body.messages
 const snapshot = body => JSON.parse(body.messages.filter(message => message.role === 'tool').at(-1).content);
 const toolNames = body => body.tools.map(tool => tool.function.name);
 
-async function fixture(t){
+async function fixture(t,models=[{id:'fixture',contextWindow:128000}]){
   const root=mkdtempSync(join(tmpdir(),'umeko-side-chat-')),cwd=join(root,'work'),agentDir=join(root,'agent'),sessions=join(root,'sessions');
   for(const path of [cwd,agentDir,join(agentDir,'extensions'),sessions])mkdirSync(path,{recursive:true});
   const gate=join(root,'release-tool'),executed=join(root,'tool-runs');
@@ -46,11 +46,11 @@ async function fixture(t){
   const wait=async(predicate,label='')=>{const until=Date.now()+30000;while(Date.now()<until){const found=predicate();if(found)return found;if(process.exitCode!==null)throw Error('Pi exited: '+stderr);await new Promise(done=>setTimeout(done,20));}throw Error('Timed out '+label+': '+JSON.stringify(events.slice(-4))+' '+stderr);};
   const done=()=>events.filter(e=>e.type==='done').length;
   t.after(async()=>{writeFileSync(gate,'go');if(process.exitCode===null){send({type:'shutdown'});await new Promise(r=>process.once('exit',r));}server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});});
-  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models:[{id:'fixture',contextWindow:128000}],gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
+  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models,gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
   await wait(()=>done()>0,'init');
   const sideDone=id=>wait(()=>events.find(e=>e.type==='side_done'&&e.id===id),id);
   const ask=(id,question,history=[],model)=>{
-    const modelInfo=model ? {id:model,contextWindow:128000} : undefined;
+    const modelInfo=model ? models.find(row=>row.id===model) ?? {id:model,contextWindow:128000} : undefined;
     send({type:'side_question',id,question,history,model,modelInfo});return sideDone(id);
   };
   return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,events,send,wait,done,ask,sideDone,
@@ -128,4 +128,29 @@ test('side chat cancellation closes its running request',{timeout:120000},async 
   const cancelled=await f.sideDone('q-hold');
   assert.equal(cancelled.state,'cancelled');
   await f.wait(()=>f.closed.some(isSide),'server saw the disconnect');
+});
+
+test('side chat uses its own model setting for apply_patch',{timeout:120000},async t=>{
+  const models=[
+    {id:'fixture',contextWindow:128000},
+    {id:'patch-off',contextWindow:128000,applyPatch:false},
+  ];
+  const f=await fixture(t,models);
+  for(const main of models){
+    const before=f.done();
+    f.send({type:'prompt',text:'Main model '+main.id,model:main.id});
+    await f.wait(()=>f.done()>before,'main reply');
+    const mainRequest=f.mainRequests().at(-1);
+    assert.equal(mainRequest.model,main.id);
+    assert.equal(toolNames(mainRequest).includes('apply_patch'),main.applyPatch!==false);
+    for(const side of models){
+      const id=main.id+'-'+side.id;
+      const answer=await f.ask(id,'Side model '+side.id,[],side.id);
+      assert.equal(answer.state,'done',JSON.stringify(answer));
+      const request=f.sideRequests().at(-1);
+      assert.equal(request.model,side.id);
+      assert.ok(toolNames(request).includes('spec_main_chat'));
+      assert.equal(toolNames(request).includes('apply_patch'),side.applyPatch!==false,id);
+    }
+  }
 });

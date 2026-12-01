@@ -231,7 +231,7 @@ class Gateway:
                              **{key: metadata[key] for key in ("providerContextWindow",) if key in metadata},
                              "input": ["text", "image"] if metadata["vision"] else ["text"],
                              "streamMaxRetries": provider_stream_max_retries(p),
-                              **({'applyPatch': True} if metadata.get('applyPatch') else {}),
+                             "applyPatch": metadata.get("applyPatch", True),
                              "reasoningLevels": reasoning_levels(model),
                              "reasoningFormat": model.get("reasoningFormat", "openai"),
                              "reasoningState": (model.get("reasoningDetection", {}).get("state", "unknown")

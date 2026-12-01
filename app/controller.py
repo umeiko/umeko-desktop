@@ -2769,11 +2769,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         model = next((row for row in (provider or {}).get('models', []) if row['alias'] == alias), None)
         if model is None or provider['api'] in MULTIMODAL_APIS:
             raise ValueError('找不到指定的聊天模型')
-        if (model.get('applyPatch') is True) != enabled:
-            if enabled:
-                model['applyPatch'] = True
-            else:
-                model.pop('applyPatch', None)
+        if type(enabled) is not bool:
+            raise ValueError('applyPatch 必须为 true 或 false')
+        if model.get('applyPatch') is not enabled:
+            model['applyPatch'] = enabled
             self.store.save()
             self._restart_pi()
             self.changed.emit()

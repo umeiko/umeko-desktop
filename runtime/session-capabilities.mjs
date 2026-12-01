@@ -21,7 +21,8 @@ export function pluginSelection(value, source, nativeEnabled = true) {
 }
 export function sourceOf(tool) {
   const source=tool.sourceInfo?.path || tool.source;
-  if (CORE_TOOLS.includes(tool.name) && (source==='builtin:'+tool.name || source==='native' || (!source && tool.sourceInfo?.kind==='builtin'))) return 'native';
+  const wrappedEdit = tool.name === 'edit' && ['<inline:umeko-edit>', '<inline:remote-workspace>'].includes(source);
+  if (CORE_TOOLS.includes(tool.name) && (wrappedEdit || source==='builtin:'+tool.name || source==='native' || (!source && tool.sourceInfo?.kind==='builtin'))) return 'native';
   if (tool.name.startsWith('mcp__')) return 'builtin:mcp';
   return tool.owner || tool.sourceInfo?.path || tool.source || 'Pi';
 }

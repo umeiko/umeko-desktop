@@ -40,7 +40,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import {APPLY_PATCH, preparePatchPermission} from './apply-patch.mjs';
+import {APPLY_PATCH, APPLY_PATCH_REMOTE_DISABLED, preparePatchPermission} from './apply-patch.mjs';
 import {POWERSHELL_DISABLED} from './windows-sandbox.mjs';
 
 // Upstream command-position guard, retained as the common rule entry guard.
@@ -466,6 +466,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
      try{
        const policy=await getPolicy();language=policy.language==='zh'?'zh':'en';
        const name=String(event.toolName||'').toLowerCase();
+       if(name===APPLY_PATCH&&policy.remoteWorkspace)
+         return {block:true,reason:APPLY_PATCH_REMOTE_DISABLED};
        if(Array.isArray(policy.allowedTools) && !policy.allowedTools.includes(event.toolName))
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
        if(['read','grep','find','ls'].includes(name))return undefined;

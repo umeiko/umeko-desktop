@@ -69,6 +69,48 @@ test('matches exact, then trailing whitespace, then both ends before normalizing
   assert.equal(seekSequence(['one–two'], ['one-two']), 0);
 });
 
+test('stale apply_patch calls are rejected before inspecting the remote mirror', async t => {
+  const directory = workspace(t, {'remote.txt': 'mirror contents'});
+  const gate = createToolPermissionExtension({getPolicy: () => ({mode: 'auto', remoteWorkspace: true})});
+  let handle;
+  gate({on(name, handler) { if (name === 'tool_call') handle = handler; }});
+  const result = await handle({toolName: 'apply_patch', input: {
+    patch: wrap('*** Update File: remote.txt\n@@\n-mirror contents\n+would have changed'),
+  }}, {cwd: directory});
+  assert.equal(result.block, true);
+  assert.match(result.reason, /unavailable in this remote workspace/);
+  assert.deepEqual(readTree(directory), {'remote.txt': 'mirror contents'});
+});
+
+test('adds, updates, moves and deletes in one patch and retains untouched bytes', t => {
+  const bom = Buffer.from([0xff, 0xfe]);
+  const encode = text => Buffer.concat([bom, Buffer.from(text, 'utf16le')]);
+  const directory = workspace(t, {
+    'one.txt': encode('首行\r\nold\r\n末行'),
+    'two.txt': 'a\nb\n',
+    'move.txt': 'preserve this row\r\n',
+    'delete.txt': 'remove this file',
+  });
+  const result = apply(directory, wrap([
+    '*** Add File: added.txt', '+brand new file',
+    '*** Update File: one.txt', '@@', '-old', '+new',
+    '*** Update File: two.txt', '@@', '-b', '+B',
+    '*** Update File: move.txt', '*** Move to: renamed.txt', '@@', ' preserve this row',
+    '*** Delete File: delete.txt',
+  ].join('\n')));
+  assert.deepEqual(fs.readFileSync(path.join(directory, 'one.txt')), encode('首行\r\nnew\r\n末行'));
+  assert.equal(fs.readFileSync(path.join(directory, 'renamed.txt'), 'utf8'), 'preserve this row\r\n');
+  assert.equal(fs.readFileSync(path.join(directory, 'two.txt'), 'utf8'), 'a\nB\n');
+  assert.equal(fs.readFileSync(path.join(directory, 'added.txt'), 'utf8'), 'brand new file\n');
+  assert.equal(fs.existsSync(path.join(directory, 'move.txt')), false);
+  assert.equal(fs.existsSync(path.join(directory, 'delete.txt')), false);
+  assert.equal(result.files.length, 6);
+});
+
+test('a parser error includes the expected patch syntax and a complete example', () => {
+  assert.throws(() => parsePatch('bad patch'), /Expected format[\s\S]*\*\*\* Begin Patch[\s\S]*\+new line[\s\S]*\*\*\* End Patch/);
+});
+
 test('locates a repeated snippet via @@ and retains CRLF and untouched whitespace', t => {
   const directory = workspace(t, {'repeat.txt': 'first\r\n    same  \r\nsecond\r\n    same  \r\nend\t\r\n'});
   const result = apply(directory, wrap('*** Update File: repeat.txt\n@@ second\n-same\n+    replaced\n end'));

@@ -93,6 +93,8 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "system-prompt.mjs").write_text("fixture")
         (source_io / "update-cleanup.mjs").write_text("fixture")
         (source_io / "apply-patch.mjs").write_text("fixture")
+        (source_io / "editable-text.mjs").write_text("fixture")
+        (source_io / "edit-tool.mjs").write_text("fixture")
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()
         (source_io / "umeko-docs/guide.md").write_text("deep docs")

@@ -27,10 +27,10 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 
 `value` 为 `off` 或当前模型的 `reasoningLevels` 中的原始名称。空列表仅支持关闭。在供应商设置添加或刷新模型、打开模型弹窗或已保存模型的齿轮时，对未检测的自动模型后台排队检测。OpenAI 兼容路径先发送省略参数的基线，再逐档测量思考量。服务端元数据和错误枚举提供候选名称。同一模型有进行中的轮次时，探测等该轮结束再开始。尚未检测时可以直接以 `off` 聊天。结果按供应商和模型缓存，重启后保留。模型切换或打开会话时，失效的档位会调整到最近的可用档位。
 
-`apply_patch` 默认关闭。用以下操作为某个模型开启批量文件补丁，传 `enabled:false` 关闭。设置从下次聊天请求生效。
+`apply_patch` 默认开启。用以下操作为某个模型关闭批量文件补丁，传 `enabled:true` 可恢复。设置从下次聊天请求生效。旧版通过删除配置项保存关闭状态，升级后请重新关闭有此需要的模型。远程工作区使用 `edit` 在远端修改文件。
 
 ```json
-{"operation":"models.applyPatch","arguments":{"provider":"供应商ID","model":"模型alias","enabled":true}}
+{"operation":"models.applyPatch","arguments":{"provider":"供应商ID","model":"模型alias","enabled":false}}
 ```
 
 

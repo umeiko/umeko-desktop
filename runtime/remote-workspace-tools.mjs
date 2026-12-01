@@ -73,6 +73,7 @@ export function createRemoteWorkspaceExtension({
   emit,
   localCwd,
   toolsApi,
+  editOnly = false,
 }) {
   if (!remoteWorkspace?.environment || !remoteWorkspace?.remotePath) {
     throw new Error("remoteWorkspace requires environment and remotePath");
@@ -195,10 +196,38 @@ export function createRemoteWorkspaceExtension({
   }
 
   return pi => {
+    const {createEditToolDefinition} = toolsApi;
+    const baseEdit = createEditToolDefinition(localCwd);
+    pi.registerTool({
+      ...baseEdit,
+      async execute(id, params, signal, onUpdate, ctx) {
+        const remote = await resolveContext(signal, ctx);
+        const target = mapRemotePath(params.path, remote);
+        const uri = remotePathToUri(target, remote.platform);
+        const tool = createEditToolDefinition(localCwd, {
+          operations: {
+            access: async () => {
+              const meta = await remote.entry.connection.rpc("fs/getMetadata", {path: uri, followSymlinks: true}, {signal});
+              if (!meta?.isFile) throw new Error("File not found: " + target);
+            },
+            readFile: async () => {
+              const res = await remote.entry.connection.rpc("fs/readFile", {path: uri, followSymlinks: true}, {signal});
+              return Buffer.from(res.dataBase64, "base64");
+            },
+            writeFile: async (_path, bytes) => {
+              await remote.entry.connection.rpc("fs/writeFile", {
+                path: uri, dataBase64: Buffer.from(bytes).toString("base64"), followSymlinks: false,
+              }, {signal, retry: true});
+            },
+          },
+        });
+        return tool.execute(id, params, signal, onUpdate, ctx);
+      },
+    });
+    if (editOnly) return;
     const {
       createReadToolDefinition,
       createWriteToolDefinition,
-      createEditToolDefinition,
       createBashToolDefinition,
       createPowerShellToolDefinition,
       createLsToolDefinition,
@@ -212,7 +241,6 @@ export function createRemoteWorkspaceExtension({
 
     const baseRead = createReadToolDefinition(localCwd);
     const baseWrite = createWriteToolDefinition(localCwd);
-    const baseEdit = createEditToolDefinition(localCwd);
     const baseBash = createBashToolDefinition(localCwd);
     const basePowerShell = createPowerShellToolDefinition(localCwd, { supportsOutputEncoding: false });
     const baseLs = createLsToolDefinition(localCwd);
@@ -267,36 +295,6 @@ export function createRemoteWorkspaceExtension({
             writeFile: async (_p, content) => {
               await remote.entry.connection.rpc("fs/writeFile", {
                 path: remotePathToUri(target, remote.platform),
-                dataBase64: Buffer.from(content, "utf8").toString("base64"),
-                followSymlinks: false,
-              }, { signal, retry: true });
-            },
-          },
-        });
-        return tool.execute(id, params, signal, onUpdate, ctx);
-      },
-    });
-
-    // 3. edit
-    pi.registerTool({
-      ...baseEdit,
-      async execute(id, params, signal, onUpdate, ctx) {
-        const remote = await resolveContext(signal, ctx);
-        const target = mapRemotePath(params.path, remote);
-        const uri = remotePathToUri(target, remote.platform);
-        const tool = createEditToolDefinition(localCwd, {
-          operations: {
-            access: async () => {
-              const meta = await remote.entry.connection.rpc("fs/getMetadata", { path: uri, followSymlinks: true }, { signal });
-              if (!meta?.isFile) throw new Error(`File not found: ${target}`);
-            },
-            readFile: async () => {
-              const res = await remote.entry.connection.rpc("fs/readFile", { path: uri, followSymlinks: true }, { signal });
-              return Buffer.from(res.dataBase64, "base64");
-            },
-            writeFile: async (_p, content) => {
-              await remote.entry.connection.rpc("fs/writeFile", {
-                path: uri,
                 dataBase64: Buffer.from(content, "utf8").toString("base64"),
                 followSymlinks: false,
               }, { signal, retry: true });
