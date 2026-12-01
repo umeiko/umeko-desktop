@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { preparePowerShellScript, windowsArgvUnits } from "../runtime/powershell-script.mjs";
+
+const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const options = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"];
+const prefix = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n";
+
+test("PowerShell transports nested quotes and keeps Windows PowerShell errors as text", {
+  skip: process.platform !== "win32",
+}, () => {
+  const script = `${prefix}$text = @'\n"中文" '引号'\n'@\nWrite-Output $text\nWrite-Error '中文错误'`;
+  const launch = preparePowerShellScript(powershell, options, script);
+  assert.equal(launch.args.at(-2), "-EncodedCommand");
+  const run = spawnSync(launch.file, launch.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout.trim(), `"中文" '引号'`);
+  assert.match(run.stderr, /中文错误/);
+  assert.doesNotMatch(run.stderr, /#< CLIXML/);
+});
+
+test("PowerShell chooses a BOM script using the final Windows launcher argv length", {
+  skip: process.platform !== "win32",
+}, t => {
+  const directory = mkdtempSync(join(tmpdir(), "powershell-script-test-"));
+  let launch;
+  t.after(() => {
+    launch?.cleanup?.();
+    rmdirSync(directory);
+  });
+  const script = `${prefix}Write-Output '中文'; $null = 42\n#${"a".repeat(6_000)}`;
+  const plain = preparePowerShellScript(powershell, options, script, { directory });
+  assert.equal(plain.args.at(-2), "-EncodedCommand");
+  const wrapper = "C:\\Program Files\\sandbox.exe";
+  const wrapperUnits = windowsArgvUnits(wrapper, [powershell, ...plain.args]);
+  const overhead = "a".repeat(32_767 - wrapperUnits - 1);
+  const wrap = (file, args, excess = "") => ({ file: wrapper, args: [file, ...args, overhead + excess] });
+  const lastInline = preparePowerShellScript(powershell, options, script, { directory, wrap });
+  assert.equal(lastInline.args.at(-3), "-EncodedCommand");
+  assert.equal(windowsArgvUnits(lastInline.file, lastInline.args), 32_767);
+
+  launch = preparePowerShellScript(powershell, options, script, {
+    directory, wrap: (file, args) => wrap(file, args, "ab"),
+  });
+  const [shell, ...argsWithWrapper] = launch.args;
+  const args = argsWithWrapper.slice(0, -1);
+  assert.equal(args.at(-2), "-File");
+  const path = args.at(-1);
+  assert.deepEqual(readFileSync(path).subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+  const run = spawnSync(shell, args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout.trim(), "中文");
+  launch.cleanup();
+  assert.equal(existsSync(path), false);
+});
+
+test("PowerShell command sessions delete a temporary script after killing the command", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const { createJobManager } = await import("../runtime/background-jobs.mjs");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const jobs = await createJobManager();
+  try {
+    const command = `${prefix}Write-Output $PSCommandPath\nStart-Sleep -Seconds 45\n#${"a".repeat(13_000)}`;
+    const job = await jobs.start({ command, shellName: "powershell", shellConfig: { shell: powershell, args: options } });
+    let path;
+    for (let attempt = 0; attempt < 80 && !path; attempt++) {
+      path = readFileSync(job.stdoutPath, "utf8").trim();
+      if (!path) await delay(100);
+    }
+    assert.match(path, /powershell-[0-9a-f-]+\.ps1$/);
+    assert.equal(existsSync(path), true);
+    const killed = await jobs.kill(job.id);
+    assert.equal(killed.status, "killed");
+    assert.equal(existsSync(path), false);
+  } finally {
+    await jobs.dispose();
+    for (const filename of readdirSync(jobs.directory)) unlinkSync(join(jobs.directory, filename));
+    rmdirSync(jobs.directory);
+  }
+});

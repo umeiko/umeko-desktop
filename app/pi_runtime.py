@@ -223,6 +223,61 @@ def patch_powershell_output_encoding(release: Path):
         path.write_text(text, encoding="utf-8")
 
 
+def patch_powershell_script_transport(release: Path):
+    if os.name != 'nt':
+        return
+    tools = release / 'node_modules' / PACKAGE / 'dist/core/tools'
+    bash, powershell = tools / 'bash.js', tools / 'powershell.js'
+    if not bash.is_file() or not powershell.is_file():
+        return
+    pending = []
+    plans = [
+        (powershell, 'preparePowerShellScript', {
+            'import { win32 } from "node:path";':
+                'import { win32 } from "node:path";\n'
+                'import { preparePowerShellScript } from "../../../../../../powershell-script.mjs";',
+            'const shellConfig = getPowerShellConfig();':
+                'const shellConfig = { ...getPowerShellConfig(), prepareCommand: preparePowerShellScript };',
+        }),
+        (bash, 'const preparedCommand =', {
+            '            const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {\n'
+            '                cwd,\n                detached: process.platform !== "win32",\n'
+            '                env: env ?? getShellEnv(),\n'
+            '                stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],':
+                '            const preparedCommand = shellConfig.prepareCommand?.(shellConfig.shell, shellConfig.args, command);\n'
+                '            const file = preparedCommand?.file ?? shellConfig.shell;\n'
+                '            const args = preparedCommand?.args ?? (commandFromStdin ? shellConfig.args : [...shellConfig.args, command]);\n'
+                '            let child;\n'
+                '            try {\n'
+                '                child = spawn(file, args, {\n'
+                '                    cwd,\n                    detached: process.platform !== "win32",\n'
+                '                    env: env ?? getShellEnv(),\n'
+                '                    stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],',
+            '                windowsHide: true,\n            });\n            if (commandFromStdin)':
+                '                    windowsHide: true,\n                });\n'
+                '            } catch (error) {\n'
+                '                preparedCommand?.cleanup?.();\n'
+                '                throw error;\n'
+                '            }\n'
+                '            if (commandFromStdin)',
+            '                if (signal)\n                    signal.removeEventListener("abort", onAbort);':
+                '                if (signal)\n                    signal.removeEventListener("abort", onAbort);\n'
+                '                preparedCommand?.cleanup?.();',
+        }),
+    ]
+    for path, marker, replacements in plans:
+        text = path.read_text(encoding='utf-8')
+        if marker in text:
+            continue
+        for original, replacement in replacements.items():
+            if text.count(original) != 1:
+                raise RuntimeError('PowerShell 的本机脚本传递接口已变更')
+            text = text.replace(original, replacement, 1)
+        pending.append((path, text))
+    for path, text in pending:
+        path.write_text(text, encoding='utf-8')
+
+
 def patch_windows_shell_selection(release: Path):
     path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
     if not path.is_file():
@@ -490,6 +545,9 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_search_sandbox(release)
     patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
+    if os.name == 'nt':
+        copy_runtime_file(bridge_source.parent / 'powershell-script.mjs', release / 'powershell-script.mjs')
+        patch_powershell_script_transport(release)
     for name in ("async-compaction.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')

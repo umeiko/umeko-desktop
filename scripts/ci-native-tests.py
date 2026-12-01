@@ -84,6 +84,9 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-script', 'PowerShell transports nested quotes and keeps Windows PowerShell errors as text'),
+    ('powershell-script', 'PowerShell chooses a BOM script using the final Windows launcher argv length'),
+    ('powershell-script', 'PowerShell command sessions delete a temporary script after killing the command'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),

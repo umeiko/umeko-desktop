@@ -26,6 +26,7 @@ runtime_files = (
     'background-jobs.mjs',
     'shell-snapshot.mjs',
     'command-process.mjs',
+    'powershell-script.mjs',
     'process-guard.mjs',
     'tool-permissions.mjs',
     'apply-patch.mjs',
