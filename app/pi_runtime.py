@@ -528,6 +528,8 @@ def verify_runtime(release: Path, bridge_source: Path):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    for name in ('editable-text.mjs', 'edit-tool.mjs'):
+        copy_runtime_file(bridge_source.parent / name, release / name)
     # Older bridge sources have no sandbox adapter. The runtime self-test below
     # rejects a newer bridge whose import cannot be resolved.
     for name in ('windows-sandbox.mjs', 'windows-sandbox-mcp.mjs'):

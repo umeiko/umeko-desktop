@@ -24,6 +24,7 @@ import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
+import { createEditToolDefinition, editToolExtension } from "./edit-tool.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createWidgetMessages, createLoopReview } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
@@ -85,7 +86,7 @@ const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", ent
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
   allToolNames, createAllToolDefinitions,
-  createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createReadToolDefinition, createWriteToolDefinition,
   createBashToolDefinition, createPowerShellToolDefinition,
   createLsToolDefinition, createFindToolDefinition, createGrepToolDefinition,
   DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine,
@@ -96,6 +97,11 @@ const remoteToolsApi = {
   createLsToolDefinition, createFindToolDefinition, createGrepToolDefinition,
   DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine,
 };
+const hasRemoteWorkspace = workspace => Boolean(workspace?.environment && workspace?.remotePath);
+const workspaceEditFactory = (remoteWorkspace, cwd) => hasRemoteWorkspace(remoteWorkspace)
+  ? createRemoteWorkspaceExtension({remoteWorkspace, getEntry: remoteEnvironments.getEntry,
+    emit, localCwd: cwd, toolsApi: remoteToolsApi, editOnly: true})
+  : editToolExtension;
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
 const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
@@ -452,6 +458,7 @@ globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolP
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
   getDesktopBlockedTools: desktopBlockedTools,
+  editFactory: cwd => workspaceEditFactory(config?.remoteWorkspace, cwd),
 };
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
@@ -925,6 +932,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
+      ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
       ...(config?.remoteWorkspace?.environment && config?.remoteWorkspace?.remotePath ? [{
         name: "remote-workspace", hidden: true, replaceable: false,
         factory: createRemoteWorkspaceExtension({
@@ -1107,6 +1115,7 @@ async function init(input) {
           { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
+          ...(!hasRemoteWorkspace(input.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
           ...(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,
             factory: createRemoteWorkspaceExtension({

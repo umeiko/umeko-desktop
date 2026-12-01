@@ -9,6 +9,7 @@ import { SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { backgroundJobsExtension } from "./background-jobs.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
+import { editToolExtension } from "./edit-tool.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
@@ -20,6 +21,8 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     const factories = scoped.extensionFactories || options.extensionFactories || [];
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      { name: "umeko-edit", hidden: true, replaceable: false,
+        factory: globalThis[Symbol.for("umeko:tool-visibility-host")]?.editFactory?.(options.cwd) || editToolExtension },
       { name: "recent-images", hidden: true, replaceable: false,
         factory: createRecentImagesExtension({ getLimit: () => globalThis[Symbol.for("umeko:recent-images-policy")]?.getLimit(), resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false,
