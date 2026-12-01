@@ -57,6 +57,7 @@ from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin
+from .multimodal_settings import MULTIMODAL_APIS
 
 
 GREETINGS = (
@@ -108,6 +109,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=changed)
     def multimodalPreferences(self):
         return copy.deepcopy(self.store.data['multimodal'])
+
+    @Property('QVariantList', notify=changed)
+    def transcriptionCorrectionModels(self):
+        return [{'providerId': row['providerID'], 'model': row['id'],
+                 'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
@@ -567,7 +573,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # The index can name a deleted supplier or a retired pre-plugin model.
         # Keep a valid historical selection; otherwise use the current selection.
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
-                     if p["api"] not in ("image", "speech", "video") and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
+                     if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
                      for m in p["models"]]
         if not is_dsh(record) and self.modelGroupReady:
             available.append(GROUP_SELECTION)
@@ -2700,7 +2706,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def removeProvider(self, provider_id):
         provider = self.gateway.provider(provider_id)
-        if provider and provider['api'] in ('image', 'speech', 'video'):
+        if provider and provider['api'] in MULTIMODAL_APIS:
             return self.removeMultimodalProvider(provider_id)
         if provider and provider["api"] == "plugin":
             return self._provider_plugins.remove(provider_id)
@@ -2715,7 +2721,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def setModelApplyPatch(self, provider_id, alias, enabled):
         provider = self.gateway.provider(provider_id)
         model = next((row for row in (provider or {}).get('models', []) if row['alias'] == alias), None)
-        if model is None or provider['api'] in ('image', 'speech', 'video'):
+        if model is None or provider['api'] in MULTIMODAL_APIS:
             raise ValueError('找不到指定的聊天模型')
         if (model.get('applyPatch') is True) != enabled:
             if enabled:

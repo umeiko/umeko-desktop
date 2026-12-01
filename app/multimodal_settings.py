@@ -1,14 +1,17 @@
-"""Generation selections reference existing provider accounts; they contain no credentials."""
+"""Multimodal selections reference existing provider accounts."""
 from __future__ import annotations
 
 import copy
 import math
 import re
 
+MULTIMODAL_APIS = ('image', 'speech', 'video', 'transcription')
+
 DEFAULTS = {
     'image': {'providerId': '', 'model': '', 'size': '', 'quality': '', 'count': 1, 'format': ''},
     'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0},
     'video': {'providerId': '', 'model': '', 'seconds': '', 'size': ''},
+    'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': ''},
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
@@ -38,7 +41,7 @@ def migrate_generation_providers(data):
         provider['models'] = []
     if selected_generation:
         fallback = next((row for row in providers if row.get('models')
-                         and row.get('api') not in ('internal', 'image', 'speech', 'video')), None)
+                         and row.get('api') not in ('internal', *MULTIMODAL_APIS)), None)
         data.update(selectedProvider=fallback['id'] if fallback else '',
                     selectedModel=fallback['models'][0]['alias'] if fallback else '')
 
@@ -71,6 +74,17 @@ def provider_models(provider, kind):
 def clear_selections(settings, provider_ids):
     return {kind: {**row, 'providerId': '', 'model': ''} if row['providerId'] in provider_ids else row
             for kind, row in settings.items()}
+
+
+def repair_correction_selection(data):
+    settings = data.get('multimodal', {})
+    row = settings.get('transcription', {})
+    if not row.get('correctionProviderId'):
+        return
+    provider = next((p for p in data['providers'] if p['id'] == row['correctionProviderId']), None)
+    if (not provider or provider['api'] in MULTIMODAL_APIS or is_generation_plugin(provider)
+            or not any(m['alias'] == row['correctionModel'] for m in provider['models'])):
+        data['multimodal'] = {**settings, 'transcription': {**row, 'correctionProviderId': '', 'correctionModel': ''}}
 
 
 def validate(value):

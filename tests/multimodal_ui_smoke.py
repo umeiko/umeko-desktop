@@ -207,7 +207,7 @@ def run():
                     return False
 
             assert not find(window, 'apiProvidersSection').isVisible()
-            for kind in ('vision', 'image', 'speech', 'video'):
+            for kind in ('vision', 'image', 'speech', 'transcription', 'video'):
                 assert find(window, 'multimodalCategory_' + kind).isVisible()
                 category(kind)
                 if kind != 'vision':
@@ -246,6 +246,51 @@ def run():
             added = backend.multimodalProviders[0]['id']
             assert added != generation_id and visible('editGenerationProvider_' + added)
             assert manager.uninstall('fixture-image', manifest['version'])
+            click('backMultimodalSettings')
+
+            category('transcription')
+            click('addGenerationProvider')
+            assert visible('importGenerationZip')
+            click('imageProvider_openai-transcription')
+            find(window, 'imageProviderCustomName').setProperty('text', 'Fixture ASR API')
+            find(window, 'imageProviderCustomUrl').setProperty('text', base_url)
+            find(window, 'imageProviderKey').setProperty('text', 'fixture-asr-key')
+            find(window, 'newGenerationModel').setProperty('text', 'asr-api-model')
+            click('addGenerationModel')
+            click('saveImageProvider')
+            native_id = next(row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription')
+            assert visible('editGenerationProvider_' + native_id)
+
+            manifest.update(id='fixture-transcription', generationCapabilities=['transcription'])
+            manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+            pack_package(fixture, archive)
+            assert not manager.importChatZip(url)
+            assert not manager.importGenerationZip(url, 'speech')
+            plugin_id = manager.importGenerationZip(url, 'transcription')
+            assert plugin_id and visible('editGenerationProvider_' + plugin_id)
+            assert manager.saveGenerationModels(plugin_id, 'transcription', '["asr-zip-model"]')
+
+            model = find(window, 'transcriptionGenerationModel')
+            correction = find(window, 'transcriptionCorrectionModel')
+            until(lambda: model.property('count') == 3 and correction.property('count') == 2,
+                  lambda: str(warnings))
+            assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
+            assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
+            click('saveMultimodalSettings')
+            configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
+                          'correctionProviderId': backend.store.data['providers'][0]['id'],
+                          'correctionModel': 'test-image-model'}
+            assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            click('backMultimodalSettings')
+            category('transcription')
+            assert find(window, 'transcriptionCorrectionModel').property('displayText') == 'Chat LLM / test-image-model'
+            if os.environ.get('UMEKO_TRANSCRIPTION_SCREENSHOT'):
+                screenshot(window, Path(os.environ['UMEKO_TRANSCRIPTION_SCREENSHOT']))
+            assert manager.uninstall('fixture-transcription', manifest['version'])
+            assert backend.multimodalPreferences['transcription'] == {
+                **configured, 'providerId': '', 'model': ''}
+            assert backend.removeMultimodalProvider(native_id)
+            assert backend.saveMultimodalSettings(json.dumps({'transcription': {'correctionProviderId': ''}}))
             click('backMultimodalSettings')
 
             assert backend.saveCustomMultimodalProvider('image', json.dumps({
