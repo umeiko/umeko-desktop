@@ -300,7 +300,8 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
   const cwd = join(root, "workspace"), agentDir = join(root, "agent"), sessionDir = join(root, "sessions");
   for (const path of [cwd, agentDir, sessionDir]) await mkdir(path, { recursive: true });
   let tool = true;
-  const finishFile = join(cwd, "finish-background");
+  const finishName = "finish-background";
+  const finishFile = join(cwd, finishName);
   const reports = [];
   let probeStarted = false, finishProbe;
   const probeGate = new Promise(resolve => { finishProbe = resolve; });
@@ -316,7 +317,7 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     else {
       if (tool) {
         const code = lastMessage.includes("Start after releasing")
-          ? `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(finishFile)})) process.exit(0) }, 30)`
+          ? `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(finishName)})) process.exit(0) }, 30)`
           : "setInterval(()=>{},1000)";
         delta = { role: "assistant", content: null, tool_calls: [{ id: "background", type: "function",
           function: { name: "background_job", arguments: JSON.stringify({ action: "start", command: nodeCommand(code) }) } }] };

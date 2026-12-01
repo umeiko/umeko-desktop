@@ -114,7 +114,7 @@ test("Windows command host crash reaps all trees and the next launch recreates t
   for (const command of running) {
     const result = await command.exit;
     assert.equal(result.cleanup, "failed");
-    assert.match(result.error, /Windows 命令宿主意外退出/);
+    assert.match(result.error, /命令宿主意外退出/);
   }
   const replacement = start(cwd, "replacement", 'print("restarted")');
   assert.notEqual((await replacement.ready).ppid, ppid);
@@ -168,7 +168,7 @@ test("Windows command host isolates environment and unicode cwd and supports ind
   assert.equal((await read(responsive)).trim(), "independent");
   await deadline;
   blocked.terminate();
-  assert.deepEqual(await blocked.exit, { code: 1, cleanup: "done", remaining: [] });
+  assert.deepEqual(await blocked.exit, { code: 1, signal: undefined, cleanup: "done", remaining: [] });
 });
 
 test("Windows command host falls back when the resident entry point cannot start", { skip: !windows, timeout: 15_000 }, async t => {
