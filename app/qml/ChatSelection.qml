@@ -241,7 +241,7 @@ Item {
         id: selectionMenu; objectName: "selectionContextMenu"
         ContextAction { objectName: "copySelectedText"; text: I18n.t("复制"); glyph: "copy"; enabled: root.hasSelection; onTriggered: root.copy() }
         ContextAction { objectName: "attachSelectedText"; text: I18n.t("附加到聊天"); glyph: "plus"; visible: root.dataSource === backend; enabled: root.hasSelection && !backend.selectionAttachmentBusy; onTriggered: root.attachToChat() }
-        ContextAction { objectName: "askAboutSelection"; text: I18n.t("就这段提问"); glyph: "quote"; visible: root.dataSource === backend && backend.sideChat.state.available && backend.sessionBackend !== "dsh"; enabled: root.hasSelection && !root.dataSource.messageModel.paged && Math.abs(root.anchor.row - root.cursor.row) <= 100; onTriggered: backend.sideChat.quote(root.selectedText()) }
+        ContextAction { objectName: "askAboutSelection"; text: I18n.t("就这段提问"); glyph: "quote"; visible: root.dataSource === backend && !!backend.sideChat && backend.sideChat.state.available; enabled: root.hasSelection && !root.dataSource.messageModel.paged && Math.abs(root.anchor.row - root.cursor.row) <= 100; onTriggered: backend.sideChat.quote(root.selectedText()) }
         ContextAction { objectName: "selectAllChatText"; text: I18n.t("全选"); onTriggered: root.selectAll() }
         onClosed: if (root.visible) root.forceActiveFocus()
     }

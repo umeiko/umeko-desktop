@@ -66,7 +66,7 @@ class SideChatTests(unittest.TestCase):
         self.assertEqual(side_command("/btw"), "")
         self.assertIsNone(side_command("/btwx hello"))
         self.assertIsNone(side_command("/compact"))
-        path = side_chat_file(r"C:\sessions\2026_abc.jsonl")
+        path = side_chat_file(Path("sessions") / "2026_abc.jsonl")
         self.assertEqual(path.name, "2026_abc.side-chat.json")
         self.assertFalse(path.name.endswith(".jsonl"), "Pi would list the file as a session")
 
