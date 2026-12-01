@@ -34,6 +34,7 @@ import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills } from "./coordinator-skills.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
+import { createSideChat } from "./side-chat.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -128,6 +129,7 @@ const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?
 globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: () => streamMaxRetriesFor(selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+const sideChat = createSideChat({ emit, isRetryableAssistantError });
 const bashHost = process.env.UMEKO_BASH_JOB_HOST;
 const bashHostScript = process.env.UMEKO_BASH_JOB_SCRIPT;
 const nativeCommandHost = process.env.UMEKO_COMMAND_HOST;
@@ -536,7 +538,7 @@ async function bindSession(session) {
     };
   }
   const originalPayload = session.agent.onPayload;
-  const configurePayload = async (payload, model) => {
+  const configurePayload = async (payload, model, side = false) => {
     const optional = ['stream', 'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
       'temperature', 'top_p', 'seed', 'n', 'user'];
     const generated = new Map(optional.filter(name => Object.hasOwn(payload, name))
@@ -547,12 +549,15 @@ async function bindSession(session) {
       .filter(([name, value]) => JSON.stringify(result[name]) === value).map(([name]) => name);
     configured._umeko_reasoning_effort = reasoningEffort;
     configured._umeko_image_session = session.sessionManager.getSessionId();
-    if (continuation.inFlight) configured._umeko_gateway_continuation = true;
+    if (continuation.inFlight && !side) configured._umeko_gateway_continuation = true;
     delete configured.reasoning_effort;
     if (reasoningEffort !== "off") configured.reasoning_effort = reasoningEffort;
+    // Only the agent loop passes onPayload; compaction and summaries do not.
+    if (!side) sideChat.recordMain(session, configured);
     return configured;
   };
   session.agent.onPayload = configurePayload;
+  sideChat.bind(session, { configure: (payload, model) => configurePayload(payload, model, true), pendingApproval: () => dialogs.size > 0 });
   const httpRetryBoundary = bindHttpRetryBoundary(session);
   const unbind = session.subscribe(event => {
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
@@ -660,6 +665,7 @@ async function bindSession(session) {
     }
     if (["entry_appended", "message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
     asyncCompaction.observeEvent(event);
+    sideChat.observe(session, event);
   });
   unsubscribe = () => {
     asyncCompaction.dispose();
@@ -670,6 +676,7 @@ async function bindSession(session) {
     compactionFailures.delete(session);
     gatewayContinuations.delete(session.sessionManager);
     groupChatSessions.delete(session);
+    sideChat.unbind(session);
     clearTimeout(retryTimer);
     httpRetryBoundary.close();
     unbind();
@@ -1382,6 +1389,14 @@ async function execute(input) {
       else throw new Error("Unsupported directory request");
       emit({type: "widget_catalog", id: input.id, ok: true, value});
     } catch (error) { emit({type: "widget_catalog", id: input.id, ok: false, error: error.message}); }
+    return;
+  }
+  if (["side_question", "side_cancel", "side_totals"].includes(input.type)) {
+    // Another read-only side channel: a side question runs beside the main
+    // turn and must not touch its queue, approvals or the run state.
+    if (input.type === "side_question" && (!runtime || closing || config.globalCoordinator))
+      emit({ type: "side_done", id: input.id, state: "error", error: "Pi instance is not available" });
+    else sideChat.handle(input);
     return;
   }
   if (input.type === "checkpoint_lock") {

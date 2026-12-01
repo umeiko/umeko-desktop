@@ -381,6 +381,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        from .side_chat import SideChat
+        self._side_chat = SideChat(self)
         self._view.id = ""
         self._view.messages = []
         self._view.history = []
@@ -513,6 +515,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def subagents(self):
         return self._subagents
+
+    @Property(QObject, constant=True)
+    def sideChat(self):
+        return self._side_chat
 
     @Property(QObject, constant=True)
     def providerPlugins(self):
@@ -3192,6 +3198,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._conversation_views.close()
         self._document_preview.close()
         self._subagents.close()
+        self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
         self._remote_service.close()

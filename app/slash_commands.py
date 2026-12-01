@@ -60,6 +60,11 @@ class SlashCommands(QObject):
                      description='Compact conversation context' if english else '压缩当前会话的上下文'),
                 dict(id='reload', group='命令', title='/reload', command='/reload', icon='refresh',
                      description='Reload Pi resources' if english else '重新加载 Pi 资源')]
+        side = getattr(self.b, '_side_chat', None)
+        if side is not None and side.available(self.b._view):
+            for command in ('/btw', '/side'):
+                rows.append(dict(id=command[1:], group='命令', title=command, command=command, icon='chat',
+                                 description='Ask a side question; the main task keeps running' if english else '旁问：不打断主任务，不写入主对话'))
         for row in self.b.desktopPlugins.sessionPlugins:
             rows.append(dict(id='widget:'+row['id'], widgetId=row['id'], group='Widgets', title=row['name'], icon=row['iconGlyph'],
                              iconSource=row.get('iconSource', ''), description=row.get('summary', ''), scope='Widget'))
@@ -125,6 +130,10 @@ class SlashCommands(QObject):
 
     @Slot(str, result=bool)
     def execute(self, text):
+        from .side_chat import side_command
+        # A side question runs beside the current task, so it skips the busy check.
+        if side_command(text) is not None and not self.b.kernelBusy:
+            return self.b.sideChat.ask_from_main(text)
         if self.b.busy or self.b.kernelBusy:
             self.b.toast.emit('请等待当前操作结束 / Wait for the current operation')
             return False

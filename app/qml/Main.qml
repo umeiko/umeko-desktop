@@ -323,7 +323,10 @@ ApplicationWindow {
     Component.onCompleted: backend.setConversationVisible(conversationVisible)
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
-    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
+    Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty; onActivated: window.toggleSideChat() }
+    function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.sideChat.open() }
     Shortcut { sequence: "Ctrl+,"; onActivated: window.settings(0) }
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
@@ -422,6 +425,7 @@ ApplicationWindow {
         function onImportRequested() { window.settingsTab=3;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
+    Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }
     Rectangle {
         id: sidebar; objectName: "sidebar"
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
@@ -1179,6 +1183,12 @@ ApplicationWindow {
             }
             Row { id: footerActions; visible: !window.coworkEmpty; x: composer.x + (composer.width - width) / 2; anchors.bottom: parent.bottom; anchors.bottomMargin: 13; spacing: 8
                 ActionButton { height: Theme.control(28); quiet: true; text: "Agent"; glyph: "sliders"; onClicked: window.settings(3) }
+                ActionButton {
+                    objectName: "sideChatButton"; visible: backend.sideChat.state.available && backend.sessionBackend !== "dsh"; height: Theme.control(28); quiet: true
+                    text: I18n.t("旁问"); glyph: "chat"; hint: I18n.t("旁问：主任务运行时提问，不写入主对话（Ctrl+;）")
+                    onClicked: window.toggleSideChat()
+                    Rectangle { objectName: "sideChatUnread"; visible: backend.sideChat.state.unread; width: 7; height: 7; radius: 3.5; color: Theme.accent; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 3 }
+                }
                 ActionButton { objectName: "forkSessionButton"; visible: backend.messageCount > 0 && backend.sessionBackend !== "dsh"; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
             }
             DesktopPluginMenu {

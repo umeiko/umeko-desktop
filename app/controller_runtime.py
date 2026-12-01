@@ -553,6 +553,9 @@ class PiControllerMixin:
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
             return
+        if kind in ('side_start', 'side_delta', 'side_retry', 'side_done', 'side_usage_totals'):
+            self._side_chat.handle(record, event)
+            return
         if kind == 'remote_environment_state':
             self._remote_environments.observe(record.key, event)
             return
@@ -591,6 +594,7 @@ class PiControllerMixin:
                 if visible:
                     self.chatChanged.emit()
             self._subagents.process_ready(record)
+            self._side_chat.process_ready(record)
             return
         if kind in ('warm_error', 'exit') and getattr(record, 'prewarming', False):
             command = record.warm_command
@@ -1026,7 +1030,9 @@ class PiControllerMixin:
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
+                self._side_chat.process_ready(record)
             if kind == "exit":
+                self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
                 record.async_compaction_running = False
