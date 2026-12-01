@@ -10,6 +10,7 @@
     "@gotgenes/pi-subagents-worktrees": "0.3.3",
     "diff": "8.0.4",
     "iconv-lite": "0.7.3",
+    "jschardet": "4.1.0",
     "marked": "18.0.11",
     "parse5": "7.3.0",
     "semver": "7.8.5",

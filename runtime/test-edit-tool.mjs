@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import iconv from 'iconv-lite';
 import {createEditToolDefinition, planEdits} from './edit-tool.mjs';
+import {decodeEditableText, windowsAnsiCodePage} from './editable-text.mjs';
 
 function replace(oldText, newText, replaceAll) {
   return {oldText, newText, replaceAll};
@@ -67,7 +68,7 @@ test('ambiguous region, overlapping inputs and cancellation leave the entire fil
   assert.deepEqual(await fixture.read(), original);
 });
 
-test('preserves GBK and rejects unrepresentable replacement text', async t => {
+test('preserves GBK and rejects unrepresentable replacement text', {skip: windowsAnsiCodePage() !== 936}, async t => {
   // CP936 pairs that are individually invalid under Big5 and Shift-JIS.
   const text = iconv.decode(Buffer.from('81ad', 'hex'), 'cp936') + '\r\nold = 1\r\n';
   const bytes = iconv.encode(text, 'cp936');
@@ -77,6 +78,18 @@ test('preserves GBK and rejects unrepresentable replacement text', async t => {
   assert.deepEqual(await fixture.read(), expected);
   await assert.rejects(fixture.run([replace('old = 2', 'old = 😀')]), /cannot be represented in GBK/);
   assert.deepEqual(await fixture.read(), expected);
+});
+
+test('ordinary GBK shared with Big5 is editable only on ANSI code page 936', () => {
+  const text = '中文文件\r\nold = 1\r\n保留原字节\r\n';
+  const bytes = iconv.encode(text, 'cp936');
+  assert.doesNotMatch(iconv.decode(bytes, 'big5'), /\ufffd/);
+  const editable = decodeEditableText(bytes, 'input.txt', 936);
+  assert.equal(editable.text, text);
+  assert.deepEqual(editable.encode(text.replace('old = 1', 'old = 2')),
+    iconv.encode(text.replace('old = 1', 'old = 2'), 'cp936'));
+  assert.throws(() => editable.encode(text + '😀'), /cannot be represented in GBK/);
+  assert.throws(() => decodeEditableText(bytes, 'input.txt', 1252), /requires Windows ANSI code page 936/);
 });
 
 test('retains the BOM and byte order of UTF-16LE and UTF-16BE', async t => {
@@ -98,6 +111,7 @@ test('refuses ambiguous Big5, Shift-JIS and malformed UTF-8 bytes', async t => {
     ['UTF-8', Buffer.from([0xef, 0xbb, 0xbf, 0xff, 0x0a, 0x6f, 0x6c, 0x64])],
   ]) {
     await t.test(encoding, async t => {
+      assert.throws(() => decodeEditableText(bytes, 'input.txt', 936), /unchanged/);
       const fixture = await workspace(t, bytes);
       await assert.rejects(fixture.run([replace('old', 'new')]), /unchanged/);
       assert.deepEqual(await fixture.read(), bytes);
