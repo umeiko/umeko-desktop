@@ -1,9 +1,10 @@
 """Render selected plain text in a worker, including unloaded display pages."""
 import json
 import zlib
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QGuiApplication, QTextDocument
 from PySide6.QtQml import QJSEngine
 
+from .math_render import restore
 from .transcript_index import connect, StaleIndex
 
 
@@ -16,6 +17,10 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded):
     if result.isError():
         raise RuntimeError(result.toString())
     document, pieces = QTextDocument(), []
+    formulas = None
+    if isinstance(QGuiApplication.instance(), QGuiApplication):
+        from .math_render import shared
+        formulas = shared()
     base = snapshot.count if snapshot else 0
 
     def append(row, message):
@@ -24,9 +29,14 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded):
         if value.isError():
             raise RuntimeError(value.toString())
         for segment in value.toVariant():
+            sources = []
             if segment.get('markdown'):
-                formatted = engine.evaluate('forQt(' + json.dumps(segment['text']) + ')').toString()
+                spans = engine.evaluate('mathRequests(mathSpans(' + json.dumps(segment['text']) + '))').toVariant() if formulas else []
+                table = formulas.wait_table(spans, 2.0)[0] if spans else None
+                formatted = engine.evaluate('forQt(' + json.dumps(segment['text']) + ',' + json.dumps(table) + ')').toString()
                 document.setMarkdown(formatted)
+                if table:
+                    sources = formulas.image_sources(document)
             else:
                 document.setPlainText(segment['text'])
             text = document.toPlainText()
@@ -36,7 +46,7 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded):
                 continue
             lo = start['offset'] if first < order(start) else 0
             hi = end['offset'] if last > order(end) else len(raw) // 2
-            selected = raw[lo * 2:hi * 2].decode('utf-16-le', errors='surrogatepass')
+            selected = restore(raw[lo * 2:hi * 2], sources, lo)
             if segment.get('copyPrefix') and (start['row'] < row or start['block'] < segment['block']):
                 document.setMarkdown(segment['copyPrefix'])
                 prefix = document.toPlainText()

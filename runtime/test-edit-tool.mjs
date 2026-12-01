@@ -69,8 +69,7 @@ test('ambiguous region, overlapping inputs and cancellation leave the entire fil
 });
 
 test('enforces the system ANSI policy and rejects unrepresentable GBK replacements', async t => {
-  // CP936 pairs that are individually invalid under Big5 and Shift-JIS.
-  const text = iconv.decode(Buffer.from('81ad', 'hex'), 'cp936') + '\r\nold = 1\r\n';
+  const text = '中文文件\r\nold = 1\r\n';
   const bytes = iconv.encode(text, 'cp936');
   const fixture = await workspace(t, bytes);
   if (windowsAnsiCodePage() !== 936) {

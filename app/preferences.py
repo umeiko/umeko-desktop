@@ -159,7 +159,7 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw):
-        from .multimodal_settings import normalize, validate
+        from .multimodal_settings import normalize, provider_models, validate
         from .generation import capabilities
         old = self.store.data['multimodal']
         try:
@@ -169,14 +169,23 @@ class PreferencesMixin:
             value = normalize({kind: {**row, **patch.get(kind, {})} for kind, row in old.items()})
             for kind in patch:
                 row = value[kind]
+                if kind == 'transcription':
+                    correction = (row['correctionProviderId'], row['correctionModel'])
+                    if not correction[0]:
+                        row['correctionModel'] = ''
+                    elif not any((model['providerId'], model['model']) == correction
+                                 for model in self.transcriptionCorrectionModels):
+                        raise ValueError('请选择已配置的聊天模型用于文本纠错')
                 if not row['providerId']:
                     row['model'] = ''
                     continue
                 provider = self.gateway.provider(row['providerId'])
                 if not provider or kind not in capabilities(provider):
-                    raise ValueError('请选择支持该生成功能的供应商')
+                    raise ValueError('请选择支持语音转写的供应商' if kind == 'transcription' else '请选择支持该生成功能的供应商')
                 if not row['model']:
                     raise ValueError('请输入模型 ID')
+                if kind == 'transcription' and row['model'] not in provider_models(provider, kind):
+                    raise ValueError('请选择已配置的语音转写模型')
                 if provider.get('api') == 'image':
                     from .image_providers import parameters
                     parameters(provider, row['model'], row)
