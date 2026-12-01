@@ -46,7 +46,7 @@ class FormulaMarkupTests(unittest.TestCase):
         document.setMarkdown(self.call('forQt', text, table).toString())
         blocks, block = [], document.begin()
         while block.isValid():
-            blocks.append((block.textList() is not None, block.text().replace('\ufffc', '#').replace('\u200b', ''), formula_layout(block)))
+            blocks.append((block.textList() is not None, block.text().replace('\ufffc', '#').replace('\u200a', ''), formula_layout(block)))
             block = block.next()
         return blocks
 
@@ -75,7 +75,7 @@ class FormulaMarkupTests(unittest.TestCase):
 
 class RestoreTests(unittest.TestCase):
     def test_object_characters_become_latex_and_the_spacer_is_dropped(self):
-        raw = 'a \u200b\ufffc b \ufffc'.encode('utf-16-le')
+        raw = 'a \u200a\ufffc b \ufffc'.encode('utf-16-le')
         self.assertEqual(math_render.restore(raw, [(3, '$x$'), (7, '$$y$$')]), 'a $x$ b $$y$$')
         self.assertEqual(math_render.restore(raw[6:], [(3, '$x$'), (7, '$$y$$')], 3), '$x$ b $$y$$')
 
@@ -126,7 +126,7 @@ class RendererTests(unittest.TestCase):
         key = renderer._entry(tex, display, style)[0]
         image = QImage(4, 4, QImage.Format_ARGB32_Premultiplied)
         image.fill(QColor('#000000'))
-        entry = {'key': key, 'src': math_render.URL_PREFIX + key, 'w': 30, 'h': 20, 'image': image, 'bytes': image.sizeInBytes()}
+        entry = {'key': key, 'src': math_render.URL_PREFIX + key, 'w': 30, 'h': 20, 'f': 30, 'image': image, 'bytes': image.sizeInBytes()}
         renderer.cache.put(key, entry)
         renderer.sources[key] = (tex, display)
         return entry

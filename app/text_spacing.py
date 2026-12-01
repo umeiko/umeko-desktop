@@ -87,7 +87,7 @@ def formula_layout(block):
     """INLINE when the block shows a formula image, DISPLAY when it holds only
     display formula images (outside a list item), else 0."""
     text = block.text()
-    if '￼' not in text:
+    if '\ufffc' not in text:
         return 0
     found, display_only = False, block.textList() is None
     iterator = block.begin()
@@ -98,7 +98,7 @@ def formula_layout(block):
         if name.startswith(FORMULA):
             found = True
             display_only = display_only and name.startswith(FORMULA + 'd')
-        elif fragment.text().strip('​ \t '):
+        elif fragment.text().strip('\u200a \t\u2028'):
             display_only = False
         iterator += 1
     return (DISPLAY if display_only else INLINE) if found else 0

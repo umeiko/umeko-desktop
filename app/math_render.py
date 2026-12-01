@@ -22,7 +22,7 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QByteArray, QObject, QRectF, QTimer, Qt, Property, Signal, Slot, qFormatLogMessage, qInstallMessageHandler
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPainter
 from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtSvg import QSvgRenderer
 
@@ -31,7 +31,7 @@ PROVIDER = 'umath'
 URL_PREFIX = 'image://' + PROVIDER + '/'
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 IMAGE_BYTES = 96 * 1024 * 1024
-OBJECT_CHARACTER = '￼'.encode('utf-16-le')
+OBJECT_CHARACTER = '\ufffc'.encode('utf-16-le')
 # V8 grows its heap lazily: 5,008 real formulas left an unlimited service at
 # 330 MB. A 256 MB old space keeps it near 230 MB at the same speed; 64 and
 # 128 MB save more memory but render about 25% slower.
@@ -140,16 +140,22 @@ class MathService:
             process.kill()
 
 
-def render_svg(svg, width, height, depth, color, dpr, x_height):
-    """Draws the formula into a transparent image placed for Qt's AlignMiddle.
+def render_svg(svg, width, height, depth, color, dpr, lift):
+    """Draws the formula into a transparent image whose middle is `lift` pixels
+    above the formula's own baseline.
 
-    Qt gives an AlignMiddle inline image the ascent (H + xHeight / 2) / 2
-    (QTextDocumentLayout). The formula sits `top` pixels down in an image of
-    height H so that its own baseline, height - depth below its top, lands
-    exactly on that ascent, i.e. on the text baseline."""
-    total = max(math.ceil(height + abs(height - 2 * depth - x_height / 2) - 1e-6), math.ceil(height - 1e-6), 1)
-    top = (total + x_height / 2) / 2 - (height - depth)
-    top = min(max(top, 0.0), max(0.0, total - height))
+    Qt draws an AlignMiddle inline object centred on its line box (qtextlayout.cpp
+    QTextLine::layout_helper and qquicktextnodeengine.cpp addTextObject, Qt 6.10),
+    so the formula lands on the text baseline when the image's middle sits as
+    far above that baseline as the middle of the line box. The formula is
+    `height` tall and `depth` of it hangs below its baseline; the image pads it
+    on one side and returns (image, width, image height, top padding)."""
+    above, below = height - depth, depth
+    # Formula top above and bottom below the image middle, before padding.
+    up, down = above - lift, below + lift
+    half = max(up, down, 0.5)
+    total = max(math.ceil(2 * half - 1e-6), 1)
+    top = total / 2 - up
     logical_width = max(1, math.ceil(width - 1e-6))
     image = QImage(max(1, round(logical_width * dpr)), max(1, round(total * dpr)), QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
@@ -234,27 +240,27 @@ class MathRenderer(QObject):
         self._landed.connect(self._coalesce.start, Qt.QueuedConnection)
 
     # ---- style ---------------------------------------------------------------
-    def _alignment_font(self, family, lift):
-        """Pixel size of the font whose x-height makes Qt's AlignMiddle put the
-        image's own baseline on the text baseline without padding.
+    def _line_middle(self, family, px):
+        """(lift, image font size): where a text line's middle sits above its
+        baseline, and the font that keeps formula images centred on it.
 
-        Qt gives an AlignMiddle image the ascent (H + xHeight / 2) / 2, where the
-        x-height belongs to the image's character format. With H = a + d (the
-        formula's part above and below its baseline) that ascent is exactly a
-        when xHeight = 2 * (a - d). The text's own font would need transparent
-        padding under most formulas, which makes their lines taller than in a
-        browser. render_svg pads the remainder of the integer x-height."""
-        target = 2 * lift
-        sizes = self._metrics.get((family, 'sizes'))
-        if sizes is None:
-            sizes = self._metrics[family, 'sizes'] = [(self._x_height(family, px), px) for px in range(1, 241)]
-        best = 1
-        for x_height, px in sizes:
-            if x_height <= target:
-                best = px
-            else:
-                break
-        return best
+        A line of text alone is centred (ascent - descent) / 2 above the baseline.
+        Every formula image is padded to be symmetric about that height, and its
+        character format gets a font whose x-height makes QTextDocumentLayout
+        report the same symmetric extent ((H + xHeight / 2) / 2 above the
+        baseline), so no image moves the line's middle and every formula on any
+        line shares one baseline with the text."""
+        key = family, px, 'middle'
+        value = self._metrics.get(key)
+        if value is None:
+            font = QFont(family)
+            font.setPixelSize(max(1, int(px)))
+            metrics = QFontMetricsF(font)
+            lift = (metrics.ascent() - metrics.descent()) / 2
+            # x-height / 2 must equal 2 * lift; take the closest available size.
+            sizes = [(abs(self._x_height(family, size) - 4 * lift), size) for size in range(1, 241)]
+            value = self._metrics[key] = (lift, min(sizes)[1])
+        return value
 
     def _x_height(self, family, px):
         key = family, px
@@ -334,10 +340,8 @@ class MathRenderer(QObject):
                 if 'error' in reply:
                     self.failed.add(key)
                 else:
-                    lift = reply['height'] - 2 * reply['depth']  # above minus below the baseline
-                    font_px = self._alignment_font(style['family'], lift)
-                    image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr,
-                                                  self._x_height(style['family'], font_px))
+                    lift, font_px = self._line_middle(style['family'], style['px'])
+                    image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr, lift)
                     result = {'key': key, 'src': URL_PREFIX + key, 'w': w, 'h': h, 'f': font_px,
                               'image': image, 'bytes': image.sizeInBytes()}
                     self.sources[key] = (tex, bool(display))
@@ -499,8 +503,8 @@ def restore(raw, sources, start=0):
         index = pos - start
         if 0 <= index and index * 2 + 2 <= len(raw) and raw[index * 2:index * 2 + 2] == OBJECT_CHARACTER:
             before = raw[last * 2:index * 2].decode('utf-16-le', errors='surrogatepass')
-            # markdown.js may put a zero width space before a formula image.
-            pieces.append(before[:-1] if before.endswith('​') else before)
+            # markdown.js may put a hair space before a formula image.
+            pieces.append(before[:-1] if before.endswith('\u200a') else before)
             pieces.append(source)
             last = index + 1
     pieces.append(raw[last * 2:].decode('utf-16-le', errors='surrogatepass'))
@@ -512,7 +516,7 @@ def formula_images(document, start=0, end=None):
     found = []
     block = document.findBlock(start)
     while block.isValid() and (end is None or block.position() < end):
-        if '￼' in block.text():
+        if '\ufffc' in block.text():
             iterator = block.begin()
             while not iterator.atEnd():
                 fragment = iterator.fragment()
@@ -613,10 +617,10 @@ class FormulaSelection(QObject):
                 x = x[0] if isinstance(x, tuple) else x
                 image = style.toImageFormat()
                 width, height = image.width(), image.height()
-                # The ascent Qt gives an AlignMiddle image (see render_svg).
-                ascent = (height + QFontMetrics(style.font()).xHeight() / 2) / 2
+                # Qt Quick centres an AlignMiddle image on its line box
+                # (qquicktextnodeengine.cpp, addTextObject).
                 frame = layout.blockBoundingRect(block)
-                rects.append({'x': frame.x() + x, 'y': frame.y() + line.y() + line.ascent() - ascent,
+                rects.append({'x': frame.x() + x, 'y': frame.y() + line.y() + (line.ascent() + line.descent() - height) / 2,
                               'w': width, 'h': height, 'src': image.name() + suffix})
         if rects != self._rects:
             self._rects = rects

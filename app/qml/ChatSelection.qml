@@ -196,9 +196,9 @@ Item {
         for (const source of sources) {
             const index = source.pos - start
             if (index < 0 || index >= selected.length || selected[index] !== "￼") continue
-            // markdown.js may put a zero width space before a formula image.
+            // markdown.js may put a hair space before a formula image.
             const before = selected.slice(copied, index)
-            result += (before.endsWith("​") ? before.slice(0, -1) : before) + source.text
+            result += (before.endsWith("\u200a") ? before.slice(0, -1) : before) + source.text
             copied = index + 1
         }
         return result + selected.slice(copied)

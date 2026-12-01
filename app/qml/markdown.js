@@ -90,7 +90,7 @@ const BLOCK_START = /^(?:$|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}(?:[ \t]|$)|```|~~~
 const NON_SPACE = /\S/
 const TRAILING_SPACE = /[ \t]+$/
 const ONLY_MARKERS = /^(?:\s|>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])|#{1,6}(?=[ \t]))*$/
-const ZERO_WIDTH = "​"
+const SPACER = "\u200a"  // hair space
 
 function lineAt(text, start) {
     const end = text.indexOf("\n", start)
@@ -170,9 +170,15 @@ function mathMarkup(text, table, held) {
         } else result += text.slice(copied, span.start)
         if (image) {
             // Qt's Markdown importer drops the list, quote or heading around the
-            // document's first inline content when that content is HTML; a zero
-            // width space before such a first image keeps the structure.
-            if (ONLY_MARKERS.test(result)) result += ZERO_WIDTH
+            // document's first inline content when that content is HTML; a hair
+            // space before such a first image keeps the structure.
+            // Qt Quick places an image that starts a line at the line's left edge,
+            // ignoring the paragraph's alignment, and an image right after a list
+            // marker against the marker's baseline instead of the line's
+            // (qquicktextnodeengine.cpp addImage). After a hair space it
+            // follows the aligned text on the line's baseline.
+            if (ONLY_MARKERS.test(result) || own || !NON_SPACE.test(text.slice(lineStart, span.start).replace(BLOCK_MARKER, "")))
+                result += SPACER
             // An <img> alone on its line (also after a list or quote marker) would
             // start a raw HTML block that swallows the following lines; an empty
             // comment after it keeps it inside the paragraph.
