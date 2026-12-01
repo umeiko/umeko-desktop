@@ -130,7 +130,7 @@ class PiControllerMixin:
         records=(record,) if record is not None else tuple(self._pool.records.values())
         for current in records:
             if current.global_agent:continue
-            if current.busy or current.subagents_active:
+            if self._pool.protected(current):
                 current.stale=True
             else:
                 current.context_usage={}
@@ -356,7 +356,8 @@ class PiControllerMixin:
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
             self._pool.retire(record)
-        if record.stale or (record.process and not (record.ready or record.prewarming)):
+        if ((record.stale and not (record.ready and record.background_jobs_active)) or
+                (record.process and not (record.ready or record.prewarming))):
             if record.subagents_active:
                 return False
             self._pool.retire(record)
@@ -422,7 +423,8 @@ class PiControllerMixin:
             record.prompt_after_stop = (text, steering)
             return True
         if not record.busy:
-            if not record.subagents_active and terminal_record is None and record.terminal_owned and not record.terminal_clients:
+            if (not record.subagents_active and not record.background_jobs_active and
+                    terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
                 record.stale = bool(record.process)
             self._apply_pending_selection(record)
@@ -554,8 +556,31 @@ class PiControllerMixin:
         if kind == 'remote_environment_state':
             self._remote_environments.observe(record.key, event)
             return
+        if kind == 'background_jobs':
+            was_active = record.background_jobs_active
+            jobs = event["jobs"]
+            changed = jobs != record.background_jobs
+            record.background_jobs = jobs
+            record.background_jobs_session = event.get("sessionId", "")
+            record.background_job_reporting = event.get("reporting") is True
+            if visible and changed:
+                self.backgroundJobsChanged.emit()
+            if was_active and not record.background_jobs_active and record.process and not self._pool.protected(record):
+                archived = self.store.data["sessionMeta"].get(record.id, {}).get("archived")
+                if archived and not visible:
+                    self._pool._clear_body(record)
+                elif record.stale:
+                    self._pool.retire(record)
+                self._pool.trim()
+            return
+        if kind == 'background_job_stop_failed':
+            if visible and event.get("sessionId") == record.background_jobs_session:
+                self.toast.emit(event["message"])
+            return
         if kind == 'exit':
             self._remote_environments.disconnect(record.key)
+            if record.background_jobs_active:
+                self._handle_pi_event(record, {"type": "background_jobs", "jobs": []})
         if kind == 'ready' and event.get('warm'):
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
@@ -640,6 +665,13 @@ class PiControllerMixin:
             if record.file and (len(record.messages) > 256 or record.tail_characters > 1024 * 1024):
                 self._queue_transcript_index(record, event.get('leafId'))
             return
+        elif kind == "background_job_receipt":
+            row = event["row"]
+            if any(message.get("entryId") == row["entryId"] for message in record.messages[-16:]):
+                return
+            record.messages.append(row)
+            record.search_leaf = row["entryId"]
+            transcript = True
         elif kind == "agent_run":
             # Pi started a turn by itself, e.g. for a background subagent report.
             # Show it like a sent prompt: Running, Stop, queued input, then Done.
