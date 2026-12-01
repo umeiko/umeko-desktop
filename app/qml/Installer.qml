@@ -35,11 +35,15 @@ ApplicationWindow {
         spacing: 22
         Image {
             objectName: "installerMascot"
-            source: window.state === "complete" || window.state === "error" ? "../icons/yanami-installer.png" : "../icons/yanami-installing.png"
+            source: window.state === "error"
+                ? "../icons/yanami-installer-error.png"
+                : window.state === "complete"
+                    ? "../icons/yanami-installer.png"
+                    : "../icons/yanami-installing.png"
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 192; Layout.preferredHeight: 192
             fillMode: Image.PreserveAspectFit
-            smooth: false; mipmap: false
+            smooth: true; mipmap: true
         }
         Text {
             objectName: "installerStatus"
