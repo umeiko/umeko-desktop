@@ -79,9 +79,20 @@ def build_only_packages(source: Path):
     if not names:
         return None
     top = source / "node_modules"
+    # npm links each package's commands into node_modules/.bin (a shim plus
+    # .cmd and .ps1 on Windows); drop the ones only build tools provide, as
+    # `npm prune --omit=dev` does.
+    def commands(dev):
+        return {name for path, entry in lock.get("packages", {}).items()
+                if path.startswith("node_modules/") and bool(entry.get("dev")) == dev
+                and isinstance(entry.get("bin"), dict) for name in entry["bin"]}
+    build_commands = commands(True) - commands(False)
+    shims = {name + suffix for name in build_commands for suffix in ("", ".cmd", ".ps1")}
 
     def ignore(directory, entries):
         directory = Path(directory)
+        if directory == top / ".bin":
+            return [name for name in entries if name in shims]
         if directory == top:
             return [name for name in entries if name in names]
         if directory.parent == top and directory.name.startswith("@"):

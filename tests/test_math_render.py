@@ -161,13 +161,17 @@ class PackagingTests(unittest.TestCase):
             for name in ('ws', '@mathjax/src', '@esbuild/win32-x64', '@earendil-works/pi'):
                 (source / 'node_modules' / name).mkdir(parents=True)
                 (source / 'node_modules' / name / 'package.json').write_text('{}')
+            (source / 'node_modules/.bin').mkdir()
+            for shim in ('pi', 'pi.cmd', 'pi.ps1', 'esbuild', 'esbuild.cmd', 'esbuild.ps1'):
+                (source / 'node_modules/.bin' / shim).write_text('')
             (source / 'package-lock.json').write_text(json.dumps({'packages': {
-                '': {}, 'node_modules/ws': {}, 'node_modules/@earendil-works/pi': {},
-                'node_modules/@mathjax/src': {'dev': True}, 'node_modules/@esbuild/win32-x64': {'dev': True, 'optional': True}}}))
+                '': {}, 'node_modules/ws': {}, 'node_modules/@earendil-works/pi': {'bin': {'pi': 'dist/cli.js'}},
+                'node_modules/@mathjax/src': {'dev': True}, 'node_modules/esbuild': {'dev': True, 'bin': {'esbuild': 'bin/esbuild'}},
+                'node_modules/@esbuild/win32-x64': {'dev': True, 'optional': True}}}))
             target = Path(folder) / 'release'
             shutil.copytree(source / 'node_modules', target, ignore=build_only_packages(source))
-            self.assertEqual(sorted(path.relative_to(target).as_posix() for path in target.rglob('package.json')),
-                             ['@earendil-works/pi/package.json', 'ws/package.json'])
+            self.assertEqual(sorted(path.relative_to(target).as_posix() for path in target.rglob('*') if path.is_file()),
+                             ['.bin/pi', '.bin/pi.cmd', '.bin/pi.ps1', '@earendil-works/pi/package.json', 'ws/package.json'])
 
 
 if __name__ == '__main__':
