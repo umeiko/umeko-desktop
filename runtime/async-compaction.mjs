@@ -381,7 +381,10 @@ export function createAsyncCompactionController({
     : null;
   if (originalCheckCompaction) {
     session._checkCompaction = async (assistantMessage, skipAbortedCheck = true, toolResults = []) => {
-      if (pendingCommit) {
+      // Pi ignores responses older than the latest compaction. Let it inspect
+      // failed or truncated responses before appending a new boundary.
+      const stopReason = assistantMessage.stopReason;
+      if (pendingCommit && stopReason !== "error" && stopReason !== "length") {
         commitPending();
       }
       return await originalCheckCompaction(assistantMessage, skipAbortedCheck, toolResults);
