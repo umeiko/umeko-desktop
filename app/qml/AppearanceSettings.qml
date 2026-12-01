@@ -4,6 +4,21 @@ import QtQuick.Layouts
 
 Column {
     id: root; objectName: "appearanceSettings"; spacing: 18
+
+    component ScaleStep: Rectangle {
+        required property string glyph
+        required property QtObject button
+        radius: 6
+        color: enabled && button.pressed ? Theme.accentBg : enabled && button.hovered ? Theme.hover : "transparent"
+        Glyph {
+            anchors.centerIn: parent
+            name: parent.glyph
+            width: Theme.icon(15); height: width
+            color: parent.enabled && parent.button.hovered ? Theme.accent : Theme.muted
+        }
+        HoverHandler { cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
+    }
+
     ThemeSettings { width: parent.width }
     Loader {
         id: wallpaperDialog
@@ -79,15 +94,77 @@ Column {
                         onClicked: backend.setFontScale(modelData.scale)
                     }
                 }
-                Slider { objectName: "fontScaleSlider"; Layout.fillWidth: true; Layout.minimumWidth: 60; from: .3; to: 2; stepSize: .01; value: backend.fontScale; onMoved: backend.setFontScale(value); Accessible.name: I18n.t("字体大小") }
+                Slider {
+                    id: scaleSlider
+                    objectName: "fontScaleSlider"
+                    Layout.fillWidth: true; Layout.minimumWidth: 60
+                    implicitHeight: scaleValue.implicitHeight
+                    padding: 0
+                    from: .3; to: 2; stepSize: .01
+                    value: backend.fontScale
+                    onMoved: backend.setFontScale(value)
+                    Accessible.name: I18n.t("字体大小")
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                    background: Rectangle {
+                        x: scaleSlider.handle.width / 2; y: (scaleSlider.height - height) / 2
+                        width: Math.max(0, scaleSlider.availableWidth - scaleSlider.handle.width)
+                        height: Theme.control(4); radius: height / 2
+                        color: Theme.line
+                        Rectangle {
+                            x: scaleSlider.mirrored ? parent.width - width : 0
+                            width: parent.width * scaleSlider.position
+                            height: parent.height; radius: parent.radius
+                            color: Theme.accent
+                        }
+                    }
+                    handle: Rectangle {
+                        x: scaleSlider.visualPosition * Math.max(0, scaleSlider.availableWidth - width)
+                        y: (scaleSlider.height - height) / 2
+                        width: Theme.control(16); height: width; radius: width / 2
+                        color: scaleSlider.pressed ? Theme.accent : Theme.surface
+                        border.color: Theme.accent
+                        border.width: scaleSlider.visualFocus || scaleSlider.hovered ? 2 : 1
+                    }
+                }
                 SpinBox {
+                    id: scaleValue
                     objectName: "fontScaleValue"; from: 30; to: 200; editable: true
+                    readonly property int stepWidth: Theme.control(30)
+                    implicitWidth: Theme.control(128)
+                    implicitHeight: Math.max(38, font.pixelSize + 16)
+                    padding: 0
+                    leftPadding: stepWidth + 3; rightPadding: leftPadding
                     value: Math.round(backend.fontScale * 100); onValueModified: backend.setFontScale(value / 100)
-                    font.pixelSize: Theme.font(12, visible)
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                     textFromValue: value => value + "%"
                     valueFromText: text => parseInt(text)
                     validator: RegularExpressionValidator { regularExpression: /\d{1,3}%?/ }
                     Accessible.name: I18n.t("字体大小")
+
+                    background: Rectangle {
+                        color: Theme.surface; radius: 8
+                        border.color: scaleValue.activeFocus ? Theme.accent : Theme.line
+                    }
+                    contentItem: TextInput {
+                        text: scaleValue.displayText
+                        font: scaleValue.font
+                        color: Theme.ink
+                        selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
+                        horizontalAlignment: TextInput.AlignHCenter; verticalAlignment: TextInput.AlignVCenter
+                        selectByMouse: true; clip: true
+                        readOnly: !scaleValue.editable; validator: scaleValue.validator
+                    }
+                    down.indicator: ScaleStep {
+                        x: scaleValue.mirrored ? scaleValue.width - width - 3 : 3; y: 3
+                        implicitWidth: scaleValue.stepWidth; height: scaleValue.height - 6
+                        glyph: "minus"; button: scaleValue.down
+                    }
+                    up.indicator: ScaleStep {
+                        x: scaleValue.mirrored ? 3 : scaleValue.width - width - 3; y: 3
+                        implicitWidth: scaleValue.stepWidth; height: scaleValue.height - 6
+                        glyph: "plus"; button: scaleValue.up
+                    }
                 }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("30%–200%，即时预览并自动保存。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
