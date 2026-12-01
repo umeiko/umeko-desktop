@@ -1,6 +1,8 @@
 """Real Windows filesystem regressions for runtime preparation."""
+import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,10 +11,44 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.filesystem_paths import filesystem_path, ordinary_path
-from app.pi_runtime import PACKAGE, project_runtime, verify_runtime
+from app.pi_runtime import PACKAGE, patch_powershell_formatted_output, project_runtime, verify_runtime
 
 
 class RuntimeReaderTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell 5.1")
+    def test_windows_powershell_flushes_formatted_output(self):
+        root = Path(__file__).resolve().parents[1]
+        relative = Path("node_modules") / PACKAGE / "dist/core/tools/powershell.js"
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            tool = release / relative
+            tool.parent.mkdir(parents=True)
+            shutil.copyfile(root / "runtime" / relative, tool)
+            patch_powershell_formatted_output(release)
+            patched = tool.read_text(encoding="utf-8")
+            patch_powershell_formatted_output(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            prefix = ast.literal_eval(re.search(r"^const UTF8_OUTPUT_PREFIX = (.+);$", patched, re.M)[1])
+            suffix = ast.literal_eval(re.search(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = (.+);$", patched, re.M)[1])
+            workspace = release / "中文 目录"
+            workspace.mkdir()
+
+            def run(command):
+                return subprocess.run(
+                    [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-Command", prefix + command + suffix],
+                    cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+
+            location = run("Get-Location")
+            self.assertEqual(location.returncode, 0, location.stderr)
+            self.assertIn(str(workspace), location.stdout.decode("utf-8"))
+            self.assertEqual(run("cmd.exe /d /c exit 9").returncode, 1)
+            native_stderr = run("cmd.exe /d /c 'echo stderr 1>&2' 2>&1 | Select-Object -Last 1")
+            self.assertEqual(native_stderr.returncode, 0, native_stderr.stderr)
+
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
             release=Path(temporary)/'release'

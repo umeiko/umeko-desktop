@@ -223,6 +223,33 @@ def patch_powershell_output_encoding(release: Path):
         path.write_text(text, encoding="utf-8")
 
 
+def patch_powershell_formatted_output(release: Path):
+    path = release / "node_modules" / PACKAGE / "dist/core/tools/powershell.js"
+    if os.name != "nt" or not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    original = (
+        r'if ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
+        r'("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1'
+    )
+    # 正常结束脚本时，Windows PowerShell 5.1 会写出仍待格式化的对象。
+    replacement = (
+        r'if ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
+        r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { exit 1 }'
+    )
+    if replacement in text:
+        return
+    if text.count(original) != 1:
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(text.replace(original, replacement, 1))
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def patch_windows_shell_selection(release: Path):
     path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
     if not path.is_file():
@@ -485,6 +512,7 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_shell_environment(release, bridge_source)
     patch_command_sessions(release, bridge_source)
     patch_powershell_output_encoding(release)
+    patch_powershell_formatted_output(release)
     patch_windows_shell_selection(release)
     patch_command_previews(release, bridge_source)
     patch_search_sandbox(release)
