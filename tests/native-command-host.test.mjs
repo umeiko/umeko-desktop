@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createBackgroundJobsExtension } from "../runtime/background-jobs.mjs";
 import { launchCommand, closeCommandHost } from "../runtime/command-process.mjs";
 
 const binary = process.env.UMEKO_TEST_COMMAND_HOST || fileURLToPath(new URL(
@@ -41,8 +42,21 @@ function connect(port, token) {
 test("Rust host shares a process while isolating command IDs, environment, writes and stopping", { timeout: 30_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "umeko-rust-host-"));
   const endpoint = join(root, "endpoint");
+  const logs = join(root, "command-logs");
+  const expired = join(logs, "01234567-89ab-4def-8012-3456789abcde");
+  const unfinished = join(logs, "01234567-89ab-4def-8012-3456789abcdf");
+  const adapterId = "01234567-89ab-4def-8012-3456789abcd0";
+  for (const directory of [expired, unfinished]) {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "stdout.log"), "saved");
+  }
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  await writeFile(join(expired, "finished"), "");
+  await utimes(join(expired, "finished"), twoHoursAgo, twoHoursAgo);
+  await utimes(join(unfinished, "stdout.log"), twoHoursAgo, twoHoursAgo);
+  await writeFile(join(root, "settings.json"), JSON.stringify({ desktop: { backgroundJobLogRetentionHours: 1 } }));
   const auth = randomBytes(32).toString("hex");
-  const host = spawn(binary, ["--serve", endpoint], {
+  const host = spawn(binary, ["--serve", endpoint, "--log-profile", root], {
     windowsHide: true,
     stdio: ["pipe", "ignore", "pipe"],
     env: { ...process.env, UMEKO_COMMAND_HOST_AUTH: auth },
@@ -55,6 +69,8 @@ test("Rust host shares a process while isolating command IDs, environment, write
       if (host.exitCode !== null) throw new Error(error);
       return Number(await readFile(endpoint, "utf8").catch(() => ""));
     }, "Shared host did not publish its endpoint");
+    await until(() => access(expired).then(() => false, error => error.code === "ENOENT"), "Startup did not sweep expired output");
+    assert.equal(await readFile(join(unfinished, "stdout.log"), "utf8"), "saved");
     const wrong = connect(port, "0".repeat(64));
     connections.push(wrong);
     await once(wrong.socket, "close");
@@ -85,11 +101,16 @@ test("Rust host shares a process while isolating command IDs, environment, write
     // other clients have run commands with independently scoped IDs.
     const command = launchCommand({ nativeHost: binary, commandHostEndpoint: endpoint, commandHostAuth: auth,
       file: process.execPath, fileArgs: ["-e", "console.log('adapter')"], cwd: root,
-      logPath: join(root, "adapter.out"), errPath: join(root, "adapter.err"), stdinOpen: false,
+      logPath: join(root, "adapter.out"), errPath: join(root, "adapter.err"), logId: adapterId, stdinOpen: false,
     });
-    assert.equal((await command.ready).ppid, host.pid);
+    const managed = await command.ready;
+    assert.equal(managed.ppid, host.pid);
+    assert.equal(managed.logPath, join(logs, adapterId, "stdout.log"));
+    assert.equal(managed.errPath, join(logs, adapterId, "stderr.log"));
     assert.equal((await command.exit).code, 0);
-    assert.match(await readFile(join(root, "adapter.out"), "utf8"), /adapter/);
+    assert.match(await readFile(managed.logPath, "utf8"), /adapter/);
+    await access(join(logs, adapterId, "finished"));
+    await assert.rejects(access(join(root, "adapter.out")), { code: "ENOENT" });
 
     const disconnectedOutput = join(root, "disconnected.out");
     a.send({ type: "launch", cmdId: 2, cwd: root, stdinOpen: false,
@@ -118,5 +139,46 @@ test("Rust host shares a process while isolating command IDs, environment, write
       try { await exited; } finally { clearTimeout(timer); }
     }
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("background_job can read live output and reports when the Rust host expires it", { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "umeko-rust-job-logs-"));
+  const background = createBackgroundJobsExtension({
+    nativeHost: binary, commandLogProfile: root, cwd: root,
+    getBashConfig: async () => ({ shell: process.execPath, args: ["-e"] }),
+  });
+  let tool;
+  background.extension({ on() {}, registerTool(value) { tool = value; } });
+  const execute = args => tool.execute("test", args, undefined, undefined, { cwd: root });
+  try {
+    const start = await execute({ action: "start", command: "console.log('job stdout'); console.error('job stderr')" });
+    assert.equal(start.isError, undefined, JSON.stringify(start.content));
+    const { id, stdoutPath } = start.details;
+    const directory = join(root, "command-logs", id);
+    assert.equal(stdoutPath, join(directory, "stdout.log"));
+    assert.equal((await execute({ action: "wait", id })).details.status, "completed");
+    const receipt = (await execute({ action: "read", id })).details;
+    assert.match(receipt.stdout, /job stdout/);
+    assert.match(receipt.stderr, /job stderr/);
+    await closeCommandHost();
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000);
+    await utimes(join(directory, "finished"), twoHoursAgo, twoHoursAgo);
+    await writeFile(join(root, "settings.json"), JSON.stringify({ desktop: { backgroundJobLogRetentionHours: 1 } }));
+    const next = await execute({ action: "start", command: "console.log('next job')" });
+    assert.equal(next.isError, undefined, JSON.stringify(next.content));
+    await until(() => access(directory).then(() => false, error => error.code === "ENOENT"), "Old output was not swept");
+    const expired = await execute({ action: "read", id });
+    assert.equal(expired.isError, true);
+    assert.equal(expired.details.code, "BACKGROUND_JOB_LOGS_EXPIRED");
+    assert.equal((await execute({ action: "status", id })).details.status, "completed");
+    assert.match(receipt.stdout, /job stdout/);
+  } finally {
+    try {
+      await background.disposeAll();
+    } finally {
+      await closeCommandHost();
+      await rm(root, { recursive: true, force: true });
+    }
   }
 });

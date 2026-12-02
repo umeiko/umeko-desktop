@@ -11,7 +11,6 @@ export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
 export const REMINDER = 'reminder';
 export const REPLY_TO_GROUPCHAT = 'reply_to_groupchat';
-export const SEND_TO_WELINK = 'send_to_welink';
 export const SUBMIT_TO_CHATGROUP = 'submit_to_chatgroup';
 export const coordinatorNativeTools = value => Array.isArray(value)
   ? [...new Set(value.filter(name => CORE_TOOLS.includes(name)))] : [];
@@ -23,7 +22,8 @@ export function configureUmekoDocs(options) { instanceDocs = prepareDocumentatio
 export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. First call umeko_desktop operation help to discover its documentation. Discover enabled Widgets with widgets.list (activeOnly true) and read widgets.docs before using them. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
-  getPetAssistantBinding = () => '', getPetReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
+  getBoundWidgetTools = () => [],
+  getPetAssistantBinding = () => '', getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
   function cancellable(promise, signal) {
@@ -73,18 +73,16 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         },
       });
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, getWelinkTurn = () => '' } = {}) {
-      if (globalCoordinator) pi.registerTool({
-        name: SEND_TO_WELINK, label: '发送到 WeLink', exposure: 'direct',
-        description: 'Send one visible text update to the WeLink group that started this turn. Use it when you have a useful idea, progress, a question, or an answer. Multiple timely updates are welcome. Ordinary assistant text stays in Umeko.',
-        parameters: Type.Object({text: Type.String({minLength: 1, maxLength: 2600})}),
-        execute: async (_id, args, signal) => {
-          const turn = getWelinkTurn();
-          const result = turn ? await this.request('im_widget.send', {turn, text: args.text}, signal)
-            : {ok: false, error: '当前没有可回群的 WeLink 回合。'};
-          return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
-        },
-      });
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
+      if (globalCoordinator) for (const tool of getBoundWidgetTools()) {
+        pi.registerTool({
+          name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters, exposure: 'direct',
+          execute: async (_id, args, signal) => {
+            const result = await this.request('widget_tools.call', {name: tool.name, arguments: args}, signal);
+            return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
+          },
+        });
+      }
       if (globalCoordinator) pi.registerTool({
         name: REPLY_TO_GROUPCHAT, label: '回复群聊', exposure: 'direct',
         description: 'Post one visible reply to the group chat during a tagged (from group chat) turn. Provide text, local attachments in items, or both. Attach files from your working directory or from the current group message. Images display inline. Address one recipient, default user, or use the listed member ID for a handoff. Never address everyone. Replies to the user end the chain. A teammate already invited to the same user message will not be woken again.',
@@ -123,9 +121,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           return cancellable(run,speechSignal);
         },
       });
-      if (getPetReminderBinding()) pi.registerTool({
+      if (getReminderBinding()) pi.registerTool({
         name: REMINDER, label: '提醒事项', exposure: 'direct',
-        description: 'Manage the reminders shared with your desktop-pet reminder window. List/get/create/update/complete/delete only reminders associated with yourself. repeat is once or daily; daily uses dueAt with an explicit UTC offset plus an IANA timeZone, keeping the same local clock time. Completing a daily reminder stops its future repeats. With action complete, completed:false restores it to open; an overdue restore does not replay missed alerts. User unread badges are cleared only when the user views them.',
+        description: 'Manage your Umeko Desktop reminders. Use create with title and dueAt to notify the user at the specified time. List/get/update/complete/delete your reminders. repeat is once or daily; daily uses dueAt with an explicit UTC offset plus an IANA timeZone to keep the same local clock time. Completing a daily reminder stops its future repeats. Use action complete with completed:false to restore the schedule without replaying missed alerts.',
         parameters: Type.Object({
           action:Type.Union(['list','get','create','update','complete','delete'].map(value=>Type.Literal(value))),
           completed:Type.Optional(Type.Boolean()),
@@ -136,7 +134,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           offset:Type.Optional(Type.Integer({minimum:0,maximum:10000})),limit:Type.Optional(Type.Integer({minimum:1,maximum:100}))
         }),
         execute:async(_id,params,signal)=>{
-          const result=await this.request('desktop_pet.reminder',{...params,binding:getPetReminderBinding()},signal);
+          const result=await this.request('reminders.manage',{...params,binding:getReminderBinding()},signal);
           return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok===false};
         }
       });
@@ -200,13 +198,13 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, reminderAssistant = false, skillReader = false,
-  nativeTools = [], getWelinkTurn = () => ''} = {}) {
+export function coordinatorToolGate(event, {petAssistant = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
+  nativeTools = [], getChannelTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
+  if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn()))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
-  if (event.toolName === SEND_TO_WELINK && getWelinkTurn()) return;
   if (petAssistant && event.toolName === SEND_TO_USER) return;
-  if (reminderAssistant && event.toolName === REMINDER) return;
+  if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;
   if (petAssistant && event.toolName === UMEKO_TOOL &&
       (['widgets.docs','widgets.call'].includes(event.input?.operation) && event.input?.arguments?.id === 'scheduled-tasks' ||

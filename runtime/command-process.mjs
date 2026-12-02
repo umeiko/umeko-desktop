@@ -108,7 +108,7 @@ function commandEnvironment(env) {
 }
 
 class CommandHost {
-  constructor({ host, hostScript, nativeHost, port, commandHostAuth }, forget) {
+  constructor({ host, hostScript, nativeHost, port, commandHostAuth, commandLogProfile }, forget) {
     if (port) {
       const socket = createConnection({ host: "127.0.0.1", port });
       this.child = socket;
@@ -116,7 +116,9 @@ class CommandHost {
       this.kill = () => socket.destroy();
       socket.write(JSON.stringify({ auth: commandHostAuth }) + "\n");
     } else {
-      this.child = spawn(nativeHost || host, nativeHost ? [] : [...(hostScript ? [hostScript] : []), "--umeko-command-host"], {
+      const args = nativeHost ? (commandLogProfile ? ["--log-profile", commandLogProfile] : [])
+        : [...(hostScript ? [hostScript] : []), "--umeko-command-host"];
+      this.child = spawn(nativeHost || host, args, {
         cwd: tmpdir(), env: nativeHost ? process.env : { ...process.env, PYINSTALLER_RESET_ENVIRONMENT: "1" },
         windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       });
@@ -170,7 +172,9 @@ class CommandHost {
         if (!command) return;
         if (reply.type === "ready") {
           command.pid = reply.pid;
-          command.ready.resolve({ pid: reply.pid, ppid: reply.ppid });
+          const paths = typeof reply.stdoutPath === "string" && typeof reply.stderrPath === "string"
+            ? { logPath: reply.stdoutPath, errPath: reply.stderrPath } : {};
+          command.ready.resolve({ pid: reply.pid, ppid: reply.ppid, ...paths });
         }
         if (reply.type === "write_ack") command.acknowledge(reply);
         if (reply.type === "exit") {
@@ -218,7 +222,7 @@ class CommandHost {
     return this.closed.promise;
   }
 
-  launch({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen }) {
+  launch({ file, fileArgs, cwd, logPath, errPath, logId, env, stdinOpen }) {
     if (this.closing || this.exited) return undefined;
     if (!this.input.writable) {
       void this.close();
@@ -253,7 +257,8 @@ class CommandHost {
     this.commands.set(cmdId, { ready, acknowledge, finish });
     try {
       this.send({ type: "launch", cmdId, args: [file, ...fileArgs], cwd,
-        env: windows ? commandEnvironment(env ?? process.env) : (env ?? process.env), stdoutPath: logPath, stderrPath: errPath, stdinOpen: stdinOpen === true },
+        env: windows ? commandEnvironment(env ?? process.env) : (env ?? process.env),
+        stdoutPath: logPath, stderrPath: errPath, logId, stdinOpen: stdinOpen === true },
         error => {
           if (!error) return;
           // A failed write can have reached the host in part. Close the
@@ -309,7 +314,7 @@ class CommandHost {
 }
 
 async function getCommandHost(options) {
-  const key = JSON.stringify([options.port, options.nativeHost, options.host, options.hostScript ?? null]);
+  const key = JSON.stringify([options.port, options.nativeHost, options.host, options.hostScript, options.commandLogProfile]);
   while (true) {
     let host = commandHosts.get(key);
     if (host?.closing || host?.exited) {

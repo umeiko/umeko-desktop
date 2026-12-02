@@ -92,9 +92,9 @@ try:
         evaluate(tool_list,f'positionViewAtIndex({index}, ListView.Contain)')
         QTest.qWait(100)
         return find('globalTool_'+name)
-    for name in ('umeko_desktop','send_to_welink','reply_to_groupchat','send_to_user','reminder'):
+    for name in ('umeko_desktop','reply_to_groupchat','send_to_user','reminder'):
         automatic=reveal_tool(name)
-        assert automatic.property('checked') == (name == 'umeko_desktop') and not automatic.isEnabled(),name
+        assert automatic.property('checked') == (name in ('umeko_desktop','reminder')) and not automatic.isEnabled(),name
     window.grabWindow().save(str(out/'automatic-tools.png'))
     record=g.ensure(identifier)
     group_tool=reveal_tool('reply_to_groupchat')
@@ -105,14 +105,6 @@ try:
     assert not group_tool.isEnabled()
     g.group_chat.active.pop(record.key)
     wait(lambda:not group_tool.property('checked'),'Leaving the group turn did not clear its check')
-    from app.im_widget_channel import Turn
-    from time import monotonic
-    welink_tool=reveal_tool('send_to_welink')
-    g.im_channel.active[record.key]=Turn(record,monotonic(),interactive=True)
-    wait(lambda:welink_tool.property('checked'),'WeLink turn did not enable its read-only tool')
-    assert not welink_tool.isEnabled()
-    g.im_channel.active.pop(record.key)
-    wait(lambda:not welink_tool.property('checked'),'Leaving the WeLink turn did not clear its check')
     reveal_tool('read');click('globalTool_read')
     reveal_tool('write')
     click('globalTool_write')
@@ -169,9 +161,9 @@ try:
     assert (Path(b._view.workspace)/'bridge-proof.txt').read_text()=='approved bridge work'
     coordinator=g.records[identifier];assert coordinator.file and b._view.file and coordinator.file!=b._view.file
     assert all(row['id']!=coordinator.id for row in b._sessions)
-    # The coordinator sees only its ordinary host tool outside a group turn.
+    # Ordinary coordinator turns have the desktop tools and no group-only tools.
     assert any({tool.get('name', tool.get('function', {}).get('name')) for tool in tools}
-               == {'umeko_desktop'} for _, tools in fixture.calls)
+               == {'umeko_desktop', 'reminder'} for _, tools in fixture.calls)
     wait(lambda:len([g.presentation.displayMessage(i) for i in range(g.presentation.messageCount)])>0,'Transcript not visible')
     QTest.qWait(500);window.grabWindow().save(str(out/'conversation.png'))
     projected=g.snapshot(identifier)['messages'];last_index=len(projected)-1

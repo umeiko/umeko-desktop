@@ -34,6 +34,7 @@ class QuietTray(QObject):
     """Keep application's Qt signal connections without constructing a native tray."""
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
 
     def __init__(self, window, icon, parent):
         super().__init__(parent)
@@ -48,6 +49,10 @@ class QuietTray(QObject):
 
 class QuietNotifications(QObject):
     activated = Signal(str)
+    reminderActivated = Signal(str)
+
+    def reminders_due(self, items):
+        pass
 
     def __init__(self, window, tray, root, parent):
         super().__init__(parent)

@@ -1,6 +1,6 @@
 // Command sessions, bounded collection and yield adapted from OpenAI Codex,
 // rust-v0.172.0: codex-rs/core/src/unified_exec/. See licenses/codex-NOTICE.txt.
-import { mkdtemp, open } from "node:fs/promises";
+import { mkdtemp, open, rmdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
 const modelBytesPerStream = 20_000;
+const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
 export const DEFAULT_YIELD_MS = 10_000;
 
 let gbkDecoder, strictGbkDecoder;
@@ -73,7 +74,7 @@ const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: 
   ...(job.sandboxNotice ? { sandboxNotice: job.sandboxNotice } : {}),
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
-export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, onCleanup, onBackgroundChange, waitForSandbox,
+export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
   getBashConfig = getShellConfig } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
@@ -113,8 +114,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
     const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
-    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, file: launch.file, fileArgs: launch.args,
-      cwd: workingDirectory, logPath, errPath, env: launch.env, stdinOpen });
+    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
+      file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
       status: "running", exitCode: null, signal: null, startedAt: Date.now(),
       sandboxNotice: [notice, launch.notice].filter(Boolean).join("\n") };
@@ -123,14 +124,18 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     let killTimer;
     const abort = () => void kill(id, "aborted").catch(() => {});
     if (timeoutMs !== undefined) killTimer = setTimeout(() => void kill(id, "timeout").catch(() => {}), timeoutMs);
+    const ready = child.ready.then(info => {
+      if (info) Object.assign(job, info, { managedLogs: !!info.logPath });
+    });
     job.donePromise = child.exit.then(async result => {
       clearTimeout(killTimer);
+      await ready;
       job.exitCode = result.code; job.signal = result.signal ?? null; job.error = result.error;
       job.cleanup = { cleanup: result.cleanup, remaining: result.remaining };
       if (launch.level !== "off" && result.code && !job.reason && !result.error) {
         let stderr = "";
         try {
-          const handle = await open(errPath, "r");
+          const handle = await open(job.errPath, "r");
           try {
             const size = (await handle.stat()).size;
             const offset = Math.max(0, size - 8192);
@@ -149,10 +154,12 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     });
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-    const ready = await child.ready.finally(() => signal?.removeEventListener("abort", abort));
-    if (ready) Object.assign(job, ready);
+    await ready.finally(() => signal?.removeEventListener("abort", abort));
     if (signal?.aborted) throw new Error("aborted");
-    if (!job.pid) throw new Error(job.error || "Failed to spawn command");
+    if (!job.pid) {
+      await job.donePromise;
+      throw new Error(job.error || "Failed to spawn command");
+    }
     if (background) detach(id);
     return snapshot(job);
   }
@@ -187,9 +194,17 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         return page(utf8.toString("utf8"), count);
       } finally { await handle.close(); }
     }
-    const [stdout, stderr] = await Promise.all([chunk(job.logPath, stdoutOffset), chunk(job.errPath, stderrOffset)]);
-    return { ...snapshot(job), stdout: stdout.text, stderr: stderr.text,
-      stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore };
+    try {
+      const [stdout, stderr] = await Promise.all([chunk(job.logPath, stdoutOffset), chunk(job.errPath, stderrOffset)]);
+      return { ...snapshot(job), stdout: stdout.text, stderr: stderr.text,
+        stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore };
+    } catch (error) {
+      if (finished && job.managedLogs && error.code === "ENOENT") {
+        throw Object.assign(new Error("Background job output has expired or was removed. The chat receipt may still contain a preview."),
+          { code: expiredLogs });
+      }
+      throw error;
+    }
   }
   async function wait(id, { timeoutMs = 10000, signal } = {}) {
     const job = owned(id);
@@ -258,6 +273,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     disposal = (async () => {
       const results = await stopRunning("session closed");
       if (results.some(result => result.cleanup !== "done")) throw new Error("Could not stop all background jobs");
+      await rmdir(directory).catch(() => {});
     })();
     return disposal;
   }
@@ -380,7 +396,8 @@ export function createBackgroundJobsExtension(options = {}) {
           else throw new Error("Unknown background job action");
           return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
         } catch (error) {
-          return { content: [{ type: "text", text: error.message }], isError: true };
+          return { content: [{ type: "text", text: error.message }], isError: true,
+            ...(error.code === expiredLogs ? { details: { code: expiredLogs } } : {}) };
         }
       },
     });

@@ -157,6 +157,10 @@ class GlobalAgents(QObject):
         except OSError as error: self.error = str(error)
 
     def identifier(self, record): return 'agent:'+record.global_agent if record.global_agent else 'session:'+(record.id or record.key)
+    def running_count(self):
+        records = {record.key: record for record in (*self.records.values(), *self.member_sessions.values(),
+                   *(record for record, _ in self.im_channel.channels.values()))}
+        return sum(record.busy for record in records.values())
     @staticmethod
     def selected_skills(value):
         if not isinstance(value,list) or len(value)>32: raise ValueError('最多启用 32 个 Skills')
@@ -350,7 +354,7 @@ class GlobalAgents(QObject):
         pet = self.m._pet
         if not self.active or not pet.assistant.enabled or getattr(self.b, 'kernelBusy', False): return False
         record = self.ensure(self.pet_assistant_id)
-        if not pet.assistant.owns(record) or record.busy or sum(r.busy for r in self.records.values()) >= 4: return False
+        if not pet.assistant.owns(record) or record.busy or self.running_count() >= 4: return False
         models = {row['id'] for row in self.b.gateway.models()}
         if record.model not in models:
             selected = self.b.store.data.get('selectedModel','')
@@ -383,20 +387,20 @@ class GlobalAgents(QObject):
     def automatic_tools(self, identifier):
         tools = ['umeko_desktop']
         record = self.member_sessions.get(identifier) or self.records.get(identifier)
-        if record is None:
-            return tools
-        if self.group_chat.active.get(record.key):
+        if record and self.group_chat.active.get(record.key):
             tools.append('reply_to_groupchat')
-        run = self.im_channel.active.get(record.key)
-        if run and run.interactive and run.record is record:
-            tools.append('send_to_welink')
         assistant = getattr(getattr(self.m, '_pet', None), 'assistant', None)
         if assistant:
             if assistant.binding_for(record):
                 tools.append('send_to_user')
-            if assistant.reminder_binding_for(record):
-                tools.append('reminder')
-        return tools
+        if self.active and (not identifier or identifier in self.agents):
+            tools.append('reminder')
+        if registry := getattr(self.m, 'widget_tools', None):
+            tools.extend(tool['name'] for tool in registry.active(agent=identifier))
+            for run in self.im_channel.active.values():
+                if run.record.global_agent == identifier:
+                    tools.extend(tool['name'] for tool in registry.active(run.record) if tool['scope'] == 'channel')
+        return list(dict.fromkeys(tools))
 
     def project_rows(self):
         return [{key:row.get(key,'') for key in ('id','name','path')} for row in self.b.store.data.get('projects',[]) if row.get('path')]
@@ -485,7 +489,10 @@ class GlobalAgents(QObject):
                       self.snapshot(args.get('selected', ''), include_messages=args.get('includeMessages') is not False))
             if 'toolsFor' in args:
                 identifier = self.text(args, 'toolsFor', 80, False)
-                result['automaticTools'] = {'agent': identifier, 'names': self.automatic_tools(identifier)}
+                registry = getattr(self.m, 'widget_tools', None)
+                result['automaticTools'] = {'agent': identifier, 'names': self.automatic_tools(identifier),
+                                            'catalog': [{'name': tool['name'], 'description': tool['description']}
+                                                        for tool in (registry.catalog() if registry else [])]}
             return result
         if method in ('create','update'):
             if method=='create' and len(self.agents)>=16: raise ValueError('最多保留 16 个全局子智能体')
@@ -561,7 +568,7 @@ class GlobalAgents(QObject):
             record=self.record('agent:'+identifier)
             if input_from_pet:text='(input from pet)\n'+text
             if record.bus_task and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
-            if not record.busy and sum(r.busy for r in (*self.records.values(), *self.member_sessions.values()))>=4: raise ValueError('最多同时运行 4 个全局子智能体')
+            if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局子智能体')
             if record.busy:
                 if not record.ready: raise ValueError('代理正在加载，请稍后发送')
                 self.b._pool.write(record,{'type':'steer','text':text}); return {'status':'queued'}
@@ -575,6 +582,7 @@ class GlobalAgents(QObject):
             self.changed(); return {'status':'stopped'}
         if method=='delete':
             self.halt(identifier)
+            self.im_channel.stop_agent(identifier)
             for row in list(self.requests.values()):
                 if 'agent:'+identifier in (row['source'],row['target']) and row['status'] not in TERMINAL: self.finish(row,'cancelled','全局子智能体已删除。')
             if self.selected_conversation == identifier: self.select_conversation('')
@@ -1077,7 +1085,7 @@ class GlobalAgents(QObject):
                         any(paths_overlap(row['sharedWorkspace'], repository) for repository in self.merging)):
                     continue
                 if not record.global_agent and not record.busy and sum(r.busy and not r.global_agent for r in self.b._pool.records.values())>=8: continue
-                if record.global_agent and not record.busy and sum(r.busy for r in (*self.records.values(), *self.member_sessions.values()))>=4: continue
+                if record.global_agent and not record.busy and self.running_count() >= 4: continue
                 if record.phase=='loading' or record.busy and not record.ready: continue
                 if task and row.get('access'):
                     if row['access'] == 'write' and not row.get('worktree'):
@@ -1099,6 +1107,8 @@ class GlobalAgents(QObject):
                 if row and row['status'] not in TERMINAL: self.finish(row,'failed',str(error))
     def observe(self, record, event):
         self.im_channel.observe(record, event)
+        if getattr(record, 'im_channel', ''):
+            return
         if record.id and not record.global_agent and not record.id.startswith('pending-'):
             for row in self.creation_requests.values():
                 if row.get('sourceKey')==record.key and row['source']!=self.identifier(record):row['source']=self.identifier(record);row['sourceSession']=record.id;self.changed()

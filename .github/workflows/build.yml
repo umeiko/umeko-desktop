@@ -235,6 +235,7 @@ jobs:
       - name: Resident command host
         shell: bash
         run: |
+          cargo test --locked --manifest-path native/command-host/Cargo.toml --target-dir build/command-host/target
           python scripts/build-command-host.py
           node --test tests/native-command-host.test.mjs
 

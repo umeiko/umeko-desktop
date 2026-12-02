@@ -50,6 +50,8 @@ class DesktopPlugins(QObject):
         tasks = getattr(backend, '_task_records', None)
         if tasks is not None:
             tasks.changed.connect(self._task_records_changed)
+        from .desktop_reminders import DesktopReminders
+        self.reminders = DesktopReminders(self)
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
@@ -58,6 +60,9 @@ class DesktopPlugins(QObject):
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
         from .global_agents import GlobalAgents
         self.global_agents=GlobalAgents(self)
+        from .widget_tools import WidgetTools
+        self.widget_tools=WidgetTools(self)
+        self.response.connect(self.widget_tools.complete)
         from .pet_assistant import PetAssistant
         self._pet.assistant = PetAssistant(self._pet)
         self.synchronize()
@@ -511,6 +516,9 @@ class DesktopPlugins(QObject):
                     self.stop(identifier);self.pageChanged.emit();return
                 w['ready']=True;queue=w['queue'];w['queue']=[]
                 for item in queue:self.send(identifier,item)
+                if notice := self.widget_tools.ready(identifier, self.entries[identifier]):
+                    self._status = notice
+                    self.b.toast.emit(notice)
                 if identifier == 'scheduled-tasks':
                     self._timer_targets_signature = None
                     self.scheduled_targets_changed()
@@ -678,6 +686,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self.reminders.close()
         self.global_agents.close()
         self._pet.close()
         processes=[w["process"] for w in self.workers.values() if 'process' in w]

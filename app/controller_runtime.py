@@ -305,7 +305,10 @@ class PiControllerMixin:
         if record.global_agent:
             service=self._desktop_plugins.global_agents
             directory = service.root / "sessions" / record.global_agent
-            if record.bus_task:
+            if record.im_channel:
+                directory = Path(record.workspace).parent / "sessions"
+                payload["docsDir"] = str(directory.parent / "agent-docs")
+            elif record.bus_task:
                 directory = directory / record.bus_task
                 # The bridge generates its handbook at startup. Concurrent
                 # members on Windows must not replace the same output files.
@@ -313,7 +316,8 @@ class PiControllerMixin:
             payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
-                petReminderBinding=service.m._pet.assistant.reminder_binding_for(record),
+                reminderBinding=service.m.reminders.binding_for(record),
+                boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
@@ -651,8 +655,8 @@ class PiControllerMixin:
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
-            if request['operation'] == 'im_widget.send':
-                result = self._desktop_plugins.global_agents.im_channel.send(record, request['arguments'], respond)
+            if request['operation'] == 'widget_tools.call':
+                result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
             else:
                 result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
