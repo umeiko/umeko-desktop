@@ -268,10 +268,11 @@ def patch_powershell_formatted_output(release: Path):
         r'\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
         r'("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1'
     )
-    # 正常结束脚本时，Windows PowerShell 5.1 会写出仍待格式化的对象。
+    # 正常结束脚本会完成格式化。用静默错误保留失败退出码和已产生的结果。
     replacement = (
         r'\n;\nif ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
-        r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { exit 1 }'
+        r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { '
+        r'Microsoft.PowerShell.Utility\\Write-Error -Message "PowerShell 命令未成功" -ErrorAction Ignore }'
     )
     digest = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
     marker = "// umeko-powershell-exit "

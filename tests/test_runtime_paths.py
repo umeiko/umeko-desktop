@@ -56,6 +56,19 @@ class RuntimeReaderTests(unittest.TestCase):
             self.assertEqual(run("cmd.exe /d /c exit 9").returncode, 1)
             native_stderr = run("cmd.exe /d /c 'echo stderr 1>&2' 2>&1 | Select-Object -Last 1")
             self.assertEqual(native_stderr.returncode, 0, native_stderr.stderr)
+            commands = run(
+                "Get-Command Get-Location,MissingFixtureCommand -ErrorAction SilentlyContinue | Select-Object Name"
+            )
+            self.assertEqual(commands.returncode, 1)
+            self.assertIn(b"Get-Location", commands.stdout)
+            self.assertEqual(commands.stderr, b"")
+            (workspace / "中文文件.txt").touch()
+            paths = run(
+                "Get-ChildItem -LiteralPath '中文文件.txt','不存在.txt' -ErrorAction Continue | Select-Object Name"
+            )
+            self.assertEqual(paths.returncode, 1)
+            self.assertIn("中文文件.txt", paths.stdout.decode("utf-8"))
+            self.assertIn("不存在.txt", paths.stderr.decode("utf-8"))
 
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
