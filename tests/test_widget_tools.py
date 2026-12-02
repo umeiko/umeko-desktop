@@ -1,0 +1,63 @@
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from app.im_widget_channel import WIDGET_ID
+from app.widget_tools import WidgetTools
+
+
+class WidgetToolTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = 'a' * 32
+        self.record = SimpleNamespace(global_agent=self.agent, key='record', id='session', process=None)
+        bus = SimpleNamespace(active=True, agents={self.agent: {}}, pet_assistant_id='', changed=Mock(),
+                              im_channel=SimpleNamespace(active={}))
+        self.manager = SimpleNamespace(entries={}, workers={}, enabled=lambda _: True, global_agents=bus,
+                                       b=SimpleNamespace(_pool=SimpleNamespace(records={})), call_for=Mock(return_value='rpc'))
+        self.tools = WidgetTools(self.manager)
+
+    def install(self, widget, name, scope):
+        self.manager.entries[widget] = {'lifecycle': 'application', 'permissions': ['sessions.manage'],
+            'name': 'Fixture Widget', 'version': '1.0.0', 'agent': {
+                'methods': {'query': {'description': 'Fixture method', 'parameters': {'type': 'object'}}},
+                'tools': {name: {'method': 'query', 'scope': scope}},
+            }}
+        self.manager.workers[widget] = {'ready': True}
+
+    def test_any_application_provider_can_declare_a_bound_tool_and_revocation_drops_in_flight_result(self):
+        self.install('history-widget', 'widget_lookup', 'binding')
+        lookup = {'name': 'widget_lookup', 'arguments': {}}
+        self.assertFalse(self.tools.call(self.record, lookup, Mock())['ok'])
+        self.tools.bind('history-widget', {'agents': [self.agent]})
+        reply = Mock()
+        self.assertIsNone(self.tools.call(self.record, lookup, reply))
+        _, method, arguments = self.manager.call_for.call_args.args
+        self.assertEqual((method, arguments), ('query', '{}'))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['boundAgent'], self.agent)
+        self.tools.bind('history-widget', {'agents': []})
+        self.tools.complete('rpc', {'ok': True, 'result': 'hidden history'})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+
+    def test_channel_tool_accepts_only_its_widget_and_current_turn(self):
+        self.install('channel-widget', 'widget_channel_reply', 'channel')
+        reply = Mock()
+        args = {'name': 'widget_channel_reply', 'arguments': {}}
+        turns = self.manager.global_agents.im_channel.active
+        turns[self.record.key] = SimpleNamespace(widget='other-widget', id='turn', interactive=True, record=self.record)
+        self.assertFalse(self.tools.call(self.record, args, reply)['ok'])
+        turns[self.record.key].widget = 'channel-widget'
+        self.assertIsNone(self.tools.call(self.record, args, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['channelTurn'], 'turn')
+        turns[self.record.key].id = 'next'
+        self.tools.complete('rpc', {'ok': True, 'result': 'from previous turn'})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+
+    def test_old_adapter_is_warned_once_and_upgraded_widget_is_accepted(self):
+        legacy = {'name': 'Legacy Widget', 'version': '1.0.0', 'agent': {'methods': {}}}
+        old_notice = self.tools.ready(WIDGET_ID, legacy)
+        self.assertIn('Legacy Widget', old_notice)
+        self.assertIn('请卸载当前 Widget 并安装最新版', old_notice)
+        self.assertEqual(self.tools.ready(WIDGET_ID, legacy), '')
+        self.install(WIDGET_ID, 'widget_channel_reply', 'channel')
+        upgraded = {**self.manager.entries[WIDGET_ID], 'version': '2.0.0'}
+        self.assertEqual(self.tools.ready(WIDGET_ID, upgraded), '')
