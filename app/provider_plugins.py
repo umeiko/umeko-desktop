@@ -173,7 +173,8 @@ class ProviderPlugins(QObject):
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
-                **({"generationOnly": True, "generationModels": []} if capabilities else {}),
+                **({"generationOnly": True, "generationModels": model_ids(manifest.get("defaultGenerationModels", []))}
+                   if capabilities else {}),
                 **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
 
     @Slot(str, str, result=bool)
@@ -291,6 +292,20 @@ class ProviderPlugins(QObject):
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
             return method(model, text, parameters)
+
+    def transcribe(self, provider_id, model, audio, filename):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest['generationCapabilities']:
+            raise ProviderError('该供应商未声明音频识别能力')
+        with self._lease(provider_id) as client:
+            return client.transcribe_audio(model, audio, filename)
+
+    def stream_transcription(self, provider_id, model, sample_rate, frames, on_partial):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest['generationCapabilities']:
+            raise ProviderError('该供应商未声明音频识别能力')
+        with self._lease(provider_id) as client:
+            return client.stream_transcription(model, sample_rate, frames, on_partial)
 
     def _idle(self, provider_id):
         if self.closed: raise ProviderError("应用正在关闭")

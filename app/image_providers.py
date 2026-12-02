@@ -188,6 +188,7 @@ class ImageProvidersMixin:
                     # Keep manually configured defaults from older profiles selectable.
                     models[kind].append(selection['model'])
             rows.append({'id': identifier, 'api': provider['api'], 'presetId': provider.get('presetId', ''),
+                         'pluginId': provider.get('pluginId', ''),
                          'name': provider['name'], 'accountLabel': provider.get('accountLabel', ''),
                          'hasKey': bool(provider.get('key')), 'baseUrl': provider.get('baseUrl', ''),
                          'kinds': kinds, 'models': models, 'model': (models[kinds[0]] or [''])[0],
@@ -294,7 +295,8 @@ class ImageProvidersMixin:
                 settings[kind].update(providerId=identifier, model=models[0])
             elif select:
                 preserved = {'voice': settings[kind]['voice']} if kind == 'speech' and settings[kind].get('voice') else {}
-                settings[kind] = {**DEFAULTS[kind], **preserved, 'providerId': provider['id'], 'model': models[0]}
+                settings[kind] = {**DEFAULTS[kind], **preserved, 'providerId': provider['id'], 'model': models[0],
+                                  'toolEnabled': settings[kind]['toolEnabled']}
             if existing == provider and settings == previous_settings:
                 return True
             self.store.data['providers'] = [p for p in previous_providers if p['id'] != (existing or {}).get('id')] + [provider]

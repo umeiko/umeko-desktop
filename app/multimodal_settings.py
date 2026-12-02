@@ -8,10 +8,11 @@ import re
 MULTIMODAL_APIS = ('image', 'speech', 'video', 'transcription')
 
 DEFAULTS = {
-    'image': {'providerId': '', 'model': '', 'size': '', 'quality': '', 'count': 1, 'format': ''},
-    'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0},
-    'video': {'providerId': '', 'model': '', 'seconds': '', 'size': ''},
-    'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': ''},
+    'image': {'providerId': '', 'model': '', 'size': '', 'quality': '', 'count': 1, 'format': '', 'toolEnabled': True},
+    'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0, 'toolEnabled': True},
+    'video': {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True},
+    'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': '',
+                      'toolEnabled': False, 'voiceInputEnabled': False},
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
@@ -97,7 +98,10 @@ def validate(value):
             raise ValueError('多模态设置字段无效 / Invalid generation settings fields')
         clean = {}
         for key, item in row.items():
-            if key == 'count':
+            if isinstance(DEFAULTS[kind][key], bool):
+                if type(item) is not bool:
+                    raise ValueError('多模态开关必须为布尔值 / Invalid multimodal switch')
+            elif key == 'count':
                 if type(item) is not int or not 1 <= item <= 10:
                     raise ValueError('图片数量应为 1–10 / Image count must be 1–10')
             elif key == 'speed':

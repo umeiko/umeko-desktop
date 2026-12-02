@@ -914,7 +914,7 @@ async function init(input) {
     }] : []),
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
       factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) }] : []),
-    ...(profile.tools.some(tool => tool === "image_gen" || tool === "video_gen") ? [{ name: "generation", builtin: true, replaceable: false,
+    ...(profile.tools.some(tool => ["image_gen", "voice_gen", "video_gen", "audio_recognition"].includes(tool)) ? [{ name: "generation", builtin: true, replaceable: false,
       factory: createGenerationExtension({getConfig: () => config, onDelivery: (id, items) => taskDelivery("generated", id, items)}) }] : []),
   ], webNetwork);
   globalThis[Symbol.for("umeko:auxiliary-vision")] = auxiliaryVision;

@@ -116,6 +116,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return [{'providerId': row['providerID'], 'model': row['id'],
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
+    @Property(QObject, constant=True)
+    def voiceInput(self):
+        return self._voice_input
+
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
@@ -350,6 +354,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
+        from .voice_input import VoiceInput
+        self._voice_input = VoiceInput(self)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -3287,6 +3293,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
+        self._voice_input.cancel()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()

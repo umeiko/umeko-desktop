@@ -734,6 +734,11 @@ class LocalServer:
                             return self.request_call(lambda: self.stream_generation(body))
                         result = self.request_call(lambda: owner.gateway.generate(body))
                         return self.respond(200, result)
+                    if self.path == '/umeko/recognize-audio' and owner.private:
+                        from .transcription import recognize_request
+                        if not isinstance(body, dict):
+                            raise ValueError('无效的音频识别请求')
+                        return self.respond(200, self.request_call(lambda: recognize_request(owner.gateway, body)))
                     if self.path not in ("/v1/chat/completions", "/v1/messages", "/chat/completions", "/messages"):
                         return self.respond(404, {"error": {"message": "Not found"}})
                     anth = self.path in ("/v1/messages", "/messages")

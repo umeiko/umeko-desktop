@@ -61,6 +61,24 @@ test('image provider capabilities reach the model tool schema without credential
   }
 });
 
+test('audio recognition reads a workspace file and obeys the current tool setting', async t => {
+  const f = await fixture(t, {
+    generation: {transcription: {provider: 'Haidass ASR', model: 'X-ASR'}},
+    mode: 'ask',
+    fetchImpl: async () => new Response(JSON.stringify({text: '你好, hello.'})),
+  });
+  await writeFile(join(f.cwd, 'voice.wav'), 'audio fixture');
+  const result = await f.run('audio_recognition', {path: 'voice.wav'});
+  assert.deepEqual(result.content, [{type: 'text', text: '你好, hello.'}]);
+  assert.match(f.confirmations[0][1], /Haidass ASR \/ X-ASR/);
+  assert.equal(f.requests[0].url, 'http://127.0.0.1:12345/umeko/recognize-audio');
+  assert.equal(Buffer.from(f.requests[0].body.audio, 'base64').toString(), 'audio fixture');
+  await assert.rejects(f.run('audio_recognition', {path: '..'}), /inside the current workspace/);
+  f.config.generation.transcription = null;
+  await assert.rejects(f.run('audio_recognition', {path: 'voice.wav'}), /unavailable/);
+  assert.equal(f.requests.length, 1);
+});
+
 for(const mode of ['auto','ask'])test(`${mode}: image generation follows the selected permission mode`,async t=>{
   const f=await fixture(t,{mode});
   const result=await f.run('image_gen',{prompt:'Draw a small plum',size:'1024x1024',count:1,output_filename:'plum.png'},{id:'parent/nested-call'});

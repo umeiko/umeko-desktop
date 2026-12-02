@@ -12,6 +12,8 @@ SectionCard {
     property string voiceValue: ""
     property string correctionProviderId: ""
     property string correctionModel: ""
+    property bool toolEnabled: false
+    property bool voiceInputEnabled: false
     readonly property var correctionChoices: kind === "transcription"
         ? [{providerId: "", model: "", label: I18n.t("不纠错")}].concat(backend.transcriptionCorrectionModels)
         : []
@@ -76,6 +78,8 @@ SectionCard {
         modelId = value.model
         correctionProviderId = value.correctionProviderId || ""
         correctionModel = value.correctionModel || ""
+        toolEnabled = value.toolEnabled === true
+        voiceInputEnabled = value.voiceInputEnabled === true
         size.text = kind === "image" ? value.size : ""
         videoSize.text = kind === "video" ? value.size : ""
         seconds.text = kind === "video" ? value.seconds : ""
@@ -88,9 +92,10 @@ SectionCard {
         Qt.callLater(syncPickers)
     }
     function values() {
-        const common = {providerId: providerId, model: modelId}
+        const common = {providerId: providerId, model: modelId, toolEnabled: toolEnabled}
         if (kind === "transcription")
-            return Object.assign(common, {correctionProviderId: correctionProviderId, correctionModel: correctionModel})
+            return Object.assign(common, {correctionProviderId: correctionProviderId, correctionModel: correctionModel,
+                                           voiceInputEnabled: voiceInputEnabled})
         if (kind === "video")
             return Object.assign(common, {seconds: seconds.text, size: videoSize.text})
         return kind === "image" ? Object.assign(common, {size: size.text, quality: imagePreset ? "" : quality.text, count: Number(count.text), format: formatValue})
@@ -112,6 +117,21 @@ SectionCard {
                 objectName: "saveMultimodalSettings"; text: I18n.t("保存"); primary: true
                 onClicked: backend.saveMultimodalSettings(JSON.stringify({[root.kind]: root.values()}))
             }
+        }
+        Switch {
+            objectName: root.kind + "ToolEnabled"
+            text: root.kind === "image" ? I18n.t("启用图像生成工具")
+                : root.kind === "speech" ? I18n.t("启用语音生成工具")
+                : root.kind === "video" ? I18n.t("启用视频生成工具") : I18n.t("启用音频识别工具")
+            checked: root.toolEnabled
+            onToggled: root.toolEnabled = checked
+        }
+        Switch {
+            objectName: "voiceInputEnabled"
+            visible: root.kind === "transcription"
+            text: I18n.t("启用语音输入功能")
+            checked: root.voiceInputEnabled
+            onToggled: root.voiceInputEnabled = checked
         }
         Picker {
             id: modelPicker
