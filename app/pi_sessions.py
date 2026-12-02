@@ -49,6 +49,7 @@ class SessionState:
     terminal_owned: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
+    im_channel: str = ""
     cowork: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""

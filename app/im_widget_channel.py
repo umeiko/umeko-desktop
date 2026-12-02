@@ -1,6 +1,7 @@
 """Associate an application Widget's IM request with a single global-agent turn."""
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 import re
 from time import monotonic
@@ -14,8 +15,13 @@ OPERATIONS = {'welink.agents': 'agents', 'welink.start': 'start',
               'welink.status': 'status', 'welink.cancel': 'cancel',
               'welink.startInteractive': 'startInteractive',
               'welink.steer': 'steer', 'welink.sent': 'sent'}
+OPERATIONS.update({
+    'im.agents': 'agents', 'im.startChannel': 'startChannel', 'im.status': 'status',
+    'im.steer': 'steer', 'im.cancel': 'cancel', 'im.sent': 'sent',
+})
 WIDGET_ID = 'welink-cli'
 MAX_RUNS = 128
+MAX_CHANNELS = 32
 MAX_REPLY = 2600
 TURN_TIMEOUT = 1800
 DELIVERY_TIMEOUT = 65
@@ -50,6 +56,7 @@ class ImWidgetChannel:
         self.agents = agents
         self.runs = {}
         self.active = {}
+        self.channels = {}
 
     def owns(self, record):
         return record is not None and record.key in self.active
@@ -65,6 +72,7 @@ class ImWidgetChannel:
         fields = {
             'start': {'agent', 'text', 'sender', 'group'},
             'startInteractive': {'agent', 'text', 'sender', 'group', 'timestamp'},
+            'startChannel': {'agent', 'binding', 'text', 'sender', 'group', 'timestamp', 'prompt'},
             'steer': {'inputId', 'text', 'sender', 'timestamp'},
             'sent': {'deliveryId', 'ok', 'error'},
         }.get(action, set()) | {'id'}
@@ -72,8 +80,8 @@ class ImWidgetChannel:
         if set(arguments) != fields or not isinstance(request_id, str) or not TURN_ID.fullmatch(request_id):
             raise ValueError('Invalid IM turn arguments')
         run = self.runs.get(request_id)
-        if run is None and action in ('start', 'startInteractive'):
-            return self.start(request_id, arguments, action == 'startInteractive')
+        if run is None and action in ('start', 'startInteractive', 'startChannel'):
+            return self.start(request_id, arguments, action)
         if action == 'steer':
             return self.steer(run, arguments)
         if action == 'sent':
@@ -96,9 +104,54 @@ class ImWidgetChannel:
             message['timestamp'] = self.agents.text(arguments, 'timestamp', 40)
         return json.dumps(message, ensure_ascii=False)
 
-    def start(self, request_id, arguments, interactive=False):
+    def channel_record(self, agent, binding):
+        key = (agent, binding)
+        service = self.agents
+        source = service.ensure(agent)
+        row = service.agents[agent]
+        signature = (source.model, source.provider, source.reasoning_effort, row.get('instructions', ''),
+                     tuple(row.get('skills', ())), tuple(row.get('tools', ())))
+        previous = self.channels.pop(key, None)
+        if previous:
+            record, configured = previous
+            if configured != signature and not record.busy:
+                record.model, record.provider, record.reasoning_effort = signature[:3]
+                record.stale = True
+            elif record.busy:
+                signature = configured
+        else:
+            if len(self.channels) >= MAX_CHANNELS:
+                oldest = next((entry for entry, (state, _) in self.channels.items()
+                               if not self.owns(state) and not service.b._pool.protected(state)), None)
+                if oldest is None:
+                    return None
+                self.release_channel(oldest)
+            token = sha256(f'{agent}:{binding}'.encode()).hexdigest()[:32]
+            directory = service.root / 'im-channels' / token
+            workspace = directory / 'workspace'
+            workspace.mkdir(parents=True, exist_ok=True)
+            sessions = directory / 'sessions'
+            sessions.mkdir(exist_ok=True)
+            files = [path for path in sessions.glob('*.jsonl') if path.is_file() and not path.is_symlink()]
+            latest = max(files, key=lambda path: path.stat().st_mtime, default=None)
+            record = SessionState(global_agent=agent, im_channel=token, workspace=str(workspace),
+                                  file=str(latest) if latest else '', title=source.title, model=source.model,
+                                  provider=source.provider, reasoning_effort=source.reasoning_effort)
+        self.channels[key] = (record, signature)
+        return record
+
+    def release_channel(self, key):
+        record, _ = self.channels.pop(key)
+        if self.owns(record):
+            self.agents.retire_turn(record)
+        else:
+            self.agents.b._pool.retire(record)
+        self.agents.b._pool.records.pop(record.key, None)
+
+    def start(self, request_id, arguments, action):
         service = self.agents
         self.require_active()
+        interactive = action != 'start'
         agent = service.text(arguments, 'agent', 80)
         group = service.text(arguments, 'group', 120)
         payload = self.payload(group, arguments, interactive)
@@ -106,19 +159,31 @@ class ImWidgetChannel:
             raise ValueError('绑定的全局智能体已不可用，请重新绑定。')
         if service.agents[agent].get('quotaPaused'):
             raise ValueError('绑定的全局智能体已暂停，请检查模型额度。')
-        record = service.record('agent:' + agent)
+        if service.running_count() >= 4:
+            return {'state': 'busy'}
+        if action == 'startChannel':
+            binding = service.text(arguments, 'binding', 32)
+            if not TURN_ID.fullmatch(binding):
+                raise ValueError('Invalid IM channel binding')
+            hint = service.text(arguments, 'prompt', 1800, False)
+            record = self.channel_record(agent, binding)
+            if record is None:
+                return {'state': 'busy'}
+            prompt = '【外部群聊】' + ('\n' + hint if hint else '')
+        else:
+            record = service.record('agent:' + agent)
+            prompt = INTERACTIVE_PROMPT if interactive else '【外部群聊】最终回复正文将自动发回原群。'
         if (record.busy or record.bus_task or record.approval or record.subagents_active
                 or self.owns(record) or record.key in service.group_chat.active
-                or any(item['sent'] and item['target'] == 'agent:' + agent for item in service.outbox.values())
-                or sum(r.busy for r in (*service.records.values(), *service.member_sessions.values())) >= 4):
+                or not record.im_channel and any(item['sent'] and item['target'] == 'agent:' + agent
+                                                for item in service.outbox.values())):
             return {'state': 'busy'}
         if len(self.runs) >= MAX_RUNS:
             previous = next((key for key, value in self.runs.items() if value.state != 'running'), None)
             if previous is None:
                 return {'state': 'busy'}
             self.runs.pop(previous)
-        prompt = INTERACTIVE_PROMPT if interactive else '【外部群聊】最终回复正文将自动发回原群。'
-        content = f'{prompt}{CHANNEL_NOTE}\n{payload}'
+        content = f'{prompt}\n{CHANNEL_NOTE}\n{payload}'
         run = Turn(record, monotonic(), id=request_id, group=group, interactive=interactive)
         self.runs[request_id] = self.active[record.key] = run
         try:
@@ -145,14 +210,14 @@ class ImWidgetChannel:
         text = self.payload(run.group, arguments, True)
         run.steering[input_id] = 'pending'
         self.agents.b._pool.write(run.record, {'type': 'im-steer', 'turn': run.id, 'messageId': input_id,
-                                              'text': '【WeLink 群聊追加消息】\n' + text})
+                                              'text': '【外部群聊追加消息】\n' + text})
         return {'state': 'pending'}
 
     def send(self, record, arguments, reply):
         run = self.active.get(record.key)
         if (not isinstance(arguments, dict) or set(arguments) != {'turn', 'text'}
                 or not run or not run.interactive or run.record is not record or arguments['turn'] != run.id):
-            return {'ok': False, 'error': '只有当前 WeLink 群聊回合可以回群。'}
+            return {'ok': False, 'error': '只有当前外部群聊回合可以回群。'}
         try:
             text = self.agents.text(arguments, 'text', MAX_REPLY)
         except ValueError:
@@ -160,12 +225,15 @@ class ImWidgetChannel:
         manager = self.agents.m
         worker = manager.workers.get(WIDGET_ID)
         if not worker or not worker.get('ready') or not manager.enabled(WIDGET_ID) or len(run.deliveries) >= 8:
-            return {'ok': False, 'error': 'WeLink Widget 暂不可用，请先检查连接。'}
+            return {'ok': False, 'error': '群聊 Widget 暂不可用，请先检查连接。'}
         delivery_id = uuid4().hex
         run.deliveries[delivery_id] = (reply, monotonic() + DELIVERY_TIMEOUT)
-        manager.send(WIDGET_ID, {'id': uuid4().hex, 'operation': 'event', 'arguments': {
+        event = {'id': uuid4().hex, 'operation': 'event', 'arguments': {
             'name': 'welink.send', 'data': {'id': run.id, 'deliveryId': delivery_id, 'text': text},
-        }})
+        }}
+        if record.im_channel:
+            event['arguments']['name'] = 'im.send'
+        manager.send(WIDGET_ID, event)
         return None
 
     def confirm_delivery(self, run, arguments):
@@ -194,8 +262,15 @@ class ImWidgetChannel:
             self.finish(run, 'cancelled', '全局智能体回合已取消。')
 
     def stop(self):
+        for key in tuple(self.channels):
+            self.release_channel(key)
         for run in tuple(self.active.values()):
             self.agents.retire_turn(run.record)
+
+    def stop_agent(self, agent):
+        for key in tuple(self.channels):
+            if key[0] == agent:
+                self.release_channel(key)
 
     def expire(self):
         now = monotonic()

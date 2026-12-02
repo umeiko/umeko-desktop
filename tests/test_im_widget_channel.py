@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -17,14 +19,20 @@ class AgentService:
         self.group_chat = SimpleNamespace(active={})
         self.outbox = {}
         self.channel = ImWidgetChannel(self)
+        self.im_channel = self.channel
         self.pet_assistant_id = ''
         self.active = True
         self.started = []
-        self.b = SimpleNamespace(_pool=SimpleNamespace(write=Mock()))
+        self.b = SimpleNamespace(_pool=SimpleNamespace(write=Mock(), retire=Mock(), records={}, protected=lambda record: record.busy))
         self.m = SimpleNamespace(workers={'welink-cli': {'ready': True}}, enabled=lambda _: True, send=Mock())
 
     def record(self, identifier):
         return self.records[identifier.removeprefix('agent:')]
+
+    def ensure(self, identifier):
+        return self.records[identifier]
+
+    running_count = GlobalAgents.running_count
 
     def start_direct_turn(self, record, text, *, im_turn=''):
         record.phase = 'running'
@@ -40,10 +48,13 @@ class ImWidgetChannelTests(unittest.TestCase):
     def setUp(self):
         self.service = AgentService()
         self.channel = self.service.channel
-        self.operations = {action: name for name, action in OPERATIONS.items()}
+        self.operations = {action: name for name, action in OPERATIONS.items() if not name.startswith('im.')}
 
     def request(self, action, **arguments):
         return self.channel.request(self.operations[action], arguments)
+
+    def request_channel(self, action, **arguments):
+        return self.channel.request('im.' + action, arguments)
 
     def start(self, digit, agent):
         return self.request('start', id=digit * 32, agent=agent, text='Question', sender='Member', group=agent)
@@ -110,3 +121,34 @@ class ImWidgetChannelTests(unittest.TestCase):
         self.channel.observe(first, {'type':'message','role':'assistant','text':'Do not send','stopReason':'stop'})
         self.channel.observe(first, {'type':'done'})
         self.assertEqual(self.request('status', id=identifier), {'state':'completed','reply':'','error':''})
+
+    def test_one_agent_runs_isolated_channels_with_independent_prompts(self):
+        with TemporaryDirectory() as temporary:
+            self.service.root = Path(temporary)
+            common = dict(agent='release', text='Question', sender='Member', timestamp='2026-12-02T12:00:00+08:00')
+            first = dict(id='a' * 32, binding='1' * 32, group='first group', prompt='First custom instruction.', **common)
+            second = dict(id='b' * 32, binding='2' * 32, group='second group', prompt='', **common)
+            self.assertEqual(self.request_channel('startChannel', **first)['state'], 'running')
+            self.assertEqual(self.request_channel('startChannel', **second)['state'], 'running')
+            first_state, first_input = self.service.started[0]
+            second_state, second_input = self.service.started[1]
+            self.assertEqual(first_state.global_agent, second_state.global_agent)
+            self.assertNotEqual(first_state.workspace, second_state.workspace)
+            self.assertEqual(Path(first_state.workspace).parent.parent.name, 'im-channels')
+            self.assertNotEqual(first_state.key, second_state.key)
+            self.assertIn('First custom instruction.', first_input)
+            self.assertNotIn('First custom instruction.', second_input)
+            self.assertNotIn('有想法、进展', second_input)
+            self.assertFalse(self.service.records['release'].busy)
+            self.assertEqual(self.service.running_count(), 2)
+            self.assertEqual(self.request_channel('startChannel', **dict(first, id='c' * 32))['state'], 'busy')
+            callback = Mock()
+            self.assertIsNone(self.channel.send(first_state, {'turn': first['id'], 'text': 'Channel reply'}, callback))
+            sent = self.service.m.send.call_args.args[1]['arguments']
+            self.assertEqual(sent['name'], 'im.send')
+            self.request_channel('sent', id=first['id'], deliveryId=sent['data']['deliveryId'], ok=True, error='')
+            callback.assert_called_once_with({'ok': True, 'status': 'sent'})
+            self.assertEqual(self.request_channel('cancel', id=first['id'])['state'], 'cancelled')
+            self.assertEqual(self.request_channel('status', id=second['id'])['state'], 'running')
+            self.assertEqual(self.request_channel('startChannel', **dict(first, id='c' * 32))['state'], 'running')
+            self.assertIs(self.service.started[-1][0], first_state)

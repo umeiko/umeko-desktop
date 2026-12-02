@@ -159,6 +159,11 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller.openSession(session)
         controller._system_tray.restore()
     controller._task_notifications.activated.connect(open_finished_session)
+    desktop = controller.desktopPlugins
+    desktop.reminders.systemDue.connect(controller._task_notifications.reminders_due)
+    controller._task_notifications.reminderActivated.connect(lambda identifier: desktop.pet.openReminders(identifier, False))
+    controller._system_tray.remindersRequested.connect(lambda: desktop.pet.openReminders('', False))
+    desktop.reminders.start()
     if '--remote-environments-smoke' not in sys.argv and '--remote-workdir-smoke' not in sys.argv:
         from app.login_session import start_login_proxy
         QTimer.singleShot(0, lambda: start_login_proxy(controller, sys.argv))

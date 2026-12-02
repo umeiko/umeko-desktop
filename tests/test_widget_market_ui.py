@@ -43,6 +43,7 @@ def wait_for(predicate, app, message, seconds=20):
 class QuietTray(QObject):
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
     def __init__(self, window, icon, parent):
         super().__init__(parent); self.tray = None
     def set_language(self, language): pass
@@ -51,6 +52,10 @@ class QuietTray(QObject):
 
 class QuietNotifications(QObject):
     activated = Signal(str)
+    reminderActivated = Signal(str)
+
+    def reminders_due(self, items):
+        pass
     def __init__(self, window, tray, root, parent): super().__init__(parent)
     @Slot(str, str, bool, bool)
     def task_finished(self, *args): pass

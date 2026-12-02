@@ -94,7 +94,7 @@ try:
         return find('globalTool_'+name)
     for name in ('umeko_desktop','send_to_welink','reply_to_groupchat','send_to_user','reminder'):
         automatic=reveal_tool(name)
-        assert automatic.property('checked') == (name == 'umeko_desktop') and not automatic.isEnabled(),name
+        assert automatic.property('checked') == (name in ('umeko_desktop','reminder')) and not automatic.isEnabled(),name
     window.grabWindow().save(str(out/'automatic-tools.png'))
     record=g.ensure(identifier)
     group_tool=reveal_tool('reply_to_groupchat')
@@ -169,9 +169,9 @@ try:
     assert (Path(b._view.workspace)/'bridge-proof.txt').read_text()=='approved bridge work'
     coordinator=g.records[identifier];assert coordinator.file and b._view.file and coordinator.file!=b._view.file
     assert all(row['id']!=coordinator.id for row in b._sessions)
-    # The coordinator sees only its ordinary host tool outside a group turn.
+    # Ordinary coordinator turns have the desktop tools and no group-only tools.
     assert any({tool.get('name', tool.get('function', {}).get('name')) for tool in tools}
-               == {'umeko_desktop'} for _, tools in fixture.calls)
+               == {'umeko_desktop', 'reminder'} for _, tools in fixture.calls)
     wait(lambda:len([g.presentation.displayMessage(i) for i in range(g.presentation.messageCount)])>0,'Transcript not visible')
     QTest.qWait(500);window.grabWindow().save(str(out/'conversation.png'))
     projected=g.snapshot(identifier)['messages'];last_index=len(projected)-1

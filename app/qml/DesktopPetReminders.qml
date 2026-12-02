@@ -304,7 +304,7 @@ Item {
         background:Rectangle {radius:10;color:Theme.surface;border.color:Theme.line}
         RowLayout {
             width:parent.width
-            Text {Layout.fillWidth:true;text:I18n.t("到期气泡提示");font.family:Theme.fontFamily;font.pixelSize:Theme.font(12,true);color:Theme.ink}
+            Text {Layout.fillWidth:true;text:I18n.t("到期通知");font.family:Theme.fontFamily;font.pixelSize:Theme.font(12,true);color:Theme.ink}
             Switch {objectName:"desktopPetReminderSwitch";checked:root.cfg.reminderNotificationsEnabled!==false;palette.highlight:Theme.accent;onToggled:root.call("configure",{reminderNotificationsEnabled:checked})}
         }
     }
