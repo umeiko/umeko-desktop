@@ -342,7 +342,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             portrait_manifest.read_text(encoding='utf-8')
         )['count']
         self._welcome_greetings, self._welcome_portraits = [], []
-        self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'])
+        self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'],
+                                   command_log_profile=self.store.directory)
+        if self._owns_profile_lock:
+            QTimer.singleShot(0, self._pool, self._pool.start_command_host)
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._view = self._new_view()
         from .controller_tasks import TaskRecords

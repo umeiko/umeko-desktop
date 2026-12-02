@@ -135,7 +135,8 @@ const emit = sideWorker ? event => parentPort.postMessage(event) : event => proc
 const sideContextRequests = new Map();
 const sideChat = createSideChat({ emit, startWorker: (settings, history) => new Worker(new URL(import.meta.url), {
   workerData: {umekoSideChat: true, settings, history},
-  env: {...process.env, ...(commandHostAuth ? {UMEKO_COMMAND_HOST_AUTH: commandHostAuth} : {})},
+  env: {...process.env, ...(commandHostAuth ? {UMEKO_COMMAND_HOST_AUTH: commandHostAuth} : {}),
+    ...(commandLogProfile ? {UMEKO_COMMAND_HOST_LOG_PROFILE: commandLogProfile} : {})},
   stdout: true,
 }) });
 const bashHost = process.env.UMEKO_BASH_JOB_HOST;
@@ -143,7 +144,9 @@ const bashHostScript = process.env.UMEKO_BASH_JOB_SCRIPT;
 const nativeCommandHost = process.env.UMEKO_COMMAND_HOST;
 const commandHostEndpoint = process.env.UMEKO_COMMAND_HOST_ENDPOINT;
 const commandHostAuth = process.env.UMEKO_COMMAND_HOST_AUTH;
+const commandLogProfile = process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 delete process.env.UMEKO_COMMAND_HOST_AUTH;
+delete process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 const blockedSessions = new WeakSet();
 const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
@@ -334,7 +337,7 @@ function scheduleBackgroundResults() {
   });
 }
 const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpointLocked, host: bashHost, hostScript: bashHostScript,
-  nativeHost: nativeCommandHost, commandHostEndpoint, commandHostAuth,
+  nativeHost: nativeCommandHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
   waitForSandbox: waitForWindowsSandbox,
   getBashConfig,
   getShellPath: ctx => shellSnapshots.shellPath(ctx?.sessionManager?.getSessionId()),
