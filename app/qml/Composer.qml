@@ -6,6 +6,7 @@ Item {
     id: root
     property bool launchMode: false
     readonly property bool modelConfigured: !!backend.config.selectedModel || backend.modelGroupSelected
+    readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
     readonly property Item modelAnchor: modelButton
@@ -26,6 +27,7 @@ Item {
         }
     }
     function focusInput() { prompt.forceActiveFocus() }
+    function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return

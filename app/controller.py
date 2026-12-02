@@ -217,6 +217,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
+    backgroundJobOutputReceived = Signal("QVariantMap")
     reasoningChanged = Signal()
     reasoningDetectionChanged = Signal()
     retryChanged = Signal()
@@ -347,6 +348,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._owns_profile_lock:
             QTimer.singleShot(0, self._pool, self._pool.start_command_host)
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+        self._background_job_output = None
         self._view = self._new_view()
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
@@ -1864,6 +1866,34 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=backgroundJobsChanged)
     def backgroundJobs(self):
         return self._view.background_jobs
+
+    @Slot(str, result=bool)
+    def openBackgroundJobOutput(self, job_id):
+        record = self._view
+        if not (record.ready and record.process and record.background_jobs_session
+                and any(job['id'] == job_id for job in record.background_jobs)):
+            return False
+        self._background_job_output = (record, record.process, record.background_jobs_session, job_id)
+        return True
+
+    @Slot()
+    def closeBackgroundJobOutput(self):
+        self._background_job_output = None
+
+    @Slot("QVariantMap", result=bool)
+    def pollBackgroundJobOutput(self, offsets):
+        selection = self._background_job_output
+        if not selection:
+            return False
+        record, process, session_id, job_id = selection
+        if record is not self._view or process is not record.process:
+            return False
+
+        def receive(result):
+            if self._background_job_output is selection and record is self._view:
+                self.backgroundJobOutputReceived.emit(result)
+
+        return self._pool.query_job_output(record, session_id, job_id, offsets, receive)
 
     @Slot(str)
     def stopBackgroundJob(self, job_id):
