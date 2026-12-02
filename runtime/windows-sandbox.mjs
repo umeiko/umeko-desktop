@@ -107,7 +107,7 @@ export async function resolveLocalBash({ shellPath, getShellConfig, policy, prep
 }
 
 const bashHints = 'Use the bash tool for Unix commands and pipelines on Windows, including grep, tail, head, sed, cat, wc and find. Prefer the grep tool or rg to search file contents.';
-const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8.';
+const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8. Native stdin uses UTF-8 when available. Set $OutputEncoding for legacy code-page tools such as findstr, or enable UTF-8 mode in the receiver.';
 export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
 
 export function windowsPowerShellEnabled(policy, platform = process.platform) {

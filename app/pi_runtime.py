@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -261,16 +263,24 @@ def patch_powershell_text_files(release: Path, bridge_source: Path):
     path = release / 'node_modules' / PACKAGE / 'dist/core/tools/powershell.js'
     if os.name != 'nt' or not path.is_file():
         return
-    text = path.read_text(encoding='utf-8')
-    if 'TEXT_FILE_PREFIX' in text:
-        return
+    original = path.read_text(encoding='utf-8')
     prefix = (bridge_source.parent / 'powershell-text-files.ps1').read_text(encoding='utf-8')
-    declaration = 'const UTF8_OUTPUT_PREFIX'
-    command = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec('
-    if text.count(declaration) != 1 or text.count(command) != 1:
-        raise RuntimeError('PowerShell 的文件编码接口已变更')
-    text = text.replace(declaration, 'const TEXT_FILE_PREFIX = ' + json.dumps(prefix) + ';\n' + declaration, 1)
-    path.write_text(text.replace(command, '            command = TEXT_FILE_PREFIX + command;\n' + command, 1), encoding='utf-8')
+    digest = hashlib.sha256(prefix.encode('utf-8')).hexdigest()
+    declaration = f'// umeko-powershell-text-files {digest}\nconst TEXT_FILE_PREFIX = {json.dumps(prefix)};\n'
+    existing = re.compile(
+        r'^(?:// umeko-powershell-text-files [0-9a-f]{64}\n)?const TEXT_FILE_PREFIX = [^\n]*;\n', re.M)
+    text, matches = existing.subn(lambda _: declaration, original)
+    if matches == 0:
+        anchor = 'const UTF8_OUTPUT_PREFIX'
+        command = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec('
+        if text.count(anchor) != 1 or text.count(command) != 1:
+            raise RuntimeError('PowerShell 的文件编码接口已变更')
+        text = text.replace(anchor, declaration + anchor, 1)
+        text = text.replace(command, '            command = TEXT_FILE_PREFIX + command;\n' + command, 1)
+    elif matches != 1:
+        raise RuntimeError('PowerShell 的文件编码声明出现多次')
+    if text != original:
+        path.write_text(text, encoding='utf-8')
 
 
 def patch_windows_shell_selection(release: Path):
