@@ -17,6 +17,41 @@ from .npm_config import npm_overrides
 from .subagent_admission import SubagentAdmission
 
 
+# A single valid JSON line is still dispatched atomically.
+_PI_OUTPUT_LINES = 48
+_PI_OUTPUT_SECONDS = 0.003
+_PI_OUTPUT_BYTES = 128 * 1024
+
+
+@dataclass
+class _PiOutput:
+    timer: QTimer
+    data: bytearray = field(default_factory=bytearray)
+    start: int = 0
+    scanned: int = 0
+    draining: bool = False
+    eof: bool = False
+    after: list = field(default_factory=list)
+
+    def line(self):
+        end = self.data.find(b"\n", self.scanned)
+        if end == -1:
+            self.scanned = len(self.data)
+            return None
+        line = self.data[self.start:end]
+        self.start = self.scanned = end + 1
+        return line
+
+    def compact(self):
+        if self.start:
+            del self.data[:self.start]
+            self.scanned -= self.start
+            self.start = 0
+
+    def pending(self):
+        return self.data.find(b"\n", self.scanned) != -1
+
+
 def clean_blocked_tools(value):
     if not isinstance(value, list): return []
     return list(dict.fromkeys(name for name in value if isinstance(name,str) and 0 < len(name) <= 256 and not any(ch.isspace() or ch in "*?\x00" for ch in name)))[:4096]
@@ -89,7 +124,7 @@ class SessionState:
     tool_status: str = ""
     pet_activity: str = "thinking"
     process: QProcess | None = None
-    buffer: bytes = b""
+    draining_finished: bool = False
     ready: bool = False
     prewarming: bool = False
     speculative: bool = False
@@ -161,6 +196,7 @@ class PiSessionPool(QObject):
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
         self._admission_broken = set()
+        self._outputs = {}
         self._command_host = None
         self._command_host_directory = None
         self._command_host_auth = secrets.token_hex(32)
@@ -278,7 +314,12 @@ class PiSessionPool(QObject):
     def start(self, record, program, bridge, payload):
         from .windows_job import manage_qprocess
         process = manage_qprocess(QProcess(self))
-        record.process, record.buffer, record.ready = process, b"", False
+        record.process, record.ready, record.draining_finished = process, False, False
+        timer = QTimer(process)
+        timer.setSingleShot(True)
+        timer.setInterval(1)
+        self._outputs[process] = _PiOutput(timer)
+        timer.timeout.connect(lambda: self._drain_output(record, process))
         record.crashed = False
         payload = {**payload, "desktopSubagentAdmission": True}
         environment = QProcessEnvironment.systemEnvironment()
@@ -314,46 +355,110 @@ class PiSessionPool(QObject):
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
-        if record.process is not process or self.closing:
+        output = self._outputs.get(process)
+        if (output is not None and record.process is process and not self.closing
+                and not output.draining and not output.timer.isActive()):
+            output.timer.start()
+
+    def _drain_output(self, record, process):
+        output = self._outputs.get(process)
+        if output is None or output.draining:
             return
-        record.buffer += bytes(process.readAllStandardOutput())
-        while b"\n" in record.buffer:
-            line, record.buffer = record.buffer.split(b"\n", 1)
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if event.get('type') == 'widget_catalog':
-                self._catalog_reply(record, event)
-            elif event.get('type') == 'subagent_admission':
-                if process not in self._admission_broken:
-                    self.subagent_admission.event(process, event)
-            else:
-                self.event.emit(record, event)
+        output.draining = True
+        deadline = time.monotonic() + _PI_OUTPUT_SECONDS
+        read_budget, count = _PI_OUTPUT_BYTES, 0
+        try:
+            while (record.process is process and not self.closing and count < _PI_OUTPUT_LINES
+                    and (count == 0 or time.monotonic() < deadline)):
+                line = output.line()
+                if line is None:
+                    size = min(read_budget, process.bytesAvailable())
+                    if size <= 0:
+                        break
+                    chunk = process.read(size)
+                    if not chunk:
+                        break
+                    read_budget -= len(chunk)
+                    output.data.extend(chunk)
+                    continue
+                count += 1
+                try:
+                    event = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get('type')
+                if kind == 'widget_catalog':
+                    self._catalog_reply(record, event)
+                elif kind == 'subagent_admission':
+                    if process not in self._admission_broken:
+                        self.subagent_admission.event(process, event)
+                else:
+                    self.event.emit(record, event)
+        finally:
+            output.compact()
+            output.draining = False
+            # A callback can synchronously close the pool or retire this owner.
+            if self._outputs.get(process) is output:
+                if (record.process is process and not self.closing
+                        and (output.pending() or process.bytesAvailable() > 0)):
+                    self._read(record, process)
+                elif output.eof:
+                    # EOF may leave a partial line, but no complete receipt.
+                    self._finalize_output(record, process)
 
     def _error(self, record, process, error):
         if error == QProcess.WriteError:
             self._break_admission(process)
-        if record.process is process and error == QProcess.FailedToStart:
-            self.subagent_admission.owner_exited(process)
-            self._admission_broken.discard(process)
-            record.process = None
-            record.crashed = True
-            self.event.emit(record, {"type": "exit", "message": "Pi 内核启动失败，请检查 Node.js 和内核设置"})
-            process.deleteLater()
+        if error == QProcess.FailedToStart:
+            self._finalize_output(record, process, "Pi 内核启动失败，请检查 Node.js 和内核设置")
 
     def _finished(self, record, process):
-        if record.process is process:
+        output = self._outputs.get(process)
+        if output is None or output.eof:
+            return
+        output.eof = True
+        if self.closing or record.process is not process:
+            self._finalize_output(record, process)
+        else:
+            record.draining_finished = True
             self._read(record, process)
-            self._cancel_catalogs(record)
-            record.process = None
+
+    def after_finished_output(self, record, callback):
+        """Defer stop follow-up until the old process has emitted its own tail."""
+        output = self._outputs.get(record.process)
+        if output is not None and output.eof:
+            output.after.append(callback)
+        else:
+            QTimer.singleShot(0, callback)
+
+    def _finalize_output(self, record, process, message=None):
+        output = self._outputs.pop(process, None)
+        if output is None:
+            return
+        output.timer.stop()
+        try:
+            if record.process is process:
+                try:
+                    self._cancel_catalogs(record)
+                finally:
+                    record.process = None
+                    record.draining_finished = False
+                    if not self.closing:
+                        record.crashed = True
+                        event = {"type": "exit"}
+                        if message is not None:
+                            event["message"] = message
+                        self.event.emit(record, event)
+        finally:
+            self.subagent_admission.owner_exited(process)
+            self._admission_broken.discard(process)
+            self.retiring.discard(process)
+            process.deleteLater()
             if not self.closing:
-                record.crashed = True
-                self.event.emit(record, {"type": "exit"})
-        self.subagent_admission.owner_exited(process)
-        self._admission_broken.discard(process)
-        self.retiring.discard(process)
-        process.deleteLater()
+                for callback in output.after:
+                    QTimer.singleShot(0, callback)
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
@@ -370,8 +475,17 @@ class PiSessionPool(QObject):
         self.subagent_admission.remove_waiters(process)
         self.write(record, {"type": "shutdown"})
         record.process, record.ready, record.stale = None, False, False
+        record.draining_finished = False
+        if (output := self._outputs.get(process)) is not None:
+            output.timer.stop()
+            if not output.draining:
+                output.data.clear()
+                output.start = output.scanned = 0
         if record.background_jobs_active:
             self.event.emit(record, {"type": "background_jobs", "jobs": []})
+        if output is not None and output.eof:
+            self._finalize_output(record, process)
+            return
         self.retiring.add(process)
         timer = QTimer(process)
         timer.setSingleShot(True)
@@ -382,7 +496,7 @@ class PiSessionPool(QObject):
     def protected(record, side=True):
         # A running side question keeps its process; it is cancelled only by
         # clearing the side history or deleting the session.
-        return (record.busy or record.subagents_active or record.background_jobs_active
+        return (getattr(record, 'draining_finished', False) is True or record.busy or record.subagents_active or record.background_jobs_active
                 or bool(record.approval) or record.async_compaction_running
                 or (side and record.side_running))
 

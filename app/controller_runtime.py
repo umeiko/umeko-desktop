@@ -356,7 +356,8 @@ class PiControllerMixin:
         locked = getattr(plugins, 'checkpoint_locked', None)
         if callable(locked) and locked(record.workspace):
             return False
-        if record.busy or record.approval or self._kernel_busy:
+        if (record.busy or record.approval or self._kernel_busy
+                or getattr(record, 'draining_finished', False) is True):
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
             self._pool.retire(record)
@@ -1030,7 +1031,10 @@ class PiControllerMixin:
                         text, steering = pending
                         if record is not self._view or not self._send(text, steering):
                             self._restore_queued(record, [text])
-                    QTimer.singleShot(0, send_after_stop)
+                    if getattr(record, 'draining_finished', False) is True:
+                        self._pool.after_finished_output(record, send_after_stop)
+                    else:
+                        QTimer.singleShot(0, send_after_stop)
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
@@ -1102,6 +1106,9 @@ class PiControllerMixin:
 
             def finish_unresponsive_stop():
                 if self._closing or record.stop_token != token:
+                    return
+                if getattr(record, 'draining_finished', False) is True:
+                    self._pool.after_finished_output(record, finish_unresponsive_stop)
                     return
                 if record.stop_state not in STOP_TERMINAL.values():
                     self._handle_pi_event(record, {'type': 'stop_state', 'state': 'timed_out', 'unconfirmed': True})
