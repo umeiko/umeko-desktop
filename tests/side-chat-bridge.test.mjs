@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const bridge=fileURLToPath(new URL('../runtime/releases/coding-1.5.2/bridge.mjs',import.meta.url));
+const isSide = body => body.messages
+  .some(message => message.role === 'system' && JSON.stringify(message.content).includes('You are a side-chat assistant'));
+const snapshot = body => JSON.parse(body.messages.filter(message => message.role === 'tool').at(-1).content);
+const toolNames = body => body.tools.map(tool => tool.function.name);
+
+async function fixture(t){
+  const root=mkdtempSync(join(tmpdir(),'umeko-side-chat-')),cwd=join(root,'work'),agentDir=join(root,'agent'),sessions=join(root,'sessions');
+  for(const path of [cwd,agentDir,join(agentDir,'extensions'),sessions])mkdirSync(path,{recursive:true});
+  const gate=join(root,'release-tool'),executed=join(root,'tool-runs');
+  writeFileSync(join(agentDir,'extensions','fixture.mjs'),`import {existsSync,appendFileSync} from 'node:fs';export default pi=>{
+    pi.registerTool({name:'slow_probe',label:'Slow probe',description:'Waits until the test releases it',parameters:{type:'object',properties:{path:{type:'string'}}},
+      execute:async()=>{appendFileSync(${JSON.stringify(executed)},'run\\n');while(!existsSync(${JSON.stringify(gate)}))await new Promise(r=>setTimeout(r,20));return {content:[{type:'text',text:'probe finished'}]};}});
+  };`);
+  writeFileSync(join(agentDir,'settings.json'),JSON.stringify({extensions:[join(agentDir,'extensions','fixture.mjs')],compaction:{enabled:false,reserveTokens:16384,keepRecentTokens:100}}));
+  const requests=[],sideScripts=[],mainScripts=[];const closed=[];
+  const chunk={id:'fixture',object:'chat.completion.chunk',created:1,model:'fixture'};
+  const sse=value=>`data: ${JSON.stringify({...chunk,...value})}\n\n`;
+  const server=createServer(async(req,res)=>{
+    let raw='';for await(const part of req)raw+=part;const body=JSON.parse(raw);requests.push(body);
+    res.on('close',()=>{if(!res.writableEnded)closed.push(body);});
+    const script=(isSide(body)?sideScripts:mainScripts).shift()||{text:isSide(body)?'side answer':'main answer'};
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    if(script.drop){res.write(sse({choices:[{index:0,delta:{role:'assistant',content:'partial '},finish_reason:null}]}));setTimeout(()=>res.destroy(),30);return;}
+    if(script.hold){res.write(sse({choices:[{index:0,delta:{role:'assistant',content:'thinking '},finish_reason:null}]}));return;}
+    const args=script.args||'{"path":"README.md"}';
+    const delta=script.tool?{role:'assistant',content:script.text||null,tool_calls:[{index:0,id:'call-'+requests.length,type:'function',function:{name:script.tool,arguments:args}}]}:{role:'assistant',content:script.text};
+    const input=Math.max(1000,Math.ceil(raw.length/4));
+    const usage={prompt_tokens:input,completion_tokens:7,total_tokens:input+7,prompt_tokens_details:{cached_tokens:900}};
+    res.end(sse({choices:[{index:0,delta,finish_reason:null}]})+sse({choices:[{index:0,delta:{},finish_reason:script.tool?'tool_calls':'stop'}],usage})+'data: [DONE]\n\n');
+  });
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  const process=spawn(globalThis.process.execPath,[bridge],{cwd,stdio:['pipe','pipe','pipe'],windowsHide:true});
+  const events=[];let buffer='',stderr='';process.stderr.on('data',v=>stderr+=v);
+  process.stdout.on('data',v=>{buffer+=v;let n;while((n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n);buffer=buffer.slice(n+1);if(line)events.push(JSON.parse(line));}});
+  const send=value=>process.stdin.write(JSON.stringify(value)+'\n');
+  const wait=async(predicate,label='')=>{const until=Date.now()+30000;while(Date.now()<until){const found=predicate();if(found)return found;if(process.exitCode!==null)throw Error('Pi exited: '+stderr);await new Promise(done=>setTimeout(done,20));}throw Error('Timed out '+label+': '+JSON.stringify(events.slice(-4))+' '+stderr);};
+  const done=()=>events.filter(e=>e.type==='done').length;
+  t.after(async()=>{writeFileSync(gate,'go');if(process.exitCode===null){send({type:'shutdown'});await new Promise(r=>process.once('exit',r));}server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});});
+  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models:[{id:'fixture',contextWindow:128000}],gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
+  await wait(()=>done()>0,'init');
+  const sideDone=id=>wait(()=>events.find(e=>e.type==='side_done'&&e.id===id),id);
+  const ask=(id,question,history=[],model)=>{
+    const modelInfo=model ? {id:model,contextWindow:128000} : undefined;
+    send({type:'side_question',id,question,history,model,modelInfo});return sideDone(id);
+  };
+  return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,events,send,wait,done,ask,sideDone,
+    mainRequests:()=>requests.filter(body=>!isSide(body)),sideRequests:()=>requests.filter(isSide),
+    sessionFile:()=>events.filter(e=>e.type==='state').at(-1)?.session?.file||events.filter(e=>e.type==='session').at(-1)?.session?.file};
+}
+
+test('side context reflects an approval and a running tool without interrupting the main turn',{timeout:120000},async t=>{
+  const f=await fixture(t);
+  f.mainScripts.push({tool:'bash',args:'{"command":"echo approved-step"}',text:'I need to run a command.'},
+    {tool:'slow_probe',text:'I will probe README.md first.'},{text:'main finished'});
+  f.send({type:'tool_permission_mode',mode:'ask',language:'en'});
+  const before=f.done();
+  f.send({type:'prompt',text:'Run the probe',model:'fixture'});
+  const approval=await f.wait(()=>f.events.find(e=>e.type==='ui_request'),'approval');
+  const mark=f.events.length;
+  f.sideScripts.push({tool:'spec_main_chat',args:'{}'},{text:'Waiting for approval'});
+  const answer=await f.ask('q-approval','What is the main task waiting for?');
+  assert.equal(answer.state,'done',JSON.stringify(answer));
+  assert.ok(!f.events.slice(mark).some(e=>['error','done','queue','queue_update','queue_rejected','ui_request','agent_run'].includes(e.type)));
+  const waiting=snapshot(f.sideRequests().at(-1));
+  assert.equal(waiting.status,'awaiting_approval');
+  assert.equal(waiting.toolCalls.at(-1).name,'bash');
+  assert.equal(waiting.userQuestions.at(-1).text,'Run the probe');
+  f.send({type:'ui_response',id:approval.id,value:true});
+  await f.wait(()=>existsSync(f.executed),'tool start');
+  f.sideScripts.push({tool:'spec_main_chat',args:'{}'},{text:'A tool is running'});
+  const running=await f.ask('q-tool','现在在做什么');
+  const side=f.sideRequests().at(-1),main=f.mainRequests().at(-1);
+  assert.deepEqual(toolNames(side).sort(), [...toolNames(main),'spec_main_chat'].sort());
+  const latest=snapshot(side);
+  assert.equal(latest.status,'running');
+  assert.deepEqual(latest.toolCalls.at(-1),{name:'slow_probe',arguments:'{"path":"README.md"}',status:'pending'});
+  assert.match(latest.assistantOutput.join(' '),/I will probe README.md first/);
+  assert.equal(running.state,'done');
+  assert.equal(f.done(),before,'side question finished the main run');
+  writeFileSync(f.gate,'go');
+  await f.wait(()=>f.done()>before,'main done');
+  assert.equal(f.events.filter(e=>e.type==='message'&&e.role==='assistant').at(-1).text,'main finished');
+  assert.ok(f.mainRequests().every(body=>!JSON.stringify(body).includes('现在在做什么')));
+  const usage=await f.wait(()=>f.events.filter(e=>e.type==='side_usage_totals').at(-1)?.side?.input>0&&f.events.filter(e=>e.type==='side_usage_totals').at(-1),'usage');
+  assert.equal(usage.side.cacheRead,3600);
+  const entries=readFileSync(f.sessionFile(),'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(entries.filter(e=>e.type==='usage'&&e.kind==='side_chat').length,4);
+  assert.ok(!entries.some(e=>e.type==='message'&&JSON.stringify(e).includes('现在在做什么')));
+});
+
+test('side chat restores its history, selects its own model, and runs workspace tools',{timeout:120000},async t=>{
+  const f=await fixture(t);
+  writeFileSync(join(f.cwd,'README.md'),'LOCAL_WORKSPACE_RESULT');
+  f.mainScripts.push({text:'FINAL_MAIN_REPLY'});
+  const before=f.done();
+  f.send({type:'prompt',text:'Say hello',model:'fixture'});
+  await f.wait(()=>f.done()>before,'main reply');
+  f.sideScripts.push({tool:'spec_main_chat',args:'{}'}, {tool:'read'}, {text:'side finished'});
+  const answer=await f.ask('q-idle','What did you say?',[{question:'earlier question',answer:'earlier answer'}],'side-model');
+  assert.equal(answer.state,'done',JSON.stringify(answer));
+  const [first,context,last]=f.sideRequests();
+  assert.equal(first.model,'side-model');
+  assert.match(JSON.stringify(first.messages),/Make a habit of calling spec_main_chat/);
+  assert.doesNotMatch(JSON.stringify(first.messages),/FINAL_MAIN_REPLY/);
+  assert.match(JSON.stringify(first.messages),/earlier question.*earlier answer/);
+  assert.match(snapshot(context).assistantOutput.join(' '),/FINAL_MAIN_REPLY/);
+  assert.match(JSON.stringify(last.messages),/LOCAL_WORKSPACE_RESULT/);
+  assert.ok(f.events.some(e=>e.type==='side_tool'&&e.tool.name==='read'&&e.tool.state==='done'));
+  assert.ok(f.mainRequests().every(body=>body.model==='fixture'));
+});
+
+test('side chat cancellation closes its running request',{timeout:120000},async t=>{
+  const f=await fixture(t);
+  f.sideScripts.push({hold:true});
+  f.send({type:'side_question',id:'q-hold',question:'Hold on',history:[]});
+  await f.wait(()=>f.events.some(e=>e.type==='side_delta'&&e.id==='q-hold'));
+  f.send({type:'side_cancel',ids:['q-hold']});
+  const cancelled=await f.sideDone('q-hold');
+  assert.equal(cancelled.state,'cancelled');
+  await f.wait(()=>f.closed.some(isSide),'server saw the disconnect');
+});
