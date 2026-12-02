@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -263,22 +265,34 @@ def patch_powershell_formatted_output(release: Path):
         return
     text = path.read_text(encoding="utf-8")
     original = (
-        r'if ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
+        r'\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
         r'("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1'
     )
     # 正常结束脚本时，Windows PowerShell 5.1 会写出仍待格式化的对象。
     replacement = (
-        r'if ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
+        r'\n;\nif ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
         r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { exit 1 }'
     )
-    if replacement in text:
-        return
-    if text.count(original) != 1:
+    digest = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
+    marker = "// umeko-powershell-exit "
+    declaration = re.compile(
+        rf"^(?:{re.escape(marker)}[0-9a-f]{{64}}\n)?"
+        r"const WINDOWS_POWERSHELL_EXIT_SUFFIX = '([^\n]*)';$", re.MULTILINE
+    )
+    matches = list(declaration.finditer(text))
+    updated = f"{marker}{digest}\nconst WINDOWS_POWERSHELL_EXIT_SUFFIX = '{replacement}';"
+    if len(matches) != 1:
         raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    match = matches[0]
+    if match[0] == updated:
+        return
+    if not match[0].startswith(marker) and match[1] not in (original, replacement):
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    text = text[:match.start()] + updated + text[match.end():]
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
-            output.write(text.replace(original, replacement, 1))
+            output.write(text)
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)

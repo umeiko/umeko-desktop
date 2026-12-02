@@ -31,6 +31,13 @@ class RuntimeReaderTests(unittest.TestCase):
             self.assertEqual(tool.read_text(encoding="utf-8"), patched)
             prefix = ast.literal_eval(re.search(r"^const UTF8_OUTPUT_PREFIX = (.+);$", patched, re.M)[1])
             suffix = ast.literal_eval(re.search(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = (.+);$", patched, re.M)[1])
+            old_patch = re.sub(r"^// umeko-powershell-exit [0-9a-f]{64}$",
+                               "// umeko-powershell-exit " + "0" * 64, patched, flags=re.M)
+            old_patch = re.sub(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = .+;$",
+                               "const WINDOWS_POWERSHELL_EXIT_SUFFIX = 'exit 0';", old_patch, flags=re.M)
+            tool.write_text(old_patch, encoding="utf-8")
+            patch_powershell_formatted_output(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
             workspace = release / "中文 目录"
             workspace.mkdir()
             workspace = workspace.resolve()
