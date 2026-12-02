@@ -233,7 +233,7 @@ const umekoControl = createUmekoControl({
     readOnly: !!config?.pluginSessionPolicy,
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
-  getPetReminderBinding: () => config?.petReminderBinding || '',
+  getReminderBinding: () => config?.reminderBinding || '',
   remoteOperation(operation, args, signal, onUpdate) {
     if (operation === "remote-environments.test") return remoteEnvironments.test(args, signal, onUpdate);
     if (operation === "remote-environments.browse") return remoteEnvironments.browse(args, signal);
@@ -798,7 +798,7 @@ function exposeNativeTools(session) {
     session.setActiveToolsByName([...new Set([UMEKO_TOOL,
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(currentRun?.imTurn ? [SEND_TO_WELINK] : []),
-      ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.petReminderBinding ? [REMINDER] : []),
+      ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1096,7 +1096,7 @@ async function init(input) {
           ] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
-              petAssistant: Boolean(input.petAssistantBinding), reminderAssistant: Boolean(input.petReminderBinding),
+              petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               getWelinkTurn: activeWelinkTurn,
             })},

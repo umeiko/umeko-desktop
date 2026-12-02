@@ -50,6 +50,8 @@ class DesktopPlugins(QObject):
         tasks = getattr(backend, '_task_records', None)
         if tasks is not None:
             tasks.changed.connect(self._task_records_changed)
+        from .desktop_reminders import DesktopReminders
+        self.reminders = DesktopReminders(self)
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
@@ -677,6 +679,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self.reminders.close()
         self.global_agents.close()
         self._pet.close()
         processes=[w["process"] for w in self.workers.values() if 'process' in w]
