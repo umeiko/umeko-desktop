@@ -58,7 +58,7 @@ try:
     assert {row['id'] for row in backend.desktopPlugins.rows} == {
         'file-tree', 'git-viewer', 'desktop-pet', 'terminal', 'global-agents', 'pi-manager',
         'change-review', 'skill-manager', 'widget-market', 'system-prompt',
-        'scheduled-tasks',
+        'scheduled-tasks', 'side-chat',
     }
     assert backend.desktopPlugins.enabled('scheduled-tasks')
     assert backend.desktopPlugins.enabled('terminal')
@@ -78,12 +78,12 @@ try:
     check_launcher_boundary()
     click('desktopPluginMenuButton')
     wait(lambda:find('desktopPluginSessionMenu').property('desiredOpen') and not find('desktopPluginSessionMenu').property('animating'),'Plugin menu did not open')
-    assert find('desktopPluginQuickList').property('count')==7
+    assert find('desktopPluginQuickList').property('count')==8
     assert not manager.enabled('task-records')
     window.grabWindow().save(str(out/'quick-menu.png'))
     backend.setLanguage('en')
     widget_names = {'global-agents':'Global Agents', 'pi-manager':'Plugin management',
-                    'file-tree':'File Manager', 'git-viewer':'Version Control', 'terminal':'Terminal'}
+                    'file-tree':'File Manager', 'git-viewer':'Version Control', 'terminal':'Terminal', 'side-chat':'Side chat'}
     for widget, expected in widget_names.items():
         entry = find('openDesktopPlugin_' + widget)
         assert entry is not None and entry.property('text') == expected, widget
@@ -100,7 +100,7 @@ try:
     manager.setSessionEnabled('git-viewer',False)
     click('desktopPluginMenuButton')
     wait(lambda:not find('desktopPluginSessionMenu').property('animating'),'Filtered menu did not settle')
-    assert find('desktopPluginQuickList').property('count')==6
+    assert find('desktopPluginQuickList').property('count')==7
     click('openDesktopPlugin_file-tree')
     wait(lambda:find('fileTreeEntries') is not None and find('fileTreeEntries').property('count')>=3,'Tree did not load')
     assert window.property('page')=='chat';assert find('webPane').property('mode')=='plugin'
@@ -247,6 +247,7 @@ try:
     manager.setSessionEnabled('file-tree',False);manager.setSessionEnabled('git-viewer',False);manager.setEnabled('global-agents',False);manager.setSessionEnabled('pi-manager',False);manager.setSessionEnabled('skill-manager',False);manager.setSessionEnabled('widget-market',False);manager.setSessionEnabled('task-records',False)
     manager.setEnabled('scheduled-tasks',False)
     manager.setEnabled('terminal',False)
+    manager.setSessionEnabled('side-chat',False)
     click('desktopPluginMenuButton')
     wait(lambda:find('desktopPluginSessionMenu').property('desiredOpen') and not find('desktopPluginSessionMenu').property('animating'),'Empty plugin menu did not open')
     assert find('desktopPluginQuickList').property('count')==0

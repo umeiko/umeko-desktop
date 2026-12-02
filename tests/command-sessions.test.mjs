@@ -34,18 +34,31 @@ test("background commands keep interactive stdin while foreground commands start
 });
 
 test("a long explicit timeout remains a hard deadline after yielding", async () => {
-  const adapter = createBackgroundJobsExtension();
+  const states = [];
+  const adapter = createBackgroundJobsExtension({ onBackgroundChange: (id, job) => states.push({ id, job }) });
   const jobs = await adapter.getManager("deadline");
   try {
-    const result = await adapter.foreground({
+    const pending = adapter.foreground({
       sessionId: "deadline", command: "sleep 45", cwd: process.cwd(), onData() {},
       timeoutMs: DEFAULT_YIELD_MS + 1500,
     });
+    const launchDeadline = Date.now() + 5000;
+    while (!jobs.list().length && Date.now() < launchDeadline) await new Promise(done => setTimeout(done, 10));
+    const [foreground] = jobs.list();
+    assert.ok(foreground);
+    await assert.rejects(jobs.stopBackground(foreground.id), /foreground/);
+    assert.deepEqual(states, []);
+    const result = await pending;
     assert.equal(result.commandSession.status, "running");
+    assert.equal(states[0].id, "deadline");
+    assert.equal(states[0].job.id, result.commandSession.id);
+    assert.equal(states[0].job.status, "running");
     await assert.rejects(jobs.write(result.commandSession.id, "y\n"), /Standard input is closed/);
     const completed = await jobs.wait(result.commandSession.id, { timeoutMs: 5000 });
     assert.equal(completed.status, "killed");
     assert.equal(completed.reason, "timeout");
+    assert.deepEqual(states.map(({ job }) => [job.status, job.stopping]),
+      [["running", false], ["running", true], ["killed", false]]);
   } finally {
     await adapter.disposeAll();
     await rm(jobs.directory, { recursive: true, force: true });

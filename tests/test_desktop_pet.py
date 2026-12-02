@@ -46,6 +46,7 @@ class PetTests(unittest.TestCase):
         self.path=Path(self.temp.name).resolve();self.host=Host(self.path)
         self.manager=DesktopPlugins(self.host);self.addCleanup(self.manager.close)
         self.pet=self.manager.pet
+        self.manager.reminders.start()
     def wait(self,predicate):
         import time
         until=time.monotonic()+10
@@ -463,7 +464,7 @@ class PetTests(unittest.TestCase):
         self.pet.openReminders(next_item['id'],False)
         self.assertEqual(self.pet.reminderCard,[])
 
-    def test_reminder_lifecycle_stop_and_reenable_recovers_overdue_card(self):
+    def test_reminder_scheduler_outlives_the_pet_and_uses_one_presentation_route(self):
         now = [datetime(2026, 11, 2, 8, tzinfo=timezone.utc)]
         self.pet.reminders.clock = lambda: now[0]
         self.pet.configure({'visible':True})
@@ -471,17 +472,19 @@ class PetTests(unittest.TestCase):
                               'dueAt':(now[0] + timedelta(minutes=2)).isoformat()})['item']
         self.assertTrue(self.pet.reminders.running)
         self.assertIsNotNone(self.pet.reminders._handle)
-        old_callback = self.pet.reminders._handle
+        notifications = []
+        self.manager.reminders.systemDue.connect(notifications.extend)
         self.manager.setEnabled('desktop-pet', False)
-        self.assertFalse(self.pet.reminders.running)
-        self.assertIsNone(self.pet.reminders._handle)
-        self.assertFalse(old_callback.timer.isActive())
+        self.assertTrue(self.manager.reminders.running)
         now[0] += timedelta(minutes=3)
         self.pet.reminders.check()
         self.assertEqual(self.pet.reminderCard, [])
+        self.assertEqual([row['id'] for row in notifications], [item['id']])
         self.manager.setEnabled('desktop-pet', True)
         self.assertTrue(self.pet.reminders.running)
         self.assertEqual([row['id'] for row in self.pet.reminderCard], [item['id']])
+        self.pet.handle('createItem', {'title': 'with pet', 'dueAt': now[0].isoformat()})
+        self.assertEqual([row['id'] for row in notifications], [item['id']])
         self.manager.close()
         self.assertFalse(self.pet.reminders.running)
         self.assertTrue(self.pet.reminders.closed)

@@ -1,18 +1,20 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "ReasoningLevels.js" as Reasoning
 
 Item {
     id: root
     property bool launchMode: false
     readonly property bool modelConfigured: !!backend.config.selectedModel || backend.modelGroupSelected
+    readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
-    height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
+    readonly property var dictation: backend.voiceInput || null
+    height: (launchMode ? 116 : 157) + footer.height - 33 + livePreview.height
+        + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
     signal chooseFiles()
     signal messageSent()
@@ -27,6 +29,7 @@ Item {
         }
     }
     function focusInput() { prompt.forceActiveFocus() }
+    function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
@@ -46,6 +49,19 @@ Item {
     }
     Connections { target: backend; function onEditorText(text) { root.setText(text) } }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
+    Connections {
+        target: root.dictation
+        enabled: root.visible && !root.launchMode
+        function onRecognized(text) {
+            const position = prompt.cursorPosition
+            const prefix = position > 0 && !/\s$/.test(prompt.text.slice(0, position)) ? " " : ""
+            const suffix = position < prompt.text.length && !/^\s/.test(prompt.text.slice(position)) ? " " : ""
+            prompt.insert(position, prefix + text + suffix)
+            prompt.cursorPosition = position + prefix.length + text.length
+            root.focusInput()
+        }
+    }
+    onVisibleChanged: if (!visible && !launchMode && dictation) dictation.cancel()
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -76,6 +92,7 @@ Item {
             onRemoveRequested: id => backend.removeAttachment(id)
         }
         ScrollView {
+            id: editorScroll
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
@@ -100,19 +117,40 @@ Item {
                         }
                     }
                 }
-                onSubmitted: if (root.slashVisible) slashMenu.chooseSelection(); else root.sendMessage()
+                // "/btw <question>" sends the side question instead of picking a menu row.
+                onSubmitted: if (root.slashVisible && !/^\/(btw|side)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
+            }
+        }
+        Rectangle {
+            id: livePreview
+            objectName: "composerLiveTranscription"
+            readonly property string text: root.dictation ? root.dictation.liveText : ""
+            visible: !root.launchMode && text.length > 0
+            x: editorScroll.x; y: editorScroll.y + editorScroll.height
+            width: editorScroll.width; height: visible ? Theme.control(26) : 0
+            radius: 6; color: Theme.accentBg
+            Text {
+                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                text: livePreview.text; textFormat: Text.PlainText
+                verticalAlignment: Text.AlignVCenter; elide: Text.ElideLeft
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
             }
         }
         Item {
             id: footer; objectName: "composerToolbar"
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
-            readonly property real minimumModelWidth: root.launchMode ? 0 : Theme.control(96)
-            readonly property bool permissionTextVisible: width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + gap * 3
-            // Keep the four utility gaps within the live width during pane motion.
+            readonly property bool compactControls: width < Theme.control(330)
+            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.naturalWidth : Theme.control(96)
+            // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
+            readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
+                : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
+            readonly property real sendWidth: sendButton.width + (microphone.visible ? microphone.width + trailingRow.spacing : 0)
+            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendWidth + gap * 3
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
-            readonly property real utilityGap: Math.min(5, Math.max(0, (width - (utilityIcons.naturalWidth - 15) - permissionButton.width) / 4))
-            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + gap * 2
+            readonly property real utilityGap: root.launchMode ? 0
+                : Math.min(5, Math.max(0, (width - utilityIcons.controlsWidth - permissionButton.width) / utilityIcons.gapCount))
+            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendWidth + gap * 2
             readonly property real trailingBudget: width - (stacked ? 0 : utilityRow.implicitWidth + gap) - minimumModelWidth - gap
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
             // Advance widths match Row layout; glyph ink bounds vary by font/platform.
@@ -124,11 +162,16 @@ Item {
                 y: (Theme.control(33) - height) / 2
                 Row {
                     id: utilityIcons; objectName: "composerUtilityIcons"; spacing: footer.utilityGap
-                    readonly property real naturalWidth: attachButton.width + directoryButton.width + utilityDivider.width + contextIndicator.width + 15
-                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
-                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
+                    readonly property int gapCount: backgroundJobs.visible ? 5 : 4
+                    readonly property real fixedWidth: root.launchMode ? 0 : utilityDivider.width + contextIndicator.width
+                        + (backgroundJobs.visible ? backgroundJobs.width : 0)
+                    readonly property real controlsWidth: attachButton.width + (root.launchMode ? 0 : directoryButton.width) + fixedWidth
+                    readonly property real naturalWidth: controlsWidth + (root.launchMode ? 0 : (gapCount - 1) * 5)
+                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
+                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
                     Rectangle { id: utilityDivider; visible: !root.launchMode; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
                     ContextUsage { id: contextIndicator; visible: !root.launchMode }
+                    BackgroundJobs { id: backgroundJobs; available: !root.launchMode }
                 }
                 ActionButton {
                     visible: !root.launchMode;
@@ -136,7 +179,7 @@ Item {
                     glyph: "lock"; quiet: true; height: Theme.control(31)
                     readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
-                    width: footer.permissionTextVisible ? implicitWidth : Theme.control(31)
+                    width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
                     onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
@@ -175,37 +218,14 @@ Item {
                 hint: text || (backend.language === "en" ? "Choose capability (Ctrl+K)" : "选择能力（Ctrl+K）")
                 onClicked: root.modelConfigured ? root.chooseCapability() : root.configureProvider()
             }
-            ActionButton {
+            ModelSelectorButton {
+                id: modelButton
                 visible: !root.launchMode
-                id: modelButton; objectName: "modelSelector"; quiet: true; height: Theme.control(31)
+                compact: footer.compactControls
                 x: footer.stacked ? 0 : utilityRow.implicitWidth + footer.gap
                 y: footer.height - Theme.control(33) + (Theme.control(33) - height) / 2
                 width: Math.max(0, Math.min(Theme.control(350), naturalWidth, footer.width - x - trailingRow.width - footer.gap))
-                readonly property bool useDshModels: backend.sessionBackend === "dsh" && backend.dshOwnConfig === true
-                readonly property string providerName: { if (useDshModels) return I18n.t(backend.dshProviderName); if (backend.modelGroupSelected) return I18n.t("模型组"); const p = backend.config.providers.find(p => p.id === backend.config.selectedProvider); return p ? p.name : I18n.t("选择供应商") }
-                readonly property string modelName: useDshModels ? I18n.t(backend.dshModelName) : backend.modelGroupSelected ? "" : backend.config.selectedModel
-                readonly property string effort: !backend.modelGroupSelected && backend.reasoningEffort !== "off"
-                    ? "· " + (!useDshModels && Reasoning.isSwitchOnly(backend.reasoningFormat)
-                        ? I18n.reasoningLabel("开启") : Reasoning.label(backend.reasoningEffort)) : ""
-                readonly property real naturalWidth: providerMetrics.advanceWidth + (modelName.length ? slashMetrics.advanceWidth + Math.min(modelMetrics.advanceWidth, Theme.control(135)) + 14 : 0) + (effort.length ? effortMetrics.advanceWidth + 7 : 0) + Theme.icon(12) + 27
-                readonly property real namesWidth: Math.max(0, width - 20 - Theme.icon(12) - 7 - (effortBadge.visible ? effortMetrics.advanceWidth + 7 : 0))
-                readonly property bool showProvider: !modelName.length || namesWidth >= Math.min(providerMetrics.advanceWidth, Theme.control(48)) + Math.min(modelMetrics.advanceWidth, Theme.control(90)) + slashMetrics.advanceWidth + 14
-                readonly property real providerWidth: Math.min(providerMetrics.advanceWidth, modelName.length ? Math.max(Math.min(providerMetrics.advanceWidth, Theme.control(48)), namesWidth - Math.min(modelMetrics.advanceWidth, Theme.control(135)) - slashMetrics.advanceWidth - 14) : namesWidth)
-                hint: (backend.sessionBackend === "dsh" ? "DeepSeek Harness · " : "") + providerName + (modelName.length ? " / " + modelName : "") + (effort.length ? " " + effort : "")
-                Accessible.name: hint
-                TextMetrics { renderType: Text.QtRendering; id: providerMetrics; text: modelButton.providerName; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: modelMetrics; text: modelButton.modelName; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: slashMetrics; text: "/"; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: effortMetrics; text: modelButton.effort; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
                 onClicked: root.openModels()
-                contentItem: Item { clip: true; Row {
-                    id: modelRow; objectName: "composerModelLabels"; spacing: 7; anchors.verticalCenter: parent.verticalCenter; x: 10
-                    Text { id: providerText; objectName: "composerProviderName"; visible: modelButton.showProvider; width: modelButton.providerWidth; text: modelButton.providerName; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Text { visible: providerText.visible && modelButton.modelName.length > 0; width: slashMetrics.advanceWidth; text: "/"; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                    Text { objectName: "composerModelName"; visible: modelButton.modelName.length > 0; width: Math.min(modelMetrics.advanceWidth, Math.max(0, modelButton.namesWidth - (providerText.visible ? providerText.width + slashMetrics.advanceWidth + 14 : 0))); text: modelButton.modelName; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Text { id: effortBadge; objectName: "reasoningEffortBadge"; width: effortMetrics.advanceWidth; visible: modelButton.effort.length > 0 && modelButton.width >= effortMetrics.advanceWidth + Theme.icon(12) + Theme.control(36) + 34; text: modelButton.effort; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Glyph { objectName: "composerModelChevron"; name: "chevron-down"; width: Theme.icon(12); height: Theme.icon(12); anchors.verticalCenter: parent.verticalCenter }
-                } }
             }
             Text {
                 id: modelSwitchHint; objectName: "modelSwitchHint"
@@ -218,16 +238,36 @@ Item {
             Row {
                 id: trailingRow; objectName: "composerSendControls"
                 anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 13
-                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + width + 13; anchors.verticalCenter: parent.verticalCenter }
+                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= footer.sendWidth + width + trailingRow.spacing; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     id: statusText; objectName: "composerStatus"
-                    readonly property real availableWidth: footer.trailingBudget - sendButton.width
+                    readonly property real availableWidth: footer.trailingBudget - footer.sendWidth
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
                     text: backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
                     color: Theme.muted; anchors.verticalCenter: parent.verticalCenter
+                }
+                ActionButton {
+                    id: microphone
+                    objectName: "composerMicrophone"
+                    readonly property string phase: root.dictation ? root.dictation.phase : "idle"
+                    visible: !root.launchMode && !!root.dictation && backend.multimodalPreferences.transcription.voiceInputEnabled
+                    enabled: phase === "idle" || phase === "recording"
+                    width: Theme.control(33); height: width
+                    glyph: phase === "recording" ? "stop" : phase === "transcribing" ? "" : "microphone"
+                    quiet: true; destructive: phase === "recording"
+                    hint: phase === "recording" ? I18n.t("结束语音输入")
+                        : phase === "transcribing" ? I18n.t("正在识别语音…") : I18n.t("开始语音输入")
+                    Accessible.name: hint
+                    onClicked: root.dictation.toggle()
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        width: Theme.icon(19); height: width
+                        running: microphone.phase === "transcribing"
+                        visible: running
+                    }
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"

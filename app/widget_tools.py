@@ -1,0 +1,125 @@
+"""Route manifest-declared Widget tools to the owning application worker."""
+
+import json
+import re
+
+
+TOOL_NAME = re.compile(r'(?:widget_|send_to_)[a-z0-9_]+')
+RESERVED_TOOLS = {'send_to_user'}
+
+
+class WidgetTools:
+    def __init__(self, manager):
+        self.manager = manager
+        self.bindings = {}
+        self.pending = {}
+        self.warned = set()
+
+    def declarations(self, widget):
+        entry = self.manager.entries.get(widget, {})
+        if entry.get('lifecycle') != 'application' or 'sessions.manage' not in entry.get('permissions', []):
+            return []
+        agent = entry.get('agent', {})
+        methods = agent.get('methods', {})
+        declared = agent.get('tools', {})
+        if not isinstance(declared, dict) or len(declared) > 16:
+            return []
+        tools = []
+        for name, declaration in declared.items():
+            if not TOOL_NAME.fullmatch(name) or len(name) > 64 or name in RESERVED_TOOLS or not isinstance(declaration, dict):
+                continue
+            method, scope = declaration.get('method'), declaration.get('scope')
+            if not isinstance(method, str) or method not in methods or scope not in ('binding', 'channel'):
+                continue
+            spec = methods[method]
+            tools.append({'name': name, 'widget': widget, 'method': method, 'scope': scope,
+                          'description': spec['description'], 'parameters': spec['parameters']})
+        return tools
+
+    def catalog(self):
+        declarations = [tool for widget in self.manager.entries for tool in self.declarations(widget)]
+        counts = {}
+        for tool in declarations:
+            name = tool['name']
+            counts[name] = counts.get(name, 0) + 1
+        return [tool for tool in declarations if counts[tool['name']] == 1]
+
+    def set_bindings(self, widget, agents):
+        bus = self.manager.global_agents
+        previous = self.bindings.get(widget, set())
+        changed = previous ^ agents
+        if not changed:
+            return
+        if agents:
+            self.bindings[widget] = agents
+        else:
+            self.bindings.pop(widget, None)
+        for record in self.manager.b._pool.records.values():
+            if getattr(record, 'global_agent', '') in changed and record.process:
+                record.stale = True
+        if bus.active:
+            bus.changed(persist=False)
+
+    def bind(self, widget, args):
+        agents = args.get('agents')
+        if (set(args) != {'agents'} or not isinstance(agents, list) or len(agents) > 16
+                or any(not isinstance(agent, str) or not re.fullmatch(r'[a-f0-9]{32}', agent) for agent in agents)
+                or not any(tool['scope'] == 'binding' for tool in self.declarations(widget))):
+            raise ValueError('Invalid Widget tool bindings')
+        bus = self.manager.global_agents
+        self.set_bindings(widget, set(agents) & bus.agents.keys() - {bus.pet_assistant_id})
+        return {}
+
+    def active(self, record=None, *, agent=''):
+        bus = self.manager.global_agents
+        identifier = record.global_agent if record else agent
+        if not bus.active or identifier not in bus.agents:
+            return []
+        run = bus.im_channel.active.get(record.key) if record else None
+        sandbox = getattr(self.manager.b, 'windowsSandbox', None)
+        tools = []
+        for tool in self.catalog():
+            widget = tool['widget']
+            if not self.manager.enabled(widget) or not self.manager.workers.get(widget, {}).get('ready'):
+                continue
+            if sandbox is not None and sandbox.state['enabled'] and 'process.execute' in self.manager.entries[widget]['permissions']:
+                continue
+            if tool['scope'] == 'binding' and identifier in self.bindings.get(widget, ()):
+                tools.append(tool)
+            elif tool['scope'] == 'channel' and run and run.record is record and run.interactive and run.widget == widget:
+                tools.append(tool)
+        return tools
+
+    def call(self, record, args, reply):
+        if (not isinstance(args, dict) or set(args) != {'name', 'arguments'}
+                or not isinstance(args['arguments'], dict)):
+            return {'ok': False, 'error': 'Invalid Widget tool arguments'}
+        tool = next((item for item in self.active(record) if item['name'] == args['name']), None)
+        if tool is None:
+            return {'ok': False, 'error': '当前会话没有该 Widget 工具的权限。'}
+        session = {'token': record.key, 'id': record.id, 'boundAgent': record.global_agent}
+        if tool['scope'] == 'channel':
+            session['channelTurn'] = self.manager.global_agents.im_channel.active[record.key].id
+        token = self.manager.call_for(tool['widget'], tool['method'], json.dumps(args['arguments'], ensure_ascii=False),
+                                      agent=True, session=session, timeout_ms=35000)
+        if not token:
+            return {'ok': False, 'error': 'Widget 暂时无法处理工具请求。'}
+        self.pending[token] = (record, tool, session.get('channelTurn'), reply)
+        return None
+
+    def complete(self, token, value):
+        if pending := self.pending.pop(token, None):
+            record, tool, turn, reply = pending
+            run = self.manager.global_agents.im_channel.active.get(record.key)
+            if tool not in self.active(record) or turn and (not run or run.id != turn):
+                value = {'ok': False, 'error': 'Widget 工具的权限或当前回合已变化。'}
+            reply(value)
+
+    def ready(self, widget, entry):
+        from .im_widget_channel import WIDGET_ID
+        version = (widget, entry.get('version', ''))
+        if (widget == WIDGET_ID and version not in self.warned
+                and not any(tool['scope'] == 'channel' for tool in self.declarations(widget))):
+            self.warned.add(version)
+            return f'“{entry["name"]}”依赖新版 Umeko 已移除的宿主工具。请卸载当前 Widget 并安装最新版。'
+        return ''

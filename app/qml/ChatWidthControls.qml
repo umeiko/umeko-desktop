@@ -42,8 +42,8 @@ Item {
     }
     readonly property real edgeInset: Math.max(108, Theme.control(76) + 32)
     readonly property bool expandable: width >= 850 + 2 * (edgeInset + 64)
-    readonly property real defaultComposerMargin: Math.max(47, (width - 850) / 2)
-    readonly property real defaultConversationMargin: Math.max(38, (width - 830) / 2)
+    readonly property real defaultComposerMargin: Math.max(Math.min(47, Math.max(12, (width - 280) / 4)), (width - 850) / 2)
+    readonly property real defaultConversationMargin: Math.max(Math.min(38, Math.max(12, (width - 280) / 4)), (width - 830) / 2)
     property real leftReveal: expandable && expandedLeft ? 1 : 0
     property real rightReveal: expandable && expandedRight ? 1 : 0
     readonly property real composerLeft: defaultComposerMargin - leftReveal * (defaultComposerMargin - edgeInset)

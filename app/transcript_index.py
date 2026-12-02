@@ -21,9 +21,9 @@ from pathlib import Path
 
 from .chat_model import ChatModel
 from .message_attachments import split_attachments
-from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view
+from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view
 
-SCHEMA = 7
+SCHEMA = 8
 LARGE_FILE = 256 * 1024
 PAGE_ROWS = 24
 GROUP_MESSAGES = 16
@@ -106,12 +106,17 @@ class WeightedLRU:
             self.weight -= weight
 
 
+# Display formula delimiters; an escaped dollar is not one.
+DISPLAY_MATH = re.compile(r'\\\\|\\\$|(\$\$|\\\[|\\\])')
+
+
 def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
     """Keep fences balanced and table headers available across large blocks."""
     if len(text) <= limit:
         yield (text, '', False) if with_metadata else text
         return
     pending, count, fence, table, previous = [], 0, '', (), ''
+    math = False  # inside a $$ or \[ display formula: split after it closes
     fence_has_text = False
     copy_prefix, copy_join = '', False
     fence_pattern = re.compile(r'^ {0,3}(`{3,}|~{3,})([^\r\n]*)')
@@ -121,7 +126,7 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
         for start in range(0, len(original), limit):
             line = original[start:start + limit]
             overhead = len(fence) + 1 if fence else sum(map(len, table))
-            if count + len(line) > limit and pending and count > overhead:
+            if count + len(line) > limit and pending and count > overhead and (not math or count + len(line) > 2 * limit):
                 # Move an opening fence with its first code line, so a prose
                 # preface never produces a separate empty code card.
                 trailing_header = bool(fence and not fence_has_text)
@@ -147,6 +152,9 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
             elif fence:
                 fence_has_text = True
             if not fence:
+                for token in DISPLAY_MATH.findall(line):
+                    if token:
+                        math = not math if token == '$$' else token == '\\['
                 if separator.match(line) and '|' in previous:
                     table = (previous, line)
                 elif not line.strip() or '|' not in line:
@@ -606,12 +614,12 @@ class TranscriptRepository:
                         text, thinking = content_text(content), content_thinking(content)
                         text = text or ('' if message.get('stopReason') == 'aborted' else message.get('errorMessage', ''))
                         receipt = compaction_view(entry)
-                        vision = automatic_vision_view(entry)
+                        vision = automatic_vision_view(entry) or background_job_view(entry)
                         if receipt:
                             role, text = 'assistant', receipt['text']
                         tools = any(isinstance(c, dict) and c.get('type') == 'toolCall' for c in content) if isinstance(content, list) else False
                         if vision:
-                            role, tools = 'assistant', True
+                            role, tools = vision['role'], True
                         title = ''
                         if role == 'user':
                             title, attachments = split_attachments(text)
@@ -625,7 +633,7 @@ class TranscriptRepository:
                             subagent_owners.add(data['ownerEntryId'])
                         omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
                         db.execute('INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                   (entry['id'], entry.get('parentId'), at, len(line), 'operation' if vision else entry.get('type', ''), role, tool, omitted, int(bool(receipt) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), message.get('stopReason', ''), int(bool(message.get('errorMessage'))), title))
+                                   (entry['id'], entry.get('parentId'), at, len(line), 'operation' if vision else entry.get('type', ''), role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), message.get('stopReason', ''), int(bool(message.get('errorMessage'))), title))
                         latest = entry['id']
                 offset = source.tell()
                 source.seek(max(0, offset - 4096))

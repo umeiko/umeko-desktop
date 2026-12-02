@@ -53,7 +53,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                     'model': 'test-voice-model', 'key': 'fixture-speech-key'})))
                 image_provider = copy.deepcopy(controller.store.data['providers'][0])
                 speech_provider = copy.deepcopy(controller.store.data['providers'][1])
-                selection = {'video': DEFAULTS['video'].copy(),
+                selection = {'video': DEFAULTS['video'].copy(), 'transcription': DEFAULTS['transcription'].copy(),
                              'image': {**DEFAULTS['image'], 'providerId': image_provider['id'], 'model': 'manual-image'},
                              'speech': {**DEFAULTS['speech'], 'providerId': speech_provider['id'],
                                         'model': 'test-voice-model', 'voice': 'test-voice'}}
@@ -86,6 +86,42 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertIsNone(generation_config(controller.store.data)['speech'])
             finally:
                 controller._view.phase = 'idle'
+                controller.close()
+
+    def test_transcription_and_correction_are_independent(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}), \
+                patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                self.assertTrue(controller.saveProvider('', 'Chat LLM', 'anthropic',
+                                                        'https://llm.invalid', 'fixture-key', 'chat-model'))
+                llm = controller.transcriptionCorrectionModels[0]
+                self.assertTrue(controller.saveCustomMultimodalProvider('transcription', json.dumps({
+                    'name': 'ASR API', 'baseUrl': 'https://asr.invalid/v1', 'key': 'fixture-asr-key',
+                    'model': 'asr-model'})))
+                asr = controller.multimodalProviders[0]
+                self.assertEqual(asr['models'], {'transcription': ['asr-model']})
+                self.assertEqual(controller.transcriptionCorrectionModels, [llm])
+                def save(**row):
+                    return controller.saveMultimodalSettings(json.dumps({'transcription': row}))
+                self.assertFalse(save(correctionProviderId=asr['id'], correctionModel='asr-model'))
+                self.assertFalse(save(providerId=llm['providerId'], model=llm['model']))
+                self.assertFalse(save(model='unknown-asr-model'))
+                self.assertTrue(save(correctionProviderId=llm['providerId'], correctionModel=llm['model']))
+                self.assertIsNone(generation_config(controller.store.data)['transcription'])
+                self.assertTrue(save(toolEnabled=True))
+                self.assertEqual(generation_config(controller.store.data)['transcription']['model'], 'asr-model')
+                self.assertFalse(controller.multimodalPreferences['transcription']['voiceInputEnabled'])
+                self.assertTrue(save(toolEnabled=False, voiceInputEnabled=True))
+                saved = Store(Path(directory)).data['multimodal']['transcription']
+                self.assertEqual(saved, {'providerId': asr['id'], 'model': 'asr-model',
+                                         'correctionProviderId': llm['providerId'], 'correctionModel': llm['model'],
+                                         'toolEnabled': False, 'voiceInputEnabled': True})
+                self.assertIsNone(generation_config(controller.store.data)['transcription'])
+                controller.removeProvider(llm['providerId'])
+                self.assertEqual(controller.multimodalPreferences['transcription'],
+                                 {**saved, 'correctionProviderId': '', 'correctionModel': ''})
+            finally:
                 controller.close()
 
     def test_unready_or_unsupported_selection_cannot_be_enabled(self):

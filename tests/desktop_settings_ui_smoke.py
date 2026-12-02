@@ -122,6 +122,17 @@ try:
     assert not find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
     assert find('remoteEnvironmentHostInput') is None
+    retention = find('desktopBackgroundJobLogRetention')
+    assert retention.property('displayText') == '24 小时'
+    click('desktopBackgroundJobLogRetention')
+    QTest.keyClick(window, Qt.Key_End); QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
+    assert retention.property('displayText') == '1 小时'
+    assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 1
+    window.grabWindow().save(str(output/'background-job-retention.png'))
+    click('desktopBackgroundJobLogRetention')
+    QTest.keyClick(window, Qt.Key_Home); QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
+    assert retention.property('displayText') == '24 小时'
+    assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 24
     click('desktopCoworkEnabled')
     assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopCoworkEnabled')

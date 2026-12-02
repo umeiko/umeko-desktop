@@ -2,12 +2,14 @@
 // Results contain local references only, independently of the chat model's vision.
 import { Type } from "typebox";
 import { open, realpath, unlink } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deliverChatboxItems, isInlineAudio } from "./chatbox.mjs";
 
 const optionalString = maxLength => Type.Optional(Type.String({minLength: 1, maxLength}));
 const formats = values => Type.Optional(Type.Union(values.map(value => Type.Literal(value))));
 const filename = optionalString(180);
+const audioLimit = 16 * 1024 * 1024;
+const audioExtensions = new Set([".wav", ".mp3", ".mpga", ".m4a", ".mp4", ".webm", ".ogg", ".flac"]);
 const mimeExtensions = new Map([
   ["image/png", ["png"]], ["image/jpeg", ["jpg", "jpeg"]], ["image/webp", ["webp"]],
   ["audio/mpeg", ["mp3"]], ["audio/mp3", ["mp3"]], ["audio/opus", ["opus"]],
@@ -101,6 +103,56 @@ async function readVideoResult(response, signal, onUpdate, language) {
 
 export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, onDelivery = () => {}} = {}) {
   return pi => {
+    const audioSelection = generationSelection(getConfig(), "transcription");
+    if (audioSelection && !getConfig().remoteWorkspace) {
+      pi.registerTool({
+        name: "audio_recognition", label: "识别音频", exposure: "direct",
+        description: `Transcribe an audio file in the current local workspace using ${audioSelection.provider} / ${audioSelection.model}. Haidass ASR accepts WAV. Returns the transcript.`,
+        annotations: {readOnlyHint: true, destructiveHint: false},
+        parameters: Type.Object({path: Type.String({minLength: 1, maxLength: 4096})}),
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          signal?.throwIfAborted();
+          const config = getConfig();
+          if (config.remoteWorkspace || !generationSelection(config, "transcription"))
+            throw new Error("Audio recognition is unavailable");
+          const cwd = await realpath(ctx.cwd);
+          const path = await realpath(resolve(cwd, params.path));
+          const scoped = relative(cwd, path);
+          if (!scoped || scoped === ".." || scoped.startsWith(".." + sep) || isAbsolute(scoped))
+            throw new Error("The audio file must be inside the current workspace");
+          const extension = extname(path).toLowerCase();
+          if (!audioExtensions.has(extension)) throw new Error("Unsupported audio file format");
+          const input = await open(path, "r");
+          let audio;
+          try {
+            const stat = await input.stat();
+            if (!stat.isFile() || !stat.size || stat.size > audioLimit)
+              throw new Error("Audio must be a regular file of at most 16 MiB");
+            const buffer = Buffer.alloc(stat.size + 1);
+            let offset = 0;
+            while (offset < buffer.length) {
+              signal?.throwIfAborted();
+              const {bytesRead} = await input.read(buffer, offset, buffer.length - offset, offset);
+              if (!bytesRead) break;
+              offset += bytesRead;
+            }
+            if (offset !== stat.size) throw new Error("Audio file changed while reading");
+            audio = buffer.subarray(0, offset);
+          } finally {
+            await input.close();
+          }
+          const response = await fetchImpl(new URL("umeko/recognize-audio", config.gateway), {
+            method: "POST", headers: {"Authorization": `Bearer ${config.token}`, "Content-Type": "application/json"},
+            body: JSON.stringify({filename: "audio" + extension, audio: audio.toString("base64")}), signal,
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error?.message || `Audio recognition failed (HTTP ${response.status})`);
+          signal?.throwIfAborted();
+          if (typeof result.text !== "string") throw new Error("Invalid audio transcript");
+          return {content: [{type: "text", text: result.text || (config.language === "zh" ? "未识别到语音" : "No speech recognized")}]};
+        },
+      });
+    }
     for (const [kind, name, parameters] of [
       ["image", "image_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
         size: optionalString(64), count: Type.Optional(Type.Integer({minimum: 1, maximum: 10})),
