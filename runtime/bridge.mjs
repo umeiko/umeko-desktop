@@ -1382,6 +1382,20 @@ async function execute(input) {
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
     return;
   }
+  if (input.type === "background_job_output") {
+    // Desktop-only read path. It does not participate in the agent turn.
+    try {
+      const sessionId = runtime?.session.sessionManager.getSessionId();
+      if (!sessionId || sessionId !== input.sessionId || closing || sideWorker) throw new Error("Session is not available");
+      const jobs = await backgroundJobs.getManager(sessionId);
+      const value = await jobs.monitor(input.jobId, input);
+      if (runtime?.session.sessionManager.getSessionId() !== sessionId) throw new Error("Session changed");
+      emit({ type: input.type, id: input.id, ok: true, value });
+    } catch (error) {
+      emit({ type: input.type, id: input.id, ok: false, error: error.message });
+    }
+    return;
+  }
   if (input.type === "widget_catalog") {
     // A read-only side channel, including during a streaming turn. Never run
     // state(), reload(), prompt() or emit done for a management-page read.

@@ -168,7 +168,18 @@ class PiSessionPool(QObject):
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
-        if self.closing or not record.process or not record.ready or record.stale or record.global_agent:
+        if record.stale or record.global_agent:
+            return False
+        return self._query_live(record, {'type': 'widget_catalog', 'kind': kind, **arguments}, callback)
+
+    def query_job_output(self, record, session_id, job_id, offsets, callback):
+        return self._query_live(record, {
+            'type': 'background_job_output', 'sessionId': session_id, 'jobId': job_id,
+            **{key: offsets[key] for key in ('stdoutOffset', 'stderrOffset', 'stdinRevision', 'initial') if key in offsets},
+        }, callback)
+
+    def _query_live(self, record, request, callback):
+        if self.closing or not record.process or not record.ready:
             return False
         if len(self.catalog_requests) >= 16:
             return False
@@ -178,12 +189,12 @@ class PiSessionPool(QObject):
         self.catalog_requests[identifier] = (record, record.process, callback, timer)
         timer.timeout.connect(lambda: self._catalog_reply(record, {'id': identifier, 'ok': False, 'error': 'Pi directory read timed out'}))
         timer.start(10000)
-        self.write(record, {'type': 'widget_catalog', 'id': identifier, 'kind': kind, **arguments})
+        self.write(record, {**request, 'id': identifier})
         return True
 
     def _catalog_reply(self, record, event):
         request = self.catalog_requests.get(event.get('id'))
-        if not request or request[0] is not record:
+        if not request or request[0] is not record or request[1] is not record.process:
             return
         self.catalog_requests.pop(event['id'])
         _, _, callback, timer = request
@@ -323,7 +334,7 @@ class PiSessionPool(QObject):
                 event = json.loads(line)
             except (ValueError, UnicodeDecodeError):
                 continue
-            if event.get('type') == 'widget_catalog':
+            if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'subagent_admission':
                 if process not in self._admission_broken:

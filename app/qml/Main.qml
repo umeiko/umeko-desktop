@@ -336,7 +336,7 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
-    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !composer.backgroundJobDetailsVisible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
     // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
     Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty && backend.sideChat.state.available; onActivated: window.toggleSideChat() }
     function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.desktopPlugins.openPage("side-chat") }
@@ -344,7 +344,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
-    Shortcut { sequence: "Escape"; enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible; onActivated: { if (window.searchVisible) window.closeConversationSearch(false); else if (window.page === "settings") window.page = "chat"; else modelPopup.close() } }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
+        onActivated: {
+            if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
+            else if (window.searchVisible) window.closeConversationSearch(false)
+            else if (window.page === "settings") window.page = "chat"
+            else modelPopup.close()
+        }
+    }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() { window.avatarChatKey = String(Math.random()); if (backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss() }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
