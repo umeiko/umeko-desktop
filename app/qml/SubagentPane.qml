@@ -65,11 +65,18 @@ Rectangle {
     Text { font.family: Theme.fontFamily;
         id: activity; objectName: "subagentAdmissionActivity"; x: 20; width: Math.max(0,parent.width-40); anchors.bottom: queued.top; anchors.bottomMargin: 10
         text: root.agent.status === "queued" ? I18n.t(root.agent.activity || "排队中") : root.running ? (root.agent.activity || I18n.t("正在工作")) + " · " + I18n.t("调用工具 %1 次").replace("%1",root.agent.toolUses || 0) : root.contextState.truncated ? I18n.t("当前显示最近的对话内容") : ""
+        visible: !retry.activeRetry
         textFormat: Text.PlainText; maximumLineCount: 1; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
+    }
+    NetworkRetry {
+        id: retry; objectName: "subagentNetworkRetry"; x: activity.x; width: activity.width
+        anchors.bottom: activity.bottom
+        retryState: root.contextState.retry || ({})
     }
     QueuedMessages {
         id: queued; objectName: "subagentQueuedMessages"
         controller: backend.subagents; objectPrefix: "subagent_"
+        messageHoverHint: I18n.t("Ctrl+S直接插入")
         x: composer.x; width: composer.width; anchors.bottom: composer.top
         heightLimit: Math.max(Theme.control(32),Math.min(Theme.control(170),root.height-header.height-composer.height-Theme.control(150)))
     }

@@ -10,6 +10,8 @@ import {fileURLToPath} from 'node:url';
 const bridge=fileURLToPath(new URL('../runtime/releases/coding-1.5.2/bridge.mjs',import.meta.url));
 const isSide = body => body.messages
   .some(message => message.role === 'system' && JSON.stringify(message.content).includes('You are a side-chat assistant'));
+const isChild = body => body.messages
+  .some(message => message.role === 'system' && JSON.stringify(message.content).includes('notify_parent'));
 const snapshot = body => JSON.parse(body.messages.filter(message => message.role === 'tool').at(-1).content);
 const toolNames = body => body.tools.map(tool => tool.function.name);
 
@@ -22,13 +24,19 @@ async function fixture(t){
       execute:async()=>{appendFileSync(${JSON.stringify(executed)},'run\\n');while(!existsSync(${JSON.stringify(gate)}))await new Promise(r=>setTimeout(r,20));return {content:[{type:'text',text:'probe finished'}]};}});
   };`);
   writeFileSync(join(agentDir,'settings.json'),JSON.stringify({extensions:[join(agentDir,'extensions','fixture.mjs')],compaction:{enabled:false,reserveTokens:16384,keepRecentTokens:100}}));
-  const requests=[],sideScripts=[],mainScripts=[];const closed=[];
+  const requests=[],sideScripts=[],mainScripts=[],childScripts=[];const closed=[];
   const chunk={id:'fixture',object:'chat.completion.chunk',created:1,model:'fixture'};
   const sse=value=>`data: ${JSON.stringify({...chunk,...value})}\n\n`;
   const server=createServer(async(req,res)=>{
     let raw='';for await(const part of req)raw+=part;const body=JSON.parse(raw);requests.push(body);
     res.on('close',()=>{if(!res.writableEnded)closed.push(body);});
-    const script=(isSide(body)?sideScripts:mainScripts).shift()||{text:isSide(body)?'side answer':'main answer'};
+    const scripts = isSide(body) ? sideScripts : isChild(body) ? childScripts : mainScripts;
+    const script=scripts.shift()||{text:isSide(body)?'side answer':'main answer'};
+    if (script.error) {
+      res.writeHead(script.status || 503, {'Content-Type':'application/json'});
+      res.end(JSON.stringify({error:{message:script.error}}));
+      return;
+    }
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     if(script.drop){res.write(sse({choices:[{index:0,delta:{role:'assistant',content:'partial '},finish_reason:null}]}));setTimeout(()=>res.destroy(),30);return;}
     if(script.hold){res.write(sse({choices:[{index:0,delta:{role:'assistant',content:'thinking '},finish_reason:null}]}));return;}
@@ -43,7 +51,17 @@ async function fixture(t){
   const events=[];let buffer='',stderr='';process.stderr.on('data',v=>stderr+=v);
   process.stdout.on('data',v=>{buffer+=v;let n;while((n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n);buffer=buffer.slice(n+1);if(line)events.push(JSON.parse(line));}});
   const send=value=>process.stdin.write(JSON.stringify(value)+'\n');
-  const wait=async(predicate,label='')=>{const until=Date.now()+30000;while(Date.now()<until){const found=predicate();if(found)return found;if(process.exitCode!==null)throw Error('Pi exited: '+stderr);await new Promise(done=>setTimeout(done,20));}throw Error('Timed out '+label+': '+JSON.stringify(events.slice(-4))+' '+stderr);};
+  const wait=async(predicate,label='')=>{
+    const until=Date.now()+20000;
+    while(Date.now()<until){
+      const found=predicate();
+      if(found)return found;
+      if(process.exitCode!==null)throw Error('Pi exited: '+stderr);
+      await new Promise(done=>setTimeout(done,20));
+    }
+    const recent=events.filter(e=>e.type.startsWith('subagent') || e.type.startsWith('side_') || e.type==='error').slice(-12);
+    throw Error('Timed out '+label+': '+JSON.stringify(recent).slice(-3000)+' '+stderr);
+  };
   const done=()=>events.filter(e=>e.type==='done').length;
   t.after(async()=>{writeFileSync(gate,'go');if(process.exitCode===null){send({type:'shutdown'});await new Promise(r=>process.once('exit',r));}server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});});
   send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models:[{id:'fixture',contextWindow:128000}],gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
@@ -53,7 +71,7 @@ async function fixture(t){
     const modelInfo=model ? {id:model,contextWindow:128000} : undefined;
     send({type:'side_question',id,question,history,model,modelInfo});return sideDone(id);
   };
-  return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,events,send,wait,done,ask,sideDone,
+  return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,childScripts,events,send,wait,done,ask,sideDone,
     mainRequests:()=>requests.filter(body=>!isSide(body)),sideRequests:()=>requests.filter(isSide),
     sessionFile:()=>events.filter(e=>e.type==='state').at(-1)?.session?.file||events.filter(e=>e.type==='session').at(-1)?.session?.file};
 }
@@ -128,4 +146,51 @@ test('side chat cancellation closes its running request',{timeout:120000},async 
   const cancelled=await f.sideDone('q-hold');
   assert.equal(cancelled.state,'cancelled');
   await f.wait(()=>f.closed.some(isSide),'server saw the disconnect');
+});
+
+const timeout = {error:'[Umeko:gateway_timeout] The read operation timed out'};
+const report = '[Umeko:00000000-0000-4000-8000-000000000001]';
+const failed = {error:'Provider rejected the request ' + report,status:400};
+const submit = {tool:'submit_to_chatbox',args:JSON.stringify({items:[{path:'deliverable.md'}]})};
+
+test('side chat resumes a stalled model, delivers a Markdown card, and preserves failure report IDs',{timeout:30000},async t=>{
+  const f=await fixture(t);
+  const path=join(f.cwd,'deliverable.md');
+  writeFileSync(path,'# Delivered from side chat');
+  f.sideScripts.push(timeout,submit,{text:'File delivered'});
+  assert.equal((await f.ask('delivery','Show the file')).state,'done');
+  assert.equal(f.sideRequests()[1]._umeko_gateway_continuation,true);
+  assert.ok(f.events.some(e=>e.id==='delivery' && e.type==='side_retry' && e.delayMs===5000 && e.continuation));
+  assert.equal(f.events.find(e=>e.type==='side_tool' && e.tool.name===submit.tool && e.tool.state==='done')?.tool.media[0]?.name,'deliverable.md');
+  f.sideScripts.push(failed);
+  const error=await f.ask('failure','Check failed provider');
+  assert.equal(error.state,'error');
+  assert.ok(error.error.includes(report));
+});
+
+test('child model recovery uses the shared timeout policy and publishes a chatbox card',{timeout:35000},async t=>{
+  const f=await fixture(t);
+  writeFileSync(join(f.cwd,'deliverable.md'),'# Delivered from child chat');
+  f.mainScripts.push({tool:'subagent',args:JSON.stringify({
+    prompt:'Show deliverable.md',description:'Delivery test',subagent_type:'general-purpose',run_in_background:true,
+  })});
+  f.childScripts.push(timeout,submit,{text:'Child file delivered'});
+  f.send({type:'prompt',text:'Delegate file delivery'});
+  const child=await f.wait(()=>f.events.find(e=>e.type==='tool' && e.subagent?.type==='general-purpose')?.subagent,
+    'child spawned');
+  await f.wait(()=>f.done()>1,'parent prompt finished');
+  f.send({type:'subagent-command',action:'watch',id:child.id,requestId:'watch-child'});
+  await f.wait(()=>f.events.some(e=>e.type==='subagent_context' && e.id===child.id),'child watched');
+  const media=await f.wait(()=>f.events.find(e=>e.type==='subagent_event' && e.id===child.id &&
+    e.event.type==='tool' && e.event.name===submit.tool && e.event.state==='done'),'child media');
+  const requests=f.requests.filter(isChild);
+  assert.equal(requests[1]._umeko_gateway_continuation,true);
+  assert.equal(media.event.media[0].name,'deliverable.md');
+  await f.wait(()=>f.events.some(e=>e.type==='tool' && e.subagent?.id===child.id && e.subagent.status==='completed'),
+    'recovered child completed');
+  f.childScripts.push(failed);
+  f.send({type:'subagent-command',action:'send',id:child.id,text:'Check failed provider',requestId:'fail-child'});
+  const failure=await f.wait(()=>f.events.find(e=>e.type==='subagent_event' && e.id===child.id &&
+    e.event.type==='message' && e.event.error),'child failure report');
+  assert.ok(failure.event.errorMessage.includes(report));
 });

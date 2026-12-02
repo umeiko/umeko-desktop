@@ -179,8 +179,92 @@ try:
         QTest.keyClick(window, Qt.Key_Return)
         wait(lambda: write.call_args.args[0].get("question") == "现在在做什么", "/btw from the main input was not sent")
         wait(lambda: pane("side"), "/btw did not open the side pane")
+        running = write.call_args.args[0]["id"]
+        backend.sideChat.handle(record, {"type": "side_delta", "id": running, "text": "尚未写完的上下文"})
+
+        def submit_side(text, key=Qt.Key_Return, modifier=Qt.NoModifier):
+            field = find("sidePromptInput")
+            field.setProperty("text", text)
+            field.forceActiveFocus()
+            QTest.keyClick(window, key, modifier)
+
+        write.reset_mock()
+        def current_question():
+            return next(call.args[0] for call in reversed(write.call_args_list) if call.args[0]["type"] == "side_question")
+
+        submit_side("普通排队")
+        drop_side_file(attachment)
+        submit_side("可以编辑的附件消息")
+        wait(lambda: find("sideQueuedMessages").isVisible() and len(backend.sideChat.queuedMessages) == 2,
+             "Side follow-ups did not enter the queue")
+        write.assert_not_called()
+        click("side_editQueued_1")
+        wait(lambda: find("sidePromptInput").property("text") == "可以编辑的附件消息"
+             and len(backend.sideChat.state["attachments"]) == 1, "Editing did not restore the draft and attachment")
+        click("removeComposerAttachment")
+        submit_side("")
+        submit_side("", Qt.Key_S, Qt.ControlModifier)
+        assert write.call_args.args[0] == {"type": "side_cancel", "ids": [running]}
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "cancelled"})
+        assert current_question()["question"] == "普通排队"
+        assert current_question()["history"][-1]["question"] == "现在在做什么"
+        assert "尚未写完的上下文" in current_question()["history"][-1]["answer"]
+        running = current_question()["id"]
+        submit_side("后续消息")
+        submit_side("现在优先处理", Qt.Key_S, Qt.ControlModifier)
+        assert write.call_args.args[0] == {"type": "side_cancel", "ids": [running]}
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "cancelled"})
+        assert current_question()["question"] == "现在优先处理"
+        running = current_question()["id"]
+        click("side_removeQueued_0")
+        assert not backend.sideChat.queuedMessages and not backend.attachments
+
+        backend.sideChat.handle(record, {"type": "side_retry", "id": running, "active": True, "waiting": True,
+                                         "attempt": 1, "maxAttempts": 3, "delayMs": 5000, "continuation": True})
+        wait(lambda: find("sideNetworkRetry").isVisible(), "Retry indicator was not shown")
+        report = "00000000-0000-4000-8000-000000000001"
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "error",
+                                         "error": "Provider request failed [Umeko:" + report + "]"})
+        assert not find("sideNetworkRetry").isVisible()
+        assert any(row.get("diagnosticId") == report for row in backend.sideChat.presentation.model.rows)
+        submit_side("展示这个文件")
+        running = write.call_args.args[0]["id"]
+        document = attachment.with_suffix(".md")
+        document.write_text("# Side deliverable", encoding="utf-8")
+        backend.store.data["desktop"]["autoOpenSubmissions"] = False
+        backend.sideChat.handle(record, {"type": "side_tool", "id": running, "tool": {
+            "id": "side-delivery", "name": "submit_to_chatbox", "state": "done",
+            "media": [{"kind": "markdown", "name": document.name, "path": str(document)}]}})
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "done"})
+        wait(lambda: find("chatboxCard_side-delivery_0", required=False), "Chatbox media card did not appear")
+        click("openChatbox_side-delivery_0")
+        wait(lambda: pane("document"), "The side chat media card did not open its preview")
+        click("backDocumentPreviewButton")
+        wait(lambda: pane("side"), "Closing the preview did not return to the originating side chat")
+        wait(lambda: find("openChatbox_side-delivery_0", required=False), "The delivered card was not restored")
+        card = find("openChatbox_side-delivery_0")
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, card.mapToScene(card.boundingRect().center()).toPoint())
+        wait(lambda: find("attachChatbox_side-delivery_0", required=False), "The delivery menu did not open")
+        menu = find("attachChatbox_side-delivery_0").parent()
+        wait(lambda: menu.property("desiredOpen") and not menu.property("animating"), "The delivery menu did not settle")
+        click("attachChatbox_side-delivery_0")
+        wait(lambda: [item["path"] for item in backend.sideChat.state["attachments"]] == [str(document.resolve())],
+             "The delivered file did not attach to the side composer")
+        assert not backend.attachments
+        submit_side("试试自动打开")
+        running = current_question()["id"]
+        backend.setConversationVisible(True)
+        backend.store.data["desktop"]["autoOpenSubmissions"] = True
+        backend.sideChat.handle(record, {"type": "side_tool", "id": running, "tool": {
+            "id": "side-auto-delivery", "name": "submit_to_chatbox", "state": "done",
+            "media": [{"kind": "markdown", "name": document.name, "path": str(document)}]}})
+        wait(lambda: pane("document"), "The existing auto-open setting was not applied")
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "done"})
+        click("backDocumentPreviewButton")
+        wait(lambda: pane("side"), "Automatic preview lost its originating side chat")
+        assert backend.messageCount == 2, "Side queue or Chatbox made changes to the main history"
     assert not [line for line in warnings if "Side" in line or "side" in line], "\n".join(warnings)
-    print("SIDE_CHAT_UI_OK: Widget entry, shared model picker, 320px split, file drops, context ring, draft insertion, unread mark, Ctrl+; and /btw")
+    print("SIDE_CHAT_UI_OK: Widget entry, model picker, file drop, draft insertion, unread, /btw, queue, Ctrl+S, retry, failure details and Chatbox preview")
 finally:
     backend._view.process = None
     backend.close()

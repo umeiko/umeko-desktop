@@ -299,12 +299,19 @@ ApplicationWindow {
     function acceptChatFiles(urls) { const accepted = backend.addAttachments(JSON.stringify(urls)); if (accepted) { modelPopup.close(); focusChatInput() }; return accepted }
     function attachChatFile(path) { backend.attachChatboxFile(path); imageViewer.close(); focusChatInput() }
     function attachChatUrl(url) { backend.attachChatboxUrl(url); focusChatInput() }
-    function previewChatWeb(item) {
+    function previewChatWeb(item, conversation) {
         const url = backend.normalizeWebUrl(item.url || item.path || "")
         if (!url) return
-        backend.openWebPreview(url, item.title || item.name || "")
+        const title = item.title || item.name || ""
+        if (conversation && backend.desktopSettings.webDisplay === "embedded" && backend.webviewAvailable)
+            webPane.submit(url, title, conversation)
+        else backend.openWebPreview(url, title)
     }
-    function previewChatDocument(item, sourceWidget) { if (backend.openExternalHtml(item.path)) return; if (!groupPageOpen) window.page = "chat"; webPane.showDocument(item, sourceWidget || "") }
+    function previewChatDocument(item, sourceWidget, conversation) {
+        if (backend.openExternalHtml(item.path)) return
+        if (!groupPageOpen) window.page = "chat"
+        webPane.showDocument(item, sourceWidget || "", conversation)
+    }
     function showSubagentGroup(agents, anchor) {
         if (subagentMatrix.desiredOpen && subagentMatrix.parent === anchor) { subagentMatrix.close(); return }
         subagentMatrix.agents = agents; subagentMatrix.parent = anchor; subagentMatrix.open()
@@ -329,7 +336,7 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
-    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !composer.backgroundJobDetailsVisible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
     // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
     Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty && backend.sideChat.state.available; onActivated: window.toggleSideChat() }
     function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.desktopPlugins.openPage("side-chat") }
@@ -337,7 +344,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
-    Shortcut { sequence: "Escape"; enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible; onActivated: { if (window.searchVisible) window.closeConversationSearch(false); else if (window.page === "settings") window.page = "chat"; else modelPopup.close() } }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
+        onActivated: {
+            if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
+            else if (window.searchVisible) window.closeConversationSearch(false)
+            else if (window.page === "settings") window.page = "chat"
+            else modelPopup.close()
+        }
+    }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() { window.avatarChatKey = String(Math.random()); if (backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss() }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }

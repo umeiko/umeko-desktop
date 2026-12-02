@@ -16,6 +16,8 @@ Start with `{"action":"start","command":"your command"}`. Save the returned `id`
 
 The native command host stores logs under `command-logs` in the app data directory. Completed logs are kept for 24 hours by default. You can choose 1 hour in Settings → Agent → Umeko Desktop. The host also removes the oldest completed logs when their combined size exceeds 512 MiB. Commands still running keep their logs. After logs expire, `read` reports `BACKGROUND_JOB_LOGS_EXPIRED` for a known job. Any output preview already saved in the chat receipt stays there. Without the native host, command output uses temporary files outside this policy.
 
+Open Details from a running job in the composer to watch its command, stdout, stderr, and the stdin already sent by the agent. The view follows live output and keeps a bounded recent buffer. Input history is held in the live session's memory.
+
 Each model-facing read returns up to 20,000 bytes per stream, with up to three additional bytes to finish a UTF-8 character. Use the returned byte offsets for the next read or open the full output files. Wait defaults to ten seconds and accepts zero to sixty seconds. A wait timeout leaves the job running.
 
 Jobs use the configured Bash and the session shell environment. Each new session captures the exported variables from Bash and, on Windows, PowerShell. After installing tools or changing the profile, ask Umeko to call `umeko_desktop` with operation `shell.refreshEnvironment` to refresh the current session. The operation reports capture status without returning environment values.
