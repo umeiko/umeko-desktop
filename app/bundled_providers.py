@@ -68,7 +68,10 @@ class BundledProviders:
                     raise ProviderError("随应用提供的供应商插件必须使用本地 ZIP 文件名")
                 if row["id"] in catalog or not isinstance(row.get("name"), str) or not row["name"].strip():
                     raise ProviderError("随应用提供的供应商插件条目重复或无效")
-                catalog[row["id"]] = {key: row[key] for key in ("id", "version", "name", "archive")}
+                catalog[row["id"]] = {key: row[key] for key in ("id", "version", "name", "archive")} | {
+                    "autoInstall": row.get("autoInstall") is not False,
+                    "generationCapabilities": row.get("generationCapabilities", []),
+                }
         self.catalog = catalog
         self._loaded = True
 
@@ -85,6 +88,7 @@ class BundledProviders:
     def available(self):
         self._load()
         return [{key: row[key] for key in ("id", "version", "name")}
+                | ({"generationCapabilities": row["generationCapabilities"]} if row["generationCapabilities"] else {})
                 for row in self.catalog.values() if not self._existing(row["id"])]
 
     def sync(self):
@@ -99,8 +103,8 @@ class BundledProviders:
         except (OSError, ValueError, ProviderError) as exc:
             return [_public_error(exc, "无法读取随应用提供的供应商插件信息")]
         errors = []
-        for plugin_id in self.catalog:
-            if plugin_id in state["uninstalled"]:
+        for plugin_id, row in self.catalog.items():
+            if plugin_id in state["uninstalled"] or (not row["autoInstall"] and plugin_id not in state["installed"]):
                 continue
             try:
                 self._install(plugin_id, explicit=False)

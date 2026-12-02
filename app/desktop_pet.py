@@ -18,7 +18,6 @@ from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, 
 
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
-from .pet_reminders import PetReminders
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
@@ -90,10 +89,7 @@ class DesktopPet(QObject):
         self.directory = manager.root / 'state' / ID
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
-        self.reminders = PetReminders(self.directory, self,
-                                      visible=lambda: self.visible,
-                                      notifications=lambda: self._config['reminderNotificationsEnabled'],
-                                      assistant=lambda: self.manager.global_agents.pet_assistant_id)
+        self.reminders = manager.reminders
         self.reminders.changed.connect(self._reminders_changed)
         self.reminders.due.connect(self._present_reminders)
         self.pack_directory = self.directory / 'appearances'
@@ -107,10 +103,6 @@ class DesktopPet(QObject):
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
-        from PySide6.QtGui import QGuiApplication
-        application = QGuiApplication.instance()
-        if isinstance(application, QGuiApplication):
-            application.applicationStateChanged.connect(self._application_state_changed)
 
     def load_packs(self):
         self._input_mask.clear()
@@ -180,9 +172,9 @@ class DesktopPet(QObject):
         if self.running or self.closed:
             return
         self.running = True
-        self.reminders.start()
         self.timer.start(self._config['sampleIntervalMs'])
         self.sample()
+        self._reminders_changed()
         self.changed.emit()
         if self.assistant: self.assistant.reconcile()
 
@@ -190,7 +182,6 @@ class DesktopPet(QObject):
         self.running = False
         self._rare_idle = False
         self.reaction.emit('')
-        self.reminders.stop()
         self.dismissReminders()
         self.timer.stop()
         self.changed.emit()
@@ -200,7 +191,6 @@ class DesktopPet(QObject):
         self.closed = True
         self.stop()
         if self.assistant: self.assistant.close()
-        self.reminders.close()
         self._input_mask.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -320,10 +310,6 @@ class DesktopPet(QObject):
         self._reminder_card = list(current.values())
         self.reminderCardChanged.emit()
         self.reminderPresented.emit(copy.deepcopy(items))
-
-    def _application_state_changed(self, state):
-        if state == Qt.ApplicationActive and self.running:
-            self.reminders.check()
 
     @Slot(str, bool)
     def openReminders(self, identifier, create):

@@ -5,6 +5,7 @@ import QtQuick.Window
 Column {
     id: root
     property var tools: []
+    property bool flat: false
     property var expansionState: ({expanded:false, details:({})})
     signal foldChanged()
     property bool expanded: expansionState.expanded
@@ -75,6 +76,7 @@ Column {
     }
     Item {
         objectName: "toolHistoryHeader"
+        visible: !root.flat
         width: Math.min(root.width, headerLabel.implicitWidth + headerArrow.width + 7 + (headerSpinner.visible ? headerSpinner.width + 7 : 0))
         height: Theme.control(22)
         ActivitySpinner {
@@ -103,7 +105,7 @@ Column {
         Accessible.role: Accessible.Button; Accessible.name: root.summary; Accessible.description: root.expanded ? I18n.t("已展开") : I18n.t("已折叠")
     }
     Repeater {
-        model: root.expanded ? root.tools.length : 0
+        model: root.expanded || root.flat ? root.tools.length : 0
         Column {
             id: toolRow
             required property int index
@@ -126,10 +128,15 @@ Column {
                 }
                 HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: toolRow.tool.path + I18n.t("\n点击预览") }
                 Glyph {
-                    name: root.command(toolRow.tool.name) ? "terminal" : ["edit", "write", "apply_patch"].includes(toolRow.tool.name) ? "edit" : "file"
+                    name: {
+                        const toolName = toolRow.tool.name
+                        if (toolName === "background_job_end") return "clock"
+                        if (root.command(toolName)) return "terminal"
+                        return ["edit", "write", "apply_patch"].includes(toolName) ? "edit" : "file"
+                    }
                     width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter
                 }
-                Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: root.action(toolRow.tool.name); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
+                Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.action(toolRow.tool.name); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
                 Text { font.family: Theme.fontFamily;
                     id: pathLabel; objectName: "toolPath_" + toolRow.tool.id
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42))
@@ -168,7 +175,7 @@ Column {
                     HoverHandler { id: stateHover }
                     HoverTip { active: stateHover.hovered; text: root.agentState(toolRow.tool.state) }
                 }
-                Accessible.role: Accessible.Button; Accessible.name: root.action(toolRow.tool.name) + " " + root.preview(toolRow.tool)
+                Accessible.role: Accessible.Button; Accessible.name: (toolRow.tool.label || root.action(toolRow.tool.name)) + " " + root.preview(toolRow.tool)
                 Accessible.description: toolRow.opensPreview ? I18n.t("打开文件预览") : toolRow.details ? I18n.t("已展开") : I18n.t("已折叠")
                 Accessible.onPressAction: toolRow.activate()
             }

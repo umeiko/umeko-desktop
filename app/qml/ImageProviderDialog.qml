@@ -17,6 +17,14 @@ Popup {
     property bool submitting: false
     signal zipRequested()
     readonly property bool custom: !!selected && !!selected.custom
+    readonly property var headings: ({
+        image: I18n.t("图片供应商"), speech: I18n.t("语音供应商"), video: I18n.t("视频供应商"),
+        transcription: I18n.t("语音转写供应商")
+    })
+    readonly property var nameExamples: ({
+        image: I18n.t("例如：我的生图服务"), speech: I18n.t("例如：我的语音合成服务"),
+        video: I18n.t("例如：我的视频生成服务"), transcription: I18n.t("例如：我的语音转写服务")
+    })
     readonly property var presets: kind === "image" ? backend.imageProviderPresets
         : [{id: "openai-" + kind, name: "自定义（OpenAI 兼容）", label: "自定义（OpenAI 兼容）", protocol: "openai", icon: "", keyUrl: "", custom: true}]
     readonly property var kindAccounts: backend.multimodalProviders.filter(p => p.api === root.kind)
@@ -60,7 +68,7 @@ Popup {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: root.selected ? I18n.t(root.selected.name) : root.kind === "image" ? I18n.t("图片供应商") : root.kind === "speech" ? I18n.t("语音供应商") : I18n.t("视频供应商")
+                    text: root.selected ? I18n.t(root.selected.name) : root.headings[root.kind]
                     color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; elide: Text.ElideRight
                 }
                 ActionButton { objectName: "closeImageProviderDialog"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
@@ -113,7 +121,7 @@ Popup {
                         Text { Layout.fillWidth: true; text: I18n.t("供应商名称"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
                         ProviderProxy { visible: !!root.account; providerId: root.account ? root.account.id : "" }
                     }
-                    InputField { id: accountName; objectName: "imageProviderCustomName"; Layout.fillWidth: true; maximumLength: 60; placeholderText: root.kind === "image" ? I18n.t("例如：我的生图服务") : root.kind === "speech" ? I18n.t("例如：我的语音合成服务") : I18n.t("例如：我的视频生成服务") }
+                    InputField { id: accountName; objectName: "imageProviderCustomName"; Layout.fillWidth: true; maximumLength: 60; placeholderText: root.nameExamples[root.kind] }
                     Text { text: "Base URL"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); Layout.topMargin: 7 }
                     InputField { id: baseUrl; objectName: "imageProviderCustomUrl"; Layout.fillWidth: true; maximumLength: 2048; placeholderText: "https://example.com/v1" }
                 }

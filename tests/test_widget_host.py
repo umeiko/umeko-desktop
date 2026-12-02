@@ -80,7 +80,7 @@ class WidgetHostTests(unittest.TestCase):
         agent_list = next(name for name, action in OPERATIONS.items() if action == 'agents')
         calls = []
         manager.global_agents = SimpleNamespace(im_channel=SimpleNamespace(
-            request=lambda operation, arguments: calls.append((operation, arguments)) or {'agents': []}))
+            request=lambda operation, arguments, widget: calls.append((operation, arguments, widget)) or {'agents': []}))
         manager.entries[WIDGET_ID] = {'permissions': ['sessions.manage']}
         manager.workers[WIDGET_ID] = {'ready': True}
         manager.entries['a']['permissions'].append('sessions.manage')
@@ -100,7 +100,10 @@ class WidgetHostTests(unittest.TestCase):
         self.assertEqual(calls, [])
         manager.entries[WIDGET_ID]['permissions'] = ['sessions.manage']
         self.assertEqual(request()['result'], {'agents': []})
-        self.assertEqual(calls, [(agent_list, {})])
+        self.assertEqual(calls, [(agent_list, {}, WIDGET_ID)])
+        manager.widget_tools = SimpleNamespace(declarations=lambda widget: [{'scope': 'channel'}] if widget == 'a' else [])
+        self.assertEqual(request('a')['result'], {'agents': []})
+        self.assertEqual(calls[-1], (agent_list, {}, 'a'))
 
     def test_scheduled_tasks_page_can_only_open_its_own_sessions(self):
         manager = self.manager

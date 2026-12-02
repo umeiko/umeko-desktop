@@ -10,6 +10,14 @@ SectionCard {
     property string providerId: ""
     property string modelId: ""
     property string voiceValue: ""
+    property string correctionProviderId: ""
+    property string correctionModel: ""
+    property bool toolEnabled: false
+    property bool voiceInputEnabled: false
+    readonly property var correctionChoices: kind === "transcription"
+        ? [{providerId: "", model: "", label: I18n.t("不纠错")}].concat(backend.transcriptionCorrectionModels)
+        : []
+    readonly property string modelLabel: kind === "transcription" ? I18n.t("语音转文字") : I18n.t("默认模型")
     readonly property var offeredVoices: kind === "speech" && account && account.speechVoices
         ? account.speechVoices[modelId] || [] : []
     readonly property var voiceChoices: {
@@ -58,6 +66,9 @@ SectionCard {
         }
         modelPicker.currentIndex = Math.max(0, choices.findIndex(row => row.providerId === providerId && row.model === modelId))
         format.currentIndex = Math.max(0, formats.indexOf(formatValue))
+        if (kind === "transcription")
+            correctionPicker.currentIndex = Math.max(0, correctionChoices.findIndex(
+                row => row.providerId === correctionProviderId && row.model === correctionModel))
     }
 
     function load() {
@@ -65,6 +76,10 @@ SectionCard {
         if (!value) return
         providerId = value.providerId
         modelId = value.model
+        correctionProviderId = value.correctionProviderId || ""
+        correctionModel = value.correctionModel || ""
+        toolEnabled = value.toolEnabled === true
+        voiceInputEnabled = value.voiceInputEnabled === true
         size.text = kind === "image" ? value.size : ""
         videoSize.text = kind === "video" ? value.size : ""
         seconds.text = kind === "video" ? value.seconds : ""
@@ -77,7 +92,10 @@ SectionCard {
         Qt.callLater(syncPickers)
     }
     function values() {
-        const common = {providerId: providerId, model: modelId}
+        const common = {providerId: providerId, model: modelId, toolEnabled: toolEnabled}
+        if (kind === "transcription")
+            return Object.assign(common, {correctionProviderId: correctionProviderId, correctionModel: correctionModel,
+                                           voiceInputEnabled: voiceInputEnabled})
         if (kind === "video")
             return Object.assign(common, {seconds: seconds.text, size: videoSize.text})
         return kind === "image" ? Object.assign(common, {size: size.text, quality: imagePreset ? "" : quality.text, count: Number(count.text), format: formatValue})
@@ -92,13 +110,28 @@ SectionCard {
             Layout.fillWidth: true; spacing: 12
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("默认模型"); color: Theme.ink
+                text: root.modelLabel; color: Theme.ink
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
             }
             ActionButton {
                 objectName: "saveMultimodalSettings"; text: I18n.t("保存"); primary: true
                 onClicked: backend.saveMultimodalSettings(JSON.stringify({[root.kind]: root.values()}))
             }
+        }
+        Switch {
+            objectName: root.kind + "ToolEnabled"
+            text: root.kind === "image" ? I18n.t("启用图像生成工具")
+                : root.kind === "speech" ? I18n.t("启用语音生成工具")
+                : root.kind === "video" ? I18n.t("启用视频生成工具") : I18n.t("启用音频识别工具")
+            checked: root.toolEnabled
+            onToggled: root.toolEnabled = checked
+        }
+        Switch {
+            objectName: "voiceInputEnabled"
+            visible: root.kind === "transcription"
+            text: I18n.t("启用语音输入功能")
+            checked: root.voiceInputEnabled
+            onToggled: root.voiceInputEnabled = checked
         }
         Picker {
             id: modelPicker
@@ -119,7 +152,38 @@ SectionCard {
                 root.providerId = next.providerId
                 root.modelId = next.model
             }
-            Accessible.name: I18n.t("默认模型")
+            Accessible.name: root.modelLabel
+        }
+        ColumnLayout {
+            visible: root.kind === "transcription"
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: 8
+            Text {
+                text: I18n.t("文本纠错"); color: Theme.ink
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+            }
+            Picker {
+                id: correctionPicker
+                objectName: "transcriptionCorrectionModel"
+                Layout.fillWidth: true
+                plainText: true
+                model: root.correctionChoices.map(row => row.label)
+                onModelChanged: Qt.callLater(root.syncPickers)
+                onActivated: index => {
+                    const choice = root.correctionChoices[index]
+                    if (!choice) return
+                    root.correctionProviderId = choice.providerId
+                    root.correctionModel = choice.model
+                }
+                Accessible.name: I18n.t("文本纠错")
+            }
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("使用已配置的聊天模型处理转写文字。")
+                color: Theme.muted; wrapMode: Text.Wrap
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            }
         }
         RowLayout {
             visible: root.kind === "image" && !!root.account; Layout.fillWidth: true; spacing: 12
@@ -188,7 +252,7 @@ SectionCard {
             }
         }
         RowLayout {
-            visible: root.kind !== "video" && !!root.account
+            visible: (root.kind === "image" || root.kind === "speech") && !!root.account
             Layout.fillWidth: true; spacing: 14
             Text { text: I18n.t("输出格式"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
             Picker {
@@ -206,7 +270,7 @@ SectionCard {
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap
         }
         Text {
-            visible: !!root.account
+            visible: root.kind !== "transcription" && !!root.account
             text: root.kind === "image" ? I18n.t("图片提示词会发送给所选供应商。「询问」模式下，生成前会确认。")
                 : root.kind === "video" ? I18n.t("视频提示词会发送给所选供应商，生成前逐次确认。")
                 : I18n.t("朗读文本会发送给所选供应商。「询问」模式下，生成前会确认。")

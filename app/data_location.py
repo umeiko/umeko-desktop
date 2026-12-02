@@ -1,7 +1,9 @@
 """Resolve and move the desktop profile independently of the program directory."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import os
@@ -21,6 +23,8 @@ IDENTITY_FILE = '.umeko-profile.json'
 TRANSIENT = {'desktop-instance.lock', 'tasks.lock'}
 METADATA = {LOCATION_FILE, IDENTITY_FILE}
 CHUNK_SIZE = 1024 * 1024
+RENAME_RETRY_ATTEMPTS = 30
+RENAME_RETRY_DELAY = 0.2
 
 
 @dataclass(frozen=True)
@@ -216,20 +220,99 @@ def remove_verified_entries(source, entries):
     return complete
 
 
-def activate_default(stage, anchor):
-    """Keep the old redirect until all restored files have reached the default directory."""
+def _is_transient_rename_error(error):
+    if not isinstance(error, OSError):
+        return False
+    winerror = getattr(error, 'winerror', None)
+    if winerror in (5, 32):
+        return True
+    if os.name == 'nt' and isinstance(error, PermissionError):
+        return True
+    return error.errno == errno.EBUSY
+
+
+def _rename_with_retry(source, destination, *, attempts=None, delay=None):
+    """Retry directory/file renames across transient Windows AV/Explorer locks."""
+    max_attempts = RENAME_RETRY_ATTEMPTS if attempts is None else attempts
+    retry_delay = RENAME_RETRY_DELAY if delay is None else delay
+    for attempt in range(max(1, max_attempts)):
+        try:
+            source.rename(destination)
+            return
+        except OSError as error:
+            if not _is_transient_rename_error(error):
+                raise
+            if attempt + 1 >= max(1, max_attempts):
+                raise PermissionError(
+                    error.errno,
+                    f'目标目录或临时目录正被其他程序（如资源管理器、杀毒软件或同步工具）占用，原数据未受影响，请关闭相关程序后重试：{error}',
+                    str(destination),
+                ) from error
+            if retry_delay > 0:
+                time.sleep(retry_delay)
+
+
+def _remove_staging_tree(path):
+    if not path.exists():
+        return
+
+    def handle_error(func, failed_path, exc):
+        if isinstance(exc, PermissionError):
+            try:
+                os.chmod(failed_path, stat.S_IWRITE | stat.S_IREAD)
+                func(failed_path)
+                return
+            except OSError:
+                pass
+        raise exc
+
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path, onexc=handle_error)
+            return
+        except OSError as error:
+            if not _is_transient_rename_error(error) or attempt == 4:
+                return
+            if RENAME_RETRY_DELAY > 0:
+                time.sleep(RENAME_RETRY_DELAY)
+
+
+@contextmanager
+def _staging_directory(parent):
+    temporary = Path(tempfile.mkdtemp(prefix='.umeko-migration-', dir=parent))
+    try:
+        yield temporary
+    finally:
+        _remove_staging_tree(temporary)
+
+
+def _move_entries(source_dir, destination_dir):
     moved = []
     try:
-        for entry in stage.iterdir():
-            destination = anchor / entry.name
+        for entry in source_dir.iterdir():
+            destination = destination_dir / entry.name
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
-            entry.rename(destination)
+            _rename_with_retry(entry, destination)
             moved.append(destination)
+        return moved
+    except BaseException:
+        _rollback_entries(moved, source_dir)
+        raise
+
+
+def _rollback_entries(moved, stage):
+    for destination in reversed(moved):
+        _rename_with_retry(destination, stage / destination.name)
+
+
+def activate_default(stage, anchor):
+    """Keep the old redirect until all restored files have reached the default directory."""
+    moved = _move_entries(stage, anchor)
+    try:
         (anchor / LOCATION_FILE).unlink(missing_ok=True)
     except BaseException:
-        for destination in reversed(moved):
-            destination.rename(stage / destination.name)
+        _rollback_entries(moved, stage)
         raise
 
 
@@ -243,8 +326,8 @@ def move_data(location, target, install_root, publish, *, create_missing=False):
     entries = snapshot(source)
     if create_missing:
         target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.umeko-migration-', dir=target.parent) as temporary:
-        stage = Path(temporary) / 'profile'
+    with _staging_directory(target.parent) as temporary:
+        stage = temporary / 'profile'
         stage.mkdir(mode=0o700)
         directories = copy_profile(source, target, stage, entries, publish)
         publish('verifying', .92)
@@ -262,15 +345,22 @@ def move_data(location, target, install_root, publish, *, create_missing=False):
             token = uuid.uuid4().hex
             write_marker(stage / IDENTITY_FILE, {'id': token})
             if target.exists():
-                target.rmdir()
-            stage.rename(target)
-            try:
-                write_marker(anchor / LOCATION_FILE, {'id': token, 'directory': str(target)})
-            except OSError:
-                # The old pointer is untouched. Recover the destination for a retry.
-                target.rename(stage)
-                target.mkdir(exist_ok=True)
-                raise
+                # Populate an existing empty target in place to avoid Windows
+                # NTFS DELETE_PENDING races after rmdir() and preserve its ACLs.
+                moved = _move_entries(stage, target)
+                try:
+                    write_marker(anchor / LOCATION_FILE, {'id': token, 'directory': str(target)})
+                except BaseException:
+                    _rollback_entries(moved, stage)
+                    raise
+            else:
+                _rename_with_retry(stage, target)
+                try:
+                    write_marker(anchor / LOCATION_FILE, {'id': token, 'directory': str(target)})
+                except BaseException:
+                    # The old pointer is untouched. Recover the destination for a retry.
+                    _rename_with_retry(target, stage)
+                    raise
         refresh_verified_task_file_versions(target / 'tasks.sqlite3', verified_task_files)
 
     # Only remove entries in the verified source snapshot. Keep the default

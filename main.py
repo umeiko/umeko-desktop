@@ -18,6 +18,10 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-bash-job']:
     from app.bash_job_windows import main as bash_job_main
     os._exit(bash_job_main())
 
+if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-command-host']:
+    from app.bash_job_windows import resident_main
+    os._exit(resident_main())
+
 if __name__ == '__main__' and '--update-process-helper' in sys.argv:
     from app.update_windows import main as update_process_main
     sys.exit(update_process_main(sys.argv[sys.argv.index('--update-process-helper') + 1:]))
@@ -124,6 +128,10 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.math_render import shared as math_renderer
+    formulas = math_renderer()
+    engine.rootContext().setContextProperty("mathRenderer", formulas)
+    app.aboutToQuit.connect(formulas.close)
     from app.chatbox_audio import ChatboxAudio
     audio = ChatboxAudio(engine)
     engine.rootContext().setContextProperty("chatboxAudio", audio)
@@ -151,6 +159,11 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller.openSession(session)
         controller._system_tray.restore()
     controller._task_notifications.activated.connect(open_finished_session)
+    desktop = controller.desktopPlugins
+    desktop.reminders.systemDue.connect(controller._task_notifications.reminders_due)
+    controller._task_notifications.reminderActivated.connect(lambda identifier: desktop.pet.openReminders(identifier, False))
+    controller._system_tray.remindersRequested.connect(lambda: desktop.pet.openReminders('', False))
+    desktop.reminders.start()
     if '--remote-environments-smoke' not in sys.argv and '--remote-workdir-smoke' not in sys.argv:
         from app.login_session import start_login_proxy
         QTimer.singleShot(0, lambda: start_login_proxy(controller, sys.argv))

@@ -68,6 +68,39 @@ def npm_command():
     raise RuntimeError("内置 npm 缺失，请重新解压完整安装包")
 
 
+def build_only_packages(source: Path):
+    """copytree ignore for node_modules packages the lockfile marks as development only."""
+    try:
+        lock = json.loads((source / "package-lock.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    names = {path[len("node_modules/"):] for path, entry in lock.get("packages", {}).items()
+             if entry.get("dev") and path.startswith("node_modules/") and "/node_modules/" not in path}
+    if not names:
+        return None
+    top = source / "node_modules"
+    # npm links each package's commands into node_modules/.bin (a shim plus
+    # .cmd and .ps1 on Windows); drop the ones only build tools provide, as
+    # `npm prune --omit=dev` does.
+    def commands(dev):
+        return {name for path, entry in lock.get("packages", {}).items()
+                if path.startswith("node_modules/") and bool(entry.get("dev")) == dev
+                and isinstance(entry.get("bin"), dict) for name in entry["bin"]}
+    build_commands = commands(True) - commands(False)
+    shims = {name + suffix for name in build_commands for suffix in ("", ".cmd", ".ps1")}
+
+    def ignore(directory, entries):
+        directory = Path(directory)
+        if directory == top / ".bin":
+            return [name for name in entries if name in shims]
+        if directory == top:
+            return [name for name in entries if name in names]
+        if directory.parent == top and directory.name.startswith("@"):
+            return [name for name in entries if directory.name + "/" + name in names]
+        return []
+    return ignore
+
+
 def project_runtime(source: Path, destination: Path):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
@@ -77,7 +110,8 @@ def project_runtime(source: Path, destination: Path):
     # Preserve the complete upstream SDK, native tools, resource loader and dependencies.
     # The source checkout can live under a long Windows workspace path. npm
     # installs nested SDK type declarations beyond MAX_PATH; preserve them too.
-    shutil.copytree(modules, destination / "node_modules")
+    # Build-only packages (the formula service bundler and its sources) stay out.
+    shutil.copytree(modules, destination / "node_modules", ignore=build_only_packages(source))
     ai = destination / "node_modules/@earendil-works/pi-ai/dist"
     if not (ai / "providers/all.js").is_file() or not (ai / "models.generated.js").is_file():
         raise RuntimeError("Pi provider 接口已变化，需要更新桥接适配")
@@ -541,6 +575,7 @@ def verify_runtime(release: Path, bridge_source: Path):
                 shutil.copytree(source / 'entities', modules / 'parse5/node_modules/entities', dirs_exist_ok=True)
                 break
     copy_runtime_file(bridge_source.parent / 'http-retry-boundary.mjs', release / 'http-retry-boundary.mjs')
+    copy_runtime_file(bridge_source.parent / 'side-chat.mjs', release / 'side-chat.mjs')
     copy_runtime_file(bridge_source.parent / 'system-prompt.mjs', release / 'system-prompt.mjs')
     copy_runtime_file(bridge_source.parent / 'skills.mjs', release / 'skills.mjs')
     copy_runtime_file(bridge_source.parent / 'coordinator-skills.mjs', release / 'coordinator-skills.mjs')

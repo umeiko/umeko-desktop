@@ -212,6 +212,17 @@ try:
     open_popup()
     QTest.keyClick(window,Qt.Key_Escape)
     wait(lambda:not popup.property('visible'),'Responsive selector cannot close')
+
+    # Fix the width to the narrow split-pane case independently of sidebar motion.
+    backend.setFontScale(2.)
+    find('composer').setWidth(282)
+    wait(lambda: abs(find('composerToolbar').width() - 254) < .5, 'Narrow toolbar width')
+    check_toolbar()
+    record.background_jobs = [{'id':'layout-job', 'command':'fixture', 'cwd':'fixture'}]
+    backend.backgroundJobsChanged.emit()
+    wait(lambda: find('backgroundJobsBadge').isVisible(), 'Background job badge')
+    check_toolbar()
+
     assert not warnings, "\n".join(warnings)
     print("MODEL_POPUP_UI_OK: provider/model selection, popup focus, long-name toolbar bounds, 50-200% fonts, Chinese/English and idle/running layouts")
 finally:

@@ -210,7 +210,7 @@ class SessionFiles(QObject):
         records = [r for r in b._pool.records.values() if r.id in ids or
                    (cowork_id and r.cowork == cowork_id) or
                    key is not None and not r.cowork and self._workspace(r.workspace) == key]
-        if any(b._pool.protected(r) for r in records) or ids & b._management_jobs:
+        if any(b._pool.protected(r, side=False) for r in records) or ids & b._management_jobs:
             b.toast.emit('此会话或项目仍有任务运行，请先停止任务'); return
         self._busy = True
         self.pending = ids | {record.id for record in records}
@@ -222,6 +222,7 @@ class SessionFiles(QObject):
         search = b._chat_search.retire()
         if search: processes.append(search)
         b._subagents.forget(records)
+        b._side_chat.forget(records)
         for record in records: b._pool.retire(record)
         writers = tuple(b._dsh_history.pending)
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
@@ -241,8 +242,10 @@ class SessionFiles(QObject):
             # A pending large-history index must finish before its database
             # is removed, otherwise it could recreate the deleted cache.
             for future in writers: future.result(timeout=15)
+            from .side_chat import side_chat_file
             for session in sessions:
                 if session.get('file'): b.transcripts.discard(session['file'])
+                if session.get('file'): side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore

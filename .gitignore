@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.egg-info/
 runtime/node_modules/
+runtime/math-service.mjs
 runtime/releases/
 runtime/staging-*/
 build/
