@@ -13,6 +13,34 @@ from app.pi_runtime import PACKAGE, project_runtime, verify_runtime
 
 
 class RuntimeReaderTests(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_cached_powershell_script_transport_updates_old_hook(self):
+        from app.pi_runtime import (
+            patch_bash_job, patch_command_sessions, patch_powershell_output_encoding,
+            patch_powershell_script_transport, patch_shell_environment,
+        )
+
+        runtime = Path(__file__).resolve().parents[1] / "runtime"
+        tools = Path("node_modules") / PACKAGE / "dist/core/tools"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            (release / tools).mkdir(parents=True)
+            for name in ("powershell.js", "bash.js"):
+                shutil.copyfile(runtime / tools / name, release / tools / name)
+            patch_bash_job(release)
+            patch_shell_environment(release, runtime / "bridge.mjs")
+            patch_command_sessions(release, runtime / "bridge.mjs")
+            patch_powershell_output_encoding(release)
+            patch_powershell_script_transport(release)
+            tool = release / tools / "powershell.js"
+            updated = tool.read_text(encoding="utf-8")
+            old = updated.replace("powershell-script.mjs", "powershell-script-old.mjs")
+            self.assertNotEqual(old, updated)
+            tool.write_text(old, encoding="utf-8")
+            patch_powershell_script_transport(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), updated)
+
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
             release=Path(temporary)/'release'

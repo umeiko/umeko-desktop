@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -266,14 +268,14 @@ def patch_powershell_script_transport(release: Path):
         return
     pending = []
     plans = [
-        (powershell, 'preparePowerShellScript', {
+        (powershell, {
             'import { win32 } from "node:path";':
                 'import { win32 } from "node:path";\n'
                 'import { preparePowerShellScript } from "../../../../../../powershell-script.mjs";',
             'const shellConfig = getPowerShellConfig();':
                 'const shellConfig = { ...getPowerShellConfig(), prepareCommand: preparePowerShellScript };',
         }),
-        (bash, 'const preparedCommand =', {
+        (bash, {
             '            const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {\n'
             '                cwd,\n                detached: process.platform !== "win32",\n'
             '                env: env ?? getShellEnv(),\n'
@@ -299,15 +301,27 @@ def patch_powershell_script_transport(release: Path):
                 '                preparedCommand?.cleanup?.();',
         }),
     ]
-    for path, marker, replacements in plans:
-        text = path.read_text(encoding='utf-8')
-        if marker in text:
-            continue
-        for original, replacement in replacements.items():
-            if text.count(original) != 1:
+    for path, replacements in plans:
+        original_text = path.read_text(encoding='utf-8')
+        text = original_text
+        for index, (original, replacement) in enumerate(replacements.items()):
+            marker = f'/* umeko-powershell-script-{index} '
+            boundary = f'/* umeko-powershell-script-{index} end */'
+            digest = hashlib.sha256(replacement.encode('utf-8')).hexdigest()
+            updated = f'{marker}{digest} */{replacement}{boundary}'
+            existing = re.compile(rf'{re.escape(marker)}[0-9a-f]{{64}} \*/.*?{re.escape(boundary)}', re.S)
+            text, count = existing.subn(lambda _: updated, text)
+            if count == 1:
+                continue
+            if count != 0:
+                raise RuntimeError('PowerShell 的本机脚本传递补丁出现多次')
+            # 兼容已安装旧版适配的源码，以及第一次加载的源码。
+            anchor = replacement if replacement in text else original
+            if text.count(anchor) != 1:
                 raise RuntimeError('PowerShell 的本机脚本传递接口已变更')
-            text = text.replace(original, replacement, 1)
-        pending.append((path, text))
+            text = text.replace(anchor, updated, 1)
+        if text != original_text:
+            pending.append((path, text))
     for path, text in pending:
         path.write_text(text, encoding='utf-8')
 

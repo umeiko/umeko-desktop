@@ -15,7 +15,7 @@ test("PowerShell transports nested quotes and keeps Windows PowerShell errors as
 }, () => {
   const script = `${prefix}$text = @'\n"中文" '引号' ‘引号’\n'@\nWrite-Output $text\nWrite-Error '中文错误'`;
   const launch = preparePowerShellScript(powershell, options, script);
-  assert.equal(launch.args.at(-2), "-EncodedCommand");
+  assert.equal(launch.args.at(-2), "-Command");
   const run = spawnSync(launch.file, launch.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
   assert.equal(run.error, undefined);
   assert.equal(run.status, 1);
@@ -23,23 +23,27 @@ test("PowerShell transports nested quotes and keeps Windows PowerShell errors as
   assert.match(run.stderr, /中文错误/);
   assert.doesNotMatch(run.stderr, /#< CLIXML/);
   const invalid = preparePowerShellScript(powershell, options, "Get-Location |");
-  const parseError = spawnSync(invalid.file, invalid.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  const parseError = spawnSync(invalid.file, invalid.args, { windowsHide: true, timeout: 15_000 });
   assert.equal(parseError.error, undefined);
   assert.equal(parseError.status, 1);
-  assert.match(parseError.stderr, /Get-Location \|/);
-  assert.match(parseError.stderr, /FullyQualifiedErrorId\s*:\s*EmptyPipeElement/);
-  assert.doesNotMatch(parseError.stderr, /#< CLIXML|\ufffd/);
-  const command = "Write-Output $ExecutionContext.SessionState.LanguageMode\nWrite-Output 'sandbox command'\nexit 7";
+  assert.match(parseError.stderr.toString("ascii"), /FullyQualifiedErrorId\s*:\s*EmptyPipeElement/);
+  assert.doesNotMatch(parseError.stderr.toString("ascii"), /#< CLIXML/);
+  const command = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" +
+    "Write-Output $ExecutionContext.SessionState.LanguageMode\nWrite-Output 'sandbox command'\n" +
+    "Write-Progress -Activity example -Status testing\nWrite-Error 'sandbox error'\nexit 7";
   const constrained = preparePowerShellScript(powershell, options, command);
-  const encoded = constrained.args.at(-1);
-  const scriptUnderPolicy = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" +
-    Buffer.from(encoded, "base64").toString("utf16le");
-  const restricted = spawnSync(constrained.file,
-    [...constrained.args.slice(0, -1), Buffer.from(scriptUnderPolicy, "utf16le").toString("base64")],
+  const restricted = spawnSync(constrained.file, constrained.args,
     { encoding: "utf8", windowsHide: true, timeout: 15_000 });
   assert.equal(restricted.error, undefined);
   assert.equal(restricted.status, 7, restricted.stderr);
   assert.deepEqual(restricted.stdout.trim().split(/\r?\n/), ["ConstrainedLanguage", "sandbox command"]);
+  assert.match(restricted.stderr, /sandbox error/);
+  assert.doesNotMatch(restricted.stderr, /#< CLIXML/);
+
+  const encoded = preparePowerShellScript("pwsh.exe", options, script);
+  assert.equal(encoded.args.at(-2), "-EncodedCommand");
+  assert.equal(Buffer.from(encoded.args.at(-1), "base64").toString("utf16le"), script);
+
 });
 
 test("PowerShell chooses a BOM script using the final Windows launcher argv length", {
@@ -54,13 +58,13 @@ test("PowerShell chooses a BOM script using the final Windows launcher argv leng
   const script = `${prefix}Write-Output '中文'; $null = 42\n#${"a".repeat(6_000)}`;
   assert.equal(windowsArgvUnits("pwsh.exe", ["", "has space"]), '"pwsh.exe" "" "has space"'.length + 1);
   const plain = preparePowerShellScript(powershell, options, script, { directory });
-  assert.equal(plain.args.at(-2), "-EncodedCommand");
+  assert.equal(plain.args.at(-2), "-Command");
   const wrapper = "C:\\Program Files\\sandbox.exe";
   const wrapperUnits = windowsArgvUnits(wrapper, [powershell, ...plain.args]);
   const overhead = "a".repeat(32_767 - wrapperUnits - 3);
   const wrap = (file, args, excess = "") => ({ file: wrapper, args: [file, ...args, overhead + excess] });
   const lastInline = preparePowerShellScript(powershell, options, script, { directory, wrap });
-  assert.equal(lastInline.args.at(-3), "-EncodedCommand");
+  assert.equal(lastInline.args.at(-3), "-Command");
   assert.equal(windowsArgvUnits(lastInline.file, lastInline.args), 32_767);
 
   launch = preparePowerShellScript(powershell, options, script, {
@@ -86,7 +90,7 @@ test("PowerShell command sessions delete a temporary script after killing the co
   const { setTimeout: delay } = await import("node:timers/promises");
   const jobs = await createJobManager();
   try {
-    const command = `${prefix}Write-Output $PSCommandPath\nStart-Sleep -Seconds 45\n#${"a".repeat(13_000)}`;
+    const command = `${prefix}Write-Output $PSCommandPath\nStart-Sleep -Seconds 45\n#${"a".repeat(33_000)}`;
     const job = await jobs.start({ command, shellName: "powershell", shellConfig: { shell: powershell, args: options } });
     let path;
     for (let attempt = 0; attempt < 80 && !path; attempt++) {

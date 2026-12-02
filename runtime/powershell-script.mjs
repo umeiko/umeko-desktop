@@ -3,20 +3,6 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 
-// Windows PowerShell 的编码命令在重定向时默认把错误和警告写成 CLIXML。
-// 5.1 的控制台宿主会忽略 -OutputFormat Text 对错误流的设置。
-const legacyTextErrors = `& {
-    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { return }
-    $flags = [Reflection.BindingFlags]'Instance,NonPublic,Public'
-    $property = $Host.GetType().GetProperty('ExternalHost', $flags)
-    if ($property) {
-        $consoleHost = $property.GetValue($Host)
-        $field = $consoleHost.GetType().GetField('wasInitialCommandEncoded', $flags)
-        if ($field) { $field.SetValue($consoleHost, $false) }
-    }
-}
-`;
-
 // 按常驻宿主的规则计算每项参数的引号，并计入 CreateProcessW 的终止空字符。
 export function windowsArgvUnits(file, args) {
   return [file, ...args].reduce((units, arg) => {
@@ -42,19 +28,11 @@ export function preparePowerShellScript(file, args, command, {
   // 文件执行和点调用需要补齐 -Command 的最后语句退出规则。
   const suffix = command.endsWith("`") ? "" : "\n;\nif (-not $?) { exit 1 }\n";
   const commandWithStatus = command + suffix;
-  let script = command;
-  if (legacy) {
-    // 先设置控制台输出格式，再解析用户脚本。转义 PowerShell 识别的所有单引号。
-    // 内置命令保留当前语言模式，受限语言下也可以解释脚本。
-    const literal = commandWithStatus.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&");
-    script = legacyTextErrors + `try { Microsoft.PowerShell.Utility\\Invoke-Expression -Command '${literal}' }
-catch [System.Management.Automation.ParseException] {
-    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
-    throw
-}`;
-  }
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  const inline = wrap(file, [...options, "-OutputFormat", "Text", "-EncodedCommand", encoded]);
+  // Windows PowerShell 5.1 会在编码命令中将进度和错误写为 CLIXML。
+  // 现有启动器逐项传递参数，因此 5.1 可按原样接收多行 -Command。
+  const transport = legacy ? ["-Command", command] :
+    ["-OutputFormat", "Text", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")];
+  const inline = wrap(file, [...options, ...transport]);
   if (fitsWindowsCommandLine(inline)) return inline;
 
   const path = join(directory, `powershell-${randomUUID()}.ps1`);
