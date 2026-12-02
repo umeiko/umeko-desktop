@@ -85,7 +85,29 @@ try:
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
     evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
     click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not open')
-    click('globalTool_read');click('globalTool_write')
+    def reveal_tool(name):
+        tool_list=find('globalAgentToolsList')
+        index,undefined=evaluate(tool_list,'model.findIndex(tool => tool.id === '+json.dumps(name)+')')
+        assert not undefined and index>=0,name
+        evaluate(tool_list,f'positionViewAtIndex({index}, ListView.Contain)')
+        QTest.qWait(100)
+        return find('globalTool_'+name)
+    for name in ('umeko_desktop','reply_to_groupchat','send_to_user','reminder'):
+        automatic=reveal_tool(name)
+        assert automatic.property('checked') == (name in ('umeko_desktop','reminder')) and not automatic.isEnabled(),name
+    window.grabWindow().save(str(out/'automatic-tools.png'))
+    record=g.ensure(identifier)
+    group_tool=reveal_tool('reply_to_groupchat')
+    target='agent:'+identifier
+    g.group_chat.delivered(record, {'target':target,'data':{'sequence':1,'files':[]},
+                                  'groupChat':{'chain':{'invited':{target},'forwarded':False}}})
+    wait(lambda:group_tool.property('checked'),'Delivered group turn did not enable its read-only tool')
+    assert not group_tool.isEnabled()
+    g.group_chat.active.pop(record.key)
+    wait(lambda:not group_tool.property('checked'),'Leaving the group turn did not clear its check')
+    reveal_tool('read');click('globalTool_read')
+    reveal_tool('write')
+    click('globalTool_write')
     window.grabWindow().save(str(out/'native-tools.png'))
     click('doneGlobalAgentTools');click('confirmCreateGlobalAgent')
     wait(lambda:g.agents[identifier].get('tools')==['read','write'],'Tool selection not saved')
@@ -97,7 +119,8 @@ try:
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
     evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
     click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not reopen')
-    assert find('globalTool_read').property('checked') and find('globalTool_write').property('checked')
+    assert reveal_tool('read').property('checked')
+    assert reveal_tool('write').property('checked')
     click('selectAllGlobalAgentTools')
     all_tools=['read','bash','powershell','edit','write','grep','find','ls']
     assert not find('selectAllGlobalAgentTools').isEnabled()
@@ -138,9 +161,9 @@ try:
     assert (Path(b._view.workspace)/'bridge-proof.txt').read_text()=='approved bridge work'
     coordinator=g.records[identifier];assert coordinator.file and b._view.file and coordinator.file!=b._view.file
     assert all(row['id']!=coordinator.id for row in b._sessions)
-    # The coordinator sees only its ordinary host tool outside a group turn.
+    # Ordinary coordinator turns have the desktop tools and no group-only tools.
     assert any({tool.get('name', tool.get('function', {}).get('name')) for tool in tools}
-               == {'umeko_desktop'} for _, tools in fixture.calls)
+               == {'umeko_desktop', 'reminder'} for _, tools in fixture.calls)
     wait(lambda:len([g.presentation.displayMessage(i) for i in range(g.presentation.messageCount)])>0,'Transcript not visible')
     QTest.qWait(500);window.grabWindow().save(str(out/'conversation.png'))
     projected=g.snapshot(identifier)['messages'];last_index=len(projected)-1

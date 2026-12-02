@@ -1,4 +1,4 @@
-"""Native task notifications. The operating system owns banners, sound and dismissal."""
+"""Native desktop notifications. The operating system owns banners, sound and dismissal."""
 import ctypes
 import os
 import sys
@@ -49,6 +49,7 @@ class NativeCenter:
 
 class TaskNotifications(QObject):
     activated = Signal(str)
+    reminderActivated = Signal(str)
     posted = Signal(str, str, str)
 
     def __init__(self, window, tray, root, parent=None, native=None):
@@ -87,8 +88,24 @@ class TaskNotifications(QObject):
         heading = 'Umeko · ' + (('Task complete' if success else 'Task needs attention') if english else ('任务完成' if success else '任务未完成'))
         label = ' '.join(title.split())[:160] or ('Conversation' if english else '会话')
         body = label + '\n' + ('Click to view the result.' if english else '点击查看结果。')
+        if self.post('task', session_id, heading, body):
+            self.posted.emit(session_id, heading, body)
+
+    @Slot(object)
+    def reminders_due(self, items):
+        if self.closing or not items:
+            return
+        english = self.language == 'en'
+        heading = 'Umeko · ' + ('Reminder' if english else '提醒到期')
+        titles = [' '.join(item['title'].split())[:160] for item in items[:3]]
+        if len(items) > len(titles):
+            extra = len(items) - len(titles)
+            titles.append(f'{extra} more' if english else f'还有 {extra} 项')
+        self.post('reminder', items[0]['id'] if len(items) == 1 else '', heading, '\n'.join(titles))
+
+    def post(self, kind, target, heading, body):
         identifier = uuid.uuid4().hex
-        self.pending[identifier] = session_id
+        self.pending[identifier] = (kind, target)
         # Keep routing memory bounded even if notifications are never dismissed.
         while len(self.pending) > 128: self.pending.pop(next(iter(self.pending)))
         result = self.native.send(identifier, heading, body)
@@ -97,12 +114,17 @@ class TaskNotifications(QObject):
             self.tray.showMessage(heading, body, self.tray.icon(), 8000)
         elif result < 0:
             self.pending.pop(identifier, None)
-            return
-        self.posted.emit(session_id, heading, body)
+            return False
+        return True
 
     def activate(self, identifier):
-        session = self.pending.pop(identifier, '')
-        if session and not self.closing: self.activated.emit(session)
+        route = self.pending.pop(identifier, None)
+        if route and not self.closing:
+            kind, target = route
+            if kind == 'task':
+                self.activated.emit(target)
+            else:
+                self.reminderActivated.emit(target)
 
     @Slot()
     def fallback_clicked(self):

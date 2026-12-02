@@ -1,10 +1,11 @@
 """Session-bound presentation state for non-main native conversations."""
 import copy
+import json
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from .conversation_views import ConversationViews
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from .chat_model import ChatModel
 from .transcripts import preview
 
@@ -14,6 +15,7 @@ class ConversationState(QObject):
     transcriptChanged = Signal()
     viewChanged = Signal()
     loaded = Signal(object)
+    previewRequested = Signal("QVariantMap")
 
     def __init__(self, backend, parent=None, model=None):
         super().__init__(parent or backend)
@@ -31,6 +33,7 @@ class ConversationState(QObject):
         self.available, self.loading_value, self.error_value = False, False, ''
         self.compact = lambda: None
         self.submit = lambda text: False
+        self.attach = lambda urls: False
         self._covered_ids = frozenset()
         self._live_messages = []
         self._generation = 0
@@ -100,7 +103,6 @@ class ConversationState(QObject):
 
     @Slot(str)
     def copyChatSelection(self, raw):
-        import json
         from .chat_copy import selected_text
         selection = json.loads(raw)
         snapshot, overlay = self.model.snapshot, copy.deepcopy(self.model.rows)
@@ -115,6 +117,11 @@ class ConversationState(QObject):
     @Slot(str, result=bool)
     def send(self, text):
         return bool(self.submit(text))
+
+    @Slot(str, bool, result=bool)
+    def attachDelivery(self, path, web):
+        url = path if web else QUrl.fromLocalFile(path).toString()
+        return bool(self.attach(json.dumps([url])))
 
     def update(self, messages):
         self._live_messages = messages

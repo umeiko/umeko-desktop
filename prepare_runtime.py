@@ -1,6 +1,7 @@
 """Prepare the full Pi Coding Agent after npm ci --prefix runtime."""
+import subprocess
 from pathlib import Path
-from app.pi_runtime import project_runtime, verify_runtime, RELEASE_NAME
+from app.pi_runtime import node_executable, project_runtime, verify_runtime, RELEASE_NAME
 
 root = Path(__file__).resolve().parent
 target = root / "runtime/releases" / RELEASE_NAME
@@ -8,3 +9,6 @@ if not target.exists():
     project_runtime(root / "runtime", target)
 verify_runtime(target, root / "runtime/bridge.mjs")
 print("Pi runtime verified:", target)
+# The formula service ships as one bundled file next to the other runtime scripts.
+subprocess.run([node_executable(), str(root / "runtime/math/build.mjs")], check=True)
+print("Formula service bundled:", root / "runtime/math-service.mjs")

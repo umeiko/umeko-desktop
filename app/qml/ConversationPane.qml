@@ -1201,12 +1201,15 @@ Item {
                     readonly property bool dshInterruptionNotice: modelData.customType === "umeko-dsh-interruption"
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
-                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || dshInterruptionNotice || gatewayContinuationNotice || networkRetryNotice
+                    readonly property bool backgroundJobNotice: modelData.customType === "umeko-background-job-result"
+                    property bool backgroundJobExpanded: false
+                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || dshInterruptionNotice
+                        || gatewayContinuationNotice || networkRetryNotice || backgroundJobNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || !!(compactionLoader.item && compactionLoader.item.expanded)
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
                         rowShell.applyHeight(implicitHeight, expandedLayout)
                     onImplicitHeightChanged: if (rowShell.laidOut)
@@ -1532,6 +1535,36 @@ Item {
                             }
                         }
                     }
+                    Loader {
+                        active: !modelData._loading && messageRow.backgroundJobNotice
+                        visible: active
+                        x: 33
+                        width: parent.width - x
+                        sourceComponent: ToolHistory {
+                            objectName: "backgroundJobReceipt"
+                            flat: true
+                            selectionController: chatSelection
+                            messageIndex: messageRow.index
+                            tools: (modelData.backgroundJobs || []).map(job => {
+                                const output = job.output || {}
+                                const label = job.status === "completed" ? "后台任务已完成"
+                                    : job.status === "killed" ? "后台任务已停止" : "后台任务执行失败"
+                                const parts = []
+                                if (output.stdout) parts.push("stdout\n" + output.stdout)
+                                if (output.stderr) parts.push("stderr\n" + output.stderr)
+                                if (output.hasMore) parts.push(I18n.t("输出过长，完整输出见日志文件。"))
+                                return {
+                                    id: "background-result-" + job.id, name: "background_job_end", label: I18n.t(label),
+                                    state: job.status === "completed" ? "done" : job.status === "killed" ? "stopped" : "error",
+                                    arguments: {command: job.command, cwd: job.cwd, exitCode: job.exitCode,
+                                        signal: job.signal, reason: job.reason, error: job.error,
+                                        stdoutPath: output.stdoutPath, stderrPath: output.stderrPath},
+                                    result: parts.join("\n\n")
+                                }
+                            })
+                            onFoldChanged: messageRow.backgroundJobExpanded = Object.values(expansionState.details).some(Boolean)
+                        }
+                    }
                     Item {
                         objectName: "messageActions_" + messageRow.index
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
@@ -1570,6 +1603,18 @@ Item {
                                 enabled: parent.parent.opacity > 0
                                 hint: I18n.t("复制消息")
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
+                            }
+                            ActionButton {
+                                objectName: "sideInsertMessage_" + messageRow.index
+                                visible: pane.messagePrefix === "side" && modelData.role === "assistant" && !!(modelData.text || "").trim() && !modelData.error
+                                selectionController: chatSelection
+                                glyph: "edit"
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                enabled: parent.parent.opacity > 0
+                                hint: I18n.t("插入主输入框")
+                                onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
                         }
                     }

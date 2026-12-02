@@ -7,6 +7,7 @@ Item {
     objectName: "contextUsageIndicator"
     property var controller: backend
     property bool menuBelow: false
+    property bool showCompaction: true
     property string selectedModel: controller === backend && !backend.modelGroupSelected ? backend.config.selectedModel : ""
     property var usage: {
         const current = root.controller.contextUsage
@@ -153,16 +154,17 @@ Item {
                         lineHeight: 1.4
                     }
                 }
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
+                Rectangle { visible: root.showCompaction; Layout.fillWidth: true; height: 1; color: Theme.line }
                 ActionButton {
                     objectName: "compactContextAction"
+                    visible: root.showCompaction
                     Layout.fillWidth: true; quiet: true
                     text: I18n.t("压缩上下文")
-                    enabled: root.controller.compactionAvailable && !root.controller.busy && !!root.controller.activeSession
+                    enabled: root.showCompaction && root.controller.compactionAvailable === true && !root.controller.busy && !!root.controller.activeSession
                     onClicked: { compactPopup.close(); root.controller.compactSession() }
                 }
                 Text { font.family: Theme.fontFamily;
-                    visible: root.controller.busy
+                    visible: root.showCompaction && root.controller.busy === true
                     Layout.fillWidth: true
                     text: I18n.t("仅在当前任务结束后可压缩上下文。")
                     color: Theme.muted; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap

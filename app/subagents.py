@@ -35,6 +35,7 @@ class Subagents(QObject):
         self.model = self.presentation.model
         self.presentation.compact = self._compact
         self.presentation.submit = self.send
+        self.presentation.attach = self.addAttachments
         self._full_history = False
         self._history_read = False
         self._pending_live, self._pending_events = [], []
@@ -49,6 +50,7 @@ class Subagents(QObject):
         self._drafts = {}
         self._attachments = {}
         self._queues = {}
+        self._retry = {}
         self._projection_cache = {}
         self._deferred = {}
         self._closed = False
@@ -158,6 +160,7 @@ class Subagents(QObject):
         key = (self.owner.key, self.selected_id) if self.owner else None
         return {"loading": self.loading, "error": self.error, "truncated": self.truncated,
                 "pending": any(item["key"] == key for item in self._pending.values()),
+                "retry": self._retry,
                 "draft": self._drafts.get(key, ""),
                 "attachments": copy.deepcopy(self._attachments.get(key, []))}
 
@@ -262,6 +265,7 @@ class Subagents(QObject):
         self._generation += 1
         self._stream.stop()
         self.owner, self.selected_id = None, ""
+        self._retry = {}
         self.presentation.switch_to("")
         self.model = self.presentation.model
         self._full_history = False
@@ -333,7 +337,7 @@ class Subagents(QObject):
                 if len(items) >= 20:
                     self.controller.toast.emit("一次最多添加 20 个附件"); break
                 try:
-                    item = self.controller._file_attachment(url, encode_image=False)
+                    item = self.controller._file_attachment(url, encode_image=False, include_web=True)
                     if item is None: continue
                     if not any(existing["path"] == item["path"] for existing in items): items.append(item)
                     accepted = True
@@ -426,6 +430,8 @@ class Subagents(QObject):
             if kind == "subagent_context":
                 self._generation += 1
                 self.error = ""
+                self._retry = event.get("retry") or {}
+                self.contextChanged.emit()
                 self.presentation.usage = event.get("usage", {})
                 self.presentation.available = bool(event.get("compactAvailable"))
                 if event.get("file"):
@@ -458,6 +464,10 @@ class Subagents(QObject):
         if self.owner is record and self.selected_id == identifier: self.draftRestored.emit(identifier)
 
     def _event(self, event):
+        if event.get("type") == "network_retry":
+            self._retry = event if event.get("active") else {}
+            self.contextChanged.emit()
+            return
         if self._history_read:
             self._pending_events.append(copy.deepcopy(event))
             return
@@ -480,7 +490,10 @@ class Subagents(QObject):
             else:
                 self.messages.append(message)
         elif kind == "assistant_start":
-            if not self.messages or self.messages[-1].get("role") != "assistant" or self.messages[-1].get("text") or self.messages[-1].get("tools") or self.messages[-1].get("thinking"):
+            last = self.messages[-1] if self.messages else {}
+            if event.get("retry") and last.get("role") == "assistant" and not last.get("tools"):
+                last.update(text="", thinking="", timestamp=event.get("timestamp"))
+            elif last.get("role") != "assistant" or last.get("text") or last.get("tools") or last.get("thinking"):
                 self.messages.append({"role": "assistant", "text": "", "timestamp": event.get("timestamp")})
         elif kind in ("delta", "thinking_delta", "message", "tool"):
             if not self.messages or self.messages[-1].get("role") != "assistant":
@@ -505,8 +518,11 @@ class Subagents(QObject):
                     tool = tool_view(event["id"], event["name"], event.get("args", {}), self.owner.workspace)
                     tools.append(tool)
                 tool["state"] = event["state"]
-                if event.get("result") is not None:
-                    tool["result"] = event["result"]
+                for key in ("result", "media"):
+                    if event.get(key) is not None:
+                        tool[key] = event[key]
+                if event.get("media") and self.controller._chat_visible:
+                    self.controller._open_chatbox_previews(self.owner, event, self.presentation)
                 if len(tools) > 32:
                     del tools[:-32]
                     self.truncated = True
