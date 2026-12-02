@@ -50,6 +50,8 @@ class DesktopPlugins(QObject):
         tasks = getattr(backend, '_task_records', None)
         if tasks is not None:
             tasks.changed.connect(self._task_records_changed)
+        from .desktop_reminders import DesktopReminders
+        self.reminders = DesktopReminders(self)
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
@@ -58,6 +60,9 @@ class DesktopPlugins(QObject):
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
         from .global_agents import GlobalAgents
         self.global_agents=GlobalAgents(self)
+        from .widget_tools import WidgetTools
+        self.widget_tools=WidgetTools(self)
+        self.response.connect(self.widget_tools.complete)
         from .pet_assistant import PetAssistant
         self._pet.assistant = PetAssistant(self._pet)
         self.synchronize()
@@ -176,6 +181,8 @@ class DesktopPlugins(QObject):
     @Property('QVariantList',constant=True)
     def iconCatalog(self):return self._icons
     def icon_for(self,identifier):
+        if identifier == 'side-chat' and self.entries[identifier].get('builtin'):
+            return {'iconGlyph': 'side-chat', 'iconSource': ''}
         icon=self.entries[identifier].get('icon','puzzle')
         if isinstance(icon,str):
             return {'iconGlyph':next((row['glyph'] for row in self._icons if row['id']==icon),'puzzle'),'iconSource':''}
@@ -184,7 +191,10 @@ class DesktopPlugins(QObject):
             if path.is_relative_to(root) and path.is_file():return {'iconGlyph':'puzzle','iconSource':QUrl.fromLocalFile(str(path)).toString()}
         return {'iconGlyph':'puzzle','iconSource':''}
     @Property('QVariantList',notify=changed)
-    def sessionPlugins(self):return [e for e in self.rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']]
+    def sessionPlugins(self):
+        side = getattr(self.b, 'sideChat', None)
+        return [e for e in self.rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
+                and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
     def recent_key(self):return os.path.normcase(os.path.abspath(self._session.get('workspace') or '.'))
     @Property('QVariantMap',notify=changed)
     def recentPlugin(self):
@@ -320,6 +330,13 @@ class DesktopPlugins(QObject):
         # Chat notifications are debounced; bind a newly opened page immediately.
         self.synchronize()
         if identifier not in self.entries or not self.enabled(identifier) or not self.session_enabled(identifier) or not self.entries[identifier].get('page'):return False
+        if identifier == 'side-chat' and self.entries[identifier].get('builtin'):
+            if not self.b.sideChat.available(self.b._view):return False
+            recent=self.settings.setdefault('recentPages',{})
+            if recent.get(self.recent_key())!=identifier:
+                recent[self.recent_key()]=identifier;self.save();self.changed.emit()
+            self.b.sideChat.open()
+            return True
         if self._page==identifier and not self._error and identifier in self.workers:return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
@@ -498,6 +515,9 @@ class DesktopPlugins(QObject):
                     self.stop(identifier);self.pageChanged.emit();return
                 w['ready']=True;queue=w['queue'];w['queue']=[]
                 for item in queue:self.send(identifier,item)
+                if notice := self.widget_tools.ready(identifier, self.entries[identifier]):
+                    self._status = notice
+                    self.b.toast.emit(notice)
                 if identifier == 'scheduled-tasks':
                     self._timer_targets_signature = None
                     self.scheduled_targets_changed()
@@ -665,6 +685,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self.reminders.close()
         self.global_agents.close()
         self._pet.close()
         processes=[w["process"] for w in self.workers.values() if 'process' in w]

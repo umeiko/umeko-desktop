@@ -89,6 +89,7 @@ class RuntimePathTests(unittest.TestCase):
         for name in ("cowork-tools.mjs", "cowork-local.mjs", "cowork-subagents.mjs"):
             (source_io / name).write_text("fixture")
         (source_io / "http-retry-boundary.mjs").write_text("fixture")
+        (source_io / "side-chat.mjs").write_text("fixture")
         (source_io / "system-prompt.mjs").write_text("fixture")
         (source_io / "update-cleanup.mjs").write_text("fixture")
         (source_io / "apply-patch.mjs").write_text("fixture")

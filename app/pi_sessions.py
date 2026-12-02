@@ -49,6 +49,7 @@ class SessionState:
     terminal_owned: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
+    im_channel: str = ""
     cowork: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""
@@ -130,6 +131,7 @@ class SessionState:
     projection_dirty_from: int | None = None
     subagents: dict = field(default_factory=dict)
     subagents_active: bool = False
+    side_running: bool = False
 
     @property
     def background_jobs_active(self):
@@ -148,7 +150,7 @@ class PiSessionPool(QObject):
     event = Signal(object, object)
     bodyDiscarded = Signal(str)
 
-    def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024):
+    def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
         super().__init__(parent)
         self.limit = limit
         self.body_limit = body_limit
@@ -162,6 +164,7 @@ class PiSessionPool(QObject):
         self._command_host = None
         self._command_host_directory = None
         self._command_host_auth = secrets.token_hex(32)
+        self._command_log_profile = Path(command_log_profile).resolve() if command_log_profile else None
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -231,7 +234,9 @@ class PiSessionPool(QObject):
                 process.kill()
         QTimer.singleShot(0, stop)
 
-    def _configure_command_host(self, environment):
+    def start_command_host(self):
+        if self.closing:
+            return
         bundle = getattr(sys, "_MEIPASS", None)
         directory = Path(bundle) / "command-host" if bundle else Path(__file__).resolve().parents[1] / "build/command-host"
         executable = directory / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
@@ -252,11 +257,23 @@ class PiSessionPool(QObject):
             host.setProcessEnvironment(host_environment)
             host.setStandardOutputFile(QProcess.nullDevice())
             host.setStandardErrorFile(QProcess.nullDevice())
-            host.start(str(executable), ["--serve", str(endpoint)])
+            arguments = ["--serve", str(endpoint)]
+            if self._command_log_profile is not None:
+                arguments.extend(["--log-profile", str(self._command_log_profile)])
+            host.start(str(executable), arguments)
             self._command_host = host
+        return executable, endpoint
+
+    def _configure_command_host(self, environment):
+        address = self.start_command_host()
+        if address is None:
+            return
+        executable, endpoint = address
         environment.insert("UMEKO_COMMAND_HOST", str(executable))
         environment.insert("UMEKO_COMMAND_HOST_ENDPOINT", str(endpoint))
         environment.insert("UMEKO_COMMAND_HOST_AUTH", self._command_host_auth)
+        if self._command_log_profile is not None:
+            environment.insert("UMEKO_COMMAND_HOST_LOG_PROFILE", str(self._command_log_profile))
 
     def start(self, record, program, bridge, payload):
         from .windows_job import manage_qprocess
@@ -362,9 +379,12 @@ class PiSessionPool(QObject):
         timer.start(2500)
 
     @staticmethod
-    def protected(record):
+    def protected(record, side=True):
+        # A running side question keeps its process; it is cancelled only by
+        # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
-                or bool(record.approval) or record.async_compaction_running)
+                or bool(record.approval) or record.async_compaction_running
+                or (side and record.side_running))
 
     @staticmethod
     def _has_resources(record):

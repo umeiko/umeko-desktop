@@ -50,6 +50,10 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 
 ## Agent 如何发现、管理和调用 Widget
 
+应用级 Widget 可用 `agent.tools` 把 `agent.methods` 中的公开方法声明为全局智能体的直接工具。每条声明指定 `method` 和 `scope`，名称使用 `widget_` 或 `send_to_` 前缀，例如 `"widget_history": {"method":"history","scope":"binding"}`。选择全局智能体和设置数据权限由 Widget 自己管理，应用级 worker 通过 `widgetTools.bind` 提交当前已授权的智能体 ID 列表。工具调用带有宿主确认的 `request_session.boundAgent`，Widget 应按它限制数据访问。
+
+`scope: "channel"` 的方法只在该 Widget 发起的外部群聊回合内可用。宿主把当前回合 ID 放入 `request_session.channelTurn`，Widget 据此定位自己的来源群。授予或撤销绑定后，宿主在下一回合更新工具列表，并在执行和交付结果时检查权限。此能力要求应用级生命周期和 `sessions.manage`。
+
 先调用 `help`，参数 `{"topic":"widget"}`，获取本指南和已激活的 Widget；或调用 `widgets.list`，参数 `{"activeOnly":true}`。列表包含简介、激活/打开状态、文档路径和公开方法名。再调用 `widgets.docs`，参数 `{"id":"目标 ID"}`，获取完整文档与参数 schema。
 
 | 操作 | 参数与含义 |

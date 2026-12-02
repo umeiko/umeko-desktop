@@ -19,9 +19,9 @@
 
 事项包含 id、title、notes、dueAt、repeat、timeZone、dailyTime、agentId、completed、createdAt、updatedAt、revision、occurrence、firedOccurrence、processedAt 和 notificationOutcome。title、notes、dueAt、repeat、timeZone 可编辑；dailyTime、归属、处理标记和版本由宿主管理。新普通待办 occurrence=0，此后改变计划都会增加 occurrence。
 
-定时由桌宠后台服务负责，不需要模型等待、持续查询或派全局子智能体。改期、完成和删除取消旧计划。处理标记（`processedAt`）与完成状态（`completed`）相互独立。宿主原子保存处理标记、用户未读提示和智能体通知队列，再显示气泡；重启后恢复未读提示，消息收到送达回执后才移出队列。每日提醒休眠后只处理一次，不逐日补播。
+定时由 Umeko 后台服务负责。全局子智能体可直接用 `reminder` 管理自己创建的事项。改期、完成和删除取消旧计划。处理标记（`processedAt`）与完成状态（`completed`）相互独立。宿主先保存处理标记和用户未读提示，再发送到期通知。每日提醒休眠后只处理一次。
 
-`status` 还返回 `{reminders:{openCount,overdueCount,nextDueAt,unreadCount,error},now,localNow,timeZone}`。通过既有 `configure {"reminderNotificationsEnabled":false}` 控制到期气泡；隐藏桌宠或关闭气泡时暂不显示，恢复显示尚未查看的事项。Widget 停用或应用退出则停止调度，启用/启动后恢复。支持单次和每日，不支持系统通知或稍后提醒。
+`status` 还返回 `{reminders:{openCount,overdueCount,nextDueAt,unreadCount,error},now,localNow,timeZone}`。通过既有 `configure {"reminderNotificationsEnabled":false}` 控制到期通知。桌宠可见时使用桌宠气泡，隐藏或停用桌宠时使用系统通知。退出应用后停止调度，下次启动时恢复。
 
 ### 桌宠与形象
 
@@ -35,7 +35,7 @@
 - `interact {"kind":"tap"}`：可选 tap、hover、drag；仍遵守最短状态保持。
 - `resetPosition {}`：回到屏幕右下方。
 
-通过 `widgets.enable` 停用/启用服务，`widgets.config` 也可更新配置。该 Widget 是应用常驻服务，没有聊天侧栏页面，不调用 `widgets.open`。形象与桌宠偏好位于“设置 → Agent → 插件管理 → 桌面小宠物”；提醒与待办通过桌宠右键菜单在独立管理窗口中编辑，到期气泡开关在该窗口右上角设置中。不改变应用或任务栏图标。
+通过 `widgets.enable` 停用/启用服务，`widgets.config` 也可更新配置。该 Widget 是应用常驻服务，没有聊天侧栏页面。形象与桌宠偏好位于「设置 → Agent → 插件管理 → 桌面小宠物」。从桌宠右键菜单或 Umeko 系统托盘打开「提醒与待办」，通知开关在该窗口右上角。
 
 ## 制作第三方或自己生成的形象
 
