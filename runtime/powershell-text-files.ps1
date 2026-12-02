@@ -64,6 +64,10 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
     foreach ($name in $commands.Keys) {
         $command = Get-Command -Name $commands[$name] -CommandType Cmdlet
         $metadata = [System.Management.Automation.CommandMetadata]::new($command)
+        if ($name -eq 'Out-File') {
+            # 原 cmdlet 负责把编码名称或代码页转换成 Encoding。
+            $metadata.Parameters['Encoding'].ParameterType = [object]
+        }
         $proxy = [System.Management.Automation.ProxyCommand]::Create($metadata)
         $anchor = '$scriptCmd = {& $wrappedCmd @PSBoundParameters }'
         if (!$proxy.Contains($anchor)) { continue }
