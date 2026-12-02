@@ -299,12 +299,19 @@ ApplicationWindow {
     function acceptChatFiles(urls) { const accepted = backend.addAttachments(JSON.stringify(urls)); if (accepted) { modelPopup.close(); focusChatInput() }; return accepted }
     function attachChatFile(path) { backend.attachChatboxFile(path); imageViewer.close(); focusChatInput() }
     function attachChatUrl(url) { backend.attachChatboxUrl(url); focusChatInput() }
-    function previewChatWeb(item) {
+    function previewChatWeb(item, conversation) {
         const url = backend.normalizeWebUrl(item.url || item.path || "")
         if (!url) return
-        backend.openWebPreview(url, item.title || item.name || "")
+        const title = item.title || item.name || ""
+        if (conversation && backend.desktopSettings.webDisplay === "embedded" && backend.webviewAvailable)
+            webPane.submit(url, title, conversation)
+        else backend.openWebPreview(url, title)
     }
-    function previewChatDocument(item, sourceWidget) { if (backend.openExternalHtml(item.path)) return; if (!groupPageOpen) window.page = "chat"; webPane.showDocument(item, sourceWidget || "") }
+    function previewChatDocument(item, sourceWidget, conversation) {
+        if (backend.openExternalHtml(item.path)) return
+        if (!groupPageOpen) window.page = "chat"
+        webPane.showDocument(item, sourceWidget || "", conversation)
+    }
     function showSubagentGroup(agents, anchor) {
         if (subagentMatrix.desiredOpen && subagentMatrix.parent === anchor) { subagentMatrix.close(); return }
         subagentMatrix.agents = agents; subagentMatrix.parent = anchor; subagentMatrix.open()
