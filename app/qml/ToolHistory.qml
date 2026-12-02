@@ -128,7 +128,12 @@ Column {
                 }
                 HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: toolRow.tool.path + I18n.t("\n点击预览") }
                 Glyph {
-                    name: root.command(toolRow.tool.name) ? "terminal" : ["edit", "write", "apply_patch"].includes(toolRow.tool.name) ? "edit" : "file"
+                    name: {
+                        const toolName = toolRow.tool.name
+                        if (toolName === "background_job_end") return "clock"
+                        if (root.command(toolName)) return "terminal"
+                        return ["edit", "write", "apply_patch"].includes(toolName) ? "edit" : "file"
+                    }
                     width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter
                 }
                 Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.action(toolRow.tool.name); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }

@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod logs;
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod platform;
@@ -34,6 +35,7 @@ struct Launch {
     env: BTreeMap<String, String>,
     stdout_path: PathBuf,
     stderr_path: PathBuf,
+    log_id: Option<String>,
     #[serde(default)]
     stdin_open: bool,
 }
@@ -145,6 +147,7 @@ fn supervise(
     stop: Arc<AtomicBool>,
     incoming: Receiver<Input>,
     replies: &Replies,
+    managed: bool,
 ) -> (ExitStatus, Cleanup, Option<Value>) {
     let failed_status = ExitStatus {
         exit_code: Some(1),
@@ -157,10 +160,13 @@ fn supervise(
         Ok(process) => process,
         Err(error) => return (failed_status, Cleanup::done(), Some(process_error(&error))),
     };
-    let ready = emit(
-        replies,
-        &json!({"type": "ready", "cmdId": cmd_id, "pid": process.pid(), "ppid": std::process::id()}),
-    );
+    let mut ready =
+        json!({"type": "ready", "cmdId": cmd_id, "pid": process.pid(), "ppid": std::process::id()});
+    if managed {
+        ready["stdoutPath"] = json!(request.stdout_path);
+        ready["stderrPath"] = json!(request.stderr_path);
+    }
+    let ready = emit(replies, &ready);
     if ready.is_err() {
         stop.store(true, Ordering::Release);
     }
@@ -188,8 +194,9 @@ fn launch(
     commands: &Commands,
     replies: &Replies,
     cmd_id: u64,
-    request: Launch,
+    mut request: Launch,
     closing: &AtomicBool,
+    store: Option<&Arc<logs::Store>>,
 ) -> io::Result<()> {
     let mut active = commands.lock().unwrap();
     if closing.load(Ordering::Acquire) {
@@ -212,8 +219,23 @@ fn launch(
     );
     let commands = Arc::clone(commands);
     let replies = Arc::clone(replies);
+    let store = store.cloned();
     thread::spawn(move || {
-        let (status, cleanup, error) = supervise(request, cmd_id, stop, incoming, &replies);
+        let output = store
+            .as_ref()
+            .zip(request.log_id.as_deref())
+            .and_then(|(store, id)| store.allocate(id));
+        if let Some(output) = &output {
+            request.stdout_path = output.stdout();
+            request.stderr_path = output.stderr();
+        }
+        let (status, cleanup, error) =
+            supervise(request, cmd_id, stop, incoming, &replies, output.is_some());
+        if cleanup.cleanup == "done" {
+            if let Some(output) = output {
+                let _ = output.finish();
+            }
+        }
         let mut reply = json!({
             "type": "exit", "cmdId": cmd_id, "exitCode": status.exit_code,
             "cleanup": cleanup.cleanup, "remaining": cleanup.remaining,
@@ -235,6 +257,7 @@ fn control(
     commands: &Commands,
     replies: &Replies,
     closing: &AtomicBool,
+    store: Option<&Arc<logs::Store>>,
 ) -> io::Result<()> {
     let mut stream = stream;
     let mut line = Vec::new();
@@ -255,7 +278,7 @@ fn control(
         }
         match serde_json::from_slice(&line)? {
             Request::Launch { cmd_id, request } => {
-                launch(commands, replies, cmd_id, request, closing)?
+                launch(commands, replies, cmd_id, request, closing, store)?
             }
             Request::Shutdown => return Ok(()),
             Request::Stop { cmd_id } => {
@@ -309,13 +332,14 @@ fn run_connection(
     commands: &Commands,
     output: impl Write + Send + 'static,
     closing: &AtomicBool,
+    store: Option<&Arc<logs::Store>>,
 ) -> io::Result<()> {
     let replies: Replies = Arc::new(Mutex::new(Box::new(output)));
     emit(
         &replies,
         &json!({"type": "host_ready", "pid": std::process::id()}),
     )?;
-    let result = control(input, commands, &replies, closing);
+    let result = control(input, commands, &replies, closing, store);
     stop_commands(commands);
     wait_commands(commands, Instant::now() + Duration::from_millis(650));
     if result.is_err() {
@@ -350,7 +374,7 @@ fn authenticate<'a>(
     Ok(input)
 }
 
-fn serve(endpoint: &Path, token: String) -> io::Result<()> {
+fn serve(endpoint: &Path, token: String, store: Option<Arc<logs::Store>>) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let staging = endpoint.with_extension("tmp");
     std::fs::write(&staging, listener.local_addr()?.port().to_string())?;
@@ -372,6 +396,7 @@ fn serve(endpoint: &Path, token: String) -> io::Result<()> {
                 let connections = Arc::clone(&connections);
                 let token = Arc::clone(&token);
                 let shutting_down = Arc::clone(&shutting_down);
+                let store = store.clone();
                 thread::spawn(move || {
                     let Ok(input) = authenticate(&stream, &token) else {
                         return;
@@ -390,7 +415,8 @@ fn serve(endpoint: &Path, token: String) -> io::Result<()> {
                         }
                         active.insert(id as u64, (control_socket, Arc::clone(&commands)));
                     }
-                    let _ = run_connection(input, &commands, output, &shutting_down);
+                    let _ =
+                        run_connection(input, &commands, output, &shutting_down, store.as_ref());
                     connections.lock().unwrap().remove(&(id as u64));
                 });
             }
@@ -418,22 +444,37 @@ fn serve(endpoint: &Path, token: String) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let mut arguments = std::env::args_os().skip(1);
-    if let Some(mode) = arguments.next() {
-        if mode != "--serve" {
-            return Err(io::ErrorKind::InvalidInput.into());
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    let endpoint = if arguments.next_if(|value| value == "--serve").is_some() {
+        Some(arguments.next().ok_or(io::ErrorKind::InvalidInput)?)
+    } else {
+        None
+    };
+    let profile = match arguments.next() {
+        Some(value) if value == "--log-profile" => {
+            Some(arguments.next().ok_or(io::ErrorKind::InvalidInput)?)
         }
-        let endpoint = arguments.next().ok_or(io::ErrorKind::InvalidInput)?;
+        Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        None => None,
+    };
+    if arguments.next().is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let store = profile
+        .as_deref()
+        .and_then(|value| logs::Store::start(Path::new(value)));
+    if let Some(endpoint) = endpoint {
         let token = std::env::var("UMEKO_COMMAND_HOST_AUTH")
             .ok()
             .filter(|value| value.len() == 64)
             .ok_or(io::ErrorKind::PermissionDenied)?;
-        return serve(Path::new(&endpoint), token);
+        return serve(Path::new(&endpoint), token, store);
     }
     run_connection(
         io::stdin().lock(),
         &Commands::default(),
         io::stdout(),
         &AtomicBool::new(false),
+        store.as_ref(),
     )
 }
