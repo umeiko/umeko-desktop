@@ -38,6 +38,14 @@ class RuntimeReaderTests(unittest.TestCase):
             patch_powershell_output_encoding(release)
             self.assertEqual(tool.read_text(encoding="utf-8"), patched)
             self.assertIn('options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX', patched)
+            old = re.sub(r"^// umeko-powershell-gbk [0-9a-f]{64}$",
+                         "// umeko-powershell-gbk " + "0" * 64, patched, flags=re.M)
+            old = old.replace("GetEncoding(936)", "GetEncoding(54936)")
+            tool.write_text(old, encoding="utf-8")
+            patch_powershell_output_encoding(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            leaf = "中文-𠀀-😀.txt"
+            (release / leaf).touch()
             shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             writer = release / "native.py"
             writer.write_text("import sys\nsys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))\n", encoding="ascii")
@@ -58,6 +66,15 @@ class RuntimeReaderTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.decode(encoding).splitlines(), [code_page, "中文"])
+                filename = subprocess.run(
+                    [str(shell), "-NoProfile", "-NonInteractive", "-Command",
+                     ast.literal_eval(declaration[1]) + "Get-ChildItem -Name -Filter '*.txt'"],
+                    cwd=release, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                self.assertEqual(filename.returncode, 0, filename.stderr)
+                self.assertEqual(filename.stdout.decode(encoding).strip(), leaf if encoding == "utf-8" else
+                                 "中文-??-??.txt")
 
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:

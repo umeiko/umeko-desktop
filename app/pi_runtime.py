@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -259,18 +261,23 @@ def patch_powershell_output_encoding(release: Path):
                 text = text.replace(original, replacement)
         if path == bash:
             text = text.replace(old_description, description)
-        if path == powershell and "GBK_OUTPUT_PREFIX" not in text:
-            anchor = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${UTF8_OUTPUT_PREFIX}${command}${suffix}`, cwd, options);'
-            if text.count(anchor) != 1:
-                raise RuntimeError("PowerShell 的命令包装已变更")
+        if path == powershell:
             # 部分原生命令按控制台代码页选择本地化输出。
-            declaration = (
-                'const GBK_OUTPUT_PREFIX = "[Console]::OutputEncoding=[System.Text.Encoding]::GetEncoding(936)\\n";\n'
-            )
-            text = text.replace("const UTF8_OUTPUT_PREFIX", declaration + "const UTF8_OUTPUT_PREFIX", 1)
-            text = text.replace(anchor,
-                '            const outputPrefix = options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX;\n'
-                '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${outputPrefix}${command}${suffix}`, cwd, options);')
+            prefix = "[Console]::OutputEncoding=[System.Text.Encoding]::GetEncoding(936)\n"
+            digest = hashlib.sha256(prefix.encode("utf-8")).hexdigest()
+            declaration = f"// umeko-powershell-gbk {digest}\nconst GBK_OUTPUT_PREFIX = {json.dumps(prefix)};\n"
+            existing = re.compile(r"^(?:// umeko-powershell-gbk [0-9a-f]{64}\n)?const GBK_OUTPUT_PREFIX = [^\n]*;\n", re.M)
+            text, matches = existing.subn(lambda _: declaration, text)
+            if matches == 0:
+                anchor = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${UTF8_OUTPUT_PREFIX}${command}${suffix}`, cwd, options);'
+                if text.count(anchor) != 1 or text.count("const UTF8_OUTPUT_PREFIX") != 1:
+                    raise RuntimeError("PowerShell 的命令包装已变更")
+                text = text.replace("const UTF8_OUTPUT_PREFIX", declaration + "const UTF8_OUTPUT_PREFIX", 1)
+                text = text.replace(anchor,
+                    '            const outputPrefix = options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX;\n'
+                    '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${outputPrefix}${command}${suffix}`, cwd, options);')
+            elif matches != 1:
+                raise RuntimeError("PowerShell 的 GBK 声明出现多次")
         if text != original_text:
             pending.append((path, text))
     for path, text in pending:
