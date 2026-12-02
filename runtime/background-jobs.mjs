@@ -14,6 +14,9 @@ import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
 const modelBytesPerStream = 20_000;
+const monitorBytesPerStream = 32 * 1024;
+const monitorInputLimit = 16 * 1024;
+const monitorInputJobs = 32;
 const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
 export const DEFAULT_YIELD_MS = 10_000;
 
@@ -78,6 +81,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
   getBashConfig = getShellConfig } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
+  const inputHistory = new Map();
   const directory = await mkdtemp(join(tmpdir(), "umeko-background-jobs-"));
   let disposed = false, disposal;
   function owned(id) {
@@ -164,7 +168,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     return snapshot(job);
   }
   function status(id) { return snapshot(owned(id)); }
-  async function read(id, { stdoutOffset = 0, stderrOffset = 0, maxBytes = 65536 } = {}) {
+  async function read(id, { stdoutOffset = 0, stderrOffset = 0, maxBytes = 65536 } = {}, follow = false) {
     const job = owned(id);
     const finished = job.status !== "running";
     if (![stdoutOffset, stderrOffset].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error("Output offsets must be non-negative byte offsets");
@@ -174,12 +178,24 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       try {
         const size = (await handle.stat()).size;
         if (offset > size) throw new Error("Output offset is beyond this job's log");
+        const gap = follow && size - offset > maxBytes;
+        if (gap) offset = size - maxBytes;
         // Up to three look-ahead bytes let even maxBytes:1 advance over a
         // complete UTF-8 character without losing or duplicating its bytes.
-        const buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        let buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
+        let { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        if (gap) {
+          // Prefer a line boundary when entering the middle of a log, including
+          // for legacy encodings where a byte position can split a character.
+          const newline = buffer.subarray(0, Math.min(bytesRead, 1024)).indexOf(10);
+          if (newline >= 0) {
+            offset += newline + 1;
+            bytesRead -= newline + 1;
+            buffer = buffer.subarray(newline + 1);
+          }
+        }
         const limit = Math.min(bytesRead, maxBytes);
-        const page = (text, count) => ({ text, offset: offset + count, hasMore: offset + count < size });
+        const page = (text, count) => ({ text, offset: offset + count, hasMore: offset + count < size, gap });
         if (job.outputEncoding === "gbk") {
           const count = gbkPageSize(buffer, limit, bytesRead, finished);
           return page(decodeOutput(buffer.subarray(0, count), "gbk"), count);
@@ -197,7 +213,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     try {
       const [stdout, stderr] = await Promise.all([chunk(job.logPath, stdoutOffset), chunk(job.errPath, stderrOffset)]);
       return { ...snapshot(job), stdout: stdout.text, stderr: stderr.text,
-        stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore };
+        stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore,
+        ...(follow ? { stdoutGap: stdout.gap, stderrGap: stderr.gap } : {}) };
     } catch (error) {
       if (finished && job.managedLogs && error.code === "ENOENT") {
         throw Object.assign(new Error("Background job output has expired or was removed. The chat receipt may still contain a preview."),
@@ -205,6 +222,18 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       }
       throw error;
     }
+  }
+  async function monitor(id, { stdoutOffset, stderrOffset, stdinRevision, initial }) {
+    const job = owned(id);
+    if (!job.background) throw new Error("Unknown background job in this session");
+    const status = job.status;
+    const { stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap, hasMore } =
+      await read(id, { stdoutOffset, stderrOffset, maxBytes: monitorBytesPerStream }, true);
+    const revision = job.stdinRevision ?? 0;
+    return { status, exitCode: job.exitCode, hasMore, stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap,
+      ...(initial === true ? { command: job.command.slice(0, 65536), commandTruncated: job.command.length > 65536 } : {}),
+      ...(revision !== stdinRevision ? { stdin: inputHistory.get(id) ?? "", stdinRevision: revision,
+        stdinTruncated: job.stdinTruncated === true || (revision > 0 && !inputHistory.has(id)) } : {}) };
   }
   async function wait(id, { timeoutMs = 10000, signal } = {}) {
     const job = owned(id);
@@ -258,6 +287,15 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     }
     assertProcessCommandAllowed(input, job.shellName);
     await job.child.write(input);
+    const previous = inputHistory.get(id);
+    const received = (previous ?? "") + input;
+    let from = Math.max(0, received.length - monitorInputLimit);
+    if (from && /[\uDC00-\uDFFF]/.test(received[from])) from++;
+    inputHistory.delete(id);
+    inputHistory.set(id, received.slice(from));
+    if (inputHistory.size > monitorInputJobs) inputHistory.delete(inputHistory.keys().next().value);
+    job.stdinTruncated ||= from > 0 || (job.stdinRevision > 0 && previous === undefined);
+    job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }
   async function stopRunning(reason) {
@@ -277,7 +315,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     })();
     return disposal;
   }
-  return { start, status, read, wait, detach, kill, stopBackground, write, stopRunning,
+  return { start, status, read, monitor, wait, detach, kill, stopBackground, write, stopRunning,
     list: () => [...registry.jobs.values()].map(snapshot), dispose, directory };
 }
 

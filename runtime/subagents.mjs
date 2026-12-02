@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
+import { chatboxItems } from "./chatbox.mjs";
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 const channels = ["created", "started", "resuming", "completed", "failed", "resumed", "update", "steered", "compacted"];
 const active = new Set(["queued", "running"]);
@@ -41,7 +43,8 @@ export function childMessages(session, {limit=32768, tail=false} = {}) {
     if (!budget) break;
     if (message.role === "toolResult") {
       const tool = tools.get(message.toolCallId);
-      if (tool) Object.assign(tool, {state:message.isError ? "error" : "done", result:take(textOf(message.content))});
+      if (tool) Object.assign(tool, {state:message.isError ? "error" : "done", result:take(textOf(message.content)),
+        media:chatboxItems(tool.name, message)});
       continue;
     }
     if (!["user", "assistant"].includes(message.role)) continue;
@@ -72,6 +75,7 @@ function childEvent(event) {
     return {type:"message",text:textOf(message.content).slice(-131072),thinking:(message.content || []).filter(item=>item.type==="thinking").map(item=>item.thinking || "").join("\n").slice(-131072),error:message.stopReason === "error",errorMessage:message.stopReason === "error" ? message.errorMessage || "" : "",stopReason:message.stopReason,timestamp:message.timestamp};
   if (event.type.startsWith("tool_execution_")) return {type:"tool",id:event.toolCallId,name:event.toolName,args:boundedArgs(event.args),
     state:event.type === "tool_execution_end" ? event.isError ? "error" : "done" : "running",
+    media:event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result,isError:event.isError}) : undefined,
     result:event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined};
 }
 
@@ -155,7 +159,7 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
-export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork, getAdmission } = {}) {
+export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork, getAdmission, gatewayRecovery } = {}) {
   const calls = new AsyncLocalStorage();
   const rows = new Map();
   const parentRuns = new Map();
@@ -185,7 +189,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     const partial=session?.agent?.state?.streamingMessage;
     const live=partial?.role === "assistant" ? childMessages({messages:[partial],agent:session.agent},{limit:131072,tail:true}) : {messages:[],truncated:false};
     const compaction=observed?.compactionRow?.();if(compaction)live.messages.unshift(compaction);
-    emit({type:"subagent_context",id,...(file && existsSync(file)
+    emit({type:"subagent_context",id,retry:observed?.retryState(),...(file && existsSync(file)
       ? {file,leafId:session?.sessionManager.getLeafId?.() || "",live:live.messages,truncated:live.truncated}
       : session ? childMessages(session) : {messages:[]})});
     publishUsage(id);
@@ -214,7 +218,17 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     if(id && sessions.get(id)?.session === session)return;
     const identify = () => id ||= getService?.()?.listAgents?.().find(row => row.outputFile === session.sessionManager.getSessionFile())?.id
       || [...rows.values()].find(row => row.tool.subagent.outputFile === session.sessionManager.getSessionFile())?.tool.subagent.id;
-    let prompting=false, compaction, compactionRow;
+    let prompting=false, compaction, compactionRow, retryState={}, retryTimer, retryAssistant=false;
+    const project = event => { if (identify() && watching === id) emit({type:"subagent_event",id,event}); };
+    const retry = state => { retryState = state; project({type:"network_retry",...state}); };
+    const recovery = gatewayRecovery?.bind(session, {retry, emit:project,
+      publishMessage:message => project(childEvent({type:"message_end",message}))});
+    const originalPayload = session.agent?.onPayload;
+    const configurePayload = async (payload, model) => {
+      const result = await originalPayload?.(payload, model) ?? payload;
+      return recovery.inFlight ? {...result,_umeko_gateway_continuation:true} : result;
+    };
+    if (recovery) session.agent.onPayload = configurePayload;
     const queue=createInputQueue({getSession:()=>session,isRunning:()=>prompting || !session.isIdle,
       onQueue:(_steering,_followUp,items)=>{if (identify()) emit({type:"subagent_queue",id,items});},
       onEdited:item=>{if (identify()) emit({type:"subagent_queue_edited",id,item});},
@@ -240,7 +254,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
         model:session.model?.id,thinkingLevel:session.thinkingLevel,cwd:session.sessionManager.getCwd()};
       contexts.set(id,metadata);
       api?.appendEntry("umeko-subagent-context",{version:1,id,context:metadata});
-      sessions.set(id,{session,queue,unsubscribe:cleanup,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
+      sessions.set(id,{session,queue,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
         if(compaction)finishCompaction({errorMessage:error.message});
       }});
       pendingSessions.delete(attach);
@@ -266,13 +280,30 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     };
     const unsubscribe = session.subscribe(event => {
       attach();
+      const recovering = recovery?.observe(event);
       if (!id) return;
       if (event.type==="queue_update") queue.sync(event.steering,event.followUp);
       if(event.type==="compaction_start")startCompaction(event.reason);
       if(event.type==="compaction_end")finishCompaction(event);
       if (["message_end","agent_end","compaction_start","compaction_end"].includes(event.type)) publishUsage(id);
-      const projected = childEvent(event);
-      if (projected && watching === id) emit({type:"subagent_event",id,event:projected});
+      const message = event.message;
+      const starting = event.type === "message_start" && message?.role === "assistant";
+      if (event.type === "auto_retry_start") {
+        retryAssistant = true;
+        clearTimeout(retryTimer);
+        retry({active:true,waiting:true,attempt:event.attempt,maxAttempts:event.maxAttempts,delayMs:event.delayMs,startedAt:Date.now()});
+        retryTimer = setTimeout(() => retry({...retryState,waiting:false}), event.delayMs);
+      }
+      if ((starting || event.type === "auto_retry_end") && retryState.active) {
+        clearTimeout(retryTimer);
+        retry({active:false});
+      }
+      const maxRetries = session.settingsManager?.getRetrySettings?.()?.maxRetries;
+      const willRetry = event.type === "message_end" && session.autoRetryEnabled && session.retryAttempt < maxRetries &&
+        isRetryableAssistantError(message) && !isContextOverflow(message, session.model?.contextWindow || 128000);
+      const projected = !recovering && !willRetry && childEvent(event);
+      if (projected) project(starting ? {...projected,retry:retryAssistant} : projected);
+      if (starting || event.type === "auto_retry_end") retryAssistant = false;
       if (["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const row = rows.get(id);
         if (row) update("progress",{id,activity:event.toolName + " · " + String(event.args?.path || event.args?.command || "").slice(0,160)},
@@ -284,6 +315,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       if (cleaned) return;
       cleaned=true; observed.delete(cleanup);
       unsubscribe(); queue.cancel();
+      clearTimeout(retryTimer);
+      recovery?.close();
+      if (session.agent?.onPayload === configurePayload) session.agent.onPayload = originalPayload;
       if (session.prompt===prompt) session.prompt=nativePrompt;
     };
     observed.add(cleanup);

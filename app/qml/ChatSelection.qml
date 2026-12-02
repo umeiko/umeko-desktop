@@ -274,7 +274,7 @@ Item {
             objectName: "askAboutSelection"; text: I18n.t("在侧边提问这个"); glyph: "quote"
             visible: root.dataSource === backend && !!backend.sideChat && backend.sideChat.state.available
             enabled: root.hasSelection && Math.abs(root.anchor.row - root.cursor.row) <= 100
-            onTriggered: backend.quoteChatSelection(root.serializeSelection())
+            onTriggered: backend.attachSideChatSelection(root.serializeSelection())
         }
         ContextAction { objectName: "selectAllChatText"; text: I18n.t("全选"); onTriggered: root.selectAll() }
         onClosed: if (root.visible) root.forceActiveFocus()

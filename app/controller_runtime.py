@@ -554,6 +554,30 @@ class PiControllerMixin:
             if record is self._view:
                 self.agentResourcesChanged.emit()
 
+    def _open_chatbox_previews(self, record, event, presentation=None):
+        settings = self.store.data['desktop']
+        if record.cowork or not settings['autoOpenSubmissions'] or event.get('name') != 'submit_to_chatbox' or event.get('state') != 'done':
+            return
+        from .document_preview import document_kind
+        for item in event.get('media') or []:
+            path, title = item.get('path', ''), item.get('title', '')
+            if item.get('kind') == 'web':
+                url = item.get('url', path)
+                if settings['webDisplay'] == 'external':
+                    self.openWebPreview(url, title)
+                elif self.webviewAvailable and item.get('presentation') == 'webview':
+                    if presentation is None:
+                        self.openWebPreview(url, title)
+                    else:
+                        presentation.previewRequested.emit({**item, 'url': url})
+                continue
+            kind = document_kind(path, item.get('kind', ''))
+            if kind and Path(path).is_absolute() and not self.openExternalHtml(path):
+                if presentation is None:
+                    self.documentRequested.emit(path, title, kind)
+                else:
+                    presentation.previewRequested.emit({**item, 'kind': kind})
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
@@ -874,15 +898,8 @@ class PiControllerMixin:
                 tool['arguments'] = dict(event['args'])
             if event.get("media"):
                 tool["media"] = event["media"]
-                if visible and not record.cowork and self.store.data['desktop']['autoOpenSubmissions'] and event.get('name')=='submit_to_chatbox' and event.get('state')=='done':
-                    for item in event['media']:
-                        if item.get('kind')=='web':
-                            if self.store.data['desktop']['webDisplay']=='external' or (self.webviewAvailable and item.get('presentation')=='webview'):
-                                self.openWebPreview(item.get('url',item.get('path','')),item.get('title',''))
-                        from .document_preview import document_kind
-                        path = item.get('path', '')
-                        document = document_kind(path, item.get('kind', ''))
-                        if document and Path(path).is_absolute() and not self.openExternalHtml(path): self.documentRequested.emit(path, item.get('title', ''), document)
+                if visible:
+                    self._open_chatbox_previews(record, event)
             if event.get("result") is not None:
                 tool["result"] = event["result"]
             transcript = True
