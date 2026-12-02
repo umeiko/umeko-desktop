@@ -46,6 +46,38 @@ test("Windows command pages preserve a complete GB18030 character on both stream
   }
 });
 
+test("Windows command output keeps UTF-8 fallback and honors explicit GBK", { skip: process.platform !== "win32" }, async () => {
+  const jobs = await createJobManager();
+  const utf8 = Buffer.from("e4b8ade69687ffe6b58be8af95c061", "hex");
+  const gbk = Buffer.from("d6d0".repeat(12_000) + "ff" + "cec4".repeat(12_000), "hex");
+  try {
+    for (const [bytes, outputEncoding, expected] of [
+      [utf8, undefined, "中文�测试�a"],
+      [gbk, undefined, "中".repeat(10_000) + gbk.subarray(20_000).toString("utf8")],
+      [gbk, "gbk", "中".repeat(12_000) + "�" + "文".repeat(12_000)],
+    ]) {
+      const expression = bytes === gbk ? "'d6d0'.repeat(12000) + 'ff' + 'cec4'.repeat(12000)" : JSON.stringify(bytes.toString("hex"));
+      const command = "const bytes = Buffer.from(" + expression + ", 'hex');" +
+        "process.stdout.write(bytes); process.stderr.write(bytes);";
+      const job = await jobs.start({ command,
+        shellName: "powershell", outputEncoding, shellConfig: { shell: process.execPath, args: ["-e"] } });
+      assert.equal((await jobs.wait(job.id)).exitCode, 0);
+      const first = await jobs.read(job.id, { maxBytes: 20_000 });
+      const rest = await jobs.read(job.id, { stdoutOffset: first.stdoutOffset, stderrOffset: first.stderrOffset });
+      assert.equal(first.stdout + rest.stdout, expected);
+      assert.equal(first.stderr + rest.stderr, expected);
+      assert.equal(rest.stdoutOffset, bytes.length);
+      assert.equal(rest.stderrOffset, bytes.length);
+      assert.equal(rest.hasMore, false);
+      assert.deepEqual(await readFile(job.stdoutPath), bytes);
+      assert.deepEqual(await readFile(job.stderrPath), bytes);
+    }
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("process guard blocks image-name and bulk kills, permits explicit positive PIDs", () => {
   const blocked = [
     "taskkill /F /IM python.exe", "taskkill.exe //IM node.exe //F", "taskkill /PID 123 /FI STATUS eq RUNNING",
