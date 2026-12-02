@@ -81,6 +81,20 @@ test("PowerShell chooses a BOM script using the final Windows launcher argv leng
   assert.equal(run.stdout.trim(), "中文");
   launch.cleanup();
   assert.equal(existsSync(path), false);
+
+  const partialScript = "Get-Command Get-Location,MissingFixtureCommand -ErrorAction SilentlyContinue | Select-Object Name";
+  for (const language of ["FullLanguage", "ConstrainedLanguage"]) {
+    launch = preparePowerShellScript(powershell, options, [
+      `$ExecutionContext.SessionState.LanguageMode = '${language}'`, partialScript, `#${"a".repeat(33_000)}`,
+    ].join("\n"), { directory });
+    assert.equal(launch.args.at(-2), "-File");
+    const partial = spawnSync(launch.file, launch.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    assert.equal(partial.error, undefined);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stdout, /Get-Location/);
+    assert.equal(partial.stderr, "");
+    launch.cleanup();
+  }
 });
 
 test("PowerShell command sessions delete a temporary script after killing the command", {
