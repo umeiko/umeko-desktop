@@ -31,6 +31,7 @@ Rectangle {
     property var chosenTools: []
     readonly property var desktopTools: ["umeko_desktop", "reminder"]
     property var activeAutomaticTools: desktopTools
+    property var widgetToolCatalog: []
     readonly property var nativeToolCatalog: [
         {id:"read",description:Umeko.I18n.t("读取文件和图片")}, {id:"bash",description:Umeko.I18n.t("执行终端命令")},
         {id:"powershell",description:Umeko.I18n.t("执行 PowerShell 命令")}, {id:"edit",description:Umeko.I18n.t("编辑已有文件")},
@@ -39,7 +40,6 @@ Rectangle {
     ]
     readonly property var automaticToolCatalog: [
         {id:"umeko_desktop",automatic:true,description:Umeko.I18n.t("使用智能体总线和宿主提供的桌面能力。")},
-        {id:"send_to_welink",automatic:true,description:Umeko.I18n.t("绑定 WeLink 群后，由群消息触发的回合会自动加载此工具。")},
         {id:"reply_to_groupchat",automatic:true,description:Umeko.I18n.t("由 Umeko 群聊触发的回合可用，用于回复该群聊。")},
         {id:"send_to_user",automatic:true,description:Umeko.I18n.t("桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。")},
         {id:"reminder",automatic:true,description:Umeko.I18n.t("管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。")}
@@ -216,8 +216,11 @@ Rectangle {
             if(method==="snapshot") {
                 if(root.snapshotSelection!==root.selected){Qt.callLater(root.refresh);return}
                 const data=value.result
-                if (toolsDialog.opened && data.automaticTools && data.automaticTools.agent === root.editing)
+                if (toolsDialog.opened && data.automaticTools && data.automaticTools.agent === root.editing) {
                     root.activeAutomaticTools = data.automaticTools.names
+                    root.widgetToolCatalog = (data.automaticTools.catalog || []).map(tool =>
+                        ({id: tool.name, automatic: true, description: tool.description}))
+                }
                 if(data.unchanged)return
                 if(root.state.revision!==data.revision || root.state.currentTarget!==data.currentTarget || JSON.stringify(root.state.messages)!==JSON.stringify(data.messages) || JSON.stringify(root.state.targets)!==JSON.stringify(data.targets) || JSON.stringify(root.state.projects)!==JSON.stringify(data.projects) || root.state.defaultCharacter!==data.defaultCharacter || JSON.stringify(root.state.appearances)!==JSON.stringify(data.appearances) || JSON.stringify(root.state.models)!==JSON.stringify(data.models) || JSON.stringify(root.state.approval)!==JSON.stringify(data.approval))root.state=data
                 // The first snapshot initializes defaults even at revision zero.
@@ -616,7 +619,7 @@ Rectangle {
             LabelText {text:Umeko.I18n.t("勾选要启用的 Pi 原生工具。灰色项由宿主管理，勾选表示当前可用。");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone}
             ListView {
                 objectName:"globalAgentToolsList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:5
-                model:root.nativeToolCatalog.concat(root.automaticToolCatalog)
+                model:root.nativeToolCatalog.concat(root.automaticToolCatalog, root.widgetToolCatalog)
                 delegate:Rectangle {
                     id: toolItem
                     required property var modelData

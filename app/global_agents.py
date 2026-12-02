@@ -389,15 +389,18 @@ class GlobalAgents(QObject):
         record = self.member_sessions.get(identifier) or self.records.get(identifier)
         if record and self.group_chat.active.get(record.key):
             tools.append('reply_to_groupchat')
-        if any(run.interactive and run.record.global_agent == identifier for run in self.im_channel.active.values()):
-            tools.append('send_to_welink')
         assistant = getattr(getattr(self.m, '_pet', None), 'assistant', None)
         if assistant:
             if assistant.binding_for(record):
                 tools.append('send_to_user')
         if self.active and (not identifier or identifier in self.agents):
             tools.append('reminder')
-        return tools
+        if registry := getattr(self.m, 'widget_tools', None):
+            tools.extend(tool['name'] for tool in registry.active(agent=identifier))
+            for run in self.im_channel.active.values():
+                if run.record.global_agent == identifier:
+                    tools.extend(tool['name'] for tool in registry.active(run.record) if tool['scope'] == 'channel')
+        return list(dict.fromkeys(tools))
 
     def project_rows(self):
         return [{key:row.get(key,'') for key in ('id','name','path')} for row in self.b.store.data.get('projects',[]) if row.get('path')]
@@ -486,7 +489,10 @@ class GlobalAgents(QObject):
                       self.snapshot(args.get('selected', ''), include_messages=args.get('includeMessages') is not False))
             if 'toolsFor' in args:
                 identifier = self.text(args, 'toolsFor', 80, False)
-                result['automaticTools'] = {'agent': identifier, 'names': self.automatic_tools(identifier)}
+                registry = getattr(self.m, 'widget_tools', None)
+                result['automaticTools'] = {'agent': identifier, 'names': self.automatic_tools(identifier),
+                                            'catalog': [{'name': tool['name'], 'description': tool['description']}
+                                                        for tool in (registry.catalog() if registry else [])]}
             return result
         if method in ('create','update'):
             if method=='create' and len(self.agents)>=16: raise ValueError('最多保留 16 个全局子智能体')

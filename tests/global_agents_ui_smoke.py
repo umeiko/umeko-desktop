@@ -92,7 +92,7 @@ try:
         evaluate(tool_list,f'positionViewAtIndex({index}, ListView.Contain)')
         QTest.qWait(100)
         return find('globalTool_'+name)
-    for name in ('umeko_desktop','send_to_welink','reply_to_groupchat','send_to_user','reminder'):
+    for name in ('umeko_desktop','reply_to_groupchat','send_to_user','reminder'):
         automatic=reveal_tool(name)
         assert automatic.property('checked') == (name in ('umeko_desktop','reminder')) and not automatic.isEnabled(),name
     window.grabWindow().save(str(out/'automatic-tools.png'))
@@ -105,14 +105,6 @@ try:
     assert not group_tool.isEnabled()
     g.group_chat.active.pop(record.key)
     wait(lambda:not group_tool.property('checked'),'Leaving the group turn did not clear its check')
-    from app.im_widget_channel import Turn
-    from time import monotonic
-    welink_tool=reveal_tool('send_to_welink')
-    g.im_channel.active[record.key]=Turn(record,monotonic(),interactive=True)
-    wait(lambda:welink_tool.property('checked'),'WeLink turn did not enable its read-only tool')
-    assert not welink_tool.isEnabled()
-    g.im_channel.active.pop(record.key)
-    wait(lambda:not welink_tool.property('checked'),'Leaving the WeLink turn did not clear its check')
     reveal_tool('read');click('globalTool_read')
     reveal_tool('write')
     click('globalTool_write')

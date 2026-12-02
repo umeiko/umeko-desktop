@@ -60,6 +60,9 @@ class DesktopPlugins(QObject):
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
         from .global_agents import GlobalAgents
         self.global_agents=GlobalAgents(self)
+        from .widget_tools import WidgetTools
+        self.widget_tools=WidgetTools(self)
+        self.response.connect(self.widget_tools.complete)
         from .pet_assistant import PetAssistant
         self._pet.assistant = PetAssistant(self._pet)
         self.synchronize()
@@ -512,6 +515,9 @@ class DesktopPlugins(QObject):
                     self.stop(identifier);self.pageChanged.emit();return
                 w['ready']=True;queue=w['queue'];w['queue']=[]
                 for item in queue:self.send(identifier,item)
+                if notice := self.widget_tools.ready(identifier, self.entries[identifier]):
+                    self._status = notice
+                    self.b.toast.emit(notice)
                 if identifier == 'scheduled-tasks':
                     self._timer_targets_signature = None
                     self.scheduled_targets_changed()

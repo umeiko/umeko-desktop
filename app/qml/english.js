@@ -334,7 +334,6 @@ var strings = {
     "可用工具":"Available tools",
     "勾选要启用的 Pi 原生工具。灰色项由宿主管理，勾选表示当前可用。":"Choose which native Pi tools to enable. Gray items are managed by Umeko and checked when currently available.",
     "使用智能体总线和宿主提供的桌面能力。":"Use the Agent Bus and desktop capabilities.",
-    "绑定 WeLink 群后，由群消息触发的回合会自动加载此工具。":"After you bind a WeLink group, turns triggered by group messages get this tool automatically.",
     "由 Umeko 群聊触发的回合可用，用于回复该群聊。":"Reply to an Umeko group chat during a turn triggered by that chat.",
     "桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。":"The desktop pet assistant can use this tool to talk to you through its speech bubble.",
     "管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。":"Manage Umeko reminders. Due reminders appear through the desktop pet or a system notification.",

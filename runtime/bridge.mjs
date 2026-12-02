@@ -9,7 +9,7 @@ import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_CONTINUATION_DELAYS, GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { bindHttpRetryBoundary } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, createPiCommandController, piCommandsEnabled } from "./pi-commands.mjs";
-import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, SEND_TO_WELINK, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
+import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
@@ -150,7 +150,7 @@ delete process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 const blockedSessions = new WeakSet();
 const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
-const activeWelinkTurn = () => executing && !currentRun?.cancelled ? currentRun?.imTurn : "";
+const activeChannelTurn = () => executing && !currentRun?.cancelled ? currentRun?.imTurn : "";
 let pendingMemberModel;
 let windowsSandbox;
 let asyncAutoCompactionEnabled = false;
@@ -237,6 +237,7 @@ const umekoControl = createUmekoControl({
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
   getReminderBinding: () => config?.reminderBinding || '',
+  getBoundWidgetTools: () => config?.boundWidgetTools || [],
   remoteOperation(operation, args, signal, onUpdate) {
     if (operation === "remote-environments.test") return remoteEnvironments.test(args, signal, onUpdate);
     if (operation === "remote-environments.browse") return remoteEnvironments.browse(args, signal);
@@ -799,8 +800,8 @@ function exposeNativeTools(session) {
   if (config?.globalCoordinator) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     session.setActiveToolsByName([...new Set([UMEKO_TOOL,
+      ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn()).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
-      ...(currentRun?.imTurn ? [SEND_TO_WELINK] : []),
       ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
@@ -1101,7 +1102,8 @@ async function init(input) {
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
-              getWelinkTurn: activeWelinkTurn,
+              boundWidgetTools: input.boundWidgetTools || [],
+              getChannelTurn: activeChannelTurn,
             })},
             {name:"coordinator-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
@@ -1126,8 +1128,7 @@ async function init(input) {
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
           { name: "generation", builtin: true, replaceable: false, factory: createGenerationExtension({getConfig: () => config, onDelivery: (id, items) => taskDelivery("generated", id, items)}) },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
-              getWelinkTurn: activeWelinkTurn });
+            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator) });
             auxiliaryVision.toolExtension(pi);
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
