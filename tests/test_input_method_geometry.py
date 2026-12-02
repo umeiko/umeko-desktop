@@ -41,6 +41,7 @@ def run_trace(source_root=ROOT, output=None, exhaustive=False):
     class QuietTray(QObject):
         quitRequested = Signal()
         notificationRequested = Signal(str)
+        remindersRequested = Signal()
         def __init__(self, window, icon, parent):
             super().__init__(parent)
             self.tray = None
@@ -48,6 +49,10 @@ def run_trace(source_root=ROOT, output=None, exhaustive=False):
 
     class QuietNotifications(QObject):
         activated = Signal(str)
+        reminderActivated = Signal(str)
+
+        def reminders_due(self, items):
+            pass
         def __init__(self, window, tray, root, parent): super().__init__(parent)
         @Slot(str, str, bool, bool)
         def task_finished(self, *args): pass

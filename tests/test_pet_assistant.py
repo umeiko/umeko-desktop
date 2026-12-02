@@ -33,6 +33,8 @@ class PetAssistantTests(unittest.TestCase):
         self.manager = DesktopPlugins(self.host); self.addCleanup(self.manager.close)
         self.host._desktop_plugins = self.manager
         self.pet, self.bus = self.manager.pet, self.manager.global_agents
+        self.reminders = self.manager.reminders
+        self.reminders.start()
         self.helper = self.pet.assistant
         self.now = 1000.
         self.helper.clock = lambda:self.now
@@ -48,6 +50,18 @@ class PetAssistantTests(unittest.TestCase):
 
     def speak(self, record, text='任务完成啦。', binding=None):
         return self.helper.send(record, {'text':text, 'binding':self.helper.binding if binding is None else binding})
+
+    def test_tool_status_uses_the_bound_pet_identity_and_visibility(self):
+        record = self.bind()
+        namesake = 'a' * 32
+        self.bus.agents[namesake] = {'name': record.title}
+        self.bus.records[namesake] = SessionState(global_agent=namesake, title=record.title)
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'send_to_user', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(namesake), ['umeko_desktop', 'reminder'])
+        self.pet.configure({'visible': False})
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'reminder'])
+        self.manager.setEnabled('desktop-pet', False)
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'reminder'])
 
     def test_binding_is_idempotent_durable_and_never_claims_a_user_namesake(self):
         namesake = 'a'*32
@@ -209,15 +223,15 @@ class PetAssistantTests(unittest.TestCase):
 
     def test_reminder_tool_shared_crud_and_due_delivery_preserve_unread(self):
         from datetime import datetime,timedelta,timezone
-        record=self.bind();binding=self.helper.reminder_binding_for(record)
-        def call(action,**values):return self.helper.reminder(record,{'binding':binding,'action':action,**values})
+        record=self.bind();binding=self.reminders.binding_for(record)
+        def call(action,**values):return self.reminders.call(record,{'binding':binding,'action':action,**values})
         created=call('create',title='喝水',dueAt=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),repeat='daily',timeZone='UTC')['item']
         self.assertEqual(created['agentId'],record.global_agent)
         self.assertEqual(call('list')['items'][0]['id'],created['id'])
         self.assertEqual(call('update',id=created['id'],notes='一杯温水')['item']['notes'],'一杯温水')
         self.assertEqual(call('get',id=created['id'])['item']['repeat'],'daily')
-        self.assertEqual(self.helper.reminder(self.host._view,{'binding':binding,'action':'list'})['status'],'unavailable')
-        self.assertEqual(self.helper.reminder(record,{'binding':'stale','action':'list'})['status'],'binding_changed')
+        self.assertEqual(self.reminders.call(self.host._view,{'binding':binding,'action':'list'})['status'],'unavailable')
+        self.assertEqual(self.reminders.call(record,{'binding':'stale','action':'list'})['status'],'binding_changed')
         self.pet.reminders.clock=lambda:datetime.now(timezone.utc)+timedelta(hours=2)
         self.pet.reminders.check();self.helper.flush_reminders()
         self.assertEqual(len(self.pet.reminders.pending_notifications()),1)
@@ -243,6 +257,31 @@ class PetAssistantTests(unittest.TestCase):
         self.assertEqual(len(self.pet.reminders.unread_alerts()),1)
         self.pet.openReminders(created['id'],False);self.assertEqual(self.pet.reminders.unread_alerts(),[])
         call('delete',id=created['id']);self.assertEqual(call('list')['items'],[])
+
+    def test_global_agent_reminders_are_scoped_and_work_with_the_pet_disabled(self):
+        from datetime import datetime, timedelta, timezone
+        self.manager.setEnabled('desktop-pet', False)
+        self.host._pool.touch = Mock()
+        for identifier, name in [('a' * 32, 'First agent'), ('b' * 32, 'Second agent')]:
+            self.bus.agents[identifier] = {'id': identifier, 'name': name, 'model': 'fixture-model'}
+        first, second = self.bus.ensure('a' * 32), self.bus.ensure('b' * 32)
+        alerts = []
+        self.reminders.systemDue.connect(alerts.extend)
+        now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+        self.reminders.clock = lambda: now
+        binding = self.reminders.binding_for(first)
+        self.assertTrue(binding)
+        created = self.reminders.call(first, {'action': 'create', 'binding': binding, 'title': 'Check the build',
+                                            'dueAt': (now + timedelta(minutes=1)).isoformat()})['item']
+        self.assertEqual(created['agentId'], first.global_agent)
+        self.assertEqual(self.reminders.call(second, {'action': 'list', 'binding': binding})['items'], [])
+        with self.assertRaisesRegex(ValueError, 'another Agent'):
+            self.reminders.call(second, {'action': 'complete', 'binding': binding, 'id': created['id']})
+        now += timedelta(minutes=2)
+        self.reminders.check()
+        self.reminders.check()
+        self.assertEqual([row['id'] for row in alerts], [created['id']])
+        self.assertEqual(self.reminders.pending_notifications(), [])
 
     def test_visible_character_limit_and_reminder_priority(self):
         record = self.bind()

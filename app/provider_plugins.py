@@ -24,7 +24,7 @@ from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
-from .multimodal_settings import clear_selections, is_generation_plugin, model_ids, provider_models
+from .multimodal_settings import clear_selections, is_generation_plugin, model_ids, provider_models, repair_correction_selection
 from .storage import protect
 from .bundled_providers import BundledProviders
 
@@ -173,7 +173,8 @@ class ProviderPlugins(QObject):
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
-                **({"generationOnly": True, "generationModels": []} if capabilities else {}),
+                **({"generationOnly": True, "generationModels": model_ids(manifest.get("defaultGenerationModels", []))}
+                   if capabilities else {}),
                 **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
 
     @Slot(str, str, result=bool)
@@ -278,7 +279,7 @@ class ProviderPlugins(QObject):
 
     def events(self, provider_id, model, messages, tools, max_tokens, parameters):
         if is_generation_plugin(self._record(provider_id)):
-            raise ProviderError("此供应商仅支持多模态生成")
+            raise ProviderError("此供应商仅支持对应的多模态功能")
         with self._lease(provider_id) as client:
             yield from client.events(model, messages, tools, max_tokens, parameters)
 
@@ -291,6 +292,20 @@ class ProviderPlugins(QObject):
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
             return method(model, text, parameters)
+
+    def transcribe(self, provider_id, model, audio, filename):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest['generationCapabilities']:
+            raise ProviderError('该供应商未声明音频识别能力')
+        with self._lease(provider_id) as client:
+            return client.transcribe_audio(model, audio, filename)
+
+    def stream_transcription(self, provider_id, model, sample_rate, frames, on_partial):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest['generationCapabilities']:
+            raise ProviderError('该供应商未声明音频识别能力')
+        with self._lease(provider_id) as client:
+            return client.stream_transcription(model, sample_rate, frames, on_partial)
 
     def _idle(self, provider_id):
         if self.closed: raise ProviderError("应用正在关闭")
@@ -552,9 +567,9 @@ class ProviderPlugins(QObject):
             if not path: raise ProviderError("请选择本机 ZIP 文件")
             manifest, _, _ = unpack_package(path, staging)
             if chat_only and manifest['generationCapabilities']:
-                raise ProviderError("请在对应的多模态生成设置中导入此供应商 ZIP")
+                raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
-                raise ProviderError("这个 ZIP 不支持当前的生成类型")
+                raise ProviderError("这个 ZIP 不支持当前的多模态类型")
             destination = self.root / "packages" / manifest["id"] / manifest["version"]
             with self.lock:
                 exists = destination.exists()
@@ -579,7 +594,7 @@ class ProviderPlugins(QObject):
                     raise
                 self._notify(save=False)
             if kind is None and is_generation_plugin(record):
-                self.c.toast.emit("供应商已导入，请在对应的多模态生成设置中登录并刷新模型")
+                self.c.toast.emit("供应商已导入，请在对应的多模态设置中登录并刷新模型")
             else:
                 self.c.toast.emit("供应商已导入，请在当前页面登录并刷新模型")
             return record["id"]
@@ -766,6 +781,7 @@ class ProviderPlugins(QObject):
 
     def repair_selection(self, preferred=""):
         data = self.c.store.data
+        repair_correction_selection(data)
         usable = [p for p in data["providers"] if p["models"] and p["api"] != "internal" and not is_generation_plugin(p)]
         current = next((p for p in usable if p["id"] == data["selectedProvider"]), None)
         if current and any(m["alias"] == data["selectedModel"] for m in current["models"]): return
@@ -810,7 +826,7 @@ class ProviderPlugins(QObject):
                 self._idle(provider_id)
                 record = self._record(provider_id)
                 if is_generation_plugin(record):
-                    raise ProviderError("此供应商仅支持多模态生成")
+                    raise ProviderError("此供应商仅支持对应的多模态功能")
                 rows = json.loads(raw)
                 ids = {m["upstream"] for m in record["models"]}
                 if len(rows) != len(ids) or {r["upstream"] for r in rows} != ids: raise ProviderError("请通过刷新获取模型 ID")
@@ -839,7 +855,7 @@ class ProviderPlugins(QObject):
                 self._idle(provider_id)
                 record = self._record(provider_id)
                 if kind not in record.get('generationCapabilities', []):
-                    raise ProviderError('这个 ZIP 不支持当前的生成类型')
+                    raise ProviderError('这个 ZIP 不支持当前的多模态类型')
                 data = self.c.store.data
                 previous = data['providers']
                 previous_settings = data['multimodal']

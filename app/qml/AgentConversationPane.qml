@@ -32,7 +32,17 @@ Item {
         Component.onCompleted: activate()
 
     }
-    Connections { target: root.controller; function onViewChanged() { chat.selection.clear(); chat.view.restoreViewport() } }
+    Connections {
+        target: root.controller
+        ignoreUnknownSignals: true
+        function onViewChanged() { chat.selection.clear(); chat.view.restoreViewport() }
+        function onPreviewRequested(item) {
+            const window = root.Window.window
+            if (!window) return
+            if (item.kind === "web") window.previewChatWeb(item, root.controller)
+            else window.previewChatDocument(item, "", root.controller)
+        }
+    }
     Column {
         anchors.centerIn: parent; width: parent.width - 40; spacing: 12
         visible: !!root.controller.loading || !!root.controller.error

@@ -8,6 +8,9 @@ Column {
     property string toolId: ""
     property var expansionState: ({details:({})})
     property var selectionController: null
+    readonly property var dataSource: selectionController?.dataSource
+    readonly property var attachmentController: dataSource &&
+        (dataSource === backend.sideChat.conversation || dataSource === backend.subagents.conversation) ? dataSource : null
     readonly property bool sessionActive: !selectionController || selectionController.sessionActive
     readonly property int renderGeneration: selectionController ? selectionController.renderGeneration : 0
     property int messageIndex: -1
@@ -35,8 +38,9 @@ Column {
             Behavior on color { ColorAnimation { duration: 110 } }
             TextMetrics { id: nameSize; font: filename.font; text: filename.text }
             function open() {
-                if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item)
-                else if (previewable && root.Window.window) root.Window.window.previewChatDocument(sheet ? Object.assign({}, item, {kind:"xlsx"}) : item)
+                if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item, root.dataSource)
+                else if (previewable && root.Window.window) root.Window.window.previewChatDocument(
+                    sheet ? Object.assign({}, item, {kind:"xlsx"}) : item, "", root.selectionController?.dataSource)
                 else if (inlineImage && root.Window.window) root.Window.window.previewChatImage(item, root.items)
                 else backend.openChatboxPath(item.path, false)
             }
@@ -172,7 +176,7 @@ Column {
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + card.index * 3 + 1
                 }
             }
-            MediaContextMenu { id: contextMenu; objectName: "chatboxContext_" + card.key; item: card.item; itemKey: card.key; chatWindow: root.Window.window }
+            MediaContextMenu { id: contextMenu; objectName: "chatboxContext_" + card.key; item: card.item; itemKey: card.key; chatWindow: root.Window.window; attachmentController: root.attachmentController }
         }
     }
 }

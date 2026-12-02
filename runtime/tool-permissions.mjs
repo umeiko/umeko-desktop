@@ -488,15 +488,16 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const shell=commandStart||backgroundWrite||remoteStart;
        const patch=name===APPLY_PATCH ? preparePatchPermission(input,baseCwd) : null;
        const transfer=name==='remote_files'&&['upload','download'].includes(input.action);
-       const file=name==='write'||name==='edit'||!!patch||transfer;
+       const recognition=name==='audio_recognition';
+       const file=name==='write'||name==='edit'||!!patch||transfer||recognition;
        const generation=name==='image_gen'||name==='voice_gen'||name==='video_gen';
        const original=patch?[...patch.targets].map(([name,{absolute,canonical}])=>absolute===canonical?name:`${name} → ${canonical}`).join('\n'):
          shell?String(command??''):file?String(transfer?input.localPath??'':input.path??input.file_path??''):JSON.stringify(input);
-       let hit=generation&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
+       let hit=(generation||recognition)&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
        if(shell)hit=await classify(original,context);
        else if(patch)hit=[...patch.targets.values()].flatMap(({absolute,canonical})=>[absolute,canonical])
          .map(target=>classifyPath(target,context)).find(Boolean)||null;
-       else if(file)hit=classifyPath(original,context);
+       else if(file)hit=classifyPath(original,context)||hit;
        if(hit?.category>=1&&hit.category<=7&&policy.dangerousAllowed===true)hit=null;
        let extraReason, remember;
        const commandShell=name==='powershell'||(backgroundStart&&input.shell==='powershell')?'powershell':'bash';
@@ -532,9 +533,12 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          }
        }
        if(!hit){patch?.approve();return undefined;}
-       const selected=policy.generation?.[name==='image_gen'?'image':name==='video_gen'?'video':'speech'];
+       const selected=policy.generation?.[recognition?'transcription':name==='image_gen'?'image':name==='video_gen'?'video':'speech'];
        const destination=selected ? `${selected.provider} / ${selected.model}` : name;
-       const reason=generation ? (language==='zh'
+       const reason=recognition ? (language==='zh'
+         ? `使用 ${destination} 转写工作区中的音频文件。`
+         : `Transcribe the workspace audio file using ${destination}.`)
+         : generation ? (language==='zh'
          ? `将提示词或文本发送到 ${destination} 生成${name==='image_gen'?'图片':name==='video_gen'?'视频':'语音'}，可能产生费用。文件保存在当前工作目录，已有文件不会被覆盖。`
          : `Send the prompt or text to ${destination} to generate ${name==='image_gen'?'images':name==='video_gen'?'video':'speech'}; this may incur charges. Save files in the current workspace without overwriting existing files.`)
          : extraReason||REASONS[hit.ruleId]?.[language==='zh'?1:0]||hit.reason;

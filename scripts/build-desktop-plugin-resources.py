@@ -20,9 +20,8 @@ def build_resources(root, output, builtins):
         with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as stream:
             for source,prefix in ((root/'plugin-runtime',''),(staged,'examples')):
                 for p in sorted(source.rglob('*')):
-                    # The native official pet is not a portable Python worker
-                    # example; do not duplicate its 25 MiB of art into the SDK.
-                    if prefix=='examples' and p.relative_to(source).parts[0] in ('desktop-pet','global-agents'):continue
+                    # The native Widgets require the host app and are not SDK worker examples.
+                    if prefix=='examples' and p.relative_to(source).parts[0] in ('desktop-pet','global-agents','side-chat'):continue
                     if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc':stream.write(p,str(Path(prefix)/p.relative_to(source)))
         # Replace staging rather than merge it: an earlier build may contain a
         # Widget that is now withheld. The checked-in source stays untouched.

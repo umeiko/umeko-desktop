@@ -10,12 +10,13 @@ from .subagent_admission import valid_subagent_limit
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
             'disableDxgiVblankThread': False, 'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
-            'subagentConcurrency': None}
+            'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24}
 
 
 def normalize(value):
     value = value if isinstance(value, dict) else {}
     limit = value.get('subagentConcurrency')
+    retention = value.get('backgroundJobLogRetentionHours')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
@@ -25,7 +26,8 @@ def normalize(value):
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
-            'subagentConcurrency': limit if valid_subagent_limit(limit) else None}
+            'subagentConcurrency': limit if valid_subagent_limit(limit) else None,
+            'backgroundJobLogRetentionHours': 1 if type(retention) is int and retention == 1 else 24}
 
 
 def validate_patch(value):
@@ -45,6 +47,10 @@ def validate_patch(value):
         raise ValueError('Invalid Git Bash path')
     if 'subagentConcurrency' in value and not valid_subagent_limit(value['subagentConcurrency']):
         raise ValueError('子智能体并发上限须为可精确表示的正整数，或设为不限 / Subagent concurrency must be a positive safe integer or unlimited')
+    if 'backgroundJobLogRetentionHours' in value:
+        hours = value['backgroundJobLogRetentionHours']
+        if type(hours) is not int or hours not in (1, 24):
+            raise ValueError('Background job log retention must be 1 or 24 hours')
     return value
 
 

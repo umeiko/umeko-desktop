@@ -66,13 +66,15 @@ def run_case(bad_hash):
             QTest.qWait(20)
             if installer.status['state'] in ('complete','error'): break
         assert installer.status['state'] == ('error' if bad_hash else 'complete'), installer.status
-        assert find('installerMascot').property('source').toString().endswith('yanami-installer.png')
+        expected_icon = 'yanami-installer-error.png' if bad_hash else 'yanami-installer.png'
+        assert find('installerMascot').property('source').toString().endswith(expected_icon)
         assert Path(str(job_file)+'.ready').is_file()
         assert executable.read_bytes() == (b'old app' if bad_hash else b'new app')
+        QTest.qWait(100)
+        out = ROOT / 'artifacts/screenshots'; out.mkdir(parents=True, exist_ok=True)
+        shot_name = 'installer-error.png' if bad_hash else 'installer-complete.png'
+        assert window.grabWindow().save(str(out / shot_name))
         if not bad_hash:
-            QTest.qWait(100)
-            out = ROOT / 'artifacts/screenshots'; out.mkdir(parents=True, exist_ok=True)
-            assert window.grabWindow().save(str(out/'installer-complete.png'))
             assert (base / 'job.json.result').is_file()
             if sys.platform == 'linux':
                 # Finish launches the actual installed executable and exits the helper.

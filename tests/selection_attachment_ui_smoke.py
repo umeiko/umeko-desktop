@@ -14,10 +14,11 @@ os.environ['UMEKO_DATA_DIR'] = tempfile.mkdtemp(prefix='umeko-selection-attachme
 os.environ['UMEKO_LANGUAGE'] = 'zh'
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
-from PySide6.QtCore import QMetaObject, QPointF, Qt
+from PySide6.QtCore import QMetaObject, QObject, QPointF, Qt
 from PySide6.QtTest import QTest
 from app.chat_copy import selected_text
-from app.message_attachments import attachment_prompt
+from app.message_attachments import attachment_prompt, split_attachments
+from app.selection_attachment import write_selection
 from main import create_application
 
 app, engine, backend = create_application()
@@ -148,6 +149,59 @@ try:
     wait(lambda: not backend.selectionAttachmentBusy)
     assert len(backend.attachments) == 1
     assert Path(backend.attachments[0]['path']).read_text(encoding='utf-8') == 'History 101 中文𠮷'
+    # Advance the index while the previously rendered history is still on screen.
+    with history.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'type': 'message', 'id': 'after-selection', 'parentId': '399',
+                                 'message': {'role': 'user', 'content': 'Append while selecting'}}) + '\n')
+    newer = backend.transcripts.open(str(history))
+    assert newer.revision != snapshot.revision and newer.prefix_revision == snapshot.revision
+    assert newer.prefix_rows > 105 and backend._chat_model.snapshot is snapshot
+    # The side-chat menu must also accept a selection from the paged transcript.
+    select(selection, start, end)
+    menu = selection.findChild(QObject, 'selectionContextMenu')
+    assert QMetaObject.invokeMethod(menu, 'open')
+    action = find('askAboutSelection')
+    assert action.isVisible() and action.isEnabled() and backend._chat_model.paged
+    record = backend._view
+    backend.sideChat.setDraft('existing side draft')
+    assert backend.sideChat.addAttachments(json.dumps([existing.as_uri()]))
+    with patch.object(backend, '_write_pi') as write, patch.object(record, 'process', object()), patch.object(record, 'ready', True):
+        def sent():
+            return [call.args[0] for call in write.call_args_list if call.args[0]['type'] == 'side_question']
+
+        action.triggered.emit()
+        assert QMetaObject.invokeMethod(menu, 'close')
+        wait(lambda: len(backend.sideChat.state['attachments']) == 2
+             and find('sideComposerAttachments').isVisible() and find('sidePromptInput').hasActiveFocus()
+             and not find('webPane').property('moving'))
+        assert find('sidePromptInput').property('text') == 'existing side draft'
+        assert backend.sideChat.state['count'] == 0 and not sent()
+        assert window.grabWindow().save(str(out / 'side-selection-attachment.png'))
+
+        # Click twice before the background reads can finish. Both attachments keep click order.
+        for row in (103, 105):
+            select(selection, {'row': row, 'block': 0, 'offset': 0}, {'row': row, 'block': 0, 'offset': 16})
+            action.triggered.emit()
+        wait(lambda: len(backend.sideChat.state['attachments']) == 4)
+        pending = backend.sideChat.state['attachments']
+        assert not sent() and backend.sideChat.state['count'] == 0
+        assert pending[0]['path'] == str(existing.resolve())
+        for item, row in zip(pending[1:], (101, 103, 105), strict=True):
+            path = Path(item['path'])
+            assert path.parent == workspace.resolve() / '.umeko' and path.suffix == '.md'
+            assert path.read_text(encoding='utf-8') == f'History {row} 中文𠮷'
+        find('sidePromptInput').setProperty('text', 'follow up on these selections')
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: len(sent()) == 1)
+        first = sent()[0]
+        question, attached = split_attachments(first['question'])
+        assert question == 'follow up on these selections'
+        assert [item['path'] for item in attached] == [item['path'] for item in pending]
+        assert not backend.sideChat.state['attachments']
+        backend.sideChat.handle(record, {'type': 'side_done', 'id': first['id'], 'state': 'done', 'text': 'Side answer'})
+    assert app.clipboard().text() == 'clipboard stays intact'
+    assert len(backend.attachments) == 1
+    assert QMetaObject.invokeMethod(find('webPane'), 'dismiss')
     # Limit and write failures keep existing data intact and leave no phantom chip.
     backend._view.attachments *= 20
     backend.attachChatSelection(json.dumps({'anchor': start, 'cursor': end}))
@@ -161,8 +215,40 @@ try:
     wait(lambda: not backend.selectionAttachmentBusy)
     assert not backend.attachments
     assert (blocked / '.umeko').read_text() == 'keep existing file'
+    backend._view.workspace = str(workspace)
+    # Even after a rebuild, the attachment must contain the original displayed text.
+    visible_row = snapshot.count - 1
+    assert snapshot.cached(visible_row)
+    original = history.read_text(encoding='utf-8')
+    history.write_text(original.replace('History 399', 'Updated 399'), encoding='utf-8')
+    rewritten = backend.transcripts.open(str(history))
+    assert rewritten.revision != snapshot.revision and rewritten.prefix_revision != snapshot.revision
+    position = {'row': visible_row, 'block': 0, 'offset': 0}
+    backend.attachSideChatSelection(json.dumps({'anchor': position, 'cursor': {**position, 'offset': 16}}))
+    wait(lambda: len(backend.sideChat.state['attachments']) == 1)
+    last = backend.sideChat.state['attachments'][0]
+    assert Path(last['path']).read_text(encoding='utf-8') == 'History 399 中文𠮷'
+    # Changing sessions during export must not attach the file to either draft.
+    entered, release = threading.Event(), threading.Event()
+
+    def delayed_write(*args):
+        entered.set()
+        if not release.wait(10):
+            raise TimeoutError('test gate')
+        return write_selection(*args)
+
+    before = set((workspace / '.umeko').glob('*.md'))
+    with patch('app.selection_attachment.write_selection', delayed_write), patch.object(backend, '_job', wraps=backend._job) as jobs:
+        backend.attachSideChatSelection(json.dumps({'anchor': position, 'cursor': {**position, 'offset': 16}}))
+        wait(entered.is_set)
+        backend.newSession()
+        release.set()
+        wait(lambda: any(call.args[0] == 'discard-selection-attachment' for call in jobs.call_args_list))
+        wait(lambda: set((workspace / '.umeko').glob('*.md')) == before)
+    assert not backend.sideChat.state['attachments']
+    assert backend.sideChat.states[record.key].attachments == [last]
     assert not warnings, warnings
-    print('Selection attachment UI passed: menu, Unicode, multi-block and paged selection, collisions, drafts, clipboard, navigation/refresh races, attachment limit and write errors.')
+    print('Main and side selection attachments passed: menu, manual send, attachment order, Unicode, multi-block and paged selection, collisions, drafts, clipboard, navigation/refresh races, attachment limit and write errors.')
 finally:
     backend.close()
     engine.deleteLater()

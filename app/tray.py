@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 class TrayController(QObject):
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
 
     def __init__(self, window, icon, parent=None):
         super().__init__(parent)
@@ -23,6 +24,9 @@ class TrayController(QObject):
         self.menu.setObjectName('umekoTrayMenu')
         self.open_action = self.menu.addAction('打开 Umeko')
         self.open_action.setObjectName('trayShowAction')
+        self.reminders_action = self.menu.addAction('提醒与待办')
+        self.reminders_action.setObjectName('trayRemindersAction')
+        self.reminders_action.triggered.connect(self.remindersRequested)
         self.menu.addSeparator()
         self.quit_action = self.menu.addAction('退出')
         self.quit_action.setObjectName('trayQuitAction')
@@ -59,6 +63,7 @@ class TrayController(QObject):
     def set_language(self, language):
         self.english = language == 'en'
         self.open_action.setText('Open Umeko' if self.english else '打开 Umeko')
+        self.reminders_action.setText('Reminders & To-dos' if self.english else '提醒与待办')
         self.quit_action.setText('Quit' if self.english else '退出')
 
     def sync_character(self):

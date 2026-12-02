@@ -28,6 +28,7 @@ WINDOWS = [
     # Linux discovery cannot verify Windows QProcess cached/retiring cleanup.
     'tests.test_session_cache.SessionCacheTests.test_windows_cached_and_retiring_kernels_exit_on_app_close',
     'tests.test_windows_desktop_job',
+    'tests.test_windows_command_host',
     'tests.test_runtime_paths',
     'tests.test_pi_management.NativeExtensionTests',
     'tests.test_windows_python_note',
@@ -84,6 +85,15 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('windows-command-host', 'Windows command host is shared by nine managers and stopping one leaves the rest alive'),
+    ('windows-command-host', 'Windows command host crash reaps all trees and the next launch recreates the host'),
+    ('windows-command-host', 'Windows command host isolates environment and unicode cwd and supports independent stdin'),
+    ('windows-command-host', 'Windows command host falls back when the resident entry point cannot start'),
+    ('windows-command-host', 'Windows command host exits when idle and the next command starts it lazily'),
+    ('windows-command-host', 'Windows bridge graceful shutdown closes the live command host within one second'),
+    ('windows-command-host', 'Windows command host starts a fresh process at idle exit and during shutdown'),
+    ('windows-command-host', 'Windows command host forgets a stopped command after its deadline and still goes idle'),
+    ('windows-command-host', 'Windows command host does not hold an idle Node child open'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
     ('background-jobs', 'Windows command pages preserve a complete GB18030 character on both streams'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
@@ -151,6 +161,8 @@ finally:
     # Linux discovery/Node checks already run all Linux branches. Other hosts
     # retain actual process/filesystem/tool branches, not the shared Node suite.
     if sys.platform in ('win32', 'darwin'):
+        if os.name == 'nt':
+            os.environ['UMEKO_TEST_PYTHON'] = getattr(sys, '_base_executable', sys.executable)
         cases = NODE_HOST + (NODE_WINDOWS if os.name == 'nt' else NODE_MAC)
         pattern = '^(?:' + '|'.join(re.escape(name) for _, name in cases) + ')$'
         files = list(dict.fromkeys(f'tests/{module}.test.mjs' for module, _ in cases))
