@@ -311,5 +311,7 @@ def register_text_types():
         from .text_links import TextLinks
         qmlRegisterType(TextSpacing, "Umeko.Text", 1, 0, "TextSpacing")
         qmlRegisterType(TextLinks, "Umeko.Text", 1, 0, "TextLinks")
+        from .math_render import FormulaSelection
+        qmlRegisterType(FormulaSelection, "Umeko.Text", 1, 0, "FormulaSelection")
         qmlRegisterType(SyntaxHighlighter, "Umeko.Text", 1, 0, "SyntaxHighlighter")
         _registered = True

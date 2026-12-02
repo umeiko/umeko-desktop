@@ -12,6 +12,7 @@ runtime_files = (
     'cowork-subagents.mjs',
     'skills.mjs',
     'markdown-preview.mjs',
+    'math-service.mjs',
     'session-capabilities.mjs',
     'tool-visibility.mjs',
     'conversation-search.mjs',
@@ -67,7 +68,10 @@ data_files = (
 )
 datas = [(str(root / path), destination) for path, destination in data_files]
 datas += [(str(root / "runtime" / name), "runtime") for name in runtime_files]
-binaries = [(str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime")]
+binaries = [
+    (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
+    (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
+]
 hidden_imports = ["zoneinfo"]
 for package in ("pypinyin", "tzdata"):
     package_data, package_binaries, package_imports = collect_all(package)

@@ -33,7 +33,7 @@ from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor
-from .multimodal_settings import is_generation_plugin
+from .multimodal_settings import MULTIMODAL_APIS, is_generation_plugin
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
@@ -220,7 +220,7 @@ class Gateway:
     def models(self):
         rows = []
         for p in self.store.data["providers"]:
-            if is_generation_plugin(p):
+            if p["api"] in MULTIMODAL_APIS or is_generation_plugin(p):
                 continue
             if p["api"] == "internal" and getattr(self.adapter, "ready", True) is False:
                 continue
@@ -356,7 +356,7 @@ class Gateway:
     def resolve(self, alias, provider_id=None):
         providers = [self.provider(provider_id)] if provider_id else self.store.data["providers"]
         for p in providers:
-            if p and not is_generation_plugin(p):
+            if p and p["api"] not in MULTIMODAL_APIS and not is_generation_plugin(p):
                 for m in p["models"]:
                     if m["alias"] == alias:
                         return p, m["upstream"]
@@ -734,6 +734,11 @@ class LocalServer:
                             return self.request_call(lambda: self.stream_generation(body))
                         result = self.request_call(lambda: owner.gateway.generate(body))
                         return self.respond(200, result)
+                    if self.path == '/umeko/recognize-audio' and owner.private:
+                        from .transcription import recognize_request
+                        if not isinstance(body, dict):
+                            raise ValueError('无效的音频识别请求')
+                        return self.respond(200, self.request_call(lambda: recognize_request(owner.gateway, body)))
                     if self.path not in ("/v1/chat/completions", "/v1/messages", "/chat/completions", "/messages"):
                         return self.respond(404, {"error": {"message": "Not found"}})
                     anth = self.path in ("/v1/messages", "/messages")

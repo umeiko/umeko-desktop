@@ -133,6 +133,46 @@ Column {
         RowLayout {
             width: parent.width
             spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("后台任务日志保留时间")
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14)
+                    font.weight: Font.DemiBold; wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("从任务结束时开始计时。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    wrapMode: Text.Wrap
+                }
+            }
+            Picker {
+                id: retentionChoice
+                objectName: "desktopBackgroundJobLogRetention"
+                Layout.preferredWidth: Theme.control(120)
+                model: [I18n.t("24 小时"), I18n.t("1 小时")]
+                Accessible.name: I18n.t("后台任务日志保留时间")
+                function syncSelection() {
+                    currentIndex = backend.desktopSettings.backgroundJobLogRetentionHours === 1 ? 1 : 0
+                }
+                onModelChanged: Qt.callLater(syncSelection)
+                Component.onCompleted: syncSelection()
+                Connections { target: backend; function onDesktopSettingsChanged() { retentionChoice.syncSelection() } }
+                onActivated: index => {
+                    backend.saveDesktopSettings(JSON.stringify({backgroundJobLogRetentionHours: index === 1 ? 1 : 24}))
+                    syncSelection()
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width
+            spacing: 12
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("远程工作区设置")

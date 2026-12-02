@@ -130,7 +130,7 @@ class PiControllerMixin:
         records=(record,) if record is not None else tuple(self._pool.records.values())
         for current in records:
             if current.global_agent:continue
-            if current.busy or current.subagents_active:
+            if self._pool.protected(current):
                 current.stale=True
             else:
                 current.context_usage={}
@@ -305,7 +305,10 @@ class PiControllerMixin:
         if record.global_agent:
             service=self._desktop_plugins.global_agents
             directory = service.root / "sessions" / record.global_agent
-            if record.bus_task:
+            if record.im_channel:
+                directory = Path(record.workspace).parent / "sessions"
+                payload["docsDir"] = str(directory.parent / "agent-docs")
+            elif record.bus_task:
                 directory = directory / record.bus_task
                 # The bridge generates its handbook at startup. Concurrent
                 # members on Windows must not replace the same output files.
@@ -313,7 +316,8 @@ class PiControllerMixin:
             payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
-                petReminderBinding=service.m._pet.assistant.reminder_binding_for(record),
+                reminderBinding=service.m.reminders.binding_for(record),
+                boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
@@ -356,7 +360,8 @@ class PiControllerMixin:
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
             self._pool.retire(record)
-        if record.stale or (record.process and not (record.ready or record.prewarming)):
+        if ((record.stale and not (record.ready and record.background_jobs_active)) or
+                (record.process and not (record.ready or record.prewarming))):
             if record.subagents_active:
                 return False
             self._pool.retire(record)
@@ -422,7 +427,8 @@ class PiControllerMixin:
             record.prompt_after_stop = (text, steering)
             return True
         if not record.busy:
-            if not record.subagents_active and terminal_record is None and record.terminal_owned and not record.terminal_clients:
+            if (not record.subagents_active and not record.background_jobs_active and
+                    terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
                 record.stale = bool(record.process)
             self._apply_pending_selection(record)
@@ -544,6 +550,30 @@ class PiControllerMixin:
             if record is self._view:
                 self.agentResourcesChanged.emit()
 
+    def _open_chatbox_previews(self, record, event, presentation=None):
+        settings = self.store.data['desktop']
+        if record.cowork or not settings['autoOpenSubmissions'] or event.get('name') != 'submit_to_chatbox' or event.get('state') != 'done':
+            return
+        from .document_preview import document_kind
+        for item in event.get('media') or []:
+            path, title = item.get('path', ''), item.get('title', '')
+            if item.get('kind') == 'web':
+                url = item.get('url', path)
+                if settings['webDisplay'] == 'external':
+                    self.openWebPreview(url, title)
+                elif self.webviewAvailable and item.get('presentation') == 'webview':
+                    if presentation is None:
+                        self.openWebPreview(url, title)
+                    else:
+                        presentation.previewRequested.emit({**item, 'url': url})
+                continue
+            kind = document_kind(path, item.get('kind', ''))
+            if kind and Path(path).is_absolute() and not self.openExternalHtml(path):
+                if presentation is None:
+                    self.documentRequested.emit(path, title, kind)
+                else:
+                    presentation.previewRequested.emit({**item, 'kind': kind})
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
@@ -551,11 +581,37 @@ class PiControllerMixin:
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
             return
+        if isinstance(kind, str) and kind.startswith('side_'):
+            self._side_chat.handle(record, event)
+            return
         if kind == 'remote_environment_state':
             self._remote_environments.observe(record.key, event)
             return
+        if kind == 'background_jobs':
+            was_active = record.background_jobs_active
+            jobs = event["jobs"]
+            changed = jobs != record.background_jobs
+            record.background_jobs = jobs
+            record.background_jobs_session = event.get("sessionId", "")
+            record.background_job_reporting = event.get("reporting") is True
+            if visible and changed:
+                self.backgroundJobsChanged.emit()
+            if was_active and not record.background_jobs_active and record.process and not self._pool.protected(record):
+                archived = self.store.data["sessionMeta"].get(record.id, {}).get("archived")
+                if archived and not visible:
+                    self._pool._clear_body(record)
+                elif record.stale:
+                    self._pool.retire(record)
+                self._pool.trim()
+            return
+        if kind == 'background_job_stop_failed':
+            if visible and event.get("sessionId") == record.background_jobs_session:
+                self.toast.emit(event["message"])
+            return
         if kind == 'exit':
             self._remote_environments.disconnect(record.key)
+            if record.background_jobs_active:
+                self._handle_pi_event(record, {"type": "background_jobs", "jobs": []})
         if kind == 'ready' and event.get('warm'):
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
@@ -566,6 +622,7 @@ class PiControllerMixin:
                 if visible:
                     self.chatChanged.emit()
             self._subagents.process_ready(record)
+            self._side_chat.process_ready(record)
             return
         if kind in ('warm_error', 'exit') and getattr(record, 'prewarming', False):
             command = record.warm_command
@@ -622,7 +679,10 @@ class PiControllerMixin:
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
-            result = self._umeko_control.execute(request, record, reply=respond)
+            if request['operation'] == 'widget_tools.call':
+                result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
+            else:
+                result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
                 respond(result)
             return
@@ -640,6 +700,13 @@ class PiControllerMixin:
             if record.file and (len(record.messages) > 256 or record.tail_characters > 1024 * 1024):
                 self._queue_transcript_index(record, event.get('leafId'))
             return
+        elif kind == "background_job_receipt":
+            row = event["row"]
+            if any(message.get("entryId") == row["entryId"] for message in record.messages[-16:]):
+                return
+            record.messages.append(row)
+            record.search_leaf = row["entryId"]
+            transcript = True
         elif kind == "agent_run":
             # Pi started a turn by itself, e.g. for a background subagent report.
             # Show it like a sent prompt: Running, Stop, queued input, then Done.
@@ -817,15 +884,8 @@ class PiControllerMixin:
                 tool['arguments'] = dict(event['args'])
             if event.get("media"):
                 tool["media"] = event["media"]
-                if visible and not record.cowork and self.store.data['desktop']['autoOpenSubmissions'] and event.get('name')=='submit_to_chatbox' and event.get('state')=='done':
-                    for item in event['media']:
-                        if item.get('kind')=='web':
-                            if self.store.data['desktop']['webDisplay']=='external' or (self.webviewAvailable and item.get('presentation')=='webview'):
-                                self.openWebPreview(item.get('url',item.get('path','')),item.get('title',''))
-                        from .document_preview import document_kind
-                        path = item.get('path', '')
-                        document = document_kind(path, item.get('kind', ''))
-                        if document and Path(path).is_absolute() and not self.openExternalHtml(path): self.documentRequested.emit(path, item.get('title', ''), document)
+                if visible:
+                    self._open_chatbox_previews(record, event)
             if event.get("result") is not None:
                 tool["result"] = event["result"]
             transcript = True
@@ -991,7 +1051,9 @@ class PiControllerMixin:
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
+                self._side_chat.process_ready(record)
             if kind == "exit":
+                self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
                 record.async_compaction_running = False

@@ -169,14 +169,39 @@ Item {
         unitAnchor = unitBounds(editor, offset, unit)
         anchor = unitAnchor.start; cursor = unitAnchor.end; refresh()
     }
-    function plain(text, markdown, row, block) {
+    // Formula images read as U+FFFC; `sources` maps their positions back to LaTeX.
+    function plainWithMath(text, markdown, row, block) {
         for (const editor of editors) {
             if (editor.visible && editor.messageIndex === row && editor.blockIndex === block)
-                return editor.getText(0, editor.length)
+                return mathText(editor)
         }
         renderer.textFormat = markdown ? TextEdit.MarkdownText : TextEdit.PlainText
-        renderer.text = markdown ? Markdown.forQt(text) : text
-        return renderer.getText(0, renderer.length)
+        renderer.text = markdown ? formulaMarkup(text) : text
+        return mathText(renderer)
+    }
+    function plain(text, markdown, row, block) { return plainWithMath(text, markdown, row, block).text }
+    function mathText(editor) {
+        const text = editor.getText(0, editor.length)
+        const sources = text.indexOf("￼") >= 0 && typeof mathRenderer !== "undefined" ? mathRenderer.imageSources(editor.textDocument) : []
+        return {text: text, sources: sources}
+    }
+    function formulaMarkup(text) {
+        const spans = Markdown.mathSpans(text)
+        if (!spans.length || typeof mathRenderer === "undefined") return Markdown.forQt(text)
+        return Markdown.forQt(text, mathRenderer.table(Markdown.mathRequests(spans), Theme.font(13), String(Theme.ink)))
+    }
+    function restoreMath(selected, sources, start) {
+        if (!sources.length) return selected
+        let result = "", copied = 0
+        for (const source of sources) {
+            const index = source.pos - start
+            if (index < 0 || index >= selected.length || selected[index] !== "￼") continue
+            // markdown.js may put a hair space before a formula image.
+            const before = selected.slice(copied, index)
+            result += (before.endsWith("\u200a") ? before.slice(0, -1) : before) + source.text
+            copied = index + 1
+        }
+        return result + selected.slice(copied)
     }
     function selectedText() {
         if (!hasSelection) return ""
@@ -186,10 +211,11 @@ Item {
         for (let row = start.row; row <= end.row && row < count; row++) {
             const message = dataSource.displayMessage(row), segments = Markdown.selectionSegments(message, row, expandedDetails)
             for (const segment of segments) {
-                const text = plain(segment.text, segment.markdown, row, segment.block)
+                const rendered = plainWithMath(segment.text, segment.markdown, row, segment.block), text = rendered.text
                 const first = {row:row,block:segment.block,offset:0}, last = {row:row,block:segment.block,offset:text.length}
                 if (compare(last, start) <= 0 || compare(first, end) >= 0) continue
-                let selected = text.slice(compare(first, start) < 0 ? start.offset : 0, compare(last, end) > 0 ? end.offset : text.length)
+                const from = compare(first, start) < 0 ? start.offset : 0
+                let selected = restoreMath(text.slice(from, compare(last, end) > 0 ? end.offset : text.length), rendered.sources, from)
                 if (segment.copyPrefix && (start.row < row || start.block < segment.block)) {
                     const prefix = plain(segment.copyPrefix, true, -2147483647, -2147483647)
                     if (selected.startsWith(prefix)) selected = selected.slice(prefix.length)
@@ -200,15 +226,18 @@ Item {
         }
         return pieces.join("\n\n").replace(/\u2029|\u2028/g, "\n")
     }
+    function serializeSelection() {
+        return JSON.stringify({anchor: anchor, cursor: cursor, expanded: expandedDetails})
+    }
     function copy() {
         if (!hasSelection) return
         if (dataSource.messageModel.paged || Math.abs(anchor.row - cursor.row) > 100)
-            dataSource.copyChatSelection(JSON.stringify({anchor:anchor, cursor:cursor, expanded:expandedDetails}))
+            dataSource.copyChatSelection(serializeSelection())
         else backend.copy(selectedText())
     }
     function attachToChat() {
         if (hasSelection && dataSource === backend)
-            backend.attachChatSelection(JSON.stringify({anchor:anchor, cursor:cursor, expanded:expandedDetails}))
+            backend.attachChatSelection(serializeSelection())
     }
     function selectAll() {
         const count = dataSource.messageCount
@@ -241,6 +270,12 @@ Item {
         id: selectionMenu; objectName: "selectionContextMenu"
         ContextAction { objectName: "copySelectedText"; text: I18n.t("复制"); glyph: "copy"; enabled: root.hasSelection; onTriggered: root.copy() }
         ContextAction { objectName: "attachSelectedText"; text: I18n.t("附加到聊天"); glyph: "plus"; visible: root.dataSource === backend; enabled: root.hasSelection && !backend.selectionAttachmentBusy; onTriggered: root.attachToChat() }
+        ContextAction {
+            objectName: "askAboutSelection"; text: I18n.t("在侧边提问这个"); glyph: "quote"
+            visible: root.dataSource === backend && !!backend.sideChat && backend.sideChat.state.available
+            enabled: root.hasSelection && Math.abs(root.anchor.row - root.cursor.row) <= 100
+            onTriggered: backend.attachSideChatSelection(root.serializeSelection())
+        }
         ContextAction { objectName: "selectAllChatText"; text: I18n.t("全选"); onTriggered: root.selectAll() }
         onClosed: if (root.visible) root.forceActiveFocus()
     }

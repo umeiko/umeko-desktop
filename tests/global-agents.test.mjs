@@ -167,14 +167,14 @@ test('closing the bridge interrupts a real reading pause and allows a fresh conn
 
  test('reminder tool is assigned only to the associated coordinator and preserves host identity',async()=>{
    const {createUmekoControl,REMINDER}=await import('../runtime/umeko-control.mjs');
-   const tools=[],events=[];const control=createUmekoControl({emit:event=>events.push(event),getPetReminderBinding:()=> 'host-reminder-binding'});
+   const tools=[],events=[];const control=createUmekoControl({emit:event=>events.push(event),getReminderBinding:()=> 'host-reminder-binding'});
    control.extension({registerCommand(){},registerTool:tool=>tools.push(tool)});
    const tool=tools.find(tool=>tool.name===REMINDER);assert.ok(tool);
    assert.equal(tool.parameters.properties.binding,undefined);
-   assert.equal(coordinatorToolGate({toolName:REMINDER},{reminderAssistant:true}),undefined);
+   assert.equal(coordinatorToolGate({toolName:REMINDER},{desktopReminders:true}),undefined);
    assert.equal(coordinatorToolGate({toolName:REMINDER},{petAssistant:true})?.block,true);
    const request=tool.execute('create',{action:'create',title:'喝水',repeat:'daily',dueAt:'2030-01-01T09:00:00+08:00',timeZone:'Asia/Shanghai'});
-   assert.equal(events[0].operation,'desktop_pet.reminder');
+   assert.equal(events[0].operation,'reminders.manage');
    assert.equal(events[0].arguments.binding,'host-reminder-binding');
    control.response({id:events[0].id,result:{ok:true,item:{title:'喝水'}}});
    assert.equal((await request).isError,false);
