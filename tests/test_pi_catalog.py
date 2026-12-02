@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, QProcess
-from app.pi_sessions import PiSessionPool, SessionState
+from app.pi_sessions import PiSessionPool, SessionState, _PiOutput
 
 
 class PiCatalogTests(unittest.TestCase):
@@ -27,8 +27,16 @@ class PiCatalogTests(unittest.TestCase):
                 a.state.return_value = b.state.return_value = QProcess.Running
                 a.write.side_effect = (lambda data: len(data) - 1) if short_write else len
                 b.write.side_effect = len
-                a.readAllStandardOutput.return_value = b''
+                pending = bytearray()
+                a.bytesAvailable.side_effect = lambda: len(pending)
+                def read(size):
+                    chunk = pending[:size]
+                    del pending[:size]
+                    return chunk
+                a.read.side_effect = read
                 record = SessionState(process=a, ready=True)
+                timer.return_value.isActive.return_value = False
+                pool._outputs[a] = _PiOutput(timer.return_value)
                 first, second = str(uuid4()), str(uuid4())
                 broker.event(a, message('acquire', first))
                 broker.event(b, message('acquire', second))
@@ -36,9 +44,9 @@ class PiCatalogTests(unittest.TestCase):
                     pool._error(record, a, QProcess.WriteError)
                 self.assertEqual(broker.active, {(a, first)})
                 self.assertIn((b, second), broker.waiting)
-                a.readAllStandardOutput.return_value = (json.dumps(message('release', first)) + '\n').encode()
+                pending.extend((json.dumps(message('release', first)) + '\n').encode())
                 pool._read(record, a)
-                a.readAllStandardOutput.return_value = b''
+                pool._drain_output(record, a)
                 self.assertEqual(broker.active, {(a, first)})
                 a.kill.assert_not_called()
                 timer.singleShot.call_args.args[1]()
@@ -46,6 +54,9 @@ class PiCatalogTests(unittest.TestCase):
                 self.assertEqual(broker.active, {(a, first)})
                 a.state.return_value = QProcess.NotRunning
                 pool._finished(record, a)
+                self.assertEqual(broker.active, {(a, first)})
+                self.assertIs(record.process, a)
+                pool._drain_output(record, a)
                 self.assertEqual(broker.active, {(b, second)})
                 self.assertEqual(json.loads(b.write.call_args.args[0])['state'], 'granted')
                 self.assertIsNone(record.process)

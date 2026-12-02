@@ -399,7 +399,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view.history = []
         self._view.busy = False
         self._view.process = None
-        self._view.buffer = b""
         self._view.tool_status = ""
         self._view.resources = {"tools": [], "skills": [], "extensions": [], "diagnostics": []}
         self._view.file = ""

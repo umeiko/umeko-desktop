@@ -2,11 +2,13 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, QObject, QProcess
 
@@ -249,16 +251,28 @@ class SessionCacheTests(unittest.TestCase):
         self.assertEqual(record.messages, [{'text': 'cold'}])
 
     def test_failed_to_start_sets_crash_flag_and_routes_exit(self):
-        process = Mock()
-        record = self.record('failure', process=process)
+        record = self.record('failure')
         events = []
         self.pool.event.connect(lambda owner, event: events.append((owner, event)))
-        self.pool._error(record, process, QProcess.FailedToStart)
-        self.assertTrue(record.crashed)
-        self.assertIsNone(record.process)
-        self.assertIs(events[0][0], record)
-        self.assertEqual(events[0][1]['type'], 'exit')
-        process.deleteLater.assert_called_once()
+        missing = Path(sys.executable).parent / ('missing-umeko-pi-' + uuid4().hex)
+        self.assertFalse(missing.exists())
+        with patch.object(self.pool, '_configure_command_host'), patch.object(
+            self.pool.subagent_admission, 'owner_exited', wraps=self.pool.subagent_admission.owner_exited
+        ) as released:
+            self.pool.start(record, str(missing), 'unused.mjs', {'type': 'fixture'})
+            self.wait_until(lambda: bool(events))
+            self.assertTrue(record.crashed)
+            self.assertIsNone(record.process)
+            self.assertIs(events[0][0], record)
+            self.assertEqual(events[0][1]['type'], 'exit')
+            released.assert_called_once()
+            (process,) = released.call_args.args
+            self.pool._finished(record, process)
+            self.pool._error(record, process, QProcess.FailedToStart)
+            self.app.processEvents()
+            self.assertEqual(len(events), 1)
+            released.assert_called_once()
+            self.assertFalse(self.pool._outputs)
 
     def wait_until(self, predicate):
         deadline = time.monotonic() + 5

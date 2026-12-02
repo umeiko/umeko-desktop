@@ -254,8 +254,16 @@ def run(output):
                 wait(lambda:len(d.subagents)==5 and len(matching('CHILD_D'))==3, 'explicit legacy cap admits three')
                 legacy_settings.unlink()
                 assert len(broker.active)==3 and not broker.waiting
-                local_waiters=[row for row in d.subagents.values() if row['status']=='queued']
-                assert len(local_waiters)==2 and all('并发名额' not in row.get('activity','') for row in local_waiters)
+                local_started = set(matching('CHILD_D'))
+                def local_queue_settled():
+                    rows = list(d.subagents.values())
+                    running = {row['task'] for row in rows if row['status'] == 'running'}
+                    queued_rows = [row for row in rows if row['status'] == 'queued']
+                    if (running == local_started and set(matching('CHILD_D')) == local_started
+                            and len(queued_rows) == 2 and len(broker.active) == 3 and not broker.waiting):
+                        return queued_rows
+                local_waiters = wait(local_queue_settled, 'all three locally admitted rows projected as running')
+                assert all('并发名额' not in row.get('activity','') for row in local_waiters), local_waiters
                 cancelled=local_waiters[0]
                 backend.subagents.open(cancelled['id'])
                 wait(lambda:find('stopSubagentButton') and not find('webPane').property('moving'),'locally queued child can be stopped')
