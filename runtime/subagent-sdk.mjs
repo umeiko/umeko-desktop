@@ -10,6 +10,7 @@ import { backgroundJobsExtension } from "./background-jobs.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
+import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
 
@@ -20,6 +21,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     const factories = scoped.extensionFactories || options.extensionFactories || [];
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...(profile || factories.some(item => item.name === "chatbox") ? [] : [{name: "chatbox", builtin: true, replaceable: false,
+        factory: pi => chatboxExtension(pi, globalThis[Symbol.for("umeko:chatbox-preferences")])}]),
+      ...(globalThis[Symbol.for("umeko:gateway-recovery")] ? [{name: "gateway-continuation", hidden: true, replaceable: false,
+        factory: globalThis[Symbol.for("umeko:gateway-recovery")].extension}] : []),
       { name: "recent-images", hidden: true, replaceable: false,
         factory: createRecentImagesExtension({ getLimit: () => globalThis[Symbol.for("umeko:recent-images-policy")]?.getLimit(), resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false,
@@ -48,7 +53,15 @@ export class DefaultResourceLoader extends NativeResourceLoader {
 export async function createAgentSession(options) {
   const profile = options?.resourceLoader?.coworkProfile;
   const visibility = globalThis[Symbol.for("umeko:tool-visibility-host")];
-  const result = await nativeCreateAgentSession({...options, excludeTools: [...(options?.excludeTools || []),
+  const retries = globalThis[Symbol.for("umeko:stream-retry-policy")]?.getMaxRetries?.(options?.model?.id);
+  const settings = options?.settingsManager;
+  if (settings && typeof retries === "number") {
+    settings.applyOverrides({retry: {...settings.getSettings().retry, maxRetries: retries}});
+  }
+  const canDeliver = !profile && visibility?.canDeliverChatbox?.();
+  const tools = canDeliver && Array.isArray(options.tools) ? [...new Set([...options.tools, CHATBOX_TOOL])] : options.tools;
+  const result = await nativeCreateAgentSession({...options, tools, excludeTools: [...(options?.excludeTools || []),
+    ...(canDeliver === false && !profile ? [CHATBOX_TOOL] : []),
     ...(visibility?.getDesktopBlockedTools?.() || []), ...(profile ? [] : (visibility?.getBlockedTools() || []))]});
   if (profile) {
     const available = new Set(result.session.getAllTools().map(tool => tool.name));

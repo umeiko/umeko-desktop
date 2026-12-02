@@ -48,6 +48,7 @@ Rectangle {
         ActionButton { id: closeButton; objectName: "closeSidePaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(29); height: width; quiet: true; glyph: "x"; hint: I18n.t("收起侧边聊天（回答会继续）"); onClicked: root.closed() }
     }
     Rectangle { anchors.top: header.bottom; width: parent.width; height: 1; color: Theme.line }
+    Shortcut { sequence: "Ctrl+S"; enabled: prompt.activeFocus && root.side.available; onActivated: composer.send(true) }
     AgentConversationPane {
         id: chat
         anchors.top: header.bottom; anchors.topMargin: 14; anchors.bottom: activity.top; anchors.bottomMargin: 10
@@ -64,18 +65,31 @@ Rectangle {
         Text { anchors.centerIn: parent; width: parent.width - 48; font.family: Theme.fontFamily; text: I18n.t("就当前会话提一个问题。回答不写入主对话，也不打断正在进行的任务。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter }
     }
     Text {
-        id: activity; objectName: "sideActivity"; Accessible.role: Accessible.StaticText; Accessible.name: text; x: 20; width: Math.max(0, parent.width - 40); anchors.bottom: composer.top; anchors.bottomMargin: 8
+        id: activity; objectName: "sideActivity"; Accessible.role: Accessible.StaticText; Accessible.name: text; x: 20; width: Math.max(0, parent.width - 40); anchors.bottom: queued.top; anchors.bottomMargin: 8
         font.family: Theme.fontFamily; textFormat: Text.PlainText; maximumLineCount: 1; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
-        text: root.side.retry && root.side.retry.attempt ? I18n.t("正在重新连接（第 %1/%2 次）").replace("%1", root.side.retry.attempt).replace("%2", root.side.retry.maxAttempts)
-            : root.side.running ? I18n.t("正在回答…") + (root.side.queued ? " · " + I18n.t("还有 %1 条在等待").replace("%1", root.side.queued) : "") : ""
+        visible: !retry.activeRetry
+        text: root.side.running ? I18n.t("正在回答…") : ""
+    }
+    NetworkRetry {
+        id: retry; objectName: "sideNetworkRetry"; x: activity.x; width: activity.width
+        anchors.bottom: activity.bottom
+        retryState: root.side.retry || ({})
+    }
+    QueuedMessages {
+        id: queued; objectName: "sideQueuedMessages"
+        controller: backend.sideChat; objectPrefix: "side_"
+        x: composer.x; width: composer.width; anchors.bottom: composer.top
+        heightLimit: Math.max(Theme.control(32), Math.min(Theme.control(170), root.height - header.height - composer.height - Theme.control(150)))
+        messageHoverHint: I18n.t("Ctrl+S直接插入")
     }
     Rectangle {
         id: composer; objectName: "sideComposer"; x: 16; width: parent.width - 32; height: Theme.control(118) + attachmentHeight; anchors.bottom: parent.bottom; anchors.bottomMargin: 18
         radius: 14; color: Theme.bg; border.color: prompt.activeFocus ? Qt.alpha(Theme.accent, 0.5) : Theme.line
         readonly property real attachmentHeight: root.attachments.length ? Theme.control(45) : 0
-        function send() {
-            if (prompt.inputMethodComposing || (!prompt.text.trim().length && !root.attachments.length)) return
-            if (backend.sideChat.ask(prompt.text)) { prompt.text = ""; chat.view.followTail = true }
+        function send(priority) {
+            if (prompt.inputMethodComposing) return
+            const accepted = priority ? backend.sideChat.steer(prompt.text) : backend.sideChat.ask(prompt.text)
+            if (accepted) { prompt.text = ""; root.focusInput(); chat.view.followTail = true }
         }
         ComposerAttachments {
             objectName: "sideComposerAttachments"
@@ -97,8 +111,8 @@ Rectangle {
         Row {
             id: sendControls
             anchors.right: parent.right; anchors.rightMargin: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 9; spacing: 8
-            ActionButton { objectName: "stopSideQuestionButton"; visible: root.side.running; quiet: true; width: Theme.control(31); height: width; glyph: "stop"; hint: I18n.t("停止生成"); onClicked: backend.sideChat.cancel() }
-            ActionButton { objectName: "sendSideQuestionButton"; primary: true; width: Theme.control(32); height: width; glyph: "arrow-up"; enabled: prompt.text.trim().length > 0 || root.attachments.length > 0; hint: I18n.t("发送"); onClicked: composer.send() }
+            ActionButton { objectName: "stopSideQuestionButton"; visible: root.side.running || root.side.queued > 0; quiet: true; width: Theme.control(31); height: width; glyph: "stop"; hint: I18n.t("停止生成"); onClicked: backend.sideChat.cancel() }
+            ActionButton { objectName: "sendSideQuestionButton"; primary: true; width: Theme.control(32); height: width; glyph: root.side.running ? "queue" : "arrow-up"; enabled: prompt.text.trim().length > 0 || root.attachments.length > 0; hint: root.side.running ? I18n.t("Enter 加入队列 · Ctrl+S 优先") : I18n.t("发送"); onClicked: composer.send(false) }
         }
         Row {
             id: modelControls

@@ -378,7 +378,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._closing = False
         self._transcript_warmup = None
         self._copy_request = 0
-        self._side_quote_readers = deque()
+        self._side_selection_jobs = deque()
         self._selection_attachment = None
         self._selection_epoch = 0
         self.viewChanged.connect(self._invalidate_chat_selection)
@@ -887,7 +887,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._copy_chat(self._chat_selection_reader(json.loads(raw)))
 
     @Slot(str)
-    def quoteChatSelection(self, raw):
+    def attachSideChatSelection(self, raw):
         if not self._side_chat.available(self._view):
             return
         try:
@@ -901,14 +901,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return
 
-        # Keep clicks in order even when the selected text must come from disk.
-        self._side_quote_readers.append(self._chat_selection_reader(selection, preserve_loaded=True))
-        if len(self._side_quote_readers) == 1:
-            self._job(f'quote-chat-selection:{self._selection_epoch}', self._side_quote_readers[0])
+        from .selection_attachment import write_selection
+        workspace = self._view.workspace or self.store.data['workspace']
+        read = self._chat_selection_reader(selection, preserve_loaded=True)
+
+        # Keep attachments in click order even when the selection spans paged history.
+        self._side_selection_jobs.append(lambda: write_selection(workspace, read()))
+        if len(self._side_selection_jobs) == 1:
+            self._job(f'attach-side-selection:{self._selection_epoch}', self._side_selection_jobs[0])
 
     def _invalidate_chat_selection(self):
         self._selection_epoch += 1
-        self._side_quote_readers.clear()
+        self._side_selection_jobs.clear()
 
     @Property(bool, notify=attachmentsChanged)
     def selectionAttachmentBusy(self):
@@ -1030,14 +1034,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def attachChatboxUrl(self, raw):
         if self._view.busy and self._view.phase != "running":
             return self.toast.emit("Pi 加载完成后可添加附件")
-        url = self.normalizeWebUrl(raw)
-        if not url or any(item["path"] == url for item in self._view.attachments):
+        attachment = self._web_attachment(raw)
+        if not attachment or any(item["path"] == attachment["path"] for item in self._view.attachments):
             return
         if len(self._view.attachments) >= 20:
             return self.toast.emit("一次最多添加 20 个附件")
-        self._view.attachments.append({"id": uuid.uuid4().hex, "name": QUrl(url).host(),
-                                       "kind": "web", "path": url, "url": url})
+        self._view.attachments.append(attachment)
         self.attachmentsChanged.emit()
+
+    def _web_attachment(self, raw):
+        url = self.normalizeWebUrl(raw)
+        if url:
+            return {"id": uuid.uuid4().hex, "name": QUrl(url).host(), "kind": "web", "path": url, "url": url}
 
     @Slot()
     def activateChatWindow(self):
@@ -1388,8 +1396,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.attachmentsChanged.emit()
         return accepted
 
-    def _file_attachment(self, url, *, encode_image=True):
+    def _file_attachment(self, url, *, encode_image=True, include_web=False):
         parsed = QUrl(url)
+        if include_web and parsed.scheme().lower() in ("http", "https"):
+            return self._web_attachment(url)
         if not parsed.isLocalFile(): return None
         path = Path(parsed.toLocalFile()).resolve(strict=True)
         if not path.is_file() and not path.is_dir(): return None
@@ -3067,18 +3077,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return self._selection_attachment_ready(result)
         if name == 'discard-selection-attachment':
             return
-        if name.startswith('quote-chat-selection:'):
+        if name.startswith('attach-side-selection:'):
             epoch = int(name.split(':', 1)[1])
-            if epoch != self._selection_epoch or not self._side_quote_readers:
-                return
-            self._side_quote_readers.popleft()
-            if self._side_chat.available(self._view):
-                if result['ok']:
-                    self._side_chat.send_quote(result['value'])
-                else:
-                    self.toast.emit('暂时无法读取所选内容，请重新选择后再试')
-            if epoch == self._selection_epoch and self._side_quote_readers:
-                self._job(name, self._side_quote_readers[0])
+            current = epoch == self._selection_epoch and bool(self._side_selection_jobs)
+            if current:
+                self._side_selection_jobs.popleft()
+            if result['ok']:
+                item = result['value']
+                if item and not (current and self._side_chat.stage_selection(item)):
+                    self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+            elif current and self._side_chat.available(self._view):
+                self.toast.emit('无法附加所选内容：' + result['value'])
+            if epoch == self._selection_epoch and self._side_selection_jobs:
+                self._job(name, self._side_selection_jobs[0])
             return
         if name.startswith('copy-chat:'):
             if int(name.split(':', 1)[1]) != self._copy_request:
