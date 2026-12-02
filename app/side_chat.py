@@ -68,6 +68,7 @@ class SideChat(QObject):
         self.controller = controller
         self.presentation = ConversationState(controller, self)
         self.presentation.submit = self.ask
+        self.presentation.attach = self.addAttachments
         self.states = {}
         self.viewing = None  # Record key shown in the pane, or None.
         self._closed = False
@@ -203,6 +204,73 @@ class SideChat(QObject):
         state = self.states.get(self.controller._view.key)
         return dict(state.approval) if state else {}
 
+    @Property("QVariantList", notify=changed)
+    def queuedMessages(self):
+        state = self.states.get(self.controller._view.key)
+        return [{"id": item["id"], "text": item["question"], "attachments": item.get("attachments", [])}
+                for item in state.items if item["state"] == "queued"] if state else []
+
+    @Slot(str)
+    def copy(self, text):
+        self.controller.copy(text)
+
+    @staticmethod
+    def _queued(state, identifier=None):
+        return next((item for item in state.items if item["state"] == "queued"
+                     and (identifier is None or item["id"] == identifier)), None)
+
+    def _restore_queued(self, state, items):
+        state.draft = "\n\n".join(filter(None, [state.draft, *(item["question"] for item in items)]))
+        paths = {item["path"] for item in state.attachments}
+        for item in items:
+            for attachment in item.get("attachments", []):
+                if attachment["path"] not in paths:
+                    state.attachments.append(attachment)
+                    paths.add(attachment["path"])
+        self.focusRequested.emit()
+
+    @Slot(str)
+    def editQueued(self, identifier):
+        record = self.controller._view
+        state = self._state(record)
+        if item := self._queued(state, identifier):
+            state.items.remove(item)
+            self._restore_queued(state, [item])
+            self._save(state)
+            self._publish_for(record)
+
+    @Slot(str)
+    def removeQueued(self, identifier):
+        record = self.controller._view
+        state = self._state(record)
+        if item := self._queued(state, identifier):
+            state.items.remove(item)
+            self._save(state)
+            self._publish_for(record)
+
+    @Slot(str)
+    def steerQueued(self, identifier):
+        self._promote(self.controller._view, identifier)
+
+    def _promote(self, record, identifier=None):
+        if not self.available(record):
+            return False
+        state = self._state(record)
+        item = self._queued(state, identifier)
+        if item is None:
+            return False
+        state.items.remove(item)
+        first = self._queued(state)
+        state.items.insert(state.items.index(first) if first else len(state.items), item)
+        running = next((row for row in state.items if row["state"] == "running"), None)
+        if running and not running.get("interrupting"):
+            running["interrupting"] = True
+            self.controller._write_pi({"type": "side_cancel", "ids": [running["id"]]}, record)
+        self._save(state)
+        self._dispatch(record)
+        self._publish_for(record)
+        return True
+
     def _respond(self, record, turn_id, response):
         self.controller._write_pi({"type": "side_response", "id": turn_id, "response": response}, record)
 
@@ -286,7 +354,7 @@ class SideChat(QObject):
             if not isinstance(url, str):
                 continue
             try:
-                item = self.controller._file_attachment(url, encode_image=False)
+                item = self.controller._file_attachment(url, encode_image=False, include_web=True)
             except (ValueError, OSError):
                 self.controller.toast.emit("无法读取附件")
                 continue
@@ -308,24 +376,41 @@ class SideChat(QObject):
         state.attachments = [item for item in state.attachments if item["id"] != identifier]
         self.changed.emit()
 
-    def send_quote(self, text):
-        """Send selected conversation text as a side question."""
-        text = text.strip()
-        if not text:
-            return
+    def stage_selection(self, item):
+        """Add an exported selection to the current side draft."""
         record = self.controller._view
-        quoted = "\n".join("> " + line for line in text.splitlines())
-        if self._ask(record, quoted, preserve_draft=True):
+        if not self.available(record):
+            return False
+        attachments = self._state(record).attachments
+        if len(attachments) >= 20:
+            self.controller.toast.emit("一次最多添加 20 个附件")
+            return False
+        attachments.append({**item, "id": uuid.uuid4().hex})
+        if self.viewing == record.key:
+            self.changed.emit()
+            self.focusRequested.emit()
+        else:
             self.open()
+        return True
 
     # ----- questions -----------------------------------------------------------
     @Slot(str, result=bool)
     def ask(self, text):
+        return self._submit(text)
+
+    @Slot(str, result=bool)
+    def steer(self, text):
+        return self._submit(text, priority=True)
+
+    def _submit(self, text, *, priority=False):
         question = text.strip()
         if side_command(question) is not None:
             self.controller.toast.emit("旁问里不能再开旁问，请直接输入问题")
             return False
-        return self._ask(self.controller._view, question, send_attachments=True)
+        record = self.controller._view
+        if priority and not question and not self._state(record).attachments:
+            return self._promote(record)
+        return self._ask(record, question, send_attachments=True, priority=priority)
 
     def ask_from_main(self, text):
         """`/btw <question>` from the main input: open the pane and send it."""
@@ -341,7 +426,7 @@ class SideChat(QObject):
             return self._ask(record, question)
         return True
 
-    def _ask(self, record, question, *, send_attachments=False, preserve_draft=False):
+    def _ask(self, record, question, *, send_attachments=False, priority=False):
         if not self.available(record):
             return False
         state = self._state(record)
@@ -358,12 +443,26 @@ class SideChat(QObject):
             item["model"] = selection["alias"]
             item["reasoningEffort"] = selection["effort"]
         state.items.append(item)
-        if not preserve_draft:
-            state.draft = ""
+        state.draft = ""
+        if priority:
+            return self._promote(record, item["id"])
         self._save(state)
         self._dispatch(record)
         self._publish_for(record)
         return True
+
+    @staticmethod
+    def _history_turn(item):
+        answer = item.get("answer", "")
+        if item.get("redirected"):
+            tools = [tool for row in item.get("rows", []) for tool in row.get("tools", [])]
+            receipts = [f'{tool["name"]} ({tool["state"]}): {tool.get("result", "")[:1000]}' for tool in tools[-6:]]
+            answer = "\n\n".join(filter(None, [
+                "[This side reply was interrupted by a priority message. The text below is incomplete. "
+                "Keep completed tool results and do not repeat those actions solely because the reply was interrupted.]",
+                answer[-8192:], "\n".join(receipts),
+            ]))
+        return {"question": attachment_prompt(item["question"], item.get("attachments", [])), "answer": answer}
 
     def _dispatch(self, record):
         state = self._state(record)
@@ -374,9 +473,8 @@ class SideChat(QObject):
             return
         switching = record.busy and record.action in ("open", "new", "reload", "fork", "navigate", "subagent-open", "side-open")
         if record.process and record.ready and not switching:
-            history = [{"question": attachment_prompt(row["question"], row.get("attachments", [])),
-                        "answer": row["answer"]} for row in state.items
-                       if row.get("state") == "done" and row.get("answer") and row is not item][-HISTORY_LIMIT:]
+            previous = [row for row in state.items if (row.get("state") == "done" and row.get("answer")) or row.get("redirected")]
+            history = [self._history_turn(row) for row in previous[-HISTORY_LIMIT:]]
             item["state"] = "running"
             record.side_running = True
             requested_model = item.get("model", "")
@@ -422,10 +520,14 @@ class SideChat(QObject):
         state = self.states.get(record.key)
         if not state:
             return
-        ids = [item["id"] for item in state.items if item.get("state") in ACTIVE]
-        for item in state.items:
-            if item.get("state") == "queued":
-                item["state"] = "cancelled"
+        queued = [item for item in state.items if item["state"] == "queued"]
+        if queued:
+            state.items = [item for item in state.items if item["state"] != "queued"]
+            self._restore_queued(state, queued)
+        running = [item for item in state.items if item["state"] == "running"]
+        ids = [item["id"] for item in running]
+        for item in running:
+            item.pop("interrupting", None)
         if record.process and ids:
             self.controller._write_pi({"type": "side_cancel", "ids": ids}, record)
         self._save(state)
@@ -508,9 +610,11 @@ class SideChat(QObject):
         elif kind == "side_context_usage":
             state.usage = event.get("usage") or {}
         elif kind == "side_retry":
-            state.retry = {"attempt": event.get("attempt"), "maxAttempts": event.get("maxAttempts")} if event.get("active", True) else {}
+            state.retry = {**event, "active": True} if event.get("active", True) else {}
         elif kind == "side_done":
             result = event.get("state", "error")
+            if item.pop("interrupting", None) and result == "cancelled":
+                item["redirected"] = True
             if result == "done":
                 item["answer"] = event.get("text") or item.get("answer", "")
                 if event.get("tools") and not item.get("rows"):
@@ -523,8 +627,8 @@ class SideChat(QObject):
             state.retry = {}
             state.approval = {}
             self._save(state)
-            self._finished(record, state)
             self._dispatch(record)
+            self._finished(record, state)
             return
         elif kind == "side_delta" and not item.get("rows"):
             # Older bridges send deltas before sending any message metadata.
@@ -547,6 +651,8 @@ class SideChat(QObject):
                            stopReason=event.get("stopReason") or "")
             elif kind == "side_tool":
                 self._update_tool(rows, event["tool"], record.workspace)
+                if event["tool"].get("media") and record.key == self.viewing and self.controller._chat_visible:
+                    self.controller._open_chatbox_previews(record, event["tool"], self.presentation)
             item["answer"] = "\n\n".join(message["text"] for message in rows if message.get("text"))
         if record.key == self.viewing and not self._stream.isActive():
             self._stream.start()
@@ -595,12 +701,15 @@ class SideChat(QObject):
         if state:
             english = self.controller.language == "en"
             for item in state.items:
+                if item["state"] == "queued":
+                    continue
                 rows.append({"role": "user", "text": item["question"], "timestamp": item.get("timestamp"),
                              "attachments": item.get("attachments", [])})
                 if item.get("rows"):
                     rows.extend(dict(row) for row in item["rows"])
                     if error := self._error_text(item, english):
-                        rows.append({"role": "assistant", "text": error, "error": True, "timestamp": item.get("timestamp")})
+                        rows.append({"role": "assistant", "text": "", "error": True, "errorMessage": error,
+                                     "timestamp": item.get("timestamp")})
                     continue
                 answer = item.get("answer", "")
                 if item.get("tools"):
@@ -611,9 +720,7 @@ class SideChat(QObject):
                 error = self._error_text(item, english)
                 if error:
                     # Chat rows mark failures with error=True and show the text.
-                    row.update(text=(answer.rstrip() + "\n\n" + error) if answer.strip() else error, error=True)
-                if item.get("state") == "queued":
-                    row["text"] = "Waiting for the previous side question…" if english else "等上一条旁问回答完再发送…"
+                    row.update(error=True, errorMessage=error)
                 rows.append(row)
         self.presentation.busy_value = bool(state and self._running(state))
         self.presentation.status = ""

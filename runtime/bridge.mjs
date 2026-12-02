@@ -6,8 +6,8 @@ import { installProviderPolicy, setGateway, setMcpNetwork } from "./provider-pol
 import { prepareNativeSettings, sessionResourceSettings, sessionExtensionPaths, manageResources, builtins, extensionName, SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { sessionSkillOptions, manageSkills } from "./skills.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
-import { GATEWAY_CONTINUATION_DELAYS, GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
-import { bindHttpRetryBoundary } from "./http-retry-boundary.mjs";
+import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
+import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, createPiCommandController, piCommandsEnabled } from "./pi-commands.mjs";
 import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
@@ -128,7 +128,7 @@ const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, U
 const remoteTools = ["remote_command", "remote_files", "remote_network"];
 const applyPatchEnabled = model => config?.models?.some(row => row.id === model?.id && row.applyPatch === true) === true;
 const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?.find(row => row.id === modelId)?.streamMaxRetries);
-globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: () => streamMaxRetriesFor(selectedModel?.id || config?.model) };
+globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: id => streamMaxRetriesFor(id || selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
 const sideWorker = workerData?.umekoSideChat === true;
 const emit = sideWorker ? event => parentPort.postMessage(event) : event => process.stdout.write(JSON.stringify(event) + "\n");
@@ -262,7 +262,9 @@ const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, emit:even
   emit(event);
 }});
 const subagentAdmission = createSubagentAdmission(emit);
+const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
+  gatewayRecovery,
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
@@ -273,9 +275,13 @@ let trackingTask = false, adoptedRun = false;
 
 function taskDelivery(source, id, items, failed = 0) {
   if (trackingTask) emit({ type: "task_delivery", source, id, items, failed });
+  if (sideWorker && id?.includes("/") && items.length) {
+    emit({type: "tool", id, name: CHATBOX_TOOL, args: {}, media: items, state: "done"});
+  }
 }
 const compactionFailures = new WeakMap();
-const gatewayContinuations = new WeakMap();
+globalThis[Symbol.for("umeko:gateway-recovery")] = gatewayRecovery;
+globalThis[Symbol.for("umeko:chatbox-preferences")] = () => config?.webview || {};
 const promptControllers = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
@@ -456,6 +462,7 @@ globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolP
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
   getDesktopBlockedTools: desktopBlockedTools,
+  canDeliverChatbox: () => runtime?.session.getActiveToolNames().includes(CHATBOX_TOOL) === true,
 };
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
 
@@ -512,8 +519,7 @@ async function bindSession(session) {
       error: error.replace(QUOTA_MARKER, "").replace(GATEWAY_TIMEOUT_MARKER, "").trim(),
       model: message.model, timestamp: message.timestamp });
   };
-  const continuation = { attempts: 0, inFlight: false, pending: null, drafts: null, retry, publishMessage };
-  gatewayContinuations.set(session.sessionManager, continuation);
+  const continuation = gatewayRecovery.bind(session, {emit, retry, publishMessage, blocked: () => blockedSessions.has(session)});
   let lastContext = "";
   const publishContext = () => {
     const usage = contextUsage(session), serialized = JSON.stringify(usage);
@@ -582,25 +588,13 @@ async function bindSession(session) {
     },
     pendingApproval: () => dialogs.size > 0,
   });
-  const httpRetryBoundary = bindHttpRetryBoundary(session);
   const unbind = session.subscribe(event => {
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
     const message = endedAssistant ? event.message : null;
     if (sideWorker && message?.usage && message.stopReason !== "error") {
       emit({type: "side_llm_usage", provider: message.provider, model: message.responseModel || message.model, usage: message.usage});
     }
-    const recoverable = message?.stopReason === "error" &&
-      (continuation.inFlight || message.errorMessage?.includes(GATEWAY_TIMEOUT_MARKER));
-    if (endedAssistant) continuation.inFlight = false;
-    httpRetryBoundary.observe(event, recoverable);
-    if (recoverable && continuation.attempts < GATEWAY_CONTINUATION_DELAYS.length &&
-        !closing && !blockedSessions.has(session)) continuation.pending = message;
-    if (event.type === "agent_settled") {
-      continuation.attempts = 0;
-      continuation.inFlight = false;
-      continuation.pending = null;
-      continuation.drafts = null;
-    }
+    const recovering = continuation.observe(event);
     if (event.type === "message_end" && ["user", "assistant"].includes(event.message.role)) {
       // Pi persists after notifying listeners. Read the new leaf in the next
       // microtask, after that append, without rebuilding its complete branch.
@@ -676,7 +670,7 @@ async function bindSession(session) {
     const activeMaxRetries = session.settingsManager?.getRetrySettings?.()?.maxRetries ?? streamMaxRetriesFor(session.model?.id);
     const willRetry = event.type === "message_end" && session.autoRetryEnabled && session.retryAttempt < activeMaxRetries &&
       isRetryableAssistantError(event.message) && !isContextOverflow(event.message, session.model?.contextWindow || 128000);
-    if (event.type === "message_end" && !willRetry && continuation.pending !== event.message) publishMessage(event.message);
+    if (event.type === "message_end" && !willRetry && !recovering) publishMessage(event.message);
     if (event.type === "compaction_start") startCompaction(event.reason);
     if (event.type === "compaction_end") finishCompaction(event);
     if (["auto_retry_start", "summarization_retry_scheduled"].includes(event.type)) {
@@ -701,11 +695,10 @@ async function bindSession(session) {
     session.agent.beforeToolCall = originalBeforeToolCall;
     session.agent.prepareRequest = originalPrepareRequest;
     compactionFailures.delete(session);
-    gatewayContinuations.delete(session.sessionManager);
     groupChatSessions.delete(session);
     sideChat.unbind(session);
     clearTimeout(retryTimer);
-    httpRetryBoundary.close();
+    continuation.close();
     unbind();
     if (session.agent.onPayload === configurePayload) session.agent.onPayload = originalPayload;
   };
@@ -843,60 +836,6 @@ function outputContinuationExtension(pi) {
   });
 }
 
-function gatewayContinuationExtension(pi) {
-  pi.on("turn_end", async (event, ctx) => {
-    const state = gatewayContinuations.get(ctx.sessionManager);
-    if (!state?.pending || state.pending !== event.message) return;
-    state.pending = null;
-    if (ctx.signal?.aborted || closing) return;
-    // A user message queued at the Pi boundary takes precedence over recovery.
-    if (ctx.hasPendingMessages()) {
-      state.publishMessage(event.message);
-      return;
-    }
-    const delayMs = GATEWAY_CONTINUATION_DELAYS[state.attempts];
-    state.retry({ active: true, waiting: true, continuation: true, attempt: state.attempts + 1,
-      maxAttempts: GATEWAY_CONTINUATION_DELAYS.length, delayMs, startedAt: Date.now() });
-    const signal = ctx.signal;
-    await new Promise(resolve => {
-      const timer = setTimeout(finish, delayMs);
-      function finish() {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", finish);
-        resolve();
-      }
-      signal?.addEventListener("abort", finish, { once: true });
-    });
-    state.retry({ active: false });
-    if (signal?.aborted || closing) return;
-    if (ctx.hasPendingMessages()) {
-      state.publishMessage(event.message);
-      return;
-    }
-    const staged = buildStagedContinuation(ctx.sessionManager.getBranch());
-    state.drafts = {
-      targetId: event.messageEntryId,
-      timestamp: event.message.timestamp,
-      entries: [
-        { type: "context_edit", targetId: event.messageEntryId, replacement: null },
-        { type: "custom_message", customType: "umeko-gateway-continue-context", display: false, content: staged.content },
-        { type: "custom_message", customType: "umeko-gateway-continue", display: false, content: "continue" },
-      ],
-    };
-  });
-  pi.on("agent_before_settle", (event, ctx) => {
-    const state = gatewayContinuations.get(ctx.sessionManager);
-    if (event.outcome !== "error" || !state?.drafts) return;
-    const { targetId, timestamp, entries } = state.drafts;
-    state.drafts = null;
-    if (closing || ctx.signal?.aborted) return;
-    state.attempts++;
-    state.inFlight = true;
-    emit({ type: "gateway_continuation", targetId, timestamp });
-    return { continue: true, entries };
-  });
-}
-
 async function reloadSession(session) {
   await session.reload();
   exposeNativeTools(session);
@@ -929,6 +868,8 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
+      { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
+      ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
       ...(config?.remoteWorkspace?.environment && config?.remoteWorkspace?.remotePath ? [{
         name: "remote-workspace", hidden: true, replaceable: false,
         factory: createRemoteWorkspaceExtension({
@@ -944,11 +885,14 @@ async function restoreSubagentSession(child, context, customTools) {
     appendSystemPrompt:!scoped && storedPrompt?.includes(SUBAGENT_COMPLETION_HINT) ? [] : [SUBAGENT_COMPLETION_HINT],
     extensionsOverride:base=>({...base,extensions:base.extensions.filter(extension=>!String(extension.path || "").includes("pi-subagents"))})});
   await loader.reload();
+  const tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
+  const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
-    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
+    customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",
+      ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
-      context?.tools || (readonly ? ["read","grep","find","ls"] : undefined)});
+      canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
   auxiliaryVision.guardSession(session);
   await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
     shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
@@ -970,7 +914,7 @@ async function init(input) {
     }] : []),
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
       factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) }] : []),
-    ...(profile.tools.some(tool => tool === "image_gen" || tool === "video_gen") ? [{ name: "generation", builtin: true, replaceable: false,
+    ...(profile.tools.some(tool => ["image_gen", "voice_gen", "video_gen", "audio_recognition"].includes(tool)) ? [{ name: "generation", builtin: true, replaceable: false,
       factory: createGenerationExtension({getConfig: () => config, onDelivery: (id, items) => taskDelivery("generated", id, items)}) }] : []),
   ], webNetwork);
   globalThis[Symbol.for("umeko:auxiliary-vision")] = auxiliaryVision;
@@ -1137,7 +1081,7 @@ async function init(input) {
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
-          { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayContinuationExtension },
+          { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
@@ -1436,6 +1380,20 @@ async function execute(input) {
   if (input.type === "widget-notify" && (stopWork || (runtime?.session && blockedSessions.has(runtime.session)))) {
     emit({type:"widget_delivery",id:input.notification?.id,status:"cancelled",error:"This run was stopped"});
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
+    return;
+  }
+  if (input.type === "background_job_output") {
+    // Desktop-only read path. It does not participate in the agent turn.
+    try {
+      const sessionId = runtime?.session.sessionManager.getSessionId();
+      if (!sessionId || sessionId !== input.sessionId || closing || sideWorker) throw new Error("Session is not available");
+      const jobs = await backgroundJobs.getManager(sessionId);
+      const value = await jobs.monitor(input.jobId, input);
+      if (runtime?.session.sessionManager.getSessionId() !== sessionId) throw new Error("Session changed");
+      emit({ type: input.type, id: input.id, ok: true, value });
+    } catch (error) {
+      emit({ type: input.type, id: input.id, ok: false, error: error.message });
+    }
     return;
   }
   if (input.type === "widget_catalog") {

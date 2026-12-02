@@ -279,7 +279,8 @@ def run():
             click('saveMultimodalSettings')
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
                           'correctionProviderId': backend.store.data['providers'][0]['id'],
-                          'correctionModel': 'test-image-model'}
+                          'correctionModel': 'test-image-model', 'toolEnabled': False,
+                          'voiceInputEnabled': False}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
             click('backMultimodalSettings')
             category('transcription')
@@ -291,6 +292,21 @@ def run():
                 **configured, 'providerId': '', 'model': ''}
             assert backend.removeMultimodalProvider(native_id)
             assert backend.saveMultimodalSettings(json.dumps({'transcription': {'correctionProviderId': ''}}))
+
+            haidass = ROOT / 'provider_dev/bundled/haidass-asr'
+            haidass_manifest = json.loads((haidass / 'manifest.json').read_text(encoding='utf-8'))
+            pack_package(haidass, archive)
+            haidass_id = manager.importGenerationZip(url, 'transcription')
+            assert haidass_id and visible('haidassSetupHint')
+            assert not visible('importHaidassEngine') and not visible('importHaidassWeights')
+            click('editGenerationProvider_' + haidass_id)
+            for name, labels in (
+                    ('importHaidassEngine', ('导入引擎', 'Import engine')),
+                    ('importHaidassWeights', ('导入权重', 'Import weights'))):
+                assert visible(name) and find(window, name).property('text') in labels
+            assert not visible('saveGenerationPluginModels')
+            click('closeGenerationPluginEditor')
+            assert manager.uninstall(haidass_manifest['id'], haidass_manifest['version'])
             click('backMultimodalSettings')
 
             assert backend.saveCustomMultimodalProvider('image', json.dumps({
