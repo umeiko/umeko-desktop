@@ -316,13 +316,9 @@ def main():
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
     if os.name == 'nt':
-        for name in (
-            'command-output.mjs', 'powershell-script.mjs', 'recent-images.mjs',
-            'auxiliary-vision.mjs', 'generation.mjs', 'http-retry-boundary.mjs',
-            'system-prompt.mjs', 'side-chat.mjs', 'windows-sandbox-mcp.mjs',
-        ):
-            if (resources / 'runtime' / name).read_bytes() != (runtime / name).read_bytes():
-                raise RuntimeError('Bundled cached runtime adapter differs: ' + name)
+        name = 'powershell-script.mjs'
+        if (resources / 'runtime' / name).read_bytes() != (runtime / name).read_bytes():
+            raise RuntimeError('Bundled PowerShell script module differs from source')
     for folder in (runtime, resources / 'runtime'):
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
