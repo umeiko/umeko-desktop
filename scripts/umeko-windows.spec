@@ -43,6 +43,7 @@ runtime_files = (
     'generation.mjs',
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
+    'side-chat.mjs',
     'windows-sandbox-mcp.mjs',
     'provider-policy.mjs',
     'resources.mjs',
