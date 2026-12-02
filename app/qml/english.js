@@ -1719,6 +1719,7 @@ var strings = {
   "尚未登录": "Not signed in",
   "已登录": "Signed in",
   "正在生成": "Generating",
+  "正在生成工具参数": "Preparing tool arguments",
   "正在工作": "Working",
   "新会话": "New conversation",
   "就绪": "Ready",

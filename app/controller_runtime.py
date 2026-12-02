@@ -63,8 +63,11 @@ class PiControllerMixin:
         if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
             elapsed = max(0, time.monotonic() - record.prompt_started)
             state = getattr(record, 'stop_state', '')
-            return {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
+            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
                 'startedAt': (time.time() - elapsed) * 1000}
+            if not record.cancelled and getattr(record, 'tool_args_preparing', False):
+                status['toolArgsPreparing'] = True
+            return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
             return dict(saved)
@@ -367,6 +370,7 @@ class PiControllerMixin:
             self._pool.retire(record)
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
+        record.tool_args_preparing = False
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
@@ -554,6 +558,16 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "tool_args_preparing":
+            preparing = event.get("active") is True and record.phase == "running" and not record.cancelled
+            if preparing != record.tool_args_preparing:
+                record.tool_args_preparing = preparing
+                if visible:
+                    self.chatChanged.emit()
+            return
+        if kind in ("assistant_start", "error", "done", "exit") or (
+                kind == "network_retry" and event.get("active") is True):
+            record.tool_args_preparing = False
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
             return
@@ -1085,6 +1099,7 @@ class PiControllerMixin:
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
+            record.tool_args_preparing = False
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}

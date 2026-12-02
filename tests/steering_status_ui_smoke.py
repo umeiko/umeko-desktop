@@ -80,6 +80,19 @@ class GatedProvider:
                         self.wfile.flush()
 
                     emit({'role': 'assistant'})
+                    if owner.scenario in ('tool-args', 'tool-args-stop') and len(owner.current()) == 1:
+                        emit({'tool_calls': [{'index': 0, 'id': 'call_fixture_read', 'type': 'function',
+                              'function': {'name': 'read', 'arguments': '{"path":"fixture'}}]})
+                        request['streamed'].set()
+                        if not request['release'].wait(45):
+                            raise AssertionError('Tool-argument gate was not released')
+                        if owner.closed.is_set() or owner.scenario == 'tool-args-stop':
+                            return
+                        emit({'tool_calls': [{'index': 0, 'function': {'arguments': '.txt"}'}}]})
+                        emit({}, 'tool_calls')
+                        self.wfile.write(b'data: [DONE]\n\n')
+                        self.wfile.flush()
+                        return
                     emit({'content': 'STREAMING_' + owner.scenario + '_' + str(len(owner.current()))})
                     request['streamed'].set()
                     if not request['release'].wait(45):
@@ -117,7 +130,8 @@ class GatedProvider:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--record', type=Path)
-    parser.add_argument('--scenario', action='append', choices=['normal', 'queued', 'stop', 'error', 'consecutive'])
+    parser.add_argument('--scenario', action='append', choices=['normal', 'queued', 'stop', 'error', 'consecutive', 'tool-args', 'tool-args-stop'])
+    parser.add_argument('--tool-args-screenshot', type=Path)
     args = parser.parse_args()
     from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
 
@@ -162,6 +176,7 @@ def main():
         seed.data['agent']['safeMode'] = True
         seed.data['workspace'] = str(sandbox / 'workspace')
         (sandbox / 'workspace').mkdir()
+        (sandbox / 'workspace' / 'fixture.txt').write_text('TOOL_ARGUMENTS_FIXTURE_READ_ONCE\n', encoding='utf-8')
         seed.data['providers'] = [{'id': 'test-provider', 'name': 'Test provider', 'api': 'openai',
             'baseUrl': f'http://127.0.0.1:{provider.server.server_port}/v1', 'key': 'fixture-only-key',
             'proxy': {'mode': 'direct'}, 'models': [{'upstream': 'test-model', 'alias': 'test-model'}]}]
@@ -211,6 +226,8 @@ AgentSession.prototype._emit = function(event) {
                     pending.extend(item.childItems())
                 return None
 
+            preparing_events = []
+
             def snapshot(source, event=None):
                 # This is the conversation footer TaskStatus and its rendered
                 # Text child, not backend.turnStatus or a fixture-created item.
@@ -234,6 +251,8 @@ AgentSession.prototype._emit = function(event) {
             def on_event(record, event):
                 if record is backend._view:
                     snapshot('pi' if event.get('type') == 'pi_event' else 'bridge', event)
+                    if event.get('type') == 'tool_args_preparing':
+                        preparing_events.append(dict(event))
 
             backend._pool.event.connect(on_event)
             loop = QEventLoop()
@@ -265,11 +284,44 @@ AgentSession.prototype._emit = function(event) {
                             or label not in str(row[prefix + 'Text'])):
                         violations.append(active['scenario'] + ': ' + prefix + ' label ' + str(row))
 
-            for scenario in args.scenario or ['normal', 'queued', 'stop', 'error', 'consecutive']:
+            for scenario in args.scenario or ['normal', 'queued', 'stop', 'error', 'consecutive', 'tool-args', 'tool-args-stop']:
                 active['scenario'] = provider.scenario = scenario
                 backend.newSession()
+                if scenario.startswith('tool-args'):
+                    preparing_events.clear()
                 assert backend.send('INITIAL_' + scenario), 'Initial backend.send was rejected'
                 snapshot('action-send')
+                if scenario in ('tool-args', 'tool-args-stop'):
+                    until(lambda: streamed(1) and preparing_events and backend.turnStatus.get('toolArgsPreparing')
+                          and find('composerTaskStatus') is not None, 'Partial arguments reach the real footer')
+                    check_labels(snapshot('partial-tool-arguments'), 'running', 'Preparing tool arguments')
+                    assert preparing_events == [{'type': 'tool_args_preparing', 'active': True}], preparing_events
+                    assert len(provider.current()) == 1
+                    assert not event_seen('tool'), 'Incomplete arguments must not start a tool'
+                    if scenario == 'tool-args':
+                        if args.tool_args_screenshot:
+                            args.tool_args_screenshot.parent.mkdir(parents=True, exist_ok=True)
+                            assert window.grabWindow().save(str(args.tool_args_screenshot))
+                        release(1)
+                        until(lambda: streamed(2) and not backend.turnStatus.get('toolArgsPreparing'),
+                              'Complete arguments end the phase and trigger the read')
+                        assert preparing_events == [{'type': 'tool_args_preparing', 'active': True},
+                                                    {'type': 'tool_args_preparing', 'active': False}], preparing_events
+                        replies = [message for message in provider.current()[1]['body']['messages']
+                                   if message.get('role') == 'tool']
+                        assert len(replies) == 1 and 'TOOL_ARGUMENTS_FIXTURE_READ_ONCE' in str(replies[0]), replies
+                        release(2)
+                        until(lambda: event_seen('done') and not backend.busy, 'Tool turn completes')
+                        check_labels(snapshot('tool-turn-terminal'), 'finished', 'Done')
+                    else:
+                        backend.stop()
+                        assert not backend.turnStatus.get('toolArgsPreparing'), 'Stop must hide preparation immediately'
+                        release(1)
+                        until(lambda: event_seen('done') and not backend.busy, 'Stopped tool draft terminates')
+                        assert len(provider.current()) == 1 and not event_seen('tool')
+                    results[scenario] = {'providerRequests': len(provider.current()), 'phaseEvents': preparing_events.copy()}
+                    print('TOOL_ARGUMENTS_STATUS_RESULT ' + json.dumps({scenario: results[scenario]}), flush=True)
+                    continue
                 until(lambda: streamed(1) and event_seen('delta') and backend._view.phase == 'running'
                       and find('turnStatus') is not None, 'Initial real streaming draft')
                 check_labels(snapshot('initial-stream-ready'), 'running', 'Running')

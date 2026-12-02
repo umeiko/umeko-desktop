@@ -583,7 +583,26 @@ async function bindSession(session) {
     pendingApproval: () => dialogs.size > 0,
   });
   const httpRetryBoundary = bindHttpRetryBoundary(session);
+  const incompleteToolCalls = new Set();
+  function updateToolArgsProgress(event) {
+    const active = incompleteToolCalls.size > 0;
+    if (event.type === "message_update") {
+      const {type, contentIndex} = event.assistantMessageEvent ?? {};
+      if (type === "toolcall_start" || type === "toolcall_delta") {
+        if (Number.isSafeInteger(contentIndex) && contentIndex >= 0) incompleteToolCalls.add(contentIndex);
+      } else if (type === "toolcall_end") {
+        incompleteToolCalls.delete(contentIndex);
+      }
+    } else if (["message_start", "message_end", "turn_start", "turn_end", "agent_end",
+                "auto_retry_start", "auto_retry_end", "summarization_retry_scheduled"].includes(event.type)) {
+      incompleteToolCalls.clear();
+    }
+    const preparing = incompleteToolCalls.size > 0;
+    if (preparing !== active) emit({type: "tool_args_preparing", active: preparing});
+  }
   const unbind = session.subscribe(event => {
+    // Stream only the phase transition; partial arguments never cross the bridge.
+    updateToolArgsProgress(event);
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
     const message = endedAssistant ? event.message : null;
     if (sideWorker && message?.usage && message.stopReason !== "error") {
