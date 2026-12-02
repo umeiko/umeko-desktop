@@ -56,6 +56,21 @@ test("Windows PowerShell writes UTF-8 and appends using the existing file encodi
   skip: process.platform !== "win32",
 }, async t => {
   await t.test("Windows PowerShell 5.1", t => checkTextFiles(t, powershell, true));
+  await t.test("Windows PowerShell 5.1 with ConstrainedLanguage", t => {
+    const cwd = mkdtempSync(join(tmpdir(), "powershell-restricted-text-files-test-"));
+    t.after(() => {
+      for (const name of readdirSync(cwd)) unlinkSync(join(cwd, name));
+      rmdirSync(cwd);
+    });
+    const script = "$ErrorActionPreference = 'Stop'\n$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" +
+      prefix + "\n'中文' | Out-File -LiteralPath '文本.txt'\nWrite-Output $ExecutionContext.SessionState.LanguageMode\n";
+    const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64")], { cwd, encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "ConstrainedLanguage");
+    assert.deepEqual(readFileSync(join(cwd, "文本.txt")), Buffer.from("\uFEFF中文\r\n", "utf8"));
+  });
   const version = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.Major"], {
     encoding: "utf8", timeout: 10_000, windowsHide: true,
   });

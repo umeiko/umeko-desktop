@@ -1,10 +1,12 @@
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-try { [Console]::InputEncoding = $OutputEncoding } catch {}
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try { [Console]::InputEncoding = $OutputEncoding } catch {}
+}
 
 if ($PSVersionTable.PSVersion.Major -eq 5) {
     $PSDefaultParameterValues['Set-Content:Encoding'] = 'UTF8'
     $PSDefaultParameterValues['Out-File:Encoding'] = {
-        if (!$args[0].BoundParameters.Contains('Append')) { 'UTF8' }
+        if ('Append' -notin $args[0].BoundParameters.Keys) { 'UTF8' }
     }
 }
 
@@ -54,6 +56,8 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
 
 # 使用 PowerShell 自带的代理生成器，保留原命令的参数、提供程序和管道行为。
 & {
+    # 受限语言模式继续使用内置文件命令和原生输入设置。
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { return }
     $commands = @{
         'Add-Content' = 'Microsoft.PowerShell.Management\Add-Content'
     }
