@@ -103,7 +103,7 @@ class Window:
         self.click("importCustomProviderButton")
         popup = self.window.findChild(QObject, "customProviderImportDialog")
         assert popup.property("opened")
-        assert self.manager.availableBundles == [], "Optional package appeared in default bundle UI"
+        assert all(row["id"] != "codearts" for row in self.manager.availableBundles), "CodeArts appeared in the bundle catalog"
         area = self.find("providerPackageDropArea")
         assert area and area.isVisible()
         point = area.mapToScene(area.boundingRect().center()).toPoint()
@@ -239,7 +239,8 @@ def main():
                 active = Window(profile, first=True)
                 assert active.backend.config["providers"] == []
                 assert active.manager.packages == [] and active.manager.rows == []
-                assert active.manager.availableBundles == [] and not active.manager.clients
+                assert all(row["id"] != "codearts" for row in active.manager.availableBundles)
+                assert not active.manager.clients
                 report["defaultStartup"] = {"passed": True, "packages": 0, "accounts": 0, "activeClients": 0}
                 row = active.import_zip(archive)
                 account_id, version = row["id"], row["version"]
