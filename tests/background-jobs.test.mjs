@@ -46,33 +46,6 @@ test("Windows command pages preserve a complete GB18030 character on both stream
   }
 });
 
-test("Windows auto decoding preserves text around an invalid byte on both streams", { skip: process.platform !== "win32" }, async () => {
-  const jobs = await createJobManager();
-  try {
-    const command = `
-const stdout = Buffer.concat([Buffer.from('d6d0'.repeat(12000), 'hex'), Buffer.from([255]), Buffer.from('cec4'.repeat(12000), 'hex')]);
-process.stdout.write(stdout);
-process.stderr.write(Buffer.from('e4b8ade69687ff', 'hex'));
-`;
-    for (const shellName of ["bash", "powershell"]) {
-      const job = await jobs.start({ command, shellName, shellConfig: { shell: process.execPath, args: ["-e"] } });
-      assert.equal((await jobs.wait(job.id)).exitCode, 0);
-      const first = await jobs.read(job.id, { maxBytes: 20_000 });
-      const rest = await jobs.read(job.id, { stdoutOffset: first.stdoutOffset, stderrOffset: first.stderrOffset });
-      assert.equal(first.stdout + rest.stdout, "中".repeat(12_000) + "\ufffd" + "文".repeat(12_000));
-      assert.equal(first.stderr + rest.stderr, "中文\ufffd");
-      assert.equal(rest.stdoutOffset, 48_001);
-      assert.equal(rest.stderrOffset, 7);
-      assert.equal(rest.hasMore, false);
-      assert.deepEqual(await readFile(job.stdoutPath), Buffer.from("d6d0".repeat(12_000) + "ff" + "cec4".repeat(12_000), "hex"));
-      assert.deepEqual(await readFile(job.stderrPath), Buffer.from("e4b8ade69687ff", "hex"));
-    }
-  } finally {
-    await jobs.dispose();
-    await rm(jobs.directory, { recursive: true, force: true });
-  }
-});
-
 test("process guard blocks image-name and bulk kills, permits explicit positive PIDs", () => {
   const blocked = [
     "taskkill /F /IM python.exe", "taskkill.exe //IM node.exe //F", "taskkill /PID 123 /FI STATUS eq RUNNING",

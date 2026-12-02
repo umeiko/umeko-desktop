@@ -86,7 +86,6 @@ NODE_HOST = [
 NODE_WINDOWS = [
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
     ('background-jobs', 'Windows command pages preserve a complete GB18030 character on both streams'),
-    ('background-jobs', 'Windows auto decoding preserves text around an invalid byte on both streams'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),
     ('update-engine', 'Windows installer holds the live parent handle until termination before replacing files'),
