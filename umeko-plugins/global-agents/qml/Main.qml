@@ -29,7 +29,8 @@ Rectangle {
     property bool formSubmitting: false
     property var chosenSkills: []
     property var chosenTools: []
-    property var activeAutomaticTools: ["umeko_desktop"]
+    readonly property var desktopTools: ["umeko_desktop", "reminder"]
+    property var activeAutomaticTools: desktopTools
     readonly property var nativeToolCatalog: [
         {id:"read",description:Umeko.I18n.t("读取文件和图片")}, {id:"bash",description:Umeko.I18n.t("执行终端命令")},
         {id:"powershell",description:Umeko.I18n.t("执行 PowerShell 命令")}, {id:"edit",description:Umeko.I18n.t("编辑已有文件")},
@@ -41,7 +42,7 @@ Rectangle {
         {id:"send_to_welink",automatic:true,description:Umeko.I18n.t("绑定 WeLink 群后，由群消息触发的回合会自动加载此工具。")},
         {id:"reply_to_groupchat",automatic:true,description:Umeko.I18n.t("由 Umeko 群聊触发的回合可用，用于回复该群聊。")},
         {id:"send_to_user",automatic:true,description:Umeko.I18n.t("桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。")},
-        {id:"reminder",automatic:true,description:Umeko.I18n.t("桌面小宠物关联的助手可用，用于管理提醒事项。")}
+        {id:"reminder",automatic:true,description:Umeko.I18n.t("管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。")}
     ]
     function toggleTool(id,enabled) {let next=chosenTools.filter(value=>value!==id);if(enabled)next.push(id);chosenTools=next}
     property var skillCatalog: []
@@ -604,7 +605,7 @@ Rectangle {
     Dialog {
         id:toolsDialog;objectName:"globalAgentToolsDialog";anchors.centerIn:parent
         width:Math.min(460,root.width-28);height:Math.min(550,root.height-28);modal:true;padding:20
-        onAboutToShow: root.activeAutomaticTools = ["umeko_desktop"]
+        onAboutToShow: root.activeAutomaticTools = root.desktopTools
         onOpened: root.refresh()
         background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
         contentItem:ColumnLayout {spacing:14

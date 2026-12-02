@@ -23,7 +23,7 @@ export function configureUmekoDocs(options) { instanceDocs = prepareDocumentatio
 export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. First call umeko_desktop operation help to discover its documentation. Discover enabled Widgets with widgets.list (activeOnly true) and read widgets.docs before using them. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
-  getPetAssistantBinding = () => '', getPetReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
+  getPetAssistantBinding = () => '', getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
   function cancellable(promise, signal) {
@@ -123,9 +123,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           return cancellable(run,speechSignal);
         },
       });
-      if (getPetReminderBinding()) pi.registerTool({
+      if (getReminderBinding()) pi.registerTool({
         name: REMINDER, label: '提醒事项', exposure: 'direct',
-        description: 'Manage the reminders shared with your desktop-pet reminder window. List/get/create/update/complete/delete only reminders associated with yourself. repeat is once or daily; daily uses dueAt with an explicit UTC offset plus an IANA timeZone, keeping the same local clock time. Completing a daily reminder stops its future repeats. With action complete, completed:false restores it to open; an overdue restore does not replay missed alerts. User unread badges are cleared only when the user views them.',
+        description: 'Manage your Umeko Desktop reminders. Use create with title and dueAt to notify the user at the specified time. List/get/update/complete/delete your reminders. repeat is once or daily; daily uses dueAt with an explicit UTC offset plus an IANA timeZone to keep the same local clock time. Completing a daily reminder stops its future repeats. Use action complete with completed:false to restore the schedule without replaying missed alerts.',
         parameters: Type.Object({
           action:Type.Union(['list','get','create','update','complete','delete'].map(value=>Type.Literal(value))),
           completed:Type.Optional(Type.Boolean()),
@@ -136,7 +136,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           offset:Type.Optional(Type.Integer({minimum:0,maximum:10000})),limit:Type.Optional(Type.Integer({minimum:1,maximum:100}))
         }),
         execute:async(_id,params,signal)=>{
-          const result=await this.request('desktop_pet.reminder',{...params,binding:getPetReminderBinding()},signal);
+          const result=await this.request('reminders.manage',{...params,binding:getReminderBinding()},signal);
           return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok===false};
         }
       });
@@ -200,13 +200,13 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, reminderAssistant = false, skillReader = false,
+export function coordinatorToolGate(event, {petAssistant = false, desktopReminders = false, skillReader = false,
   nativeTools = [], getWelinkTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
   if (event.toolName === SEND_TO_WELINK && getWelinkTurn()) return;
   if (petAssistant && event.toolName === SEND_TO_USER) return;
-  if (reminderAssistant && event.toolName === REMINDER) return;
+  if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;
   if (petAssistant && event.toolName === UMEKO_TOOL &&
       (['widgets.docs','widgets.call'].includes(event.input?.operation) && event.input?.arguments?.id === 'scheduled-tasks' ||
