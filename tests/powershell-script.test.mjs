@@ -27,8 +27,19 @@ test("PowerShell transports nested quotes and keeps Windows PowerShell errors as
   assert.equal(parseError.error, undefined);
   assert.equal(parseError.status, 1);
   assert.match(parseError.stderr, /Get-Location \|/);
-  assert.match(parseError.stderr, /FullyQualifiedErrorId\s*:\s*ParseException/);
+  assert.match(parseError.stderr, /FullyQualifiedErrorId\s*:\s*EmptyPipeElement/);
   assert.doesNotMatch(parseError.stderr, /#< CLIXML|\ufffd/);
+  const command = "Write-Output $ExecutionContext.SessionState.LanguageMode\nWrite-Output 'sandbox command'\nexit 7";
+  const constrained = preparePowerShellScript(powershell, options, command);
+  const encoded = constrained.args.at(-1);
+  const scriptUnderPolicy = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" +
+    Buffer.from(encoded, "base64").toString("utf16le");
+  const restricted = spawnSync(constrained.file,
+    [...constrained.args.slice(0, -1), Buffer.from(scriptUnderPolicy, "utf16le").toString("base64")],
+    { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  assert.equal(restricted.error, undefined);
+  assert.equal(restricted.status, 7, restricted.stderr);
+  assert.deepEqual(restricted.stdout.trim().split(/\r?\n/), ["ConstrainedLanguage", "sandbox command"]);
 });
 
 test("PowerShell chooses a BOM script using the final Windows launcher argv length", {

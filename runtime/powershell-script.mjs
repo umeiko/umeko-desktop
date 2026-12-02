@@ -45,8 +45,9 @@ export function preparePowerShellScript(file, args, command, {
   let script = command;
   if (legacy) {
     // 先设置控制台输出格式，再解析用户脚本。转义 PowerShell 识别的所有单引号。
+    // 内置命令保留当前语言模式，受限语言下也可以解释脚本。
     const literal = commandWithStatus.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&");
-    script = legacyTextErrors + `try { . ([scriptblock]::Create('${literal}')) }
+    script = legacyTextErrors + `try { Microsoft.PowerShell.Utility\\Invoke-Expression -Command '${literal}' }
 catch [System.Management.Automation.ParseException] {
     try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
     throw
