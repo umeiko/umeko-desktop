@@ -588,7 +588,35 @@ async function bindSession(session) {
     },
     pendingApproval: () => dialogs.size > 0,
   });
+  const preparingToolCalls = new Map();
+  function updateToolArgsProgress(event) {
+    if (event.type === "message_update") {
+      const {type, contentIndex, partial, toolCall} = event.assistantMessageEvent ?? {};
+      if (!["toolcall_start", "toolcall_delta", "toolcall_end"].includes(type) ||
+          !Number.isSafeInteger(contentIndex) || contentIndex < 0) return;
+      if (preparingToolCalls.size >= 32 && !preparingToolCalls.has(contentIndex)) return;
+      const block = toolCall ?? partial?.content?.[contentIndex];
+      const id = typeof block?.id === "string" ? block.id.slice(0, 256) : "";
+      const name = typeof block?.name === "string" && /^[\w.:-]{1,128}$/.test(block.name) ? block.name : "";
+      const previous = preparingToolCalls.get(contentIndex);
+      if (previous?.id === id && previous?.name === name) return;
+      preparingToolCalls.set(contentIndex, {id, name});
+    } else {
+      const role = event.message?.role;
+      const reset = event.type === "message_start" && ["assistant", "user"].includes(role) ||
+        event.type === "message_end" && role === "assistant" && event.message.stopReason !== "toolUse" ||
+        ["turn_start", "turn_end", "agent_end", "auto_retry_start", "auto_retry_end",
+          "summarization_retry_scheduled"].includes(event.type);
+      if (!reset || !preparingToolCalls.size) return;
+      preparingToolCalls.clear();
+    }
+    // The desktop replaces a completed preparation and its real tool row in
+    // one update when the matching execution event arrives.
+    emit({type: "tool_args_preparing", tools: [...preparingToolCalls.values()]});
+  }
   const unbind = session.subscribe(event => {
+    // Stream call identity changes only. Arguments stay inside Pi.
+    updateToolArgsProgress(event);
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
     const message = endedAssistant ? event.message : null;
     if (sideWorker && message?.usage && message.stopReason !== "error") {

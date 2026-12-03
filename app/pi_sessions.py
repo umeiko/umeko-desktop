@@ -87,6 +87,7 @@ class SessionState:
     task_attempt: int = 0
     task_record_error: bool = False
     tool_status: str = ""
+    preparing_tools: list = field(default_factory=list)
     pet_activity: str = "thinking"
     process: QProcess | None = None
     buffer: bytes = b""
