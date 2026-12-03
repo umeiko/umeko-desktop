@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtGui import QTextDocument, QGuiApplication
 from .document_blocks import DocumentBlocks, parse_markdown, source_blocks
+from .document_editor import DocumentEditor
 
 READ_LIMIT, TEXT_LIMIT, LINE_LIMIT, LINE_LENGTH = 256 * 1024, 48000, 1000, 2000
 MARKDOWN_LIMIT = 32 * 1024 * 1024
@@ -128,6 +129,8 @@ class DocumentPreview(QObject):
         self._generation, self._reading = 0, False
         self._copy_serial = 0
         self._blocks = DocumentBlocks(self)
+        self._editor = DocumentEditor(self)
+        self._editor.saved.connect(self._editor_saved)
         self._text = ''
         self._cache, self._cache_bytes = OrderedDict(), 0
         self._cache_lock = threading.Lock()
@@ -137,6 +140,15 @@ class DocumentPreview(QObject):
     @Property(QObject, constant=True)
     def blocks(self):
         return self._blocks
+
+    @Property(QObject, constant=True)
+    def editor(self):
+        return self._editor
+
+    @Slot(str)
+    def _editor_saved(self, path):
+        if self._state.get('path') == path:
+            self.load(path, self._state.get('kind', ''))
 
     @Slot()
     def copyAll(self):
@@ -231,6 +243,7 @@ class DocumentPreview(QObject):
 
     @Slot()
     def cancel(self):
+        self._editor.select('')
         self._generation += 1
         self._copy_serial += 1
         self._state, self._pending = {}, None
@@ -242,6 +255,7 @@ class DocumentPreview(QObject):
 
     @Slot(str, str)
     def load(self, path, kind):
+        self._editor.select(path)
         self._generation += 1
         self._copy_serial += 1
         self._pending = (self._generation, path, kind)

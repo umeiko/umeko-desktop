@@ -387,7 +387,7 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.startChat() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.openConversationSearch() }
-    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !composer.backgroundJobDetailsVisible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused; onActivated: composer.sendMessage(true) }
+    Shortcut { sequence: "Ctrl+S"; enabled: window.page === "chat" && !window.coworkEmpty && !chatCover.visible && !composer.backgroundJobDetailsVisible && !webPane.subagentInputFocused && !webPane.sideInputFocused && !webPane.pluginInputFocused && !webPane.documentInputFocused; onActivated: composer.sendMessage(true) }
     // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
     Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty && backend.sideChat.state.available; onActivated: window.toggleSideChat() }
     function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.desktopPlugins.openPage("side-chat") }
