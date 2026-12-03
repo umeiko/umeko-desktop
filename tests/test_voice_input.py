@@ -419,7 +419,7 @@ class VoiceInputTests(unittest.TestCase):
                 with patch("app.voice_input.QApplication.instance", return_value=fake_app):
                     voice.toggleMicTest("bWljLTE=")
                 self.assertFalse(voice.testingMic)
-                self.assertTrue(any("麦克风" in t for t in toasts))
+                self.assertTrue(any("麦克风" in t or "microphone" in t.lower() for t in toasts))
                 voice.close()
             finally:
                 controller.close()
@@ -466,6 +466,25 @@ class VoiceInputTests(unittest.TestCase):
                     voice.toggleClick()
                     self.assertTrue(spin_until(lambda: len(finals) == 1 and not voice.statusText))
                 self.assertEqual(finals[0], "完整原句")
+                self.assertEqual(corrected, [])
+
+                # Correction gateway failure preserves transcript and emits a light toast notice
+                toasts = []
+                controller.toast.connect(toasts.append)
+                session2 = FakeStreamingSession(["保留原文"], "保留原文")
+                @contextmanager
+                def fake_stream2(provider_id, model, params):
+                    yield session2
+
+                with patch.object(controller.gateway.plugins, "transcription_stream", side_effect=fake_stream2), \
+                        patch.object(controller.gateway, "complete", side_effect=RuntimeError("gateway down")):
+                    voice.toggleClick()
+                    mics[-1].feed(tone_pcm16(0.18))
+                    voice.toggleClick()
+                    self.assertTrue(spin_until(lambda: len(finals) == 2 and any(
+                        "已保留原转写" in t or "kept original text" in t for t in toasts
+                    )))
+                self.assertEqual(finals[1], "保留原文")
                 self.assertEqual(corrected, [])
                 voice.close()
             finally:

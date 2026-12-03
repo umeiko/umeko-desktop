@@ -30,7 +30,7 @@ VAD_SPEECH_RMS = 0.012
 VAD_PAUSE_SECONDS = 0.90
 HTTP_PARTIAL_INTERVAL = 1.50
 HTTP_MAX_SEGMENT_SECONDS = 20.0
-CORRECTION_TIMEOUT_SECONDS = 30.0
+CORRECTION_TIMEOUT_SECONDS = 12.0
 CORRECTION_SYSTEM_PROMPT = (
     "你是语音转写文本纠错助手。只修正语音识别产生的同音错别字、漏标点和中英文混排空格，"
     "严格保留说话人原意与语气，不要扩写、回答或解释，直接输出修正后的纯文本。"
@@ -364,6 +364,7 @@ class VoiceInputController(QObject):
     _workerCorrected = Signal(str, str)
     _workerError = Signal(str, str)
     _workerStatus = Signal(str, str)
+    _workerNotice = Signal(str, str)
 
     def __init__(self, controller, *, capture_factory=None, device_lister=None):
         super().__init__(controller)
@@ -401,6 +402,7 @@ class VoiceInputController(QObject):
         self._workerCorrected.connect(self._on_worker_corrected)
         self._workerError.connect(self._on_worker_error)
         self._workerStatus.connect(self._on_worker_status)
+        self._workerNotice.connect(self._on_worker_notice)
         self.c.changed.connect(self.settings_changed)
         self.c.viewAboutToChange.connect(self.cancel)
         self.c.jobDone.connect(self._asset_imported)
@@ -964,6 +966,7 @@ class VoiceInputController(QObject):
                 completion = self.c.gateway.complete(
                     model, messages, max_tokens=max(2048, min(4096, len(raw_text) * 4 + 1536)),
                     provider_id=provider_id,
+                    parameters={"_umeko_reasoning_effort": "off"},
                 )
             finish_reason = getattr(completion, "finish_reason", "stop")
             corrected = (completion.text or "").strip()
@@ -973,7 +976,13 @@ class VoiceInputController(QObject):
                     and not self._closed):
                 self._workerCorrected.emit(session_id, corrected)
         except Exception:
-            pass
+            if not self._closed:
+                en = getattr(self.c, "language", "zh") == "en"
+                if corr_cancel.is_set():
+                    msg = "Transcript correction timed out; kept original text" if en else "文本纠错超时，已保留原转写"
+                else:
+                    msg = "Transcript correction unavailable; kept original text" if en else "文本纠错不可用，已保留原转写"
+                self._workerNotice.emit(session_id, msg)
         finally:
             timer.cancel()
             self._workerStatus.emit(session_id, "")
@@ -1015,6 +1024,12 @@ class VoiceInputController(QObject):
             return
         self._status = status
         self.stateChanged.emit()
+
+    @Slot(str, str)
+    def _on_worker_notice(self, session_id: str, message: str):
+        if self._closed or session_id != self._session_id or not message:
+            return
+        self.c.toast.emit(message)
 
     @Slot(str, str)
     def _on_worker_error(self, session_id: str, message: str):
