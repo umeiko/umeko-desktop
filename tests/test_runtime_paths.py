@@ -34,9 +34,21 @@ class RuntimeReaderTests(unittest.TestCase):
             patch_command_sessions(release, bridge)
             patch_powershell_output_encoding(release)
             tool = release / tools / "powershell.js"
+            schema = release / tools / "bash.js"
+            updated_schema = schema.read_text(encoding="utf-8")
+            unmarked = re.sub(r"/\* umeko-powershell-output-encoding [0-9a-f]{64} \*/", "", updated_schema)
+            self.assertNotEqual(unmarked, updated_schema)
+            schema.write_text(unmarked, encoding="utf-8")
+            patch_powershell_output_encoding(release)
+            self.assertEqual(schema.read_text(encoding="utf-8"), updated_schema)
+            old_schema = re.sub(r"(umeko-powershell-output-encoding )[0-9a-f]{64} \*/\"[^\"]*\"",
+                                lambda match: match[1] + "0" * 64 + ' */"旧说明"', updated_schema)
+            self.assertNotEqual(old_schema, updated_schema)
+            schema.write_text(old_schema, encoding="utf-8")
             patched = tool.read_text(encoding="utf-8")
             patch_powershell_output_encoding(release)
             self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            self.assertEqual(schema.read_text(encoding="utf-8"), updated_schema)
             self.assertIn('options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX', patched)
             old = re.sub(r"^// umeko-powershell-gbk [0-9a-f]{64}$",
                          "// umeko-powershell-gbk " + "0" * 64, patched, flags=re.M)

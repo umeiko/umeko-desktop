@@ -260,7 +260,19 @@ def patch_powershell_output_encoding(release: Path):
                     raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
                 text = text.replace(original, replacement)
         if path == bash:
-            text = text.replace(old_description, description)
+            marker = "/* umeko-powershell-output-encoding "
+            digest = hashlib.sha256(description.encode("utf-8")).hexdigest()
+            declaration = f"{marker}{digest} */{json.dumps(description)}"
+            field = re.compile(
+                r'^( +output_encoding: Type\.Optional\(Type\.Union\(\[Type\.Literal\("utf8"\), '
+                r'Type\.Literal\("gbk"\)\], \{ description: )'
+                rf'((?:{re.escape(marker)}[0-9a-f]{{64}} \*/)?)'
+                r'("(?:[^"\\\n]|\\.)*")( \}\)\),)$', re.M,
+            )
+            match = list(field.finditer(text))
+            if len(match) != 1 or (not match[0][2] and json.loads(match[0][3]) not in (old_description, description)):
+                raise RuntimeError("PowerShell 的输出编码参数说明已变更")
+            text = field.sub(lambda item: item[1] + declaration + item[4], text)
         if path == powershell:
             # 部分原生命令按控制台代码页选择本地化输出。
             prefix = "[Console]::OutputEncoding=[System.Text.Encoding]::GetEncoding(936)\n"
