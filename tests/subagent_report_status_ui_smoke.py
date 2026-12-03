@@ -195,6 +195,7 @@ def main():
         import app.pi_sessions as pi_sessions
         import app.pi_runtime as pi_runtime
         seed = Store()
+        seed.data['desktop']['composerSuggestions'] = False
         seed.data['agent']['agentDir'] = str(sandbox / 'agent')
         seed.data['agent']['safeMode'] = True
         seed.data['workspace'] = str(sandbox / 'workspace')

@@ -11,7 +11,8 @@ Column {
     property var accountRows: []
     readonly property var displayedRows: onlyProviderId ? accountRows : generationKind ? [] : manager.chatRows
     readonly property var displayedPackages: onlyProviderId ? [] : manager.packages.filter(row =>
-        generationKind ? row.generationCapabilities.includes(generationKind) : !row.generationCapabilities.length)
+        generationKind ? row.generationCapabilities.includes(generationKind) :
+            !row.generationCapabilities.length || row.generationCapabilities.includes("embedding"))
     property string currentId: ""
     property string exportKind: "sdk"
     property var uninstallTarget: ({})

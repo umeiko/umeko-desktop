@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QCoreApplication
 from app.controller import Controller
-from app.multimodal_settings import DEFAULTS, normalize, validate
+from app.multimodal_settings import (
+    DEFAULTS, normalize, preserve_legacy_speech_voice, speech_voices, validate,
+)
 from app.storage import Store
 from app.generation import generation_config
 
@@ -39,6 +41,19 @@ class MultimodalSettingsTests(unittest.TestCase):
                       {'image': {'count': 11}}, {'image': {'providerId': 'bad\nvalue'}}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate(value)
+
+    def test_legacy_manual_voice_stays_selectable_with_the_published_catalog(self):
+        provider = {'api': 'plugin', 'id': 'local', 'generationCapabilities': ['speech'],
+                    'speechVoices': {'umeko-local-tts': [{'id': 'narrator_female', 'name': 'Female narrator'}]}}
+        settings = normalize({'speech': {'providerId': 'local', 'model': 'umeko-local-tts', 'voice': 'custom_voice'}})
+        data = {'providers': [provider], 'multimodal': settings}
+        preserve_legacy_speech_voice(data)
+        preserve_legacy_speech_voice(data)
+        self.assertEqual(speech_voices(provider)['umeko-local-tts'], [
+            {'id': 'narrator_female', 'name': 'Female narrator'},
+            {'id': 'custom_voice', 'name': 'custom_voice'},
+        ])
+        self.assertEqual(settings['speech']['voice'], 'custom_voice')
 
     def test_save_keeps_credentials_and_catalogue_and_survives_reload(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}), \
@@ -116,7 +131,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                 saved = Store(Path(directory)).data['multimodal']['transcription']
                 self.assertEqual(saved, {'providerId': asr['id'], 'model': 'asr-model',
                                          'correctionProviderId': llm['providerId'], 'correctionModel': llm['model'],
-                                         'toolEnabled': False, 'voiceInputEnabled': True})
+                                         'toolEnabled': False, 'voiceInputEnabled': True, 'microphoneId': ''})
                 self.assertIsNone(generation_config(controller.store.data)['transcription'])
                 controller.removeProvider(llm['providerId'])
                 self.assertEqual(controller.multimodalPreferences['transcription'],
@@ -140,7 +155,8 @@ class MultimodalSettingsTests(unittest.TestCase):
                     'name': 'Speech provider', 'baseUrl': 'https://provider.invalid/v1',
                     'model': 'test-voice-model', 'key': 'fixture-key'})))
                 speech_id = controller.multimodalProviders[0]['id']
-                self.assertFalse(controller.saveMultimodalSettings(json.dumps({'speech': {'providerId': speech_id, 'model': 'test-voice-model'}})))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({'speech': {'providerId': speech_id, 'model': 'test-voice-model'}})))
+                self.assertIsNone(generation_config(controller.store.data)['speech'])
                 self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'providerId': speech_id, 'model': 'test-voice-model'}})))
             finally:
                 controller.close()
