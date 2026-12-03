@@ -38,6 +38,23 @@ class TranscriptIndexTests(unittest.TestCase):
             result.append(row)
         return result
 
+    def test_composer_history_restores_full_user_text_from_the_selected_branch(self):
+        from app.message_attachments import attachment_prompt
+
+        multiline = '第一行\n' + '长文本' * FRAGMENT_CHARS + '\n最后一行'
+        self.write([
+            self.message('u1', None, 'user', '第一条提问'),
+            self.message('old', 'u1', 'user', '另一分支'),
+            self.message('a1', 'u1', 'assistant', '回答'),
+            self.message('u2', 'a1', 'user', attachment_prompt(multiline, [
+                {'kind': 'file', 'path': str(self.path / 'private.txt')},
+            ])),
+        ])
+        snapshot = self.repo.open(self.file, leaf='u2')
+        self.assertEqual([row['text'] for row in snapshot.composer_messages(2, users_only=True)],
+                         ['第一条提问', multiline])
+        self.assertEqual(snapshot.composer_messages(1, users_only=True)[0]['text'], multiline)
+
     def test_automatic_image_operations_survive_cold_history_and_index_rebuild(self):
         tool = {'id':'auto-vision-fixture','name':'analyze_image','arguments':{'model':'Vision / eyes','automatic':True,'imageCount':1},
                 'state':'done','result':'The image says ERROR 123.'}

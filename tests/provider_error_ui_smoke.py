@@ -80,6 +80,7 @@ def main():
         # session. Keep startup confined to the temporary fixture directories.
         with patch('app.controller.Controller.loadNativeIndex', lambda self: None):
             app, engine, backend = create_application()
+        assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
         engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))

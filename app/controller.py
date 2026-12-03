@@ -460,6 +460,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery = ReasoningDiscovery(self)
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .composer_assist import ComposerAssist
+        self._composer_assist = ComposerAssist(self)
+
+    @Property(QObject, constant=True)
+    def composerAssist(self):
+        return self._composer_assist
 
     @Property(QObject, constant=True)
     def loginStartup(self):
@@ -3118,6 +3124,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name.startswith(('composer-history:', 'composer-suggestion:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}

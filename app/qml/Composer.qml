@@ -23,6 +23,40 @@ Item {
     property string voiceCommittedText: ""
     property bool voiceUpdating: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
+        && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
+        && !(backend.voiceInput && backend.voiceInput.active)
+        && !prompt.inputMethodComposing && backend.desktopSettings.composerSuggestions === true
+    readonly property string suggestedQuestion: wantsSuggestion ? backend.composerAssist.suggestion : ""
+    property var historyItems: []
+    property int historyIndex: -1
+    property string historyDraft: ""
+    property bool recallingHistory: false
+    onWantsSuggestionChanged: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    Component.onCompleted: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    function resetHistory() {
+        historyItems = []
+        historyIndex = -1
+        historyDraft = ""
+    }
+    function recallHistory(direction) {
+        if (launchMode || (backend.voiceInput && backend.voiceInput.active)
+                || prompt.selectionStart !== prompt.selectionEnd) return false
+        if (historyIndex === -1) {
+            if (direction > 0 || prompt.cursorRectangle.y > prompt.positionToRectangle(0).y + 1)
+                return false
+            historyItems = backend.composerAssist.history
+            if (historyItems.length === 0) return false
+            historyDraft = prompt.text
+        }
+        const next = Math.min(historyItems.length - 1, historyIndex - direction)
+        recallingHistory = true
+        setText(next < 0 ? historyDraft : historyItems[next])
+        recallingHistory = false
+        historyIndex = next
+        if (next < 0) resetHistory()
+        return true
+    }
     function chooseSlash(entry) {
         if (entry.group === "命令") {
             setText(entry.command + " ")
@@ -46,8 +80,9 @@ Item {
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
         }
-        if (!steering && !prompt.text.trim().length && !backend.attachments.length) return
-        const accepted = steering ? backend.steer(prompt.text) : backend.send(prompt.text)
+        const text = !steering && root.suggestedQuestion ? root.suggestedQuestion : prompt.text
+        if (!steering && !text.trim().length && !backend.attachments.length) return
+        const accepted = steering ? backend.steer(text) : backend.send(text)
         if (accepted) messageSent()
     }
     function applyVoiceText(value) {
@@ -56,8 +91,8 @@ Item {
         prompt.cursorPosition = voicePrefix.length + value.length
         voiceUpdating = false
     }
-    Connections { target: backend; function onEditorText(text) { root.setText(text) } }
-    Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
+    Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
+    Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
     Connections {
         target: backend ? backend.voiceInput : null
         enabled: root.visible && !root.launchMode
@@ -126,7 +161,8 @@ Item {
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 color: Theme.ink; placeholderTextColor: Theme.muted
-                placeholderText: root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
+                placeholderText: root.suggestedQuestion ? root.suggestedQuestion
+                    : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
                     : backend.config.workspace ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
                 wrapMode: TextArea.Wrap; selectByMouse: true
@@ -134,19 +170,28 @@ Item {
                 font.family: Theme.fontFamily
                 background: null
                 onTextChanged: {
+                    if (!root.recallingHistory) root.resetHistory()
                     root.slashDismissed = false
                     if (!root.voiceUpdating) root.voiceUtteranceId = ""
                     backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
                     if (event.matches(StandardKey.Paste) && backend.pasteAttachments()) event.accepted = true
-                    else if (root.slashVisible && !inputMethodComposing) {
+                    else if (inputMethodComposing) return
+                    else if (root.slashVisible) {
                         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
                             slashMenu.moveSelection(event.key === Qt.Key_Up ? -1 : 1); event.accepted = true
                         } else if (event.key === Qt.Key_Tab) {
                             slashMenu.chooseSelection(); event.accepted = true
                         } else if (event.key === Qt.Key_Escape) {
                             root.slashDismissed = true; event.accepted = true
+                        }
+                    } else if (event.modifiers === Qt.NoModifier) {
+                        if (event.key === Qt.Key_Tab && root.suggestedQuestion) {
+                            root.setText(root.suggestedQuestion)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                            event.accepted = root.recallHistory(event.key === Qt.Key_Up ? -1 : 1)
                         }
                     }
                 }
@@ -304,7 +349,7 @@ Item {
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool stopAction: backend.running
-                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length)
+                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
                     Accessible.role: Accessible.Button
                     Accessible.name: backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")
                     Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }
@@ -314,7 +359,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 150 } }
                     scale: sendArea.pressed ? 0.92 : 1
                     Behavior on scale { NumberAnimation { duration: 100 } }
-                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : prompt.text.trim().length > 0 && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
+                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : (prompt.text.trim().length > 0 || root.suggestedQuestion) && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
                     MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: { if (backend.running) backend.stop(); else root.sendMessage(false) } }
                     HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }
