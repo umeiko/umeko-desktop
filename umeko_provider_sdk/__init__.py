@@ -142,6 +142,9 @@ class Provider:
     def open_transcription_stream(self, model: str, parameters: dict):
         """Return a session with start(), push(), finish(), cancel(), and close()."""
         return None
+    def embeddings(self, model: str, inputs: str | list, parameters: dict) -> dict:
+        """Return an OpenAI embeddings response. Advertise 'embedding' as the sole capability."""
+        raise ProviderError('该供应商不支持向量嵌入')
     def close(self): self.context.cancelled.set()
 
 
