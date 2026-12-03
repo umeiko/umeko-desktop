@@ -1,0 +1,5 @@
+sherpa-onnx v2.0.3 (Apache-2.0), Copyright (c) Xiaomi Corporation and contributors.
+https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.3
+ONNX Runtime 1.28.2 (MIT). See the bundled LICENSE and ThirdPartyNotices.
+https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2
+See Cargo.lock for the Rust dependency versions.

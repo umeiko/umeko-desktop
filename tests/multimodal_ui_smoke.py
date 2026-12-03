@@ -282,14 +282,24 @@ def run():
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
                           'voiceInputEnabled': False}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            assert not backend.voiceInput.enabled
+            voice_toggle = find(window, 'transcriptionVoiceInputToggle')
+            voice_toggle.setProperty('checked', True)
+            click('transcriptionVoiceInputToggle')
+            configured_enabled = {**configured, 'voiceInputEnabled': True}
+            until(lambda: Store(Path(profile)).data['multimodal']['transcription'] == configured_enabled,
+                  lambda: str(warnings))
+            assert backend.voiceInput.enabled
             click('backMultimodalSettings')
             category('transcription')
             assert find(window, 'transcriptionCorrectionModel').property('displayText') == 'Chat LLM / test-image-model'
+            assert find(window, 'transcriptionVoiceInputToggle').property('checked') is True
             if os.environ.get('UMEKO_TRANSCRIPTION_SCREENSHOT'):
                 screenshot(window, Path(os.environ['UMEKO_TRANSCRIPTION_SCREENSHOT']))
             assert manager.uninstall('fixture-transcription', manifest['version'])
             assert backend.multimodalPreferences['transcription'] == {
-                **configured, 'providerId': '', 'model': ''}
+                **configured_enabled, 'providerId': '', 'model': '', 'voiceInputEnabled': False}
+            assert not backend.voiceInput.enabled
             assert backend.removeMultimodalProvider(native_id)
             assert backend.saveMultimodalSettings(json.dumps({'transcription': {'correctionProviderId': ''}}))
 
@@ -379,8 +389,9 @@ def run():
             click('backMultimodalSettings')
             assert find(window, 'apiProvidersSection').isVisible()
             screenshot_dir = ROOT / 'docs/images'
-            screenshot_dir.mkdir(exist_ok=True)
             capture = '--screenshots' in sys.argv
+            if capture:
+                screenshot_dir.mkdir(parents=True, exist_ok=True)
             for language, permission in (('zh', 'auto'), ('en', 'ask')):
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)

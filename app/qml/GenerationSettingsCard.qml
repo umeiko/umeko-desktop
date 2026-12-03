@@ -79,7 +79,7 @@ SectionCard {
         correctionProviderId = value.correctionProviderId || ""
         correctionModel = value.correctionModel || ""
         toolEnabled = value.toolEnabled === true
-        voiceInputEnabled = value.voiceInputEnabled === true
+        voiceInputEnabled = !!value.voiceInputEnabled
         size.text = kind === "image" ? value.size : ""
         videoSize.text = kind === "video" ? value.size : ""
         seconds.text = kind === "video" ? value.seconds : ""
@@ -94,8 +94,11 @@ SectionCard {
     function values() {
         const common = {providerId: providerId, model: modelId, toolEnabled: toolEnabled}
         if (kind === "transcription")
-            return Object.assign(common, {correctionProviderId: correctionProviderId, correctionModel: correctionModel,
-                                           voiceInputEnabled: voiceInputEnabled})
+            return Object.assign(common, {
+                correctionProviderId: correctionProviderId,
+                correctionModel: correctionModel,
+                voiceInputEnabled: voiceInputEnabled
+            })
         if (kind === "video")
             return Object.assign(common, {seconds: seconds.text, size: videoSize.text})
         return kind === "image" ? Object.assign(common, {size: size.text, quality: imagePreset ? "" : quality.text, count: Number(count.text), format: formatValue})
@@ -126,13 +129,6 @@ SectionCard {
             checked: root.toolEnabled
             onToggled: root.toolEnabled = checked
         }
-        Switch {
-            objectName: "voiceInputEnabled"
-            visible: root.kind === "transcription"
-            text: I18n.t("启用语音输入功能")
-            checked: root.voiceInputEnabled
-            onToggled: root.voiceInputEnabled = checked
-        }
         Picker {
             id: modelPicker
             objectName: root.kind + "GenerationModel"; Layout.fillWidth: true
@@ -151,6 +147,8 @@ SectionCard {
                 }
                 root.providerId = next.providerId
                 root.modelId = next.model
+                if (root.kind === "transcription" && !next.providerId)
+                    root.voiceInputEnabled = false
             }
             Accessible.name: root.modelLabel
         }
@@ -183,6 +181,42 @@ SectionCard {
                 text: I18n.t("使用已配置的聊天模型处理转写文字。")
                 color: Theme.muted; wrapMode: Text.Wrap
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 2
+                height: 1; color: Theme.line
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Text {
+                        text: I18n.t("启用语音输入"); color: Theme.ink
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.providerId && root.modelId
+                            ? I18n.t("在聊天输入框显示语音输入按钮：点击开始/停止连续转写，或应用在前台时按住右 Alt 说话、松手停止。")
+                            : I18n.t("请先在上方选择语音转写模型，再开启语音输入。")
+                        color: Theme.muted; wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                    }
+                }
+                Toggle {
+                    id: voiceInputToggle
+                    objectName: "transcriptionVoiceInputToggle"
+                    enabled: !!root.providerId && !!root.modelId
+                    checked: root.voiceInputEnabled
+                    Accessible.name: I18n.t("启用语音输入")
+                    onClicked: {
+                        const next = checked
+                        root.voiceInputEnabled = next
+                        checked = Qt.binding(() => root.voiceInputEnabled)
+                        if (!backend.saveMultimodalSettings(JSON.stringify({transcription: root.values()})))
+                            root.voiceInputEnabled = !!(root.saved && root.saved.voiceInputEnabled)
+                    }
+                }
             }
         }
         RowLayout {

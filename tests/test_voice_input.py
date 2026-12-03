@@ -1,102 +1,361 @@
-"""Regressions for capture teardown and PySide's microphone callbacks."""
+"""Unit and integration tests for voice input (click-toggle, Right-Alt hold, streaming & HTTP ASR, LLM correction)."""
+from __future__ import annotations
+
+import array
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
 import threading
+import time
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
-from PySide6.QtMultimedia import QtAudio
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication
 
-from app.voice_input import VoiceInput
+from app.controller import Controller
+from app.integration import Completion
+from app.voice_input import (
+    CHUNK_SAMPLES,
+    TARGET_SAMPLE_RATE,
+    VoiceHotkeyFilter,
+    VoiceInputController,
+    convert_audio_to_pcm16_16k,
+    is_right_alt_key,
+    join_segments,
+    pcm16_rms,
+    wav_bytes_from_pcm16,
+)
+
+APP = QApplication.instance() or QApplication([])
+ROOT = Path(__file__).resolve().parents[1]
 
 
-class Controller(QObject):
-    viewAboutToChange = Signal()
-    changed = Signal()
-    jobDone = Signal(str, dict)
-    toast = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.language = 'zh'
-        self._view = object()
-        self.store = SimpleNamespace(data={'multimodal': {'transcription': {'voiceInputEnabled': True}}})
+def tone_pcm16(seconds: float, amplitude: int = 8000, freq: float = 440.0) -> bytes:
+    n = int(TARGET_SAMPLE_RATE * seconds)
+    samples = array.array(
+        "h",
+        (int(amplitude * math.sin(2.0 * math.pi * freq * i / TARGET_SAMPLE_RATE)) for i in range(n)),
+    )
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes()
 
 
-class AudioSource(QObject):
-    stateChanged = Signal(int)
+def silence_pcm16(seconds: float) -> bytes:
+    return b"\x00\x00" * int(TARGET_SAMPLE_RATE * seconds)
 
-    def state(self):
-        return QtAudio.State.StoppedState
+
+class FakeMic:
+    def __init__(self, on_chunk, on_err):
+        self.on_chunk = on_chunk
+        self.on_err = on_err
+        self.started = False
+        self.stopped = False
+
+    def start(self):
+        self.started = True
+
+    def feed(self, pcm16: bytes):
+        step = CHUNK_SAMPLES * 2
+        for off in range(0, len(pcm16), step):
+            self.on_chunk(pcm16[off : off + step])
 
     def stop(self):
-        self.stateChanged.emit(0)
+        self.stopped = True
+
+
+class FakeStreamingSession:
+    def __init__(self, partials, final_text):
+        self.partials = list(partials)
+        self.final_text = final_text
+        self.started_rate = None
+        self.pushed_bytes = 0
+        self.finished = False
+        self.cancelled = False
+        self.closed = False
+        self._push_count = 0
+
+    def start(self, sample_rate=16000):
+        self.started_rate = sample_rate
+
+    def push(self, pcm16: bytes):
+        self.pushed_bytes += len(pcm16)
+        idx = self._push_count
+        self._push_count += 1
+        if idx < len(self.partials):
+            return {"text": self.partials[idx], "revision": idx + 1}
+        return None
+
+    def finish(self):
+        self.finished = True
+        return self.final_text
+
+    def cancel(self):
+        self.cancelled = True
+
+    def close(self):
+        self.closed = True
+
+
+def spin_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        APP.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    APP.processEvents()
+    return predicate()
 
 
 class VoiceInputTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QCoreApplication.instance() or QCoreApplication([])
+    def test_audio_helpers_and_resampling(self):
+        # 48 kHz stereo float32 -> 16 kHz mono int16
+        frames = 480
+        stereo = array.array("f")
+        for i in range(frames):
+            v = 0.5 * math.sin(2.0 * math.pi * 440.0 * i / 48000.0)
+            stereo.append(v)
+            stereo.append(v)
+        pcm = convert_audio_to_pcm16_16k(stereo.tobytes(), 48000, 2, "float32")
+        self.assertEqual(len(pcm), 160 * 2)
+        self.assertGreater(pcm16_rms(pcm), 0.2)
+        wav = wav_bytes_from_pcm16(pcm)
+        self.assertTrue(wav.startswith(b"RIFF") and b"WAVE" in wav[:16])
+        self.assertEqual(join_segments(["你好", "世界"], "hello"), "你好世界hello")
+        self.assertEqual(join_segments(["hello"], "world"), "hello world")
 
-    def setUp(self):
-        self.controller = Controller()
-        self.voice = VoiceInput(self.controller)
-        self.toasts = []
-        self.controller.toast.connect(self.toasts.append)
+    def test_right_alt_detection_per_platform(self):
+        # Windows: Right Alt only, never Left Alt
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_Alt), 0xA5, 0x138, "win32"))
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_Alt), 0x12, 0x138, "win32"))
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_AltGr), 0xA5, 0x138, "win32"))
+        self.assertFalse(is_right_alt_key(int(Qt.Key.Key_Alt), 0xA4, 0x38, "win32"))
+        self.assertFalse(is_right_alt_key(int(Qt.Key.Key_Alt), 0x12, 0x38, "win32"))
+        # macOS: Right Option (0x3D), never Left Option (0x3A)
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_Alt), 0x3D, 0, "darwin"))
+        self.assertFalse(is_right_alt_key(int(Qt.Key.Key_Alt), 0x3A, 0, "darwin"))
+        # Linux: XK_Alt_R (0xFFEA) or scancode 108, never Left Alt (0xFFE9 / scancode 64)
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_Alt), 0xFFEA, 108, "linux"))
+        self.assertTrue(is_right_alt_key(int(Qt.Key.Key_Alt), 0, 108, "linux"))
+        self.assertFalse(is_right_alt_key(int(Qt.Key.Key_Alt), 0xFFE9, 64, "linux"))
 
-    def tearDown(self):
-        self.voice.cancel()
+    def test_click_toggle_streaming_and_llm_correction(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}), \
+                patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                self.assertTrue(controller.saveProvider("", "Chat LLM", "anthropic",
+                                                        "https://llm.invalid", "fixture-key", "chat-model"))
+                llm = controller.transcriptionCorrectionModels[0]
+                # Register a fake plugin transcription provider directly in store
+                plugin_provider = {
+                    "id": "asr-plugin-1", "api": "plugin", "name": "HAIDASS ASR",
+                    "pluginId": "haidass-asr", "pluginVersion": "0.1.0",
+                    "key": "", "baseUrl": "", "models": [],
+                    "generationCapabilities": ["transcription"],
+                    "generationOnly": True, "generationModels": ["x-asr-zh-en"],
+                }
+                controller.store.data["providers"].append(plugin_provider)
+                controller.store.save()
 
-    def start_fixture(self, source=None):
-        self.voice._source = source
-        self.voice._stop = threading.Event()
-        self.voice._record = self.controller._view
-        self.voice._set_phase('recording')
+                # Reject enabling voice input when no transcription model is selected
+                self.assertFalse(controller.saveMultimodalSettings(json.dumps({
+                    "transcription": {"providerId": "", "model": "", "voiceInputEnabled": True}
+                })))
 
-    def test_permission_request_receives_a_bound_method_and_denial_resets(self):
-        def request(permission, receiver, callback):
-            self.assertIs(callback.__self__, receiver)
-            callback(SimpleNamespace(status=lambda: Qt.PermissionStatus.Denied))
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    "transcription": {
+                        "providerId": "asr-plugin-1",
+                        "model": "x-asr-zh-en",
+                        "correctionProviderId": llm["providerId"],
+                        "correctionModel": llm["model"],
+                        "voiceInputEnabled": True,
+                    }
+                })))
 
-        app = SimpleNamespace(checkPermission=lambda _: Qt.PermissionStatus.Undetermined, requestPermission=request)
-        with patch('app.voice_input.QApplication.instance', return_value=app), \
-                patch('app.voice_input.selection', return_value=({'id': 'fixture'}, 'asr', {})):
-            self.voice.toggle()
+                mics = []
+                session = FakeStreamingSession(["你好", "你好 世界"], "你好 世界")
+                voice = VoiceInputController(controller, capture_factory=lambda c, e: mics.append(FakeMic(c, e)) or mics[-1])
+                self.assertTrue(voice.enabled)
 
-        self.assertEqual(self.voice.phase, 'idle')
-        self.assertEqual(self.toasts, ['请在系统设置中允许 Umeko 使用麦克风'])
+                partials, finals, corrected = [], [], []
+                voice.liveTextUpdated.connect(partials.append)
+                voice.finalTextReady.connect(lambda t, uid: finals.append((t, uid)))
+                voice.correctedTextReady.connect(lambda t, uid: corrected.append((t, uid)))
 
-    def test_stop_with_no_audio_leaves_recording_before_stopping_audio(self):
-        source = AudioSource()
-        self.start_fixture(source)
-        self.voice._audio_connections = [source.stateChanged.connect(self.voice._capture_state)]
-        self.voice.toggle()
-        self.assertEqual(self.voice.phase, 'idle')
-        self.assertEqual(self.toasts, ['没有录到音频'])
+                from contextlib import contextmanager
+                @contextmanager
+                def fake_stream(provider_id, model, params):
+                    try:
+                        yield session
+                    finally:
+                        session.close()
 
-    def test_native_stop_does_not_need_the_signal_argument(self):
-        source = AudioSource()
-        self.start_fixture(source)
-        self.voice._audio_connections = [source.stateChanged.connect(self.voice._capture_state)]
-        source.stateChanged.emit(0)
-        self.assertEqual(self.voice.phase, 'idle')
-        self.assertEqual(self.toasts, ['无法从麦克风录音'])
+                with patch.object(controller.gateway.plugins, "transcription_stream", side_effect=fake_stream), \
+                        patch.object(controller.gateway, "complete", return_value=Completion(text="你好，世界！")):
+                    # Click 1: start continuous transcription
+                    voice.toggleClick()
+                    self.assertTrue(voice.listening)
+                    self.assertEqual(voice.mode, "toggle")
+                    mics[-1].feed(tone_pcm16(0.24))
+                    self.assertTrue(spin_until(lambda: len(partials) >= 2))
+                    self.assertEqual(partials[-1], "你好 世界")
 
-    def test_failed_teardown_does_not_leave_red_stop_state(self):
-        source = AudioSource()
-        self.start_fixture(source)
-        with patch.object(source, 'stop', side_effect=TypeError('native state signal')):
-            self.voice.toggle()
-        self.assertEqual(self.voice.phase, 'idle')
-        self.assertEqual(self.toasts, ['无法从麦克风录音'])
+                    # Click 2: stop & finalize + async correction
+                    voice.toggleClick()
+                    self.assertTrue(spin_until(lambda: len(finals) == 1 and len(corrected) == 1))
+                    self.assertEqual(finals[0][0], "你好 世界")
+                    self.assertEqual(corrected[0][0], "你好，世界！")
+                    self.assertEqual(finals[0][1], corrected[0][1])
+                    self.assertTrue(session.finished and session.closed)
+                    self.assertFalse(voice.active)
+                voice.close()
+            finally:
+                controller.close()
 
-    def test_empty_transcript_clears_live_text_and_ignores_late_partials(self):
-        self.start_fixture()
-        stop = self.voice._stop
-        self.voice._partial.emit(stop, 'preview')
-        self.assertEqual(self.voice.liveText, 'preview')
-        self.voice._finish(stop, '', '')
-        self.voice._partial.emit(stop, 'late')
-        self.assertEqual(self.voice.phase, 'idle')
-        self.assertEqual(self.voice.liveText, '')
-        self.assertEqual(self.toasts, ['未识别到语音'])
+    def test_foreground_right_alt_hold_and_deactivate_guard(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}), \
+                patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                plugin_provider = {
+                    "id": "asr-plugin-2", "api": "plugin", "name": "HAIDASS ASR",
+                    "pluginId": "haidass-asr", "pluginVersion": "0.1.0",
+                    "key": "", "baseUrl": "", "models": [],
+                    "generationCapabilities": ["transcription"],
+                    "generationOnly": True, "generationModels": ["x-asr-zh-en"],
+                }
+                controller.store.data["providers"].append(plugin_provider)
+                controller.store.save()
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    "transcription": {"providerId": "asr-plugin-2", "model": "x-asr-zh-en", "voiceInputEnabled": True}
+                })))
+
+                mics = []
+                session = FakeStreamingSession(["测试右Alt"], "测试右Alt松手停止")
+                voice = VoiceInputController(controller, capture_factory=lambda c, e: mics.append(FakeMic(c, e)) or mics[-1])
+                finals = []
+                voice.finalTextReady.connect(lambda t, uid: finals.append(t))
+
+                class FakeWindow:
+                    def property(self, name):
+                        return "chat" if name == "page" else None
+
+                hk = VoiceHotkeyFilter(APP, FakeWindow(), voice)
+                APP.removeEventFilter(hk)
+
+                from contextlib import contextmanager
+                @contextmanager
+                def fake_stream(provider_id, model, params):
+                    try:
+                        yield session
+                    finally:
+                        session.close()
+
+                with patch.object(controller.gateway.plugins, "transcription_stream", side_effect=fake_stream), \
+                        patch.object(hk, "_is_foreground_chat", return_value=True), \
+                        patch("app.voice_input._windows_right_alt_down", return_value=True):
+                    # Left Alt must NOT trigger
+                    left_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x38, 0xA4, 0)
+                    self.assertFalse(hk.eventFilter(APP, left_press))
+                    self.assertFalse(voice.listening)
+
+                    # Right Alt press triggers hold mode
+                    right_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    self.assertTrue(hk.eventFilter(APP, right_press))
+                    self.assertTrue(voice.listening)
+                    self.assertEqual(voice.mode, "hold")
+                    mics[-1].feed(tone_pcm16(0.18))
+
+                    # Auto-repeat is swallowed without restarting
+                    repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0, "", True)
+                    self.assertTrue(hk.eventFilter(APP, repeat))
+                    self.assertEqual(len(mics), 1)
+
+                    # Right Alt release stops and finishes
+                    right_release = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    self.assertTrue(hk.eventFilter(APP, right_release))
+                    self.assertTrue(spin_until(lambda: len(finals) == 1))
+                    self.assertEqual(finals[0], "测试右Alt松手停止")
+                    self.assertFalse(voice.active)
+
+                # Background (not foreground) Right Alt must NOT trigger
+                with patch.object(hk, "_is_foreground_chat", return_value=False):
+                    right_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    self.assertFalse(hk.eventFilter(APP, right_press))
+                    self.assertFalse(voice.listening)
+                voice.close()
+            finally:
+                controller.close()
+
+    def test_openai_http_continuous_transcription_route(self):
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                calls.append((self.path, self.headers.get("Content-Type", ""), len(body)))
+                payload = json.dumps({"text": f"分段{len(calls)}"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}), \
+                    patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+                controller = Controller(ROOT)
+                try:
+                    self.assertTrue(controller.saveCustomMultimodalProvider("transcription", json.dumps({
+                        "name": "Local Whisper", "baseUrl": f"http://127.0.0.1:{port}/v1",
+                        "key": "sk-test", "model": "whisper-1",
+                    })))
+                    provider_id = controller.multimodalProviders[0]["id"]
+                    self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                        "transcription": {"providerId": provider_id, "model": "whisper-1", "voiceInputEnabled": True}
+                    })))
+
+                    mics = []
+                    voice = VoiceInputController(controller, capture_factory=lambda c, e: mics.append(FakeMic(c, e)) or mics[-1])
+                    partials, finals = [], []
+                    voice.liveTextUpdated.connect(partials.append)
+                    voice.finalTextReady.connect(lambda t, uid: finals.append(t))
+
+                    voice.toggleClick()
+                    # Segment 1 speech + 1.0s pause triggers continuous segment commit
+                    mics[-1].feed(tone_pcm16(0.4) + silence_pcm16(1.0))
+                    self.assertTrue(spin_until(lambda: len(partials) >= 1))
+                    # Segment 2 speech + stop
+                    mics[-1].feed(tone_pcm16(0.4))
+                    voice.toggleClick()
+                    self.assertTrue(spin_until(lambda: len(finals) == 1))
+                    self.assertGreaterEqual(len(calls), 2)
+                    self.assertEqual(finals[0].count("分段"), 2)
+                    self.assertEqual(calls[0][0], "/v1/audio/transcriptions")
+                    self.assertIn("multipart/form-data", calls[0][1])
+                    voice.close()
+                finally:
+                    controller.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

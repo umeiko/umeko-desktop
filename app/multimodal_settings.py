@@ -73,8 +73,16 @@ def provider_models(provider, kind):
 
 
 def clear_selections(settings, provider_ids):
-    return {kind: {**row, 'providerId': '', 'model': ''} if row['providerId'] in provider_ids else row
-            for kind, row in settings.items()}
+    cleared = {}
+    for kind, row in settings.items():
+        if row['providerId'] in provider_ids:
+            updated = {**row, 'providerId': '', 'model': ''}
+            if kind == 'transcription':
+                updated['voiceInputEnabled'] = False
+            cleared[kind] = updated
+        else:
+            cleared[kind] = row
+    return cleared
 
 
 def repair_correction_selection(data):

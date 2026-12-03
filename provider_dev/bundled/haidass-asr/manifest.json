@@ -6,6 +6,24 @@
   "version": "0.1.1",
   "autoInstall": false,
   "entrypoint": "scripts/provider.py:create_provider",
+  "config": "config.json",
+  "configSchema": "config.schema.json",
   "generationCapabilities": ["transcription"],
-  "defaultGenerationModels": ["x-asr-zh-en-480ms-punct-int8"]
+  "defaultGenerationModels": ["haidass-asr-zh-en"],
+  "auth": {
+    "fields": [
+      {
+        "key": "model_directory",
+        "label": "权重目录（可选） / Model directory (optional)",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "engine_path",
+        "label": "引擎路径（可选，haidass-asr / haidass-asr.exe） / Engine path (optional)",
+        "required": false,
+        "secret": false
+      }
+    ]
+  }
 }

@@ -354,8 +354,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
-        from .voice_input import VoiceInput
-        self._voice_input = VoiceInput(self)
+        from .voice_input import VoiceInputController
+        self._voice_input = VoiceInputController(self)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -3312,7 +3312,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
-        self._voice_input.cancel()
+        self._voice_input.close()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()

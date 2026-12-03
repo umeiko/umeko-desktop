@@ -273,7 +273,7 @@ SectionCard {
                         }
                         Loader {
                             width: parent.width
-                            active: pluginEditor.visible && !!pluginEditor.account && !pluginEditor.isLocalAsr
+                            active: pluginEditor.visible && !!pluginEditor.account
                             sourceComponent: ProviderPluginsSection {
                                 onlyProviderId: pluginEditor.providerId
                             }

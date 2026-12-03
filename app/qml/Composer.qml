@@ -12,13 +12,16 @@ Item {
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
-    readonly property var dictation: backend.voiceInput || null
-    height: (launchMode ? 116 : 157) + footer.height - 33 + livePreview.height
-        + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
+    height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
+    property string voicePrefix: ""
+    property string voiceSuffix: ""
+    property string voiceUtteranceId: ""
+    property string voiceCommittedText: ""
+    property bool voiceUpdating: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
     function chooseSlash(entry) {
         if (entry.group === "命令") {
@@ -47,21 +50,47 @@ Item {
         const accepted = steering ? backend.steer(prompt.text) : backend.send(prompt.text)
         if (accepted) messageSent()
     }
+    function applyVoiceText(value) {
+        voiceUpdating = true
+        prompt.text = voicePrefix + value + voiceSuffix
+        prompt.cursorPosition = voicePrefix.length + value.length
+        voiceUpdating = false
+    }
     Connections { target: backend; function onEditorText(text) { root.setText(text) } }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
     Connections {
-        target: root.dictation
-        enabled: root.visible && !root.launchMode
-        function onRecognized(text) {
-            const position = prompt.cursorPosition
-            const prefix = position > 0 && !/\s$/.test(prompt.text.slice(0, position)) ? " " : ""
-            const suffix = position < prompt.text.length && !/^\s/.test(prompt.text.slice(position)) ? " " : ""
-            prompt.insert(position, prefix + text + suffix)
-            prompt.cursorPosition = position + prefix.length + text.length
-            root.focusInput()
+        target: backend ? backend.voiceInput : null
+        function onSessionStarted() {
+            const start = Math.min(prompt.selectionStart, prompt.selectionEnd)
+            const end = Math.max(prompt.selectionStart, prompt.selectionEnd)
+            root.voicePrefix = prompt.text.slice(0, start)
+            root.voiceSuffix = prompt.text.slice(end)
+            root.voiceUtteranceId = ""
+            root.voiceCommittedText = ""
+            prompt.forceActiveFocus()
+        }
+        function onLiveTextUpdated(text) {
+            root.applyVoiceText(text)
+        }
+        function onFinalTextReady(text, utteranceId) {
+            root.voiceUtteranceId = utteranceId
+            root.voiceCommittedText = text
+            root.applyVoiceText(text)
+            prompt.forceActiveFocus()
+        }
+        function onCorrectedTextReady(text, utteranceId) {
+            if (!utteranceId || utteranceId !== root.voiceUtteranceId) return
+            if (prompt.text !== root.voicePrefix + root.voiceCommittedText + root.voiceSuffix) return
+            root.voiceCommittedText = text
+            root.applyVoiceText(text)
+        }
+        function onSessionCancelled() {
+            root.applyVoiceText("")
+            root.voiceUtteranceId = ""
+            root.voiceCommittedText = ""
         }
     }
-    onVisibleChanged: if (!visible && !launchMode && dictation) dictation.cancel()
+    onVisibleChanged: if (!visible && !launchMode) backend.voiceInput.cancel()
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -92,7 +121,6 @@ Item {
             onRemoveRequested: id => backend.removeAttachment(id)
         }
         ScrollView {
-            id: editorScroll
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
@@ -104,7 +132,11 @@ Item {
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
                 background: null
-                onTextChanged: { root.slashDismissed = false; backend.setDraft(text) }
+                onTextChanged: {
+                    root.slashDismissed = false
+                    if (!root.voiceUpdating) root.voiceUtteranceId = ""
+                    backend.setDraft(text)
+                }
                 Keys.onPressed: event => {
                     if (event.matches(StandardKey.Paste) && backend.pasteAttachments()) event.accepted = true
                     else if (root.slashVisible && !inputMethodComposing) {
@@ -121,21 +153,6 @@ Item {
                 onSubmitted: if (root.slashVisible && !/^\/(btw|side)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
             }
         }
-        Rectangle {
-            id: livePreview
-            objectName: "composerLiveTranscription"
-            readonly property string text: root.dictation ? root.dictation.liveText : ""
-            visible: !root.launchMode && text.length > 0
-            x: editorScroll.x; y: editorScroll.y + editorScroll.height
-            width: editorScroll.width; height: visible ? Theme.control(26) : 0
-            radius: 6; color: Theme.accentBg
-            Text {
-                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                text: livePreview.text; textFormat: Text.PlainText
-                verticalAlignment: Text.AlignVCenter; elide: Text.ElideLeft
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
-            }
-        }
         Item {
             id: footer; objectName: "composerToolbar"
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
@@ -145,12 +162,12 @@ Item {
             // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
             readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
                 : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
-            readonly property real sendWidth: sendButton.width + (microphone.visible ? microphone.width + trailingRow.spacing : 0)
-            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendWidth + gap * 3
+            readonly property real voiceReserve: voiceButton.visible ? voiceButton.width + trailingRow.spacing : 0
+            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + voiceReserve + gap * 3
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
             readonly property real utilityGap: root.launchMode ? 0
                 : Math.min(5, Math.max(0, (width - utilityIcons.controlsWidth - permissionButton.width) / utilityIcons.gapCount))
-            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendWidth + gap * 2
+            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + voiceReserve + gap * 2
             readonly property real trailingBudget: width - (stacked ? 0 : utilityRow.implicitWidth + gap) - minimumModelWidth - gap
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
             // Advance widths match Row layout; glyph ink bounds vary by font/platform.
@@ -237,37 +254,51 @@ Item {
             }
             Row {
                 id: trailingRow; objectName: "composerSendControls"
-                anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 13
-                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= footer.sendWidth + width + trailingRow.spacing; anchors.verticalCenter: parent.verticalCenter }
+                anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 10
+                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + footer.voiceReserve + width + 10; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     id: statusText; objectName: "composerStatus"
-                    readonly property real availableWidth: footer.trailingBudget - footer.sendWidth
+                    readonly property real availableWidth: footer.trailingBudget - sendButton.width - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: backend.compacting ? I18n.t(backend.toolStatus)
+                    text: backend.voiceInput && backend.voiceInput.statusText ? I18n.t(backend.voiceInput.statusText)
+                        : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
-                    color: Theme.muted; anchors.verticalCenter: parent.verticalCenter
+                    color: backend.voiceInput && backend.voiceInput.listening ? "#dc2626" : Theme.muted
+                    anchors.verticalCenter: parent.verticalCenter
                 }
-                ActionButton {
-                    id: microphone
-                    objectName: "composerMicrophone"
-                    readonly property string phase: root.dictation ? root.dictation.phase : "idle"
-                    visible: !root.launchMode && !!root.dictation && backend.multimodalPreferences.transcription.voiceInputEnabled
-                    enabled: phase === "idle" || phase === "recording"
-                    width: Theme.control(33); height: width
-                    glyph: phase === "recording" ? "stop" : phase === "transcribing" ? "" : "microphone"
-                    quiet: true; destructive: phase === "recording"
-                    hint: phase === "recording" ? I18n.t("结束语音输入")
-                        : phase === "transcribing" ? I18n.t("正在识别语音…") : I18n.t("开始语音输入")
-                    Accessible.name: hint
-                    onClicked: root.dictation.toggle()
-                    BusyIndicator {
+                Rectangle {
+                    id: voiceButton; objectName: "voiceInputButton"
+                    visible: !!backend && !!backend.voiceInput && backend.voiceInput.enabled
+                    readonly property bool listening: visible && backend.voiceInput.listening
+                    readonly property bool processing: visible && backend.voiceInput.processing
+                    Accessible.role: Accessible.Button
+                    Accessible.name: listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
+                    Accessible.onPressAction: { if (!processing) backend.voiceInput.toggleClick() }
+                    width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
+                    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
+                    border.width: listening ? 0 : 1
+                    border.color: Theme.line
+                    opacity: processing ? 0.6 : 1
+                    Behavior on color { ColorAnimation { duration: 150 } }
+                    scale: voiceArea.pressed ? 0.92 : listening ? (1.0 + Math.min(0.08, backend.voiceInput.audioLevel * 0.08)) : 1
+                    Behavior on scale { NumberAnimation { duration: 90 } }
+                    Glyph {
+                        objectName: "voiceGlyph"
                         anchors.centerIn: parent
-                        width: Theme.icon(19); height: width
-                        running: microphone.phase === "transcribing"
-                        visible: running
+                        name: voiceButton.listening ? "stop" : "mic"
+                        color: voiceButton.listening ? "#ffffff" : Theme.ink
+                        width: Theme.icon(17); height: Theme.icon(17)
                     }
+                    MouseArea {
+                        id: voiceArea; objectName: "voiceInputArea"
+                        anchors.fill: parent; enabled: !voiceButton.processing
+                        hoverEnabled: true
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: backend.voiceInput.toggleClick()
+                    }
+                    HoverTip { active: voiceArea.containsMouse; text: voiceButton.Accessible.name }
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
