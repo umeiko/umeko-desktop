@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import array
+import base64
 import ctypes
 import io
 import math
@@ -14,6 +15,7 @@ import uuid
 import wave
 
 from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtWidgets import QApplication
 
 from umeko_provider_sdk import request_scope
 from . import haidass_assets
@@ -152,29 +154,73 @@ def join_segments(committed: list[str], tail: str = "") -> str:
     return result
 
 
+def _encode_device_id(raw_id) -> str:
+    data = bytes(raw_id)
+    if not data:
+        return ""
+    return base64.urlsafe_b64encode(data).decode("ascii")
+
+
+def list_audio_input_devices() -> list[dict[str, str]]:
+    """Return available audio input devices with stable ASCII IDs."""
+    try:
+        from PySide6.QtMultimedia import QMediaDevices
+    except (ImportError, OSError):
+        return []
+    try:
+        devices = list(QMediaDevices.audioInputs())
+    except Exception:
+        return []
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for dev in devices:
+        if dev.isNull():
+            continue
+        encoded = _encode_device_id(dev.id())
+        if not encoded or encoded in seen:
+            continue
+        seen.add(encoded)
+        rows.append({"id": encoded, "label": (dev.description() or "Microphone").strip()})
+    return rows
+
+
 class _QtMicCapture(QObject):
     """Lazy QtMultimedia microphone capture emitting 16 kHz mono Int16 PCM chunks."""
 
-    def __init__(self, on_chunk, on_error, parent=None):
+    def __init__(self, on_chunk, on_error, parent=None, device_id: str = ""):
         super().__init__(parent)
         self._on_chunk = on_chunk
         self._on_error = on_error
+        self._device_id = device_id or ""
         self._source = None
         self._io = None
+        self._state_connection = None
+        self._stopping = False
         self._sample_rate = TARGET_SAMPLE_RATE
         self._channels = 1
         self._sample_format = "int16"
         self._pending = bytearray()
+        self.device_label = ""
 
-    def start(self):
+    def start(self, device_id: str | None = None):
+        if device_id is not None:
+            self._device_id = device_id
         try:
-            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices, QtAudio
         except (ImportError, OSError) as exc:
             raise RuntimeError("当前环境缺少 QtMultimedia 音频采集组件") from exc
 
-        device = QMediaDevices.defaultAudioInput()
+        device = None
+        if self._device_id:
+            for cand in QMediaDevices.audioInputs():
+                if not cand.isNull() and _encode_device_id(cand.id()) == self._device_id:
+                    device = cand
+                    break
+        if device is None or device.isNull():
+            device = QMediaDevices.defaultAudioInput()
         if device.isNull():
             raise RuntimeError("未检测到可用麦克风，请检查系统音频输入设备")
+        self.device_label = (device.description() or "").strip()
 
         fmt = QAudioFormat()
         fmt.setSampleRate(TARGET_SAMPLE_RATE)
@@ -198,17 +244,32 @@ class _QtMicCapture(QObject):
         self._channels = max(1, fmt.channelCount())
         self._sample_format = mapped
         self._pending.clear()
+        self._stopping = False
 
         self._source = QAudioSource(device, fmt, self)
         self._io = self._source.start()
-        if self._io is None:
+        if self._io is None or self._source.error() != QtAudio.Error.NoError:
             self._source.deleteLater()
             self._source = None
+            self._io = None
             raise RuntimeError("无法打开麦克风，请检查系统麦克风权限")
+        self._state_connection = self._source.stateChanged.connect(self._on_source_state)
         self._io.readyRead.connect(self._read_ready)
 
+    @Slot()
+    def _on_source_state(self):
+        # Query state() without taking the signal arg to avoid Qt 6.10 PySide QAudio::State conversion issues.
+        if self._stopping or self._source is None:
+            return
+        try:
+            from PySide6.QtMultimedia import QtAudio
+            if self._source.state() == QtAudio.State.StoppedState:
+                self._on_error("无法从麦克风录音")
+        except Exception:
+            pass
+
     def _read_ready(self):
-        if self._io is None:
+        if self._io is None or self._stopping:
             return
         raw = bytes(self._io.readAll().data())
         if not raw:
@@ -223,6 +284,13 @@ class _QtMicCapture(QObject):
             self._on_chunk(chunk)
 
     def stop(self):
+        self._stopping = True
+        if self._state_connection is not None:
+            try:
+                QObject.disconnect(self._state_connection)
+            except (RuntimeError, TypeError):
+                pass
+            self._state_connection = None
         if self._io is not None:
             try:
                 self._io.readyRead.disconnect(self._read_ready)
@@ -234,12 +302,13 @@ class _QtMicCapture(QObject):
                 self._on_chunk(chunk)
             self._io = None
         if self._source is not None:
+            source, self._source = self._source, None
             try:
-                self._source.stop()
-            except RuntimeError:
+                source.stop()
+            except (RuntimeError, TypeError):
                 pass
-            self._source.deleteLater()
-            self._source = None
+            finally:
+                source.deleteLater()
 
 
 def is_right_alt_key(key: int, native_vk: int, native_scancode: int, platform_name: str | None = None) -> bool:
@@ -281,6 +350,8 @@ class VoiceInputController(QObject):
     stateChanged = Signal()
     levelChanged = Signal()
     textChanged = Signal()
+    devicesChanged = Signal()
+    micTestChanged = Signal()
     sessionStarted = Signal()
     liveTextUpdated = Signal(str)
     finalTextReady = Signal(str, str)
@@ -294,10 +365,11 @@ class VoiceInputController(QObject):
     _workerError = Signal(str, str)
     _workerStatus = Signal(str, str)
 
-    def __init__(self, controller, *, capture_factory=None):
+    def __init__(self, controller, *, capture_factory=None, device_lister=None):
         super().__init__(controller)
         self.c = controller
         self._capture_factory = capture_factory or (lambda on_chunk, on_err: _QtMicCapture(on_chunk, on_err, self))
+        self._device_lister = device_lister or list_audio_input_devices
         self._listening = False
         self._processing = False
         self._mode = ""
@@ -312,6 +384,17 @@ class VoiceInputController(QObject):
         self._worker_thread: threading.Thread | None = None
         self._closed = False
         self._importing = False
+        self._permission_token = None
+        self._permission_callback = None
+        self._devices_cache: list[dict[str, str]] | None = None
+        self._testing_mic = False
+        self._test_capture = None
+        self._test_level = 0.0
+        self._test_status = ""
+        self._test_detected_voice = False
+        self._test_decay = QTimer(self)
+        self._test_decay.setInterval(80)
+        self._test_decay.timeout.connect(self._decay_test_level)
 
         self._workerPartial.connect(self._on_worker_partial)
         self._workerFinal.connect(self._on_worker_final)
@@ -371,6 +454,155 @@ class VoiceInputController(QObject):
     @Property(float, notify=levelChanged)
     def audioLevel(self):
         return self._level
+
+    @Property("QVariantList", notify=devicesChanged)
+    def audioInputDevices(self):
+        if self._devices_cache is None:
+            self._devices_cache = list(self._device_lister())
+        default_label = "System default microphone" if getattr(self.c, "language", "zh") == "en" else "系统默认麦克风"
+        return [{"id": "", "label": default_label}, *self._devices_cache]
+
+    @Property(bool, notify=micTestChanged)
+    def testingMic(self):
+        return self._testing_mic
+
+    @Property(float, notify=micTestChanged)
+    def testLevel(self):
+        return self._test_level
+
+    @Property(str, notify=micTestChanged)
+    def testStatus(self):
+        return self._test_status
+
+    @Slot()
+    def refreshAudioDevices(self):
+        self._devices_cache = list(self._device_lister())
+        self.devicesChanged.emit()
+
+    def _say(self, zh: str, en: str):
+        self.c.toast.emit(en if getattr(self.c, "language", "zh") == "en" else zh)
+
+    def _start_capture(self, capture, device_id: str):
+        if hasattr(capture, "start"):
+            try:
+                capture.start(device_id)
+                return
+            except TypeError:
+                capture.start()
+
+    def _ensure_mic_permission(self, on_granted):
+        app = QApplication.instance()
+        if app is None or not hasattr(app, "checkPermission") or not hasattr(app, "requestPermission"):
+            on_granted()
+            return
+        try:
+            from PySide6.QtCore import QMicrophonePermission
+        except (ImportError, OSError):
+            on_granted()
+            return
+        permission = QMicrophonePermission()
+        status = app.checkPermission(permission)
+        if status == Qt.PermissionStatus.Granted:
+            on_granted()
+            return
+        if status == Qt.PermissionStatus.Undetermined:
+            token = object()
+            self._permission_token = token
+            self._permission_callback = on_granted
+            try:
+                # PySide's overload with a QObject context requires a bound method.
+                app.requestPermission(permission, self, self._on_permission_result)
+                return
+            except (AttributeError, RuntimeError, TypeError):
+                self._permission_token = None
+                self._permission_callback = None
+        self._say("请在系统设置中允许 Umeko 使用麦克风", "Allow Umeko to use the microphone in system settings")
+
+    def _on_permission_result(self, result):
+        token, callback = self._permission_token, self._permission_callback
+        self._permission_token = None
+        self._permission_callback = None
+        if token is None or self._closed:
+            return
+        if result.status() == Qt.PermissionStatus.Granted:
+            if callback is not None:
+                callback()
+        else:
+            self._say("请在系统设置中允许 Umeko 使用麦克风", "Allow Umeko to use the microphone in system settings")
+
+    def _decay_test_level(self):
+        if not self._testing_mic:
+            self._test_decay.stop()
+            return
+        if self._test_level > 0.01:
+            self._test_level = max(0.0, self._test_level * 0.72 - 0.01)
+            self.micTestChanged.emit()
+
+    @Slot(str)
+    def toggleMicTest(self, device_id: str = ""):
+        if self._closed:
+            return
+        if self._testing_mic:
+            self.stopMicTest()
+            return
+        if self._listening or self._processing:
+            self.cancel()
+        chosen = device_id if device_id is not None else ""
+        if not chosen:
+            chosen = str(self._transcription_settings().get("microphoneId") or "")
+        self._ensure_mic_permission(lambda: self._begin_mic_test(chosen))
+
+    def _begin_mic_test(self, device_id: str):
+        if self._closed or self._testing_mic:
+            return
+        self._test_detected_voice = False
+
+        def on_chunk(chunk: bytes):
+            if not self._testing_mic:
+                return
+            rms = pcm16_rms(chunk)
+            level = min(1.0, max(0.0, rms * 6.5))
+            self._test_level = max(level, self._test_level * 0.45)
+            if rms >= VAD_SPEECH_RMS and not self._test_detected_voice:
+                self._test_detected_voice = True
+                self._test_status = "已检测到声音输入"
+            self.micTestChanged.emit()
+
+        def on_err(msg: str):
+            self.stopMicTest()
+            self.c.toast.emit(msg)
+
+        capture = self._capture_factory(on_chunk, on_err)
+        try:
+            self._start_capture(capture, device_id)
+        except Exception as exc:
+            self._test_status = str(exc)
+            self.micTestChanged.emit()
+            self.c.toast.emit(str(exc))
+            return
+
+        self._test_capture = capture
+        self._testing_mic = True
+        self._test_level = 0.0
+        self._test_status = "正在测试麦克风，请说话…"
+        self._test_decay.start()
+        self.micTestChanged.emit()
+
+    @Slot()
+    def stopMicTest(self):
+        self._test_decay.stop()
+        capture, self._test_capture = self._test_capture, None
+        if capture is not None:
+            try:
+                capture.stop()
+            except Exception:
+                pass
+        if self._testing_mic or self._test_level != 0.0 or self._test_status:
+            self._testing_mic = False
+            self._test_level = 0.0
+            self._test_status = ""
+            self._test_detected_voice = False
+            self.micTestChanged.emit()
 
     @Property('QVariantMap', notify=stateChanged)
     def assets(self):
@@ -442,6 +674,8 @@ class VoiceInputController(QObject):
 
     @Slot()
     def cancel(self):
+        self._permission_token = None
+        self._permission_callback = None
         if not self._listening and not self._processing:
             return
         had_session = bool(self._session_id)
@@ -480,7 +714,12 @@ class VoiceInputController(QObject):
             self.stateChanged.emit()
             self.c.toast.emit(str(exc))
             return
+        self.stopMicTest()
+        self._ensure_mic_permission(lambda: self._start_session(mode, provider, model, dict(settings)))
 
+    def _start_session(self, mode: str, provider: dict, model: str, settings: dict):
+        if self._closed or self._listening or self._processing:
+            return
         session_id = uuid.uuid4().hex
         audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=512)
         cancel_event = threading.Event()
@@ -503,7 +742,7 @@ class VoiceInputController(QObject):
 
         capture = self._capture_factory(on_chunk, on_err)
         try:
-            capture.start()
+            self._start_capture(capture, str(settings.get("microphoneId") or ""))
         except Exception as exc:
             self._error = str(exc)
             self.stateChanged.emit()
@@ -528,7 +767,7 @@ class VoiceInputController(QObject):
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(session_id, provider, model, dict(settings), audio_queue, cancel_event),
+            args=(session_id, provider, model, settings, audio_queue, cancel_event),
             daemon=True,
         )
         self._worker_thread = worker
@@ -726,8 +965,10 @@ class VoiceInputController(QObject):
                     model, messages, max_tokens=max(2048, min(4096, len(raw_text) * 4 + 1536)),
                     provider_id=provider_id,
                 )
+            finish_reason = getattr(completion, "finish_reason", "stop")
             corrected = (completion.text or "").strip()
-            if (corrected and corrected != raw_text
+            if (finish_reason in ("", "stop", None)
+                    and corrected and corrected != raw_text
                     and len(corrected) <= len(raw_text) * 3 + 60
                     and not self._closed):
                 self._workerCorrected.emit(session_id, corrected)
@@ -759,6 +1000,8 @@ class VoiceInputController(QObject):
         self.textChanged.emit()
         self.stateChanged.emit()
         self.finalTextReady.emit(text, session_id)
+        if not text:
+            self._say("未识别到语音", "No speech was recognized")
 
     @Slot(str, str)
     def _on_worker_corrected(self, session_id: str, text: str):
@@ -792,6 +1035,7 @@ class VoiceInputController(QObject):
 
     def close(self):
         self._closed = True
+        self.stopMicTest()
         self.cancel()
 
 

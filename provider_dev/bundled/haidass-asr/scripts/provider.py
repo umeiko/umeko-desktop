@@ -19,6 +19,8 @@ from .assets import ASRAssets, platform_key, validate_optional_local_path
 
 
 MODEL_ID = "haidass-asr-zh-en"
+LEGACY_MODEL_IDS = {"x-asr-zh-en-480ms-punct-int8"}
+SUPPORTED_MODELS = {MODEL_ID, *LEGACY_MODEL_IDS}
 MODEL_NAME = "HAIDASS X-ASR (中英混合流式)"
 MAX_WAV_BYTES = 128 * 1024 * 1024
 TRANSCRIBE_TIMEOUT = 180.0
@@ -160,7 +162,8 @@ class _HaidassServeSession:
         self._last_text = ""
         self._last_stable = ""
         self._last_revision = 0
-        self._daemon.lock.acquire()
+        while not self._daemon.lock.acquire(timeout=0.2):
+            provider.check_cancelled()
 
     def start(self, sample_rate: int = 16000) -> None:
         if self._closed:
@@ -352,7 +355,7 @@ class HaidassASRProvider(Provider):
             self._daemon = None
 
     def open_transcription_stream(self, model: str, parameters: dict):
-        if model != MODEL_ID:
+        if model not in SUPPORTED_MODELS:
             raise ProviderError("未知的 HAIDASS ASR 模型 / Unknown HAIDASS ASR model")
         platform_key()
         self.check_cancelled()
@@ -363,7 +366,7 @@ class HaidassASRProvider(Provider):
         return _HaidassServeSession(self, daemon)
 
     def transcribe_audio(self, model: str, audio: bytes, parameters: dict) -> dict:
-        if model != MODEL_ID:
+        if model not in SUPPORTED_MODELS:
             raise ProviderError("未知的 HAIDASS ASR 模型 / Unknown HAIDASS ASR model")
         if not isinstance(audio, (bytes, bytearray)) or not 44 < len(audio) <= MAX_WAV_BYTES:
             raise ProviderError("音频数据无效或超出大小限制 / Invalid or oversized WAV audio")

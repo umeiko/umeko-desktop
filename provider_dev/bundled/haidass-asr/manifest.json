@@ -3,7 +3,7 @@
   "id": "haidass-asr",
   "name": "Haidass ASR",
   "description": "Local Chinese and English speech recognition using the HAIDASS ASR engine and X-ASR INT8 weights.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "autoInstall": false,
   "entrypoint": "scripts/provider.py:create_provider",
   "config": "config.json",

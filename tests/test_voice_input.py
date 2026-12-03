@@ -68,8 +68,10 @@ class FakeMic:
         self.on_err = on_err
         self.started = False
         self.stopped = False
+        self.device_id = ""
 
-    def start(self):
+    def start(self, device_id=""):
+        self.device_id = device_id
         self.started = True
 
     def feed(self, pcm16: bytes):
@@ -366,6 +368,108 @@ class VoiceInputTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_microphone_selection_live_test_and_permission_guard(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}), \
+                patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                toasts = []
+                controller.toast.connect(toasts.append)
+                mics = []
+                fake_devices = [{"id": "bWljLTE=", "label": "USB Condenser Mic"}]
+                voice = VoiceInputController(
+                    controller,
+                    capture_factory=lambda c, e: mics.append(FakeMic(c, e)) or mics[-1],
+                    device_lister=lambda: fake_devices,
+                )
+                # Device list starts with system default + listed mics
+                devices = voice.audioInputDevices
+                self.assertEqual(devices[0]["id"], "")
+                self.assertEqual(devices[1]["id"], "bWljLTE=")
+                self.assertEqual(devices[1]["label"], "USB Condenser Mic")
+
+                # Persist selected microphoneId even without transcription model
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    "transcription": {"microphoneId": "bWljLTE="}
+                })))
+                self.assertEqual(controller.multimodalPreferences["transcription"]["microphoneId"], "bWljLTE=")
+
+                # Mic test works independently, receives selected device_id, and measures live audio level
+                voice.toggleMicTest("bWljLTE=")
+                self.assertTrue(voice.testingMic)
+                self.assertEqual(mics[-1].device_id, "bWljLTE=")
+                mics[-1].feed(tone_pcm16(0.12))
+                self.assertGreater(voice.testLevel, 0.2)
+                self.assertEqual(voice.testStatus, "已检测到声音输入")
+                voice.toggleMicTest("bWljLTE=")
+                self.assertFalse(voice.testingMic)
+                self.assertEqual(voice.testLevel, 0.0)
+
+                # Permission denial uses bound method callback and resets cleanly
+                def request(permission, receiver, callback):
+                    self.assertIs(callback.__self__, receiver)
+                    callback(SimpleNamespace(status=lambda: Qt.PermissionStatus.Denied))
+
+                fake_app = SimpleNamespace(
+                    checkPermission=lambda _: Qt.PermissionStatus.Undetermined,
+                    requestPermission=request,
+                )
+                with patch("app.voice_input.QApplication.instance", return_value=fake_app):
+                    voice.toggleMicTest("bWljLTE=")
+                self.assertFalse(voice.testingMic)
+                self.assertTrue(any("麦克风" in t for t in toasts))
+                voice.close()
+            finally:
+                controller.close()
+
+    def test_truncated_correction_does_not_overwrite_transcript(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}), \
+                patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                self.assertTrue(controller.saveProvider("", "Chat LLM", "openai",
+                                                        "https://llm.invalid", "fixture-key", "chat-model"))
+                llm = controller.transcriptionCorrectionModels[0]
+                controller.store.data["providers"].append({
+                    "id": "asr-trunc", "api": "plugin", "name": "HAIDASS ASR",
+                    "pluginId": "haidass-asr", "pluginVersion": "0.1.2",
+                    "key": "", "baseUrl": "", "models": [],
+                    "generationCapabilities": ["transcription"],
+                    "generationOnly": True, "generationModels": ["haidass-asr-zh-en"],
+                })
+                controller.store.save()
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    "transcription": {
+                        "providerId": "asr-trunc", "model": "haidass-asr-zh-en",
+                        "correctionProviderId": llm["providerId"], "correctionModel": llm["model"],
+                        "voiceInputEnabled": True,
+                    }
+                })))
+                mics = []
+                session = FakeStreamingSession(["完整原句"], "完整原句")
+                voice = VoiceInputController(controller, capture_factory=lambda c, e: mics.append(FakeMic(c, e)) or mics[-1])
+                finals, corrected = [], []
+                voice.finalTextReady.connect(lambda t, uid: finals.append(t))
+                voice.correctedTextReady.connect(lambda t, uid: corrected.append(t))
+
+                from contextlib import contextmanager
+                @contextmanager
+                def fake_stream(provider_id, model, params):
+                    yield session
+
+                with patch.object(controller.gateway.plugins, "transcription_stream", side_effect=fake_stream), \
+                        patch.object(controller.gateway, "complete", return_value=Completion(text="截断半", finish_reason="length")):
+                    voice.toggleClick()
+                    mics[-1].feed(tone_pcm16(0.18))
+                    voice.toggleClick()
+                    self.assertTrue(spin_until(lambda: len(finals) == 1 and not voice.statusText))
+                self.assertEqual(finals[0], "完整原句")
+                self.assertEqual(corrected, [])
+                voice.close()
+            finally:
+                controller.close()
 
 
 if __name__ == "__main__":

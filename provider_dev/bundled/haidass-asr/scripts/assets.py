@@ -134,6 +134,8 @@ class ASRAssets:
         return ASSETS["weights"]
 
     def _imported_asset_dir(self, kind: str) -> Path | None:
+        if self.context.profile_dir is None:
+            return None
         root = self.context.profile_dir / "model-assets" / "haidass-asr"
         try:
             revision = (root / f"{kind}.txt").read_text(encoding="ascii").strip()

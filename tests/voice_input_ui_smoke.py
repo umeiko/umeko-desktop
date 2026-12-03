@@ -163,7 +163,22 @@ def main():
                 }
             }))
             until(lambda: find(window, "transcriptionVoiceInputToggle").property("checked") is True)
+            until(lambda: find(window, "transcriptionMicrophonePicker").isVisible())
+            until(lambda: find(window, "transcriptionMicTestButton").isVisible())
+            until(lambda: find(window, "transcriptionMicLevelBar").isVisible())
+
+            # Exercise live mic test in settings UI so the level bar & status render cleanly in the screenshot
+            test_mics = []
+            backend.voiceInput._device_lister = lambda: [{"id": "dXNiLW1pYw==", "label": "USB Studio Microphone"}]
+            backend.voiceInput.refreshAudioDevices()
+            backend.voiceInput._capture_factory = lambda c, e: test_mics.append(FakeMic(c, e)) or test_mics[-1]
+            backend.voiceInput.toggleMicTest("dXNiLW1pYw==")
+            until(lambda: backend.voiceInput.testingMic)
+            test_mics[-1].feed(tone_pcm16(0.12))
+            until(lambda: backend.voiceInput.testLevel > 0.2)
             snap(window, ART_DIR / "umeko_transcription_settings.png")
+            backend.voiceInput.stopMicTest()
+            until(lambda: not backend.voiceInput.testingMic)
 
             # 2. Switch to chat page and verify mic button is visible
             window.setProperty("page", "chat")

@@ -60,6 +60,7 @@ Item {
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
     Connections {
         target: backend ? backend.voiceInput : null
+        enabled: root.visible && !root.launchMode
         function onSessionStarted() {
             const start = Math.min(prompt.selectionStart, prompt.selectionEnd)
             const end = Math.max(prompt.selectionStart, prompt.selectionEnd)
@@ -90,7 +91,7 @@ Item {
             root.voiceCommittedText = ""
         }
     }
-    onVisibleChanged: if (!visible && !launchMode) backend.voiceInput.cancel()
+    onVisibleChanged: if (!visible && !launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -270,7 +271,7 @@ Item {
                 }
                 Rectangle {
                     id: voiceButton; objectName: "voiceInputButton"
-                    visible: !!backend && !!backend.voiceInput && backend.voiceInput.enabled
+                    visible: !root.launchMode && !!backend && !!backend.voiceInput && backend.voiceInput.enabled
                     readonly property bool listening: visible && backend.voiceInput.listening
                     readonly property bool processing: visible && backend.voiceInput.processing
                     Accessible.role: Accessible.Button

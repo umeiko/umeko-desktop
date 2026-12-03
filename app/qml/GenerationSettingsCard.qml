@@ -14,6 +14,14 @@ SectionCard {
     property string correctionModel: ""
     property bool toolEnabled: false
     property bool voiceInputEnabled: false
+    property string microphoneId: ""
+    readonly property var microphoneChoices: {
+        if (kind !== "transcription" || !backend || !backend.voiceInput) return []
+        const rows = (backend.voiceInput.audioInputDevices || []).slice()
+        if (microphoneId && !rows.some(row => row.id === microphoneId))
+            rows.push({id: microphoneId, label: I18n.t("已保存的麦克风（未连接）")})
+        return rows
+    }
     readonly property var correctionChoices: kind === "transcription"
         ? [{providerId: "", model: "", label: I18n.t("不纠错")}].concat(backend.transcriptionCorrectionModels)
         : []
@@ -53,6 +61,11 @@ SectionCard {
         }
         return rows
     }
+    onVisibleChanged: {
+        if (kind !== "transcription" || !backend || !backend.voiceInput) return
+        if (visible) backend.voiceInput.refreshAudioDevices()
+        else backend.voiceInput.stopMicTest()
+    }
     onSavedSignatureChanged: if (loaded && saved) load()
     onProviderIdChanged: Qt.callLater(syncPickers)
     onModelIdChanged: Qt.callLater(syncPickers)
@@ -66,9 +79,12 @@ SectionCard {
         }
         modelPicker.currentIndex = Math.max(0, choices.findIndex(row => row.providerId === providerId && row.model === modelId))
         format.currentIndex = Math.max(0, formats.indexOf(formatValue))
-        if (kind === "transcription")
+        if (kind === "transcription") {
             correctionPicker.currentIndex = Math.max(0, correctionChoices.findIndex(
                 row => row.providerId === correctionProviderId && row.model === correctionModel))
+            microphonePicker.currentIndex = Math.max(0, microphoneChoices.findIndex(
+                row => row.id === microphoneId))
+        }
     }
 
     function load() {
@@ -80,6 +96,7 @@ SectionCard {
         correctionModel = value.correctionModel || ""
         toolEnabled = value.toolEnabled === true
         voiceInputEnabled = !!value.voiceInputEnabled
+        microphoneId = value.microphoneId || ""
         size.text = kind === "image" ? value.size : ""
         videoSize.text = kind === "video" ? value.size : ""
         seconds.text = kind === "video" ? value.seconds : ""
@@ -97,7 +114,8 @@ SectionCard {
             return Object.assign(common, {
                 correctionProviderId: correctionProviderId,
                 correctionModel: correctionModel,
-                voiceInputEnabled: voiceInputEnabled
+                voiceInputEnabled: voiceInputEnabled,
+                microphoneId: microphoneId
             })
         if (kind === "video")
             return Object.assign(common, {seconds: seconds.text, size: videoSize.text})
@@ -217,6 +235,79 @@ SectionCard {
                             root.voiceInputEnabled = !!(root.saved && root.saved.voiceInputEnabled)
                     }
                 }
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 2
+                height: 1; color: Theme.line
+            }
+            Text {
+                text: I18n.t("麦克风"); color: Theme.ink
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Picker {
+                    id: microphonePicker
+                    objectName: "transcriptionMicrophonePicker"
+                    Layout.fillWidth: true
+                    plainText: true
+                    model: root.microphoneChoices.map(row => row.label)
+                    onModelChanged: Qt.callLater(root.syncPickers)
+                    onActivated: index => {
+                        const choice = root.microphoneChoices[index]
+                        if (!choice) return
+                        root.microphoneId = choice.id
+                        backend.saveMultimodalSettings(JSON.stringify({transcription: {microphoneId: choice.id}}))
+                        if (backend.voiceInput && backend.voiceInput.testingMic) {
+                            backend.voiceInput.stopMicTest()
+                            backend.voiceInput.toggleMicTest(choice.id)
+                        }
+                    }
+                    Accessible.name: I18n.t("麦克风")
+                }
+                ActionButton {
+                    objectName: "transcriptionRefreshMics"
+                    text: I18n.t("刷新")
+                    quiet: true
+                    onClicked: if (backend && backend.voiceInput) backend.voiceInput.refreshAudioDevices()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                ActionButton {
+                    id: micTestButton
+                    objectName: "transcriptionMicTestButton"
+                    readonly property bool testing: !!backend && !!backend.voiceInput && backend.voiceInput.testingMic
+                    text: testing ? I18n.t("停止测试") : I18n.t("测试麦克风")
+                    destructive: testing
+                    onClicked: if (backend && backend.voiceInput) backend.voiceInput.toggleMicTest(root.microphoneId)
+                }
+                Rectangle {
+                    id: micLevelTrack
+                    objectName: "transcriptionMicLevelBar"
+                    Layout.fillWidth: true
+                    height: 10
+                    radius: 5
+                    color: Theme.accentBg
+                    border.width: 1
+                    border.color: Theme.line
+                    clip: true
+                    Rectangle {
+                        height: parent.height
+                        radius: parent.radius
+                        width: Math.max(0, Math.min(parent.width, parent.width * (backend && backend.voiceInput ? backend.voiceInput.testLevel : 0)))
+                        color: backend && backend.voiceInput && backend.voiceInput.testLevel > 0.75 ? "#dc2626" : "#16a34a"
+                        Behavior on width { NumberAnimation { duration: 70 } }
+                    }
+                }
+            }
+            Text {
+                objectName: "transcriptionMicTestStatus"
+                Layout.fillWidth: true
+                visible: !!backend && !!backend.voiceInput && backend.voiceInput.testStatus.length > 0
+                text: backend && backend.voiceInput ? I18n.t(backend.voiceInput.testStatus) : ""
+                color: Theme.muted; wrapMode: Text.Wrap
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
             }
         }
         RowLayout {

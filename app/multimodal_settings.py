@@ -12,7 +12,7 @@ DEFAULTS = {
     'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0, 'toolEnabled': True},
     'video': {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True},
     'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': '',
-                      'toolEnabled': False, 'voiceInputEnabled': False},
+                      'toolEnabled': False, 'voiceInputEnabled': False, 'microphoneId': ''},
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')

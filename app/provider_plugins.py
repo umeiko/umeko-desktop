@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib
+import inspect
 import json
 import shutil
 import sys
@@ -298,6 +299,10 @@ class ProviderPlugins(QObject):
         if 'transcription' not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明语音转写能力')
         with self._lease(provider_id) as client:
+            params = list(inspect.signature(client.transcribe_audio).parameters)
+            if len(params) >= 3 and params[2] == 'filename':
+                filename = parameters.get('filename', 'audio.wav') if isinstance(parameters, dict) else str(parameters)
+                return client.transcribe_audio(model, audio, filename)
             return client.transcribe_audio(model, audio, parameters)
 
     @contextmanager

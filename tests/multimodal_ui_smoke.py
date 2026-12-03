@@ -280,7 +280,7 @@ def run():
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
                           'correctionProviderId': backend.store.data['providers'][0]['id'],
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
-                          'voiceInputEnabled': False}
+                          'voiceInputEnabled': False, 'microphoneId': ''}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
             assert not backend.voiceInput.enabled
             voice_toggle = find(window, 'transcriptionVoiceInputToggle')
