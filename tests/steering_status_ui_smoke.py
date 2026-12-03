@@ -80,15 +80,25 @@ class GatedProvider:
                         self.wfile.flush()
 
                     emit({'role': 'assistant'})
-                    if owner.scenario in ('tool-args', 'tool-args-stop') and len(owner.current()) == 1:
-                        emit({'tool_calls': [{'index': 0, 'id': 'call_fixture_read', 'type': 'function',
-                              'function': {'name': 'read', 'arguments': '{"path":"fixture'}}]})
+                    if owner.scenario.startswith('tool-args') and len(owner.current()) == 1:
+                        calls = [('read', '{"path":"fixture', '.txt"}')]
+                        if owner.scenario == 'tool-args-parallel':
+                            calls = [
+                                ('edit', '{"path":"fixture.txt","edits":[{"oldText":"TOOL_ARGUMENTS_FIXTURE_READ_ONCE","newText":"PARALLEL', '_EDIT_DONE"}]}'),
+                                ('bash', '{"command":"printf', ' PARALLEL_BASH_DONE"}'),
+                            ]
+                        emit({'tool_calls': [{'index': index, 'id': 'call_fixture_' + name, 'type': 'function',
+                              'function': {'name': name, 'arguments': initial}}
+                              for index, (name, initial, _) in enumerate(calls)]})
+                        for index in reversed(range(len(calls))):
+                            emit({'tool_calls': [{'index': index, 'function': {'arguments': calls[index][2][:1]}}]})
                         request['streamed'].set()
                         if not request['release'].wait(45):
                             raise AssertionError('Tool-argument gate was not released')
                         if owner.closed.is_set() or owner.scenario == 'tool-args-stop':
                             return
-                        emit({'tool_calls': [{'index': 0, 'function': {'arguments': '.txt"}'}}]})
+                        emit({'tool_calls': [{'index': index, 'function': {'arguments': rest[1:]}}
+                              for index, (_, _, rest) in enumerate(calls)]})
                         emit({}, 'tool_calls')
                         self.wfile.write(b'data: [DONE]\n\n')
                         self.wfile.flush()
@@ -130,7 +140,8 @@ class GatedProvider:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--record', type=Path)
-    parser.add_argument('--scenario', action='append', choices=['normal', 'queued', 'stop', 'error', 'consecutive', 'tool-args', 'tool-args-stop'])
+    scenarios = ['normal', 'queued', 'stop', 'error', 'consecutive', 'tool-args', 'tool-args-stop', 'tool-args-parallel']
+    parser.add_argument('--scenario', action='append', choices=scenarios)
     parser.add_argument('--tool-args-screenshot', type=Path)
     args = parser.parse_args()
     from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
@@ -227,6 +238,7 @@ AgentSession.prototype._emit = function(event) {
                 return None
 
             preparing_events = []
+            handoff_counts = []
 
             def snapshot(source, event=None):
                 # This is the conversation footer TaskStatus and its rendered
@@ -253,6 +265,13 @@ AgentSession.prototype._emit = function(event) {
                     snapshot('pi' if event.get('type') == 'pi_event' else 'bridge', event)
                     if event.get('type') == 'tool_args_preparing':
                         preparing_events.append(dict(event))
+                    if event.get('type') == 'tool' and event.get('state') == 'running' and active['scenario'] == 'tool-args-parallel':
+                        batch = next((step['tools'] for row in reversed(backend.messageModel.rows)
+                                      for step in row.get('activity', ()) if step['kind'] == 'tools'
+                                      and any(tool.get('id') == event['id'] for tool in step['tools'])), ())
+                        settled = sum(tool.get('state') != 'preparing' for tool in batch)
+                        pending = next((tool for tool in batch if tool.get('state') == 'preparing'), {})
+                        handoff_counts.append((settled, len(pending.get('calls', ())), pending.get('handoff')))
 
             backend._pool.event.connect(on_event)
             loop = QEventLoop()
@@ -284,38 +303,54 @@ AgentSession.prototype._emit = function(event) {
                             or label not in str(row[prefix + 'Text'])):
                         violations.append(active['scenario'] + ': ' + prefix + ' label ' + str(row))
 
-            for scenario in args.scenario or ['normal', 'queued', 'stop', 'error', 'consecutive', 'tool-args', 'tool-args-stop']:
+            for scenario in args.scenario or scenarios:
                 active['scenario'] = provider.scenario = scenario
                 backend.newSession()
                 if scenario.startswith('tool-args'):
                     preparing_events.clear()
+                    handoff_counts.clear()
                 assert backend.send('INITIAL_' + scenario), 'Initial backend.send was rejected'
                 snapshot('action-send')
-                if scenario in ('tool-args', 'tool-args-stop'):
-                    until(lambda: streamed(1) and preparing_events and backend.turnStatus.get('toolArgsPreparing')
-                          and find('composerTaskStatus') is not None, 'Partial arguments reach the real footer')
-                    check_labels(snapshot('partial-tool-arguments'), 'running', 'Preparing tool arguments')
-                    assert preparing_events == [{'type': 'tool_args_preparing', 'active': True}], preparing_events
+                if scenario.startswith('tool-args'):
+                    labels = ('Preparing 2 actions · Edit, Bash',) if scenario.endswith('parallel') else ('Preparing to read',)
+
+                    def summary_contains(parts):
+                        item = find('toolHistorySummary')
+                        return item is not None and all(part in item.property('text') for part in parts)
+
+                    until(lambda: streamed(1) and summary_contains(labels), 'Named preparation reaches the chat timeline')
+                    assert not summary_contains(('Preparing to edit', 'Preparing to use Bash')), 'Multiple tools share one batch summary'
+                    check_labels(snapshot('partial-tool-arguments'), 'running', 'Running')
+                    assert all(set(call) == {'id', 'name'} for event in preparing_events for call in event['tools'])
+                    assert not find('toolHistoryArrow'), 'Preparing tools are not expandable'
+                    assert not any(row.get('tools') for row in backend._view.messages), 'No preparation is stored as a tool call'
                     assert len(provider.current()) == 1
                     assert not event_seen('tool'), 'Incomplete arguments must not start a tool'
-                    if scenario == 'tool-args':
+                    if scenario != 'tool-args-stop':
                         if args.tool_args_screenshot:
                             args.tool_args_screenshot.parent.mkdir(parents=True, exist_ok=True)
                             assert window.grabWindow().save(str(args.tool_args_screenshot))
                         release(1)
-                        until(lambda: streamed(2) and not backend.turnStatus.get('toolArgsPreparing'),
-                              'Complete arguments end the phase and trigger the read')
-                        assert preparing_events == [{'type': 'tool_args_preparing', 'active': True},
-                                                    {'type': 'tool_args_preparing', 'active': False}], preparing_events
+                        count = 2 if scenario.endswith('parallel') else 1
+                        until(lambda: streamed(2) and not backend.turnStatus.get('toolArgsPreparing')
+                              and summary_contains((f'Executed {count} actions',)), 'Actual tool history replaces preparation')
+                        assert find('toolHistoryArrow') and not any(summary_contains((label,)) for label in labels)
                         replies = [message for message in provider.current()[1]['body']['messages']
                                    if message.get('role') == 'tool']
-                        assert len(replies) == 1 and 'TOOL_ARGUMENTS_FIXTURE_READ_ONCE' in str(replies[0]), replies
+                        assert len(replies) == count, replies
+                        if scenario.endswith('parallel'):
+                            assert handoff_counts[:2] == [(1, 1, True), (2, 0, None)], handoff_counts
+                            assert (sandbox / 'workspace' / 'fixture.txt').read_text(encoding='utf-8').strip() == 'PARALLEL_EDIT_DONE'
+                            assert 'PARALLEL_BASH_DONE' in str(replies)
+                        else:
+                            assert 'TOOL_ARGUMENTS_FIXTURE_READ_ONCE' in str(replies[0]), replies
                         release(2)
                         until(lambda: event_seen('done') and not backend.busy, 'Tool turn completes')
                         check_labels(snapshot('tool-turn-terminal'), 'finished', 'Done')
                     else:
                         backend.stop()
                         assert not backend.turnStatus.get('toolArgsPreparing'), 'Stop must hide preparation immediately'
+                        until(lambda: not summary_contains(labels), 'Stopped preparation disappears from the timeline')
                         release(1)
                         until(lambda: event_seen('done') and not backend.busy, 'Stopped tool draft terminates')
                         assert len(provider.current()) == 1 and not event_seen('tool')

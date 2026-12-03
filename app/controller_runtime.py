@@ -65,7 +65,7 @@ class PiControllerMixin:
             state = getattr(record, 'stop_state', '')
             status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
                 'startedAt': (time.time() - elapsed) * 1000}
-            if not record.cancelled and getattr(record, 'tool_args_preparing', False):
+            if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
             return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
@@ -370,7 +370,7 @@ class PiControllerMixin:
             self._pool.retire(record)
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
-        record.tool_args_preparing = False
+        record.preparing_tools = []
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
@@ -583,15 +583,17 @@ class PiControllerMixin:
             return
         kind, visible = event.get("type"), record is self._view
         if kind == "tool_args_preparing":
-            preparing = event.get("active") is True and record.phase == "running" and not record.cancelled
-            if preparing != record.tool_args_preparing:
-                record.tool_args_preparing = preparing
+            preparing = event.get('tools', [])
+            if record.phase != "running" or record.cancelled:
+                preparing = []
+            if preparing != record.preparing_tools:
+                record.preparing_tools = preparing
                 if visible:
-                    self.chatChanged.emit()
+                    self._publish_stream()
             return
         if kind in ("assistant_start", "error", "done", "exit") or (
                 kind == "network_retry" and event.get("active") is True):
-            record.tool_args_preparing = False
+            record.preparing_tools = []
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
             return
@@ -863,6 +865,8 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            if record.preparing_tools:
+                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
             if isinstance(event.get("subagent"), dict):
                 self._subagents.merge(record, event["subagent"])
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
@@ -1116,7 +1120,7 @@ class PiControllerMixin:
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
-            record.tool_args_preparing = False
+            record.preparing_tools = []
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}
