@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
 
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
@@ -54,6 +54,11 @@ class Subagents(QObject):
         self._projection_cache = {}
         self._deferred = {}
         self._closed = False
+        self._change_timer = QTimer(self)
+        self._change_timer.setSingleShot(True)
+        self._change_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._change_timer.setInterval(16)
+        self._change_timer.timeout.connect(self._emit_changed)
         self._stream = QTimer(self)
         self._stream.setSingleShot(True)
         self._stream.setInterval(32)
@@ -78,9 +83,19 @@ class Subagents(QObject):
         self.presentation.busy_value = self.selected.get("status") in ACTIVE or bool(self.presentation.status)
         self.presentation.chatChanged.emit()
 
+    def _notify_changed(self, *, immediate=False):
+        if immediate:
+            self._change_timer.stop()
+            self._emit_changed()
+        elif not self._change_timer.isActive():
+            self._change_timer.start()
+
+    def _emit_changed(self):
+        self.changed.emit()
+
     def _characters_changed(self):
         self._projection_cache.clear()
-        self.changed.emit()
+        self._notify_changed()
 
     def _rows(self, record):
         if not record.subagents:
@@ -205,13 +220,14 @@ class Subagents(QObject):
         self._projection_cache.pop(record.key, None)
         record.subagents_active = any(r.get("status") in ACTIVE for r in rows.values())
         signature = lambda value: (value.get("status"), value.get("outputFile"), value.get("avatarSlot"))
-        if signature(old) != signature(current) and record.id:
+        signature_changed = signature(old) != signature(current)
+        if signature_changed and record.id:
             # Persist compact pointers, not partial messages or large results.
             compact = [{k: v for k, v in r.items() if k not in ("result", "error", "activity")} for r in rows.values()]
             self.controller.store.data["sessionMeta"].setdefault(record.id, {})["subagents"] = compact
             self._save.start()
         if record is self.controller._view:
-            self.changed.emit()
+            self._notify_changed(immediate=signature_changed)
 
     def sync(self, record):
         for message in record.messages:
@@ -225,7 +241,7 @@ class Subagents(QObject):
     def _view_changed(self):
         self.closeView()
         self.sync(self.controller._view)
-        self.changed.emit()
+        self._notify_changed(immediate=True)
 
     @Slot(str)
     def open(self, agent_id):
@@ -239,7 +255,7 @@ class Subagents(QObject):
         self.presentation.switch_to(record.key + "/" + agent_id)
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.queueChanged.emit()
         self.contextChanged.emit()
         self.requested.emit()
@@ -278,7 +294,7 @@ class Subagents(QObject):
         self.model.update([])
         self.loading = False
         self.error = ""
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.contextChanged.emit()
 
     def forget(self, records):
@@ -295,7 +311,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.queueChanged.emit()
 
     def _command(self, record, command):

@@ -1,6 +1,7 @@
 import copy
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 
 from app.chat_model import ChatModel
 from app.pi_sessions import SessionState
@@ -45,6 +47,36 @@ class SubagentPaneTests(unittest.TestCase):
     def tearDown(self):
         self.hub.close()
         self.directory.cleanup()
+
+    def test_continuous_progress_does_not_restart_notification_timer(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0]["activity"]))
+        end = time.monotonic() + .095
+        index = 0
+        while time.monotonic() < end:
+            index += 1
+            self.hub.merge(record, {"id": "child", "activity": index})
+            # 连续送进度；持续重置的定时器会在循环内一直不触发。
+            QTest.qWait(2)
+        self.assertGreaterEqual(len(updates), 2)
+        self.assertEqual(self.hub._change_timer.interval(), 16)
+        QTest.qWait(35)
+        self.assertEqual(updates[-1], index)
+
+    def test_status_flushes_pending_progress_synchronously(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0].copy()))
+        self.hub.merge(record, {"id": "child", "activity": "最新进度"})
+        self.host.changed.emit()
+        self.assertEqual(updates, [])
+        self.hub.merge(record, {"id": "child", "status": "completed"})
+        self.assertEqual([(row["status"], row["activity"]) for row in updates], [("completed", "最新进度")])
+        QTest.qWait(35)
+        self.assertEqual(len(updates), 1)
 
     def test_file_watermark_replays_live_prefix_and_deltas_once(self):
         import json
