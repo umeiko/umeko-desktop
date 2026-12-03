@@ -96,6 +96,7 @@ smokes=(
   tests/login_startup_ui_smoke.py
   tests/login_startup_launch_smoke.py
   tests/sidebar_highlight_ui_smoke.py
+  tests/sidebar_scrollbar_ui_smoke.py
   tests/chat_loading_ui_smoke.py
   tests/recent_history_ui_smoke.py
   tests/scroll_paging_ui_smoke.py
