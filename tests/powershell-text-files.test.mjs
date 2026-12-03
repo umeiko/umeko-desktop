@@ -20,6 +20,8 @@ function checkTextFiles(t, executable, legacy) {
   const unicode = Buffer.from("\uFEFF" + text, "utf16le");
   writeFileSync(join(cwd, "original-utf8.txt"), utf8);
   writeFileSync(join(cwd, "original-unicode.txt"), unicode);
+  writeFileSync(join(cwd, "out-file-unicode.txt"), unicode);
+  writeFileSync(join(cwd, "redirect-unicode.txt"), unicode);
   const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8\n` + prefix + `
 Set-Content -LiteralPath '新建.txt' -Value '中文'
 Add-Content -LiteralPath '追加新建.txt' -Value '中文'
@@ -28,6 +30,8 @@ Add-Content -LiteralPath '追加新建.txt' -Value '中文'
 Add-Content -LiteralPath 'original-unicode.txt' -Value '中文'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
+'中文' | Out-File -LiteralPath 'out-file-unicode.txt' -Append
+'中文' >> 'redirect-unicode.txt'
 Set-Content -LiteralPath '显式.txt' -Value '中文' -Encoding Unicode
 Add-Content -LiteralPath '显式追加.txt' -Value '中文' -Encoding Unicode
 '中文' | Out-File -LiteralPath '显式输出.txt' -Encoding Unicode
@@ -43,7 +47,9 @@ ${legacy ? "" : "'中文' | Out-File -LiteralPath '代码页.txt' -Encoding 936"
     assert.deepEqual(readFileSync(join(cwd, filename)), legacy ? Buffer.from("\uFEFF" + text, "utf8") : utf8);
   }
   assert.deepEqual(readFileSync(join(cwd, "original-utf8.txt")), Buffer.from(text.repeat(3), "utf8"));
-  assert.deepEqual(readFileSync(join(cwd, "original-unicode.txt")), Buffer.from("\uFEFF" + text.repeat(2), "utf16le"));
+  for (const filename of ["original-unicode.txt", "out-file-unicode.txt", "redirect-unicode.txt"]) {
+    assert.deepEqual(readFileSync(join(cwd, filename)), Buffer.from("\uFEFF" + text.repeat(2), "utf16le"));
+  }
   for (const filename of ["显式.txt", "显式追加.txt", "显式输出.txt"]) {
     assert.deepEqual(readFileSync(join(cwd, filename)), unicode);
   }

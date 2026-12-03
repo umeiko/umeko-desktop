@@ -6,7 +6,7 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
 if ($PSVersionTable.PSVersion.Major -eq 5) {
     $PSDefaultParameterValues['Set-Content:Encoding'] = 'UTF8'
     $PSDefaultParameterValues['Out-File:Encoding'] = {
-        if ('Append' -notin $args[0].BoundParameters.Keys) { 'UTF8' }
+        if ('Append' -notin $args[0].BoundParameters) { 'UTF8' }
     }
 }
 
