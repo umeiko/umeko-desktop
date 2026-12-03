@@ -218,7 +218,26 @@ function writeMcpTarget(path, next) {
   } finally { rmSync(temporary, { force: true }); }
 }
 
-export async function addMcpFromInput(input) {
+export async function removeMcpFromInput(input) {
+  if (typeof input.name !== 'string' || !serverName.test(input.name)) invalidMcp('shape');
+  const globalPath = join(resolve(input.agentDir), 'mcp.json');
+  const projectPath = input.workspace === false ? null : join(resolve(input.cwd), '.pi/mcp.json');
+  if (input.local && !projectPath) invalidMcp('workspace');
+  const global = readMcpTarget(globalPath), project = readMcpTarget(projectPath);
+  const target = input.local ? project : global;
+  const path = input.local ? projectPath : globalPath;
+  if (!Object.hasOwn(target.config.mcpServers || {}, input.name)) invalidMcp('changed');
+  const servers = { ...target.config.mcpServers };
+  delete servers[input.name];
+  const next = { ...target.config, mcpServers: servers };
+  await checkMergedMcp(JSON.stringify(input.local ? global.config : next), JSON.stringify(input.local ? next : project.config),
+    { global: globalPath, project: projectPath, target: path });
+  if (global.raw !== readMcpTarget(globalPath).raw || project.raw !== readMcpTarget(projectPath).raw) invalidMcp('changed');
+  writeMcpTarget(path, next);
+  return { path };
+}
+
+export async function addMcpFromInput(input, prepare) {
   if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1000000) invalidMcp('shape');
   const modules = await mcpModules();
   const { validateMcpServerConfig } = modules;
@@ -226,7 +245,7 @@ export async function addMcpFromInput(input) {
   if (input.local && !existsSync(cwd)) invalidMcp('workspace');
   const path = input.local ? join(cwd, '.pi/mcp.json') : join(agentDir, 'mcp.json');
   const text = input.text.trim();
-  if (!input.jsonOnly) return importMcpServers(input, modules, path, cwd, agentDir);
+  if (!input.jsonOnly) return importMcpServers(input, modules, path, cwd, agentDir, prepare);
   if (!text.startsWith('{')) throw new Error('请粘贴 MCP 服务器 JSON / Paste MCP server JSON');
   const parsed = JSON.parse(text), servers = parsed.mcpServers ?? parsed;
   if (!isObject(servers) || !Object.keys(servers).length) throw new Error('JSON 中需要包含具名的 mcpServers 配置');
@@ -249,7 +268,7 @@ export async function addMcpFromInput(input) {
   return { path, message: `已添加 ${Object.keys(validated).length} 个 MCP 服务器` };
 }
 
-async function importMcpServers(input, modules, path, cwd, agentDir) {
+async function importMcpServers(input, modules, path, cwd, agentDir, prepare) {
   const { mcpNamespace } = await import('@earendil-works/pi-mcp');
   const servers = await parsePastedMcp(input, modules);
   if (!isObject(servers) || !Object.keys(servers).length) invalidMcp('shape');
@@ -305,6 +324,7 @@ async function importMcpServers(input, modules, path, cwd, agentDir) {
     { global: globalPath, project: projectPath, target: path });
   if (input.check) return { path, issues, conflicts, entries, snapshot };
   if (conflicts.length && !input.replace) invalidMcp(input.local ? 'duplicate-project' : 'duplicate-global', {name: conflicts[0].name});
+  await prepare?.(entries);
   if (snapshot[0] !== readMcpTarget(globalPath).raw || snapshot[1] !== readMcpTarget(projectPath).raw) invalidMcp('changed');
   writeMcpTarget(path, next);
   return { path, message: `已添加 ${entries.length} 个 MCP 服务器` };

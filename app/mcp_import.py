@@ -27,8 +27,9 @@ TEXT = {
                   '"{name}" and the existing "{existing}" are the same name in Pi. Choose another name'),
     "recovery": ("恢复模式下不加载 MCP 配置，请先关闭恢复模式",
                  "MCP configuration is not loaded in recovery mode. Turn off recovery mode first"),
-    "timeout": ("「{name}」30 秒内没有响应。首次运行 npx/uvx 需要下载，可以点「重试」或「仍然添加」",
-                '"{name}" did not respond within 30 seconds. The first npx/uvx run downloads the package. Choose Retry or Add anyway'),
+    "timeout": ("「{name}」未在测试时间内响应", '"{name}" did not respond within the test timeout'),
+    "uvx-prepare-failed": ("「{name}」未能准备或启动：{details}", 'Could not prepare or start "{name}": {details}'),
+    "add-timeout": ("添加 MCP 超时。可以重试。", "Adding the MCP server timed out. You can retry."),
     "stdio-failed": ("「{name}」启动失败：{details}", '"{name}" failed to start: {details}'),
     "failed": ("失败：{details}", "Failed: {details}"),
     "needs-auth": ("「{name}」需要登录，添加后在设置页的 MCP 服务器列表中登录",
@@ -54,11 +55,14 @@ TEXT = {
                         "The existing MCP configuration file has an error and cannot be merged: {path}, {details}. Fix that file first"),
     "workspace": ("当前没有打开工作区，只能添加到全局", "No workspace is open, so the server can only be added globally"),
     "busy": ("上一次添加还在进行，请稍后再试", "The previous add is still in progress. Try again in a moment"),
+    "cancelled": ("已取消 MCP 测试", "MCP test cancelled"),
+    "remove-title": ("删除 MCP 服务器", "Remove MCP server"),
+    "remove-confirm": ("从以下配置中删除「{name}」？\n{path}", 'Remove "{name}" from this configuration?\n{path}'),
     "changed": ("检查结果已失效（配置文件或工作区有变化），请重新检查",
                 "The check result is no longer valid because the configuration file or workspace changed. Check again"),
     "unavailable": ("MCP 管理暂时不可用：{details}", "MCP management is not available right now: {details}"),
-    "unclassified": ("「{name}」的试连结果无法判断：{details}。可以点「重试」或「仍然添加」",
-                     'The connection test for "{name}" returned a result that could not be classified: {details}. Choose Retry or Add anyway'),
+    "unclassified": ("「{name}」的测试结果无法判断：{details}",
+                     'The connection test for "{name}" returned a result that could not be classified: {details}'),
 }
 FIELD_TYPES = {"string": ("字符串", "string"), "strings": ("字符串数组", "array of strings"),
                "object": ("对象", "object"), "number": ("数字", "number"), "boolean": ("布尔值", "true or false")}
@@ -123,7 +127,7 @@ def redacted_mcp_config(config):
 def public_mcp_probe(probe, english):
     state = probe["state"]
     details = probe.get("detail") or state
-    if state in ("connecting", "connected", "disabled"):
+    if state in ("connecting", "connected", "disabled", "installing"):
         message = ""
     else:
         code = "stdio-failed" if state == "failed" and probe.get("stdio") else state

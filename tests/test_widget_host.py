@@ -26,7 +26,7 @@ class Manager(QObject):
             extensions=[{'id': str(n), 'path':'builtin:fixture'+str(n), 'name': 'fixture', 'info':{'description':'Local example'}} for n in range(250)],
             uninstallPackage=lambda identifier: None)
         self.calls, self.frames, self.replies = [], [], {}
-        self.b = SimpleNamespace(piManagement=management, busy=False, kernelBusy=False,
+        self.b = SimpleNamespace(piManagement=management, language='zh', busy=False, kernelBusy=False,
             pendingApproval={}, _view=SimpleNamespace(extension_modes={}, resources={},busy=False,action='idle'), _umeko_control=SimpleNamespace(execute=self.execute))
         self.b.store = SimpleNamespace(data={'desktop': {'remoteWorkspaceEnabled': False}})
         management.controller = self.b
@@ -96,7 +96,11 @@ class WidgetHostTests(unittest.TestCase):
             callback({'text': args['text'], 'replace': False}, public_mcp_check(checked, True, True))
 
         app.check_mcp = check
-        app.commit_mcp = lambda value, callback: (committed.append(value), callback({'ok': True}))
+        def commit(value, callback, progress):
+            committed.append(value)
+            progress([{'name': 'sample', 'state': 'installing', 'count': 0}])
+            callback({'ok': True})
+        app.commit_mcp = commit
 
         def request(operation, arguments, *, owner=widget, page=True):
             identifier = self.host.request_for(owner, {'operation': operation, 'arguments': arguments,
@@ -121,8 +125,23 @@ class WidgetHostTests(unittest.TestCase):
         self.host.respondApproval(True)
         self.assertTrue(self.manager.replies[add]['ok'])
         self.assertEqual(committed, [{'text': check_args['text'], 'replace': False}])
+        self.assertEqual(progress_events[-1], (add, {'progress': [{'name': 'sample', 'state': 'installing', 'count': 0}]}))
         reused = request('pi.mcpAdd', {'id': checked['id']})
         self.assertFalse(self.manager.replies[reused]['ok'])
+
+        callbacks, cancelled, discarded = [], [], []
+        app.check_mcp = lambda args, callback, progress: callbacks.append(callback)
+        app.cancel_mcp_test = lambda: cancelled.append(True)
+        app.discard_mcp = discarded.append
+        ticket = request('pi.mcpCheck', check_args)
+        request('pi.mcpCancel', {'id': ticket}, owner='a')
+        self.assertFalse(cancelled)
+        request('pi.mcpCancel', {'id': ticket})
+        self.assertEqual(cancelled, [True])
+        prepared = {'stage': '/test-only'}
+        callbacks[0](prepared, {})
+        self.assertEqual(discarded, [prepared])
+        self.assertEqual(self.manager.replies[ticket]['code'], 'cancelled')
 
     def test_im_calls_require_the_authorized_application_worker(self):
         from app.im_widget_channel import OPERATIONS, WIDGET_ID

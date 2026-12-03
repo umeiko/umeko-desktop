@@ -2018,7 +2018,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         return {name: os.environ[name] for name in names if name in os.environ}
 
-    def _reload_mcp_scope(self, scope, workspace, loading=()):
+    def _reload_mcp_scope(self, scope, workspace, loading=(), *, removed=''):
         record = self._view
         records = list(self._pool.records.values())
         if all(current is not record for current in records):
@@ -2030,6 +2030,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.stale = record.mcp_reload_pending = True
             else:
                 self._pool.retire(record)
+            if removed and not record.cowork:
+                record.resources['mcp'] = [server for server in record.resources.get('mcp', [])
+                                           if server['name'] != removed or server.get('scope') != scope]
             if loading and not record.cowork:
                 servers = {server['name']: server for server in record.resources.get('mcp', [])}
                 for server in loading:
@@ -3191,6 +3194,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._app_about._preview.cancel()
         self._chat_search.close()
         self.piManagement.cancelInstall()
+        self.piManagement.cancel_mcp_test()
         if self._closing:
             return
         self._closing = True

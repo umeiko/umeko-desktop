@@ -8,7 +8,7 @@ import { sessionSkillOptions, manageSkills } from "./skills.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_CONTINUATION_DELAYS, GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { bindHttpRetryBoundary } from "./http-retry-boundary.mjs";
-import { DESKTOP_PI_PROMPT, addMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
+import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
 import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, SEND_TO_WELINK, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
@@ -37,7 +37,7 @@ import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
 import { join, resolve, dirname, basename, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -160,11 +160,55 @@ if (process.platform === "win32") {
   globalThis[Symbol.for("umeko:bash-config")] = getBashConfig;
   globalThis[Symbol.for("umeko:shell-hints")] = name => " " + shellHints(name);
 }
-function createBridgeSandboxMcp(loadConfig) {
+function usesUvx({ command = "", args = [], url }) {
+  const executable = command.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, "");
+  return !url && (executable === "uvx" || (executable === "uv" && args[0] === "tool" && args[1] === "run"));
+}
+function uvxIdentity(server) {
+  const { command, args, cwd, env } = server.config;
+  return createHash("sha256").update(JSON.stringify([command, args || [], cwd || "",
+    Object.entries(env || {}).sort(([a], [b]) => a.localeCompare(b))])).digest("hex");
+}
+function findUvLauncher(command) {
+  if (/[\\/]/.test(command)) return command;
+  const fallback = [join(homedir(), ".local", "bin")];
+  if (process.platform === "darwin") fallback.push("/opt/homebrew/bin", "/usr/local/bin");
+  const executable = process.platform === "win32" && !/\.exe$/i.test(command) ? command + ".exe" : command;
+  for (const directory of [...(process.env.PATH || "").split(delimiter), ...fallback]) {
+    if (!directory) continue;
+    const path = join(directory, executable);
+    try { accessSync(path, constants.X_OK); return path; } catch {}
+  }
+  return command;
+}
+function uvxEnvironment(server, batch) {
+  const folder = join(batch, uvxIdentity(server));
+  return { ...server, config: { ...server.config, command: findUvLauncher(server.config.command), env: { ...server.config.env,
+    UV_CACHE_DIR: join(folder, "cache"), UV_TOOL_DIR: join(folder, "tools"),
+    UV_PYTHON_INSTALL_DIR: join(folder, "python"), UV_PYTHON_BIN_DIR: join(folder, "bin"),
+  } } };
+}
+function preparedMcpServer(server) {
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  if (!agentDir || !usesUvx(server.config)) return server;
+  const folder = join(agentDir, "mcp-uvx");
+  const identity = uvxIdentity(server);
+  let batches;
+  try { batches = readdirSync(folder, { withFileTypes: true }); }
+  catch { return server; }
+  for (const batch of batches) {
+    const path = join(folder, batch.name);
+    if (batch.isDirectory() && existsSync(join(path, ".ready")) && existsSync(join(path, identity, "cache")))
+      return uvxEnvironment(server, path);
+  }
+  return server;
+}
+function createBridgeSandboxMcp(loadConfig, prepare = preparedMcpServer) {
   return createWindowsSandboxMcp({
     createExtension: Pi.createMcpExtension,
-    createTransport: createDefaultTransport,
+    createTransport: (server, work, auth) => createDefaultTransport(prepare(server), work, auth),
     async prepareTransport(server, work, auth, signal) {
+      server = prepare(server);
       const { policy } = await waitForWindowsSandbox(signal, { file: server.config.command });
       if (policy?.enabled) {
         const expandHome = value => /^~(?:[\\/]|$)/.test(value) ? join(homedir(), value.slice(2)) : value;
@@ -197,7 +241,8 @@ function trackMcpTools(extension, cowork = false) {
       if (!server || !tool.name.startsWith("mcp__")) return target.registerTool(tool);
       const entry = mcpEntries.find(entry => entry.name === server);
       const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
-      mcpTools.set(tool.name, { owner, exposure: tool.exposure || "direct" });
+      const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
+      mcpTools.set(tool.name, { owner, exposure: tool.exposure || "direct", shortName });
       const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
       return target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
     };
@@ -1271,7 +1316,7 @@ async function capabilities() {
     tools: active,
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
-    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure})),
+    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure,shortName})),
     allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools()]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
     extensions: session.resourceLoader.getExtensions().extensions.map(e => ({ name: extensionName(e.path, session.resourceLoader.resourceMetadataByPath?.get(e.path)), path: e.path })),
@@ -1727,57 +1772,113 @@ async function selfTest() {
   }
 }
 
-async function probeMcpConnections(servers, cwd, { transport, timeoutMs, requestCap, parseResult, credentials }) {
+async function probeMcpConnections(servers, cwd, { transport, timeoutMs, requestCap, parseResult, credentials, signal }) {
   const { McpServerConnection } = await import(new URL("./extensions/mcp/runtime.js", entry));
   return Promise.all(servers.map(async server => {
+    if (signal?.aborted) return;
     if (server.config.enabled === false) return parseResult(server, { state: "disabled", tools: [] }, false);
     const timeout = requestCap === undefined ? timeoutMs / 1000 : Math.min(server.config.timeout ?? requestCap, requestCap);
     const connection = new McpServerConnection({
       entry: { ...server, config: { ...server.config, timeout } },
       cwd, credentials, createTransport: transport, onTools: () => {},
     });
-    let timer;
+    let timer, abort;
     try {
-      const timedOut = await Promise.race([connection.getClient().then(() => false, () => false),
-        new Promise(resolve => { timer = setTimeout(() => resolve(true), timeoutMs); })]);
+      const waiting = [connection.getClient().then(() => false, () => false),
+        new Promise(resolve => { timer = setTimeout(() => resolve(true), timeoutMs); })];
+      if (signal) waiting.push(new Promise(resolve => {
+        abort = () => resolve(false);
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      }));
+      const timedOut = await Promise.race(waiting);
+      if (signal?.aborted) return;
       return parseResult(server, connection, timedOut);
     } finally {
       clearTimeout(timer);
+      if (abort) signal.removeEventListener("abort", abort);
       await connection.close();
     }
   }));
 }
 
-async function checkMcpImport(input) {
-  for (const [name, value] of Object.entries(input.env || {})) if (!/^NODE_|^(HTTP|HTTPS|ALL)_PROXY$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$/i.test(name)) process.env[name] = value;
-  const checked = await addMcpFromInput({ ...input, check: true });
-  if (checked.conflicts.length && !input.replace || input.probe === false) return checked;
-  if (input.progress) emit({ progress: checked.entries.map(({ name }) => ({ name, state: "connecting", count: 0 })) });
+async function probeMcpImport(input, entries, installing = false, signal) {
+  if (input.progress) emit({ progress: entries.map(({ name }) => ({ name, state: installing ? "installing" : "connecting", count: 0 })) });
   const { InMemoryAuthStorageBackend } = await import(new URL("./core/auth-storage.js", entry));
   const { McpOAuthCredentialStore } = await import(new URL("./extensions/mcp/runtime.js", entry));
   windowsSandbox = input.windowsSandbox;
-  const probeAdapter = createBridgeSandboxMcp(() => ({ servers: [], errors: [] }));
-  setMcpNetwork(checked.entries);
-  const probes = await probeMcpConnections(checked.entries, input.cwd, {
-    transport: probeAdapter.createTransport, timeoutMs: 30_000,
+  const probeAdapter = createBridgeSandboxMcp(() => ({ servers: [], errors: [] }), server => {
+    if (!input.stage || !usesUvx(server.config)) return server;
+    const prepared = uvxEnvironment(server, input.stage);
+    mkdirSync(prepared.config.env.UV_CACHE_DIR, { recursive: true, mode: 0o700 });
+    return prepared;
+  });
+  setMcpNetwork(entries);
+  return probeMcpConnections(entries, input.cwd, {
+    transport: probeAdapter.createTransport, timeoutMs: installing ? 150_000 : 30_000,
+    requestCap: installing ? 150 : undefined,
     credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+    signal,
     parseResult(server, connection, timedOut) {
       const state = timedOut ? "timeout" : connection.state;
       const reason = connection.stderrTail || connection.error || "";
       const result = { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
-        detail: redactMcpDiagnostic(reason, checked.entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
+        detail: redactMcpDiagnostic(reason, entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
       if (input.progress) emit({ progress: [result] });
       return result;
     },
   });
-  return { ...checked, probes };
 }
 
-if (process.argv.includes("--mcp-check-add")) {
+async function checkMcpImport(input, signal) {
+  const checked = await addMcpFromInput({ ...input, check: true });
+  const local = checked.entries.filter(server => server.config.enabled !== false && usesUvx(server.config));
+  const probes = input.probe === false ? [] : await probeMcpImport(input, checked.entries, false, signal);
+  if (signal?.aborted) throw Object.assign(new Error("MCP test cancelled"), { issue: { code: "cancelled" } });
+  const uvReady = probes.filter(row => row.state === "connected" && local.some(server => server.name === row.name))
+    .map(row => row.name);
+  return { ...checked, managed: local.length > 0, probes, uvReady };
+}
+
+async function commitMcpImport(input) {
+  return addMcpFromInput(input, async entries => {
+    const local = entries.filter(server => server.config.enabled !== false && usesUvx(server.config));
+    if (!local.length) return;
+    if (!input.stage) throw new Error("Missing uvx installation staging directory");
+    const pending = local.filter(server => !input.uvReady?.includes(server.name) ||
+      !existsSync(uvxEnvironment(server, input.stage).config.env.UV_CACHE_DIR));
+    const probes = pending.length ? await probeMcpImport(input, pending, true) : [];
+    const failed = probes.find(row => row.state !== "connected");
+    if (failed) {
+      const details = failed.detail || failed.state;
+      throw Object.assign(new Error(details), { issue: { code: "uvx-prepare-failed", name: failed.name, details } });
+    }
+    writeFileSync(join(input.stage, ".ready"), "", { mode: 0o600 });
+  });
+}
+
+if (process.argv.some(arg => ["--mcp-check-add", "--mcp-commit-add", "--mcp-remove"].includes(arg))) {
+  let control;
   try {
-    let raw = ""; for await (const chunk of process.stdin) raw += chunk;
-    emit({ ok: true, ...await checkMcpImport(JSON.parse(raw)) });
+    const cancellation = new AbortController();
+    let raw = "";
+    if (process.argv.includes("--mcp-cancel-stdin")) {
+      control = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      const messages = control[Symbol.asyncIterator]();
+      raw = (await messages.next()).value;
+      // Leave stdin open for Cancel. Closing the native transport also reaps
+      // stdio servers started in a separate process group by Pi.
+      void messages.next().then(() => cancellation.abort(), () => cancellation.abort());
+    } else {
+      for await (const chunk of process.stdin) raw += chunk;
+    }
+    const input = JSON.parse(raw);
+    for (const [name, value] of Object.entries(input.env || {})) if (!/^NODE_|^(HTTP|HTTPS|ALL)_PROXY$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$/i.test(name)) process.env[name] = value;
+    const operation = process.argv.includes("--mcp-remove") ? removeMcpFromInput :
+      process.argv.includes("--mcp-check-add") ? checkMcpImport : commitMcpImport;
+    emit({ ok: true, ...await operation(input, cancellation.signal) });
   } catch (error) { emit({ ok: false, issue: error.issue || { code: "unavailable" } }); process.exitCode = 1; }
+  finally { control?.close(); }
 } else if (process.argv.includes("--cowork-web-test")) {
   try {
     let raw = "";

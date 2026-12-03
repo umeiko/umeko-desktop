@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { commandWords, addMcpFromInput, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from '../runtime/releases/coding-1.5.2/pi-commands.mjs';
+import { commandWords, addMcpFromInput, removeMcpFromInput, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from '../runtime/releases/coding-1.5.2/pi-commands.mjs';
 
 test('retired command filters still govern the Pi operation', () => {
   const tool = 'run_pi_command', extension = 'builtin:pi-commands';
@@ -132,6 +132,27 @@ test('MCP replacement requires an unchanged preview and normalized names cannot 
     await addMcpFromInput({...input,replace:true,snapshot:updated.snapshot});
     assert.deepEqual(JSON.parse(readFileSync(path,'utf8')).mcpServers, {memory:{url:'https://new.invalid/mcp'},'a-b':{command:'node'}});
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('MCP removal changes only the explicit scope, preserving other entries', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'umeko-mcp-remove-'));
+  const agentDir = join(cwd, 'agent'), global = join(agentDir, 'mcp.json'), project = join(cwd, '.pi/mcp.json');
+  try {
+    mkdirSync(agentDir);
+    mkdirSync(join(cwd, '.pi'));
+    const globalConfig = {mcpServers: {example: {command: 'node'}, keep: {command: 'node'}}};
+    writeFileSync(global, JSON.stringify(globalConfig));
+    writeFileSync(project, JSON.stringify({mcpServers: {example: {command: 'uvx'}, local: {command: 'node'}}}));
+    await removeMcpFromInput({cwd, agentDir, local: true, name: 'example'});
+    assert.deepEqual(JSON.parse(readFileSync(project, 'utf8')).mcpServers, {local: {command: 'node'}});
+    assert.deepEqual(JSON.parse(readFileSync(global, 'utf8')), globalConfig);
+    await assert.rejects(removeMcpFromInput({cwd, agentDir, local: true, name: 'example'}),
+      error => error.issue.code === 'changed');
+    await removeMcpFromInput({cwd, agentDir, local: false, name: 'example'});
+    assert.deepEqual(JSON.parse(readFileSync(global, 'utf8')).mcpServers, {keep: {command: 'node'}});
+  } finally {
+    rmSync(cwd, {recursive: true, force: true});
+  }
 });
 
 test('MCP probe diagnostics mask literal credentials and URL query strings', () => {
