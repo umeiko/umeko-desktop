@@ -669,7 +669,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
-        self._chat_model.update(self._view.messages, dirty_from=dirty)
+        self._chat_model.update(self._view.messages, dirty_from=dirty, preparing_tools=self._view.preparing_tools)
         self._view.projection_dirty_from = None
         if count != self._chat_model.rowCount():
             self.messageCountChanged.emit()
