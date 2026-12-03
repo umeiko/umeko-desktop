@@ -69,6 +69,17 @@ def tone_pcm16(seconds=0.24):
     return samples.tobytes()
 
 
+def right_alt_event(event_type):
+    if sys.platform == "win32":
+        scancode, virtual_key = 0x138, 0xA5
+    elif sys.platform == "darwin":
+        scancode, virtual_key = 0, 0x3D
+    else:
+        scancode, virtual_key = 108, 0xFFEA
+    return QKeyEvent(event_type, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier,
+                     scancode, virtual_key, 0)
+
+
 class FakeMic:
     def __init__(self, on_chunk, on_err):
         self.on_chunk = on_chunk
@@ -195,13 +206,13 @@ def main():
             with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream2), \
                     patch.object(hk, "_is_foreground_chat", return_value=True), \
                     patch("app.voice_input._windows_right_alt_down", return_value=True):
-                press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                press = right_alt_event(QEvent.Type.KeyPress)
                 assert hk.eventFilter(app, press) is True
                 until(lambda: backend.voiceInput.listening and backend.voiceInput.mode == "hold")
                 mics[-1].feed(tone_pcm16(0.18))
                 until(lambda: prompt.property("text") == "右Alt语音测试")
 
-                release = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                release = right_alt_event(QEvent.Type.KeyRelease)
                 assert hk.eventFilter(app, release) is True
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "右Alt语音测试完成")
 

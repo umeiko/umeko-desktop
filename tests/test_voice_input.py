@@ -51,6 +51,17 @@ def silence_pcm16(seconds: float) -> bytes:
     return b"\x00\x00" * int(TARGET_SAMPLE_RATE * seconds)
 
 
+def right_alt_event(event_type, auto_repeat=False):
+    if sys.platform == "win32":
+        scancode, virtual_key = 0x138, 0xA5
+    elif sys.platform == "darwin":
+        scancode, virtual_key = 0, 0x3D
+    else:
+        scancode, virtual_key = 108, 0xFFEA
+    return QKeyEvent(event_type, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier,
+                     scancode, virtual_key, 0, "", auto_repeat)
+
+
 class FakeMic:
     def __init__(self, on_chunk, on_err):
         self.on_chunk = on_chunk
@@ -268,19 +279,19 @@ class VoiceInputTests(unittest.TestCase):
                     self.assertFalse(voice.listening)
 
                     # Right Alt press triggers hold mode
-                    right_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    right_press = right_alt_event(QEvent.Type.KeyPress)
                     self.assertTrue(hk.eventFilter(APP, right_press))
                     self.assertTrue(voice.listening)
                     self.assertEqual(voice.mode, "hold")
                     mics[-1].feed(tone_pcm16(0.18))
 
                     # Auto-repeat is swallowed without restarting
-                    repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0, "", True)
+                    repeat = right_alt_event(QEvent.Type.KeyPress, auto_repeat=True)
                     self.assertTrue(hk.eventFilter(APP, repeat))
                     self.assertEqual(len(mics), 1)
 
                     # Right Alt release stops and finishes
-                    right_release = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    right_release = right_alt_event(QEvent.Type.KeyRelease)
                     self.assertTrue(hk.eventFilter(APP, right_release))
                     self.assertTrue(spin_until(lambda: len(finals) == 1))
                     self.assertEqual(finals[0], "测试右Alt松手停止")
@@ -288,7 +299,7 @@ class VoiceInputTests(unittest.TestCase):
 
                 # Background (not foreground) Right Alt must NOT trigger
                 with patch.object(hk, "_is_foreground_chat", return_value=False):
-                    right_press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier, 0x138, 0xA5, 0)
+                    right_press = right_alt_event(QEvent.Type.KeyPress)
                     self.assertFalse(hk.eventFilter(APP, right_press))
                     self.assertFalse(voice.listening)
                 voice.close()
