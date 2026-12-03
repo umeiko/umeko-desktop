@@ -175,6 +175,12 @@ try:
     assert not find('chatWidthControls').property('hintsEnabled')
     click('desktopChatWidthHints')
     assert backend.config['desktop']['chatWidthHints'] and find('chatWidthControls').property('hintsEnabled')
+    suggestions = find('desktopComposerSuggestions')
+    assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
+    click('desktopComposerSuggestions')
+    assert not suggestions.property('checked') and not Store(store.directory).data['desktop']['composerSuggestions']
+    click('desktopComposerSuggestions')
+    assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
     click('backFromUmekoDesktopButton')
     assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
     window.setProperty('settingsTab', 0); QTest.qWait(100)

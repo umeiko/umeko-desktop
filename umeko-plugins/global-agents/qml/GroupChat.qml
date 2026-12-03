@@ -280,7 +280,6 @@ Rectangle {
             } else if (method === "groupChatSend") {
                 root.error = ""
                 root.files = []
-                root.recipient = "all"
                 root.quotedMessage = null
                 composer.clear()
                 root.refreshSoon()
@@ -298,8 +297,8 @@ Rectangle {
                 root.error = ""
                 renameMember.close()
             } else if (method === "groupChatRemoveMember") {
+                // An unavailable directed recipient must not become everyone.
                 root.error = ""
-                if (!root.selectedMention) root.recipient = "all"
             } else if (method === "groupChatClear") {
                 root.error = ""
                 root.historyGeneration++

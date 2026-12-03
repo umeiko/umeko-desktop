@@ -44,6 +44,7 @@ Popup {
         accountName.text = account ? account.name : ""
         baseUrl.text = account ? account.baseUrl : ""
         modelsEditor.load(account ? account.models[kind] : (preset.models || []))
+        voicesEditor.load()
         providerScroll.contentY = 0
         if (custom) accountName.forceActiveFocus(); else apiKey.forceActiveFocus()
     }
@@ -154,6 +155,12 @@ Popup {
                     fixedCatalog: !root.custom
                     catalog: root.selected ? root.selected.modelDetails || [] : []
                 }
+                SpeechVoicesEditor {
+                    id: voicesEditor; Layout.fillWidth: true
+                    visible: root.kind === "speech" && models.length > 0
+                    models: modelsEditor.models
+                    catalog: root.account ? root.account.speechVoices : ({})
+                }
                 RowLayout {
                     Layout.fillWidth: true; Layout.topMargin: 4
                     ActionButton {
@@ -172,7 +179,8 @@ Popup {
                             try {
                                 const saved = backend.saveGenerationProvider(root.kind, JSON.stringify({
                                     id: root.editingId, presetId: root.selected.id, name: accountName.text,
-                                    baseUrl: baseUrl.text, models: modelsEditor.models, key: apiKey.text
+                                    baseUrl: baseUrl.text, models: modelsEditor.models, key: apiKey.text,
+                                    speechVoiceLists: voicesEditor.savedEdits
                                 }))
                                 if (saved) root.close()
                             }
