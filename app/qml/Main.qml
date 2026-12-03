@@ -118,6 +118,57 @@ ApplicationWindow {
     property string avatarChatKey: String(Math.random())
     property var draggedSession: null
     property point sessionDragPoint: Qt.point(0, 0)
+    // Dragging a sidebar project folder reorders it instead of starting a
+    // session transfer, so it uses plain pointer tracking and one write on drop.
+    property string draggingProjectId: ""
+    property bool draggingProjectPinned: false
+    property string projectDropBeforeId: ""
+    property real projectDropLine: -1
+    property bool projectDropValid: false
+    property real projectDragY: -1
+    property real projectDragStartScroll: 0
+    function projectDropSlot(y) {
+        const rows = sessionList.model
+        let top = sessionList.originY, matched = false, groupEnd = -1
+        for (let i = 0; i < rows.length; ++i) {
+            const row = rows[i], height = sessionList.rowHeight(row)
+            if (row.kind === "project") {
+                // A folder of the other pinned group after the matched ones
+                // closes the insertion range for this drag.
+                if (matched && groupEnd < 0) groupEnd = top
+                if ((row.pinned === true) === draggingProjectPinned) {
+                    if (y < top + height / 2) return { before: row.id, y: top }
+                    matched = true
+                    groupEnd = -1
+                }
+            }
+            top += height + sessionList.spacing
+        }
+        if (!matched) return null
+        return { before: "", y: groupEnd >= 0 ? groupEnd : top - sessionList.spacing }
+    }
+    function updateProjectDrag(viewportY) {
+        projectDragY = viewportY
+        const slot = projectDropSlot(sessionList.contentY + viewportY)
+        projectDropBeforeId = slot ? slot.before : ""
+        projectDropValid = !!slot && slot.before !== draggingProjectId
+        projectDropLine = projectDropValid ? slot.y : -1
+    }
+    function finishProjectDrag(source, before, commit) {
+        // Persist before clearing the drag: both steps mutate the sidebar model
+        // and may recycle the delegate that handled this gesture.
+        if (commit && source) backend.moveProject(source, before)
+        endProjectDrag()
+    }
+    function endProjectDrag() {
+        draggingProjectId = ""
+        draggingProjectPinned = false
+        projectDropBeforeId = ""
+        projectDropLine = -1
+        projectDropValid = false
+        projectDragY = -1
+        projectDragStartScroll = 0
+    }
     property string pendingSidebarId: ""
     property string pendingSidebarKind: ""
     property string pendingSidebarTitle: ""
@@ -526,6 +577,9 @@ ApplicationWindow {
                 x: 12; y: recentLabel.y + Theme.control(28); width: parent.width - 24; height: apiStatus.y - y - 16
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true; model: backend.cowork.active ? (backend.showArchived || window.coworkRoleGroups ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
+                // Edge auto-scroll moves the dragged row out of the default
+                // buffer; grow it so the row keeps ownership of the pointer.
+                cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
                 readonly property int selectedRow: model.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 function rowHeight(row) { return row.kind === "project" ? 38 : row.kind === "coworkType" ? 32 : 34 }
                 function syncSelection() {
@@ -576,8 +630,10 @@ ApplicationWindow {
                     required property var modelData
                     readonly property bool coworkType: modelData.kind === "coworkType"
                     readonly property bool project: modelData.kind === "project"
+                    readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
+                    opacity: reordering ? 0.55 : 1
                     Rectangle { anchors.fill: parent; radius: 7; color: backend.cowork.active && modelData.selected ? Theme.accentBg : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent" }
                     Item {
                         id: dragProxy
@@ -592,17 +648,30 @@ ApplicationWindow {
                         id: rowMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        cursorShape: pressed && draggingSession ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                        cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
                         property var dragRow: null
                         property point pressPoint: Qt.point(0, 0)
                         property bool draggingSession: false
+                        property bool draggingProject: false
+                        property bool projectDragArmed: false
                         onEntered: if (modelData.kind === "session") backend.sessionPreview.prefetch(modelData.id)
                         onPressed: mouse => {
+                            // A fresh press means no previous folder drag may own the
+                            // pointer any more; drop any state a lost delegate left.
+                            if (window.draggingProjectId) window.endProjectDrag()
                             draggingSession = false
+                            draggingProject = false
+                            projectDragArmed = false
                             dragRow = null
-                            if (mouse.button !== Qt.LeftButton || modelData.kind !== "session") return
+                            if (mouse.button !== Qt.LeftButton) return
+                            if (sidebarItem.project && !backend.cowork.active && !backend.sessionFiles.busy) {
+                                pressPoint = Qt.point(mouse.x, mouse.y)
+                                projectDragArmed = true
+                                return
+                            }
+                            if (modelData.kind !== "session") return
                             backend.sessionPreview.prefetch(modelData.id)
                             if (modelData.draggable && !backend.cowork.active && !backend.sessionFiles.busy) {
                                 dragRow = modelData
@@ -610,6 +679,21 @@ ApplicationWindow {
                             }
                         }
                         onPositionChanged: mouse => {
+                            // Once a folder drag is active it keeps tracking even if
+                            // the list recycles this delegate during auto-scroll.
+                            if (!draggingProject && projectDragArmed && !window.draggingProjectId
+                                    && (pressedButtons & Qt.LeftButton)
+                                    && Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y) >= 10) {
+                                projectDragArmed = false
+                                draggingProject = true
+                                window.draggingProjectId = modelData.id
+                                window.draggingProjectPinned = modelData.pinned === true
+                                window.projectDragStartScroll = sessionList.contentY
+                            }
+                            if (draggingProject) {
+                                if (window.draggingProjectId) window.updateProjectDrag(mapToItem(sessionList, mouse.x, mouse.y).y)
+                                return
+                            }
                             if (!dragRow || !(pressedButtons & Qt.LeftButton)) return
                             if (!draggingSession && Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y) < 10)
                                 return
@@ -623,6 +707,15 @@ ApplicationWindow {
                             }
                         }
                         onReleased: mouse => {
+                            projectDragArmed = false
+                            if (draggingProject) {
+                                const point = mapToItem(sessionList, mouse.x, mouse.y)
+                                window.finishProjectDrag(window.draggingProjectId, window.projectDropBeforeId,
+                                    mouse.button === Qt.LeftButton && window.projectDropValid
+                                    && point.x > -16 && point.x < sessionList.width + 16
+                                    && point.y > -16 && point.y < sessionList.height + 16)
+                                return
+                            }
                             if (!draggingSession || mouse.button !== Qt.LeftButton) return
                             const point = mapToItem(window.contentItem, mouse.x, mouse.y)
                             if (window.contentItem.contains(point)) {
@@ -636,13 +729,18 @@ ApplicationWindow {
                             dragRow = null
                         }
                         onCanceled: {
+                            projectDragArmed = false
                             dragProxy.Drag.cancel()
                             window.draggedSession = null
                             dragRow = null
                             draggingSession = false
+                            if (draggingProject) {
+                                draggingProject = false
+                                window.endProjectDrag()
+                            }
                         }
                         onClicked: mouse => {
-                            if (draggingSession) return
+                            if (draggingSession || draggingProject) return
                             if (mouse.button === Qt.RightButton) {
                                 sidebarMenus.openFor(modelData, mapToItem(sidebarMenus, mouse.x, mouse.y))
                                 return
@@ -709,6 +807,31 @@ ApplicationWindow {
                             else backend.toggleProject(modelData.id)
                         }
                     }
+                }
+                Rectangle {
+                    id: projectDropIndicator
+                    objectName: "projectDropIndicator"
+                    parent: sessionList.contentItem
+                    visible: window.draggingProjectId.length > 0 && window.projectDropLine >= 0
+                    x: 8; width: Math.max(0, sessionList.width - 16)
+                    y: Math.max(0, window.projectDropLine - 1)
+                    height: 2; radius: 1; color: Theme.accent; z: 2
+                }
+            }
+            Timer {
+                id: projectDragScroll
+                objectName: "projectDragScroll"
+                interval: 16; repeat: true
+                running: window.draggingProjectId.length > 0 && window.projectDragY >= 0
+                onTriggered: {
+                    const edge = 28, step = 10
+                    const delta = window.projectDragY < edge ? -step : window.projectDragY > sessionList.height - edge ? step : 0
+                    if (!delta) return
+                    const limit = Math.max(0, sessionList.contentHeight - sessionList.height)
+                    const next = Math.min(limit, Math.max(0, sessionList.contentY + delta))
+                    if (next === sessionList.contentY) return
+                    sessionList.contentY = next
+                    window.updateProjectDrag(window.projectDragY)
                 }
             }
             SidebarSessionDrop {
