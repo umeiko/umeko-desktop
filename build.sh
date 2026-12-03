@@ -87,5 +87,6 @@ if bundle != output:
 print('Build output:', output)
 PY
 if [[ "$(uname -s)" == Darwin ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Umeko uses the microphone to transcribe audio you record in the chat composer.' "$output/Umeko.app/Contents/Info.plist"
     /usr/bin/codesign --force --deep --sign - "$output/Umeko.app"
 fi

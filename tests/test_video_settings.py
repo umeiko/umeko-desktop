@@ -15,7 +15,7 @@ from app.storage import Store
 APP = QCoreApplication.instance() or QCoreApplication([])
 ROOT = Path(__file__).resolve().parents[1]
 QML = ROOT / 'app' / 'qml'
-VIDEO_DEFAULTS = {'providerId': '', 'model': '', 'seconds': '', 'size': ''}
+VIDEO_DEFAULTS = {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True}
 
 
 class VideoSettingsTests(unittest.TestCase):
@@ -62,7 +62,7 @@ class VideoSettingsTests(unittest.TestCase):
                            'seconds': 'bad', 'size': '1920x1080', 'key': 'discard'}}
         self.assertEqual(normalize(value)['video'],
                          {'providerId': 'account-video', 'model': 'custom-video',
-                          'seconds': '', 'size': '1920x1080'})
+                          'seconds': '', 'size': '1920x1080', 'toolEnabled': True})
 
     def test_saved_video_roundtrip_references_existing_account(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -76,7 +76,7 @@ class VideoSettingsTests(unittest.TestCase):
             store.data['multimodal'].update(validate({'video': selection}))
             store.save()
             loaded = Store(Path(directory)).data
-            self.assertEqual(loaded['multimodal']['video'], selection)
+            self.assertEqual(loaded['multimodal']['video'], {**selection, 'toolEnabled': True})
             self.assertEqual(loaded['providers'], providers)
             self.assertEqual(set(loaded['multimodal']['video']), set(VIDEO_DEFAULTS))
 

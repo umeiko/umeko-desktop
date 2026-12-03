@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "haidass-asr",
+  "name": "Haidass ASR",
+  "description": "Local Chinese and English speech recognition using the HAIDASS ASR engine and X-ASR INT8 weights.",
+  "version": "0.1.1",
+  "autoInstall": false,
+  "entrypoint": "scripts/provider.py:create_provider",
+  "generationCapabilities": ["transcription"],
+  "defaultGenerationModels": ["x-asr-zh-en-480ms-punct-int8"]
+}

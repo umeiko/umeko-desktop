@@ -15,6 +15,7 @@ Column {
     property string currentId: ""
     property string exportKind: "sdk"
     property var uninstallTarget: ({})
+    readonly property var chatBundles: manager.availableBundles.filter(bundle => !(bundle.generationCapabilities || []).length)
     spacing: 14
     function refreshAccount() {
         accountRows = onlyProviderId ? manager.accountRows(onlyProviderId) : []
@@ -240,9 +241,9 @@ Column {
                 ActionButton { glyph: "x"; quiet: true; onClicked: importDialog.close() }
             }
             Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("选择包含 manifest.json 的供应商 ZIP 包。导入后即可在本页登录、查看和配置可用模型。"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.manager.availableBundles.length > 0; text: I18n.t("随应用提供的供应商"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.chatBundles.length > 0; text: I18n.t("随应用提供的供应商"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
             Repeater {
-                model: root.manager.availableBundles
+                model: root.chatBundles
                 RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
