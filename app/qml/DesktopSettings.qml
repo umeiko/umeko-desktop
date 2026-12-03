@@ -271,6 +271,20 @@ Column {
     }
     SectionCard {
         width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("推荐后续提问"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopComposerSuggestions"
+                checked: backend.desktopSettings.composerSuggestions
+                Accessible.name: I18n.t("推荐后续提问")
+                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.composerSuggestions }); backend.saveDesktopSettings(JSON.stringify({composerSuggestions:value})) }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
         visible: Qt.platform.os === "windows"
         RowLayout {
             width: parent.width
