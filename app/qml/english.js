@@ -2216,6 +2216,8 @@ var strings = {
   "启用语音输入": "Enable voice input",
   "在聊天输入框显示语音输入按钮：点击开始/停止连续转写，或应用在前台时按住右 Alt 说话、松手停止。": "Show the voice input button in the composer: click to start/stop continuous transcription, or hold Right Alt while Umeko is in the foreground.",
   "请先在上方选择语音转写模型，再开启语音输入。": "Select a speech-to-text model above before enabling voice input.",
+  "请先在上方选择并保存语音转写模型，再开启语音输入。": "Select and save a speech-to-text model above before enabling voice input.",
+  "麦克风与测试": "Microphone & test",
   "语音输入（点击开始/停止，前台按住右 Alt 说话）": "Voice input (click to start/stop, or hold Right Alt in foreground)",
   "停止语音输入": "Stop voice input",
   "正在聆听…": "Listening…",

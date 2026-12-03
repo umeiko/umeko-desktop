@@ -93,6 +93,7 @@ Column {
         }
     }
     Component { id: visionPage; AuxiliaryVisionSettings {} }
+    Component { id: voiceInputSettingsComponent; VoiceInputSettingsCard {} }
     Component {
         id: generationPage
         Column {
@@ -101,6 +102,12 @@ Column {
                 id: defaults
                 width: parent.width
                 kind: root.kind; title: root.category ? root.category.label : ""
+            }
+            Loader {
+                width: parent.width
+                active: root.kind === "transcription"
+                visible: active
+                sourceComponent: voiceInputSettingsComponent
             }
             GenerationProviders {
                 width: parent.width; kind: defaults.kind; accounts: defaults.accounts
