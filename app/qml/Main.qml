@@ -505,6 +505,8 @@ ApplicationWindow {
         visible: width > 0.5; clip: true
         anchors.top: parent.top; anchors.bottom: parent.bottom
         color: Theme.sidebar
+        // Only reveal the list scroll bar while the pointer is in the panel.
+        HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
         Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: Theme.line }
         Item {
             // Keep content at its expanded width while the outer panel reveals or clips it.
@@ -574,6 +576,25 @@ ApplicationWindow {
             ActionButton { objectName: "openWorkspacePickerButton"; visible: !backend.cowork.active; anchors.right: parent.right; anchors.rightMargin: 22; y: recentLabel.y - 7; width: Theme.control(26); height: Theme.control(26); glyph: "plus"; quiet: true; hint: I18n.t("打开项目文件夹"); onClicked: workspacePicker.openPicker() }
             ListView {
                 id: sessionList; objectName: "projectList"
+                // A full track would crowd the folder controls, so overlay a
+                // slim bar on the list's outer edge and only while it overflows.
+                ScrollBar.vertical: ScrollBar {
+                    id: sessionScrollBar
+                    objectName: "sidebarScrollBar"
+                    width: 7; padding: 1
+                    policy: ScrollBar.AsNeeded
+                    visible: size < 1
+                    opacity: sidebarHover.hovered || pressed ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    hoverEnabled: true
+                    contentItem: Rectangle {
+                        implicitWidth: 5
+                        radius: width / 2
+                        color: Theme.muted
+                        opacity: sessionScrollBar.pressed ? 0.85 : sessionScrollBar.hovered || sessionScrollBar.active ? 0.62 : 0.4
+                    }
+                    background: null
+                }
                 x: 12; y: recentLabel.y + Theme.control(28); width: parent.width - 24; height: apiStatus.y - y - 16
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true; model: backend.cowork.active ? (backend.showArchived || window.coworkRoleGroups ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows

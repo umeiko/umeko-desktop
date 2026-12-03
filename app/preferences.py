@@ -159,8 +159,8 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw):
-        from .multimodal_settings import normalize, provider_models, validate
-        from .generation import capabilities
+        from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
+        from .generation import capabilities, generation_config
         old = self.store.data['multimodal']
         try:
             if self._models_busy():
@@ -169,6 +169,7 @@ class PreferencesMixin:
             value = normalize({kind: {**row, **patch.get(kind, {})} for kind, row in old.items()})
             for kind in patch:
                 row = value[kind]
+                selection_changed = (row['providerId'], row['model']) != (old[kind]['providerId'], old[kind]['model'])
                 if kind == 'transcription':
                     correction = (row['correctionProviderId'], row['correctionModel'])
                     if not correction[0]:
@@ -182,6 +183,8 @@ class PreferencesMixin:
                         if row.get('voiceInputEnabled') and 'voiceInputEnabled' in patch.get('transcription', {}):
                             raise ValueError('请先选择语音转写模型后再开启语音输入')
                         row['voiceInputEnabled'] = False
+                    if kind == 'speech':
+                        row['voice'] = ''
                     continue
                 provider = self.gateway.provider(row['providerId'])
                 if not provider or kind not in capabilities(provider):
@@ -192,22 +195,31 @@ class PreferencesMixin:
                     raise ValueError('请选择已配置的语音转写模型')
                 if provider.get('api') == 'image':
                     from .image_providers import parameters
-                    parameters(provider, row['model'], row)
-                if kind == 'speech' and provider.get('api') != 'plugin' and not row['voice']:
-                    raise ValueError('请输入供应商支持的音色 ID')
+                    try:
+                        parameters(provider, row['model'], row)
+                    except ValueError:
+                        if not selection_changed or {'size', 'quality', 'count', 'format'} & patch[kind].keys():
+                            raise
+                        row.update({key: DEFAULTS['image'][key] for key in ('size', 'quality', 'count', 'format')})
+                        parameters(provider, row['model'], row)
+                if kind == 'speech':
+                    if selection_changed and 'voice' not in patch[kind]:
+                        row['voice'] = default_speech_voice(provider, row['model'])
+                    value[kind] = speech_options(provider, row)
             if value == old:
                 return True
+            tools = generation_config(self.store.data)
             self.store.data['multimodal'] = value
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
             self.store.data['multimodal'] = old
             self.toast.emit(str(error))
             return False
-        self._restart_pi()
+        if generation_config(self.store.data) != tools:
+            self._restart_pi()
         if hasattr(self, '_voice_input') and self._voice_input is not None:
             self._voice_input.settings_changed()
         self.changed.emit()
-        self.toast.emit('多模态设置已保存')
         return True
 
     @Slot(str, result=bool)
