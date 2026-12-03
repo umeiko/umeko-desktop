@@ -105,7 +105,7 @@ def speech_options(provider, values):
 
 
 def preserve_legacy_speech_voice(data):
-    row = data['multimodal']['speech']
+    row = normalize(data.get('multimodal'))['speech']
     model, voice = row['model'], row['voice']
     if not model or not voice or len(model) > 200 or len(voice) > 200:
         return
