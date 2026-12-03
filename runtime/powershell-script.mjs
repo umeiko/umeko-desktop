@@ -38,9 +38,9 @@ export function preparePowerShellScript(file, args, command, {
   if (!fitsWindowsCommandLine(launch)) throw new Error("Windows PowerShell launcher arguments exceed the command-line limit");
   const cleanup = () => rmSync(path, { force: true });
   const succeeded = `$script:umekoSucceeded${id.replaceAll("-", "")}`;
-  // 先完成格式化，再把末条命令的状态交给 -File。
+  // 在提前 return 时也保存末条命令的状态，并让输出先完成格式化。
   const script = command.endsWith("`") ? command :
-    `${succeeded} = $true\n. {\n${command}\n;\n${succeeded} = $?\n} | Microsoft.PowerShell.Core\\Out-Default\nif (-not ${succeeded}) { exit 1 }\n`;
+    `. {\ntry {\n${command}\n} finally { ${succeeded} = $? }\n} | Microsoft.PowerShell.Core\\Out-Default\nif (-not ${succeeded}) { exit 1 }\n`;
   const handle = openSync(path, "wx");
   try {
     try { writeFileSync(handle, "\uFEFF" + script, "utf8"); }

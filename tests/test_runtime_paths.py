@@ -1,6 +1,7 @@
 """Real Windows filesystem regressions for runtime preparation."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,13 +34,21 @@ class RuntimeReaderTests(unittest.TestCase):
             patch_command_sessions(release, runtime / "bridge.mjs")
             patch_powershell_output_encoding(release)
             patch_powershell_script_transport(release)
-            tool = release / tools / "powershell.js"
-            updated = tool.read_text(encoding="utf-8")
-            old = updated.replace("powershell-script.mjs", "powershell-script-old.mjs")
-            self.assertNotEqual(old, updated)
-            tool.write_text(old, encoding="utf-8")
+            expected = {}
+            for name, blocks in (("powershell.js", 2), ("bash.js", 3)):
+                tool = release / tools / name
+                updated = tool.read_text(encoding="utf-8")
+                expected[tool] = updated
+                old, count = re.subn(
+                    r"(/\* umeko-powershell-script-\d+ )[0-9a-f]{64}( \*/).*?(?=/\* umeko-powershell-script-\d+ end \*/)",
+                    lambda match: match[1] + "0" * 64 + match[2] + "/* old cached adapter */",
+                    updated, flags=re.S,
+                )
+                self.assertEqual(count, blocks, name)
+                tool.write_text(old, encoding="utf-8")
             patch_powershell_script_transport(release)
-            self.assertEqual(tool.read_text(encoding="utf-8"), updated)
+            for tool, updated in expected.items():
+                self.assertEqual(tool.read_text(encoding="utf-8"), updated)
 
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:

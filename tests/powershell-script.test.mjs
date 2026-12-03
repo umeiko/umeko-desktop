@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { preparePowerShellScript, windowsArgvUnits } from "../runtime/powershell-script.mjs";
 
 const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -44,6 +45,82 @@ test("PowerShell transports nested quotes and keeps Windows PowerShell errors as
   assert.equal(encoded.args.at(-2), "-EncodedCommand");
   assert.equal(Buffer.from(encoded.args.at(-1), "base64").toString("utf16le"), script);
 
+});
+
+test("Windows PowerShell 5.1 transports Pi scripts through the native command host", {
+  skip: process.platform !== "win32", timeout: 30_000,
+}, async t => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const release = process.env.UMEKO_TEST_PI_RELEASE || join(root, "runtime", "releases", "coding-1.5.2");
+  const nativeHost = process.env.UMEKO_TEST_COMMAND_HOST || join(root, "build", "command-host", "umeko-command-host.exe");
+  const cwd = mkdtempSync(join(tmpdir(), "powershell-script-host-"));
+  const keys = ["PATH", "ProgramFiles", "PI_CODING_AGENT_DIR"];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const hostKey = Symbol.for("umeko:bash-job");
+  const priorHost = globalThis[hostKey];
+  let adapter, manager, closeCommandHost;
+  t.after(async () => {
+    try {
+      await adapter?.disposeAll();
+      await closeCommandHost?.();
+      if (manager) rmSync(manager.directory, { recursive: true, force: true });
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      if (priorHost === undefined) delete globalThis[hostKey];
+      else globalThis[hostKey] = priorHost;
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // 只为本测试选择系统自带的 5.1，无需改变整台机器上的安装。
+  process.env.PATH = [join(process.env.SystemRoot, "System32"), dirname(powershell)].join(";");
+  process.env.ProgramFiles = cwd;
+  process.env.PI_CODING_AGENT_DIR = cwd;
+  const { createBackgroundJobsExtension } = await import(pathToFileURL(join(release, "background-jobs.mjs")));
+  ({ closeCommandHost } = await import(pathToFileURL(join(release, "command-process.mjs"))));
+  const tools = join(release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "tools");
+  const { createPowerShellToolDefinition } = await import(pathToFileURL(join(tools, "powershell.js")));
+  const tool = createPowerShellToolDefinition(cwd);
+  let finished;
+  adapter = createBackgroundJobsExtension({ cwd, nativeHost, onCleanup: (_session, job) => { finished = job; } });
+  manager = await adapter.getManager("powershell-script");
+  let sent;
+  globalThis[hostKey] = request => {
+    assert.equal(request.shellConfig.shell.toLowerCase(), powershell.toLowerCase());
+    sent = request.command;
+    return adapter.foreground({ ...request, sessionId: "powershell-script", waitForExit: true });
+  };
+  const command = [
+    '$name = "中文"',
+    'Write-Output "普通 $name"',
+    'Write-Output "外层 `"内层 $name`""',
+    'Write-Output (1 +',
+    '  2)',
+    "Write-Error '测试错误'",
+  ].join("\n");
+  const result = await tool.execute("native-host", { command, timeout: 15 });
+  assert.equal(result.structuredContent.exit_code, 1);
+  const job = manager.list().at(-1);
+  assert.ok(finished.ppid > 0 && finished.ppid !== process.pid);
+  const host = spawnSync(powershell, [...options, `(Get-Process -Id ${finished.ppid}).Path`], {
+    encoding: "utf8", windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(host.status, 0, host.stderr);
+  assert.equal(host.stdout.trim().toLowerCase(), nativeHost.toLowerCase(), "命令由实际的宿主管理");
+  assert.deepEqual(readFileSync(job.stdoutPath, "utf8").trim().split(/\r?\n/),
+    ["普通 中文", '外层 "内层 中文"', "3"]);
+  const stderr = readFileSync(job.stderrPath, "utf8");
+  assert.match(stderr, /测试错误/);
+  assert.doesNotMatch(stderr, /#< CLIXML/);
+  const textSetup = join(root, "runtime", "powershell-text-files.ps1");
+  if (existsSync(textSetup)) {
+    const prefix = readFileSync(textSetup, "utf8").replace(/\r\n/g, "\n");
+    assert.ok(sent.includes(prefix + command), "运行时先应用文件和标准输入设置");
+    assert.match(sent.slice(sent.indexOf(command) + command.length), /Write-Error .* -ErrorAction Ignore/);
+  }
 });
 
 test("PowerShell chooses a BOM script using the final Windows launcher argv length", {
@@ -93,6 +170,19 @@ test("PowerShell chooses a BOM script using the final Windows launcher argv leng
     assert.equal(partial.status, 1);
     assert.match(partial.stdout, /Get-Location/);
     assert.equal(partial.stderr, "");
+    launch.cleanup();
+  }
+  for (const [command, expectedStatus, expectedOutput] of [
+    ["Write-Error '测试错误'; return", 1, ""],
+    ["Write-Error '测试错误'; return '中文'", 1, "中文"],
+    ["Write-Output '中文'; return", 0, "中文"],
+  ]) {
+    launch = preparePowerShellScript(powershell, options, `${prefix}${command}\n#${"a".repeat(33_000)}`, { directory });
+    assert.equal(launch.args.at(-2), "-File");
+    const run = spawnSync(launch.file, launch.args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    assert.equal(run.error, undefined);
+    assert.equal(run.status, expectedStatus, run.stderr);
+    assert.equal(run.stdout.trim(), expectedOutput);
     launch.cleanup();
   }
 });
