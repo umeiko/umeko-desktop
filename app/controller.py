@@ -109,7 +109,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantMap', notify=changed)
     def multimodalPreferences(self):
-        return copy.deepcopy(self.store.data['multimodal'])
+        from .multimodal_settings import speech_options
+        settings = copy.deepcopy(self.store.data['multimodal'])
+        speech = settings['speech']
+        provider = self.gateway.provider(speech['providerId']) if speech['providerId'] else None
+        if provider:
+            settings['speech'] = speech_options(provider, speech)
+        return settings
 
     @Property('QVariantList', notify=changed)
     def transcriptionCorrectionModels(self):

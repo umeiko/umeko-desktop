@@ -16,6 +16,7 @@ DEFAULTS = {
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
+LOCAL_TTS_PROVIDER = 'umeko-tts-provider'
 
 
 def is_generation_plugin(provider):
@@ -67,9 +68,63 @@ def provider_models(provider, kind):
         if kind in overrides:
             return overrides[kind]
         if 'generationModels' in provider:
-            return provider['generationModels']
+            models = provider['generationModels']
+            return list(provider.get('speechVoices', {})) if kind == 'speech' and not models else models
         return [model['upstream'] for model in provider.get('models', [])]
     return provider.get('imageModels' if kind == 'image' else 'generationModels', [])
+
+
+def speech_voices(provider):
+    return {**(provider.get('speechVoices') or {}), **(provider.get('speechVoiceLists') or {})}
+
+
+def update_speech_voices(provider, edits, models):
+    from umeko_provider_sdk.packages import validate_speech_voices
+    patch = validate_speech_voices(edits, ('speech',), allow_empty=True)
+    if any(model not in models for model in patch):
+        raise ValueError('请先配置音色对应的模型')
+    return {model: rows for model, rows in {**(provider.get('speechVoiceLists') or {}), **patch}.items() if model in models}
+
+
+def default_speech_voice(provider, model):
+    voices = speech_voices(provider).get(model, [])
+    return voices[0]['id'] if provider.get('api') != 'plugin' and voices else ''
+
+
+def speech_output_limits(provider):
+    # The released local TTS worker accepts only WAV and speeds from .5 to 2.
+    if provider.get('pluginId') == LOCAL_TTS_PROVIDER:
+        return ('wav',), (.5, 2)
+    return SPEECH_FORMATS, (.25, 4)
+
+
+def speech_options(provider, values):
+    formats, (slowest, fastest) = speech_output_limits(provider)
+    return {**values, 'format': values['format'] if values['format'] in formats else formats[0],
+            'speed': min(fastest, max(slowest, values['speed']))}
+
+
+def preserve_legacy_speech_voice(data):
+    row = data['multimodal']['speech']
+    model, voice = row['model'], row['voice']
+    if not model or not voice or len(model) > 200 or len(voice) > 200:
+        return
+    provider = next((p for p in data['providers'] if p['id'] == row['providerId']), None)
+    if not provider or (provider.get('api') != 'speech' and (
+            provider.get('api') != 'plugin' or 'speech' not in provider.get('generationCapabilities', []))):
+        return
+    voices = speech_voices(provider).get(model, [])
+    if len(voices) < 100 and not any(item['id'] == voice for item in voices):
+        provider['speechVoiceLists'] = {**(provider.get('speechVoiceLists') or {}),
+                                        model: [*voices, {'id': voice, 'name': voice[:80]}]}
+
+
+def repair_edited_voice(row, provider, edits):
+    if row['providerId'] != provider['id'] or row['model'] not in edits:
+        return row
+    if row['voice'] in {voice['id'] for voice in speech_voices(provider).get(row['model'], [])}:
+        return row
+    return {**row, 'voice': default_speech_voice(provider, row['model'])}
 
 
 def clear_selections(settings, provider_ids):

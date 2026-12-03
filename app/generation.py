@@ -21,7 +21,7 @@ import urllib.request
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
-from .multimodal_settings import MULTIMODAL_APIS, normalize
+from .multimodal_settings import MULTIMODAL_APIS, normalize, speech_options
 from .provider_errors import format_http_error, safe_text
 
 MAX_RESPONSE = 48 * 1024 * 1024
@@ -66,6 +66,8 @@ def selection(data, kind):
         profile(provider, model)
     if kind == 'speech' and provider.get('api') != 'plugin' and not settings.get('voice', '').strip():
         raise ValueError('请先配置语音 voice')
+    if kind == 'speech':
+        settings = speech_options(provider, settings)
     return provider, model, settings
 
 
