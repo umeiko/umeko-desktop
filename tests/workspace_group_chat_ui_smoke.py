@@ -102,6 +102,7 @@ def run(folder):
                          'model': 'fixture', 'provider': 'local', **extra})
     store.save_sessions(sessions)
     app, engine, backend = create_application()
+    assert backend.saveDesktopSettings('{"composerSuggestions":false}')
     window = engine.rootObjects()[0]
     window.setTitle('Umeko · 会话群聊预览')
     group = backend.sessionGroup
