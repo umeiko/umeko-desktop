@@ -364,6 +364,26 @@ class Snapshot:
                        question_count=self.question_count-questions, row_metadata=self.row_metadata[start:],
                        focus_row=max(0, self.count-start-1))
 
+    def last_user_prompt(self):
+        """Read the original user text, not display fragments or attachment paths."""
+        with connect(self.database) as db, Path(self.source).open('rb') as source:
+            db.execute('BEGIN')
+            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
+                raise StaleIndex('Transcript index has been refreshed')
+            entries = db.execute("""
+                SELECT e.offset,e.length FROM questions q
+                JOIN display d ON q.row=d.seq JOIN native n ON d.first_native=n.pos
+                JOIN entries e ON e.id=n.id
+                WHERE q.row < ? AND e.role='user' ORDER BY q.seq DESC
+            """, (self.row_offset + self.count,))
+            for entry in entries:
+                source.seek(entry['offset'])
+                message = json.loads(source.read(entry['length'])).get('message', {})
+                text, _ = split_attachments(content_text(message.get('content', '')))
+                if text.strip():
+                    return text
+        return ''
+
     def copy_text(self, row):
         with connect(self.database) as db, Path(self.source).open('rb') as source:
             db.execute('BEGIN')

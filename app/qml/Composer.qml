@@ -20,6 +20,8 @@ Item {
     signal messageSent()
     property bool slashDismissed: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    readonly property bool canRecallPrompt: visible && enabled && !launchMode && prompt.activeFocus
+        && !prompt.inputMethodComposing && prompt.text.length === 0 && attachmentItems.length === 0
     function chooseSlash(entry) {
         if (entry.group === "命令") {
             setText(entry.command + " ")
@@ -47,7 +49,13 @@ Item {
         const accepted = steering ? backend.steer(prompt.text) : backend.send(prompt.text)
         if (accepted) messageSent()
     }
-    Connections { target: backend; function onEditorText(text) { root.setText(text) } }
+    Connections {
+        target: backend
+        function onEditorText(text) { root.setText(text) }
+        function onUserPromptRecalled(text) {
+            if (root.canRecallPrompt) root.setText(text)
+        }
+    }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
     Connections {
         target: root.dictation
@@ -115,6 +123,10 @@ Item {
                         } else if (event.key === Qt.Key_Escape) {
                             root.slashDismissed = true; event.accepted = true
                         }
+                    } else if (event.key === Qt.Key_Up && event.modifiers === Qt.NoModifier
+                               && root.canRecallPrompt) {
+                        backend.recallLastUserPrompt()
+                        event.accepted = true
                     }
                 }
                 // "/btw <question>" sends the side question instead of picking a menu row.

@@ -110,6 +110,19 @@ class TranscriptIndexTests(unittest.TestCase):
         self.assertEqual(second.question_count, 2)
         self.assertEqual(second.question(1), {'row':2,'title':'next question'})
 
+    def test_last_user_prompt_recovers_complete_text_without_attachment_metadata(self):
+        from app.message_attachments import attachment_prompt
+        prompt = '第一行  \n第二行\n' + '字' * (FRAGMENT_CHARS + 20)
+        files = [{'kind':'file', 'path':'C:/fixtures/synthetic.txt'}]
+        self.write([
+            self.message('u', None, 'user', attachment_prompt(prompt, files)),
+            self.message('a', 'u', 'assistant', 'answer'),
+            self.message('out', 'a', 'user', 'other branch'),
+            self.message('next', 'a', 'user', attachment_prompt('', files)),
+            self.message('end', 'next', 'assistant', 'answer'),
+        ])
+        self.assertEqual(self.repo.open(self.file, leaf='end').last_user_prompt(), prompt)
+
     def test_question_titles_load_once_per_revision(self):
         self.write([self.message('u1',None,'user','first'), self.message('a1','u1','assistant','one'),
                     self.message('u2','a1','user','second'), self.message('a2','u2','assistant','two')])

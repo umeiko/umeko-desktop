@@ -298,6 +298,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._remote_network_settings_changed()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
+    userPromptRecalled = Signal(str)
 
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
@@ -392,6 +393,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._closing = False
         self._transcript_warmup = None
         self._copy_request = 0
+        self._prompt_recall_epoch = 0
+        self._prompt_recall_job = None
         self._side_selection_jobs = deque()
         self._selection_attachment = None
         self._selection_epoch = 0
@@ -730,7 +733,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def setDraft(self, text):
+        if text != self._view.draft:
+            self._prompt_recall_epoch += 1
         self._view.draft = text
+
+    @staticmethod
+    def _tail_user_prompt(record):
+        for message in reversed(record.messages):
+            if message.get('role') == 'user':
+                text, _ = split_attachments(message.get('text', ''))
+                if text.strip():
+                    return text
+        return ''
+
+    @Slot()
+    def recallLastUserPrompt(self):
+        record = self._view
+        if record.draft or record.attachments:
+            return
+        text = self._tail_user_prompt(record)
+        if text:
+            self.userPromptRecalled.emit(text)
+        elif record.transcript is not None:
+            context = (self._view_open_generation, self._prompt_recall_epoch, record.transcript)
+            if self._prompt_recall_job != context:
+                self._prompt_recall_epoch += 1
+                self._prompt_recall_job = (context[0], self._prompt_recall_epoch, context[2])
+                self._job(f'recall-prompt:{context[0]}:{self._prompt_recall_epoch}', context[2].last_user_prompt)
 
     @Property(str, notify=chatChanged)
     def greeting(self):
@@ -3151,6 +3180,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit('无法附加所选内容：' + result['value'])
             if epoch == self._selection_epoch and self._side_selection_jobs:
                 self._job(name, self._side_selection_jobs[0])
+            return
+        if name.startswith('recall-prompt:'):
+            context = self._prompt_recall_job
+            if context is None or name != f'recall-prompt:{context[0]}:{context[1]}':
+                return
+            self._prompt_recall_job = None
+            record = self._view
+            if (result['ok'] and context[:2] == (self._view_open_generation, self._prompt_recall_epoch)
+                    and context[2] is record.transcript and not record.draft and not record.attachments):
+                text = self._tail_user_prompt(record) or result['value']
+                if text:
+                    self.userPromptRecalled.emit(text)
             return
         if name.startswith('copy-chat:'):
             if int(name.split(':', 1)[1]) != self._copy_request:
