@@ -669,7 +669,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
-        self._chat_model.update(self._view.messages, dirty_from=dirty)
+        self._chat_model.update(self._view.messages, dirty_from=dirty, preparing_tools=self._view.preparing_tools)
         self._view.projection_dirty_from = None
         if count != self._chat_model.rowCount():
             self.messageCountChanged.emit()
@@ -1341,6 +1341,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+
+    @Slot(str, str, result=bool)
+    def moveProject(self, project_id, before_id=""):
+        """Reorder the sidebar project folders, keeping pinned ones grouped on top."""
+        projects = self.store.data["projects"]
+        source = next((p for p in projects if p.get("id") == project_id), None)
+        if source is None or before_id == project_id:
+            return False
+        target = next((p for p in projects if p.get("id") == before_id), None) if before_id else None
+        if (before_id and target is None) or (target is not None and bool(target.get("pinned")) != bool(source.get("pinned"))):
+            return False
+        ordered = [p for p in projects if p is not source]
+        ordered.insert(next((i for i, p in enumerate(ordered) if p is target), len(ordered)) if target is not None else len(ordered), source)
+        if ordered == projects:
+            return False
+        projects[:] = ordered
+        self.store.save()
+        self.chatChanged.emit()
+        return True
 
     @Slot(str)
     def toggleProject(self, project_id):
