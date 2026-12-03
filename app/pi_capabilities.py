@@ -36,6 +36,8 @@ def effective(value):
 
 def plugin_enabled(value,source,default=True):
     profile=effective(value)
+    if source.startswith('mcp:'):
+        return plugin_enabled(value, 'builtin:mcp') and profile['plugins'].get(source, default)
     return profile['plugins'].get(source, source=='native' or (profile['base']=='full' and default))
 
 def tool_enabled(value,tool,default=True):
@@ -44,10 +46,13 @@ def tool_enabled(value,tool,default=True):
 
 def catalog(resources):
     tools={name:{'name':name,'description':'','owner':'native','source':'builtin:'+name} for name in CORE}
+    mcp_owners = {tool['name']: 'mcp:' + server['name']
+                  for server in resources.get('mcp', []) for tool in server.get('tools', [])}
     for row in resources.get('toolCatalog',resources.get('allTools',[])):
         if not isinstance(row,dict) or not isinstance(row.get('name'),str):continue
         row=copy.deepcopy(row)
-        row['owner']=row.get('owner') or ('native' if row['name'] in CORE and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
+        owner = mcp_owners.get(row['name']) if row.get('owner') in (None, 'builtin:mcp') else None
+        row['owner']=owner or row.get('owner') or ('native' if row['name'] in CORE and row.get('source') in ('builtin:'+row['name'],'builtin','Pi') else 'builtin:mcp' if row['name'].startswith('mcp__') else row.get('source','Pi'))
         tools[row['name']]=row
     return list(tools.values())
 

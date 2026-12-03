@@ -26,10 +26,11 @@ class Manager(QObject):
             extensions=[{'id': str(n), 'path':'builtin:fixture'+str(n), 'name': 'fixture', 'info':{'description':'Local example'}} for n in range(250)],
             uninstallPackage=lambda identifier: None)
         self.calls, self.frames, self.replies = [], [], {}
-        self.b = SimpleNamespace(piManagement=management, busy=False, kernelBusy=False,
+        self.b = SimpleNamespace(piManagement=management, language='zh', busy=False, kernelBusy=False,
             pendingApproval={}, _view=SimpleNamespace(extension_modes={}, resources={},busy=False,action='idle'), _umeko_control=SimpleNamespace(execute=self.execute))
         self.b.store = SimpleNamespace(data={'desktop': {'remoteWorkspaceEnabled': False}})
         management.controller = self.b
+        management.mcp_text = lambda code, **values: PiManagement.mcp_text(management, code, **values)
         management.inventory_current = lambda record: PiManagement.inventory_current(management, record)
         from app.tool_visibility import catalog
         management.capability_extensions=lambda:catalog(self.b._view,management.extensions)
@@ -72,6 +73,75 @@ class WidgetHostTests(unittest.TestCase):
             'arguments': args or {}, 'session': session or dict(self.manager._session)})
         self.app.processEvents()
         return identifier
+
+    def test_mcp_preview_is_redacted_and_confirmation_consumes_it_once(self):
+        from app.mcp_import import public_mcp_check
+
+        widget = 'pi-manager'
+        self.manager.entries[widget] = {'name': widget, 'builtin': True, 'permissions': ['pi.read', 'pi.manage']}
+        self.manager.workers[widget] = {'ready': True}
+        app = self.manager.b.piManagement
+        secret = 'test-token-should-not-be-visible'
+        config = {'url': 'https://example.invalid/mcp?key=' + secret,
+                  'headers': {'Authorization': 'Bearer ' + secret, 'X-Token': 'Bearer ${TOKEN}'}}
+        committed = []
+
+        progress_events = []
+        self.manager.hostResponse.connect(lambda _, ticket, value: progress_events.append((ticket, value)) if 'progress' in value else None)
+
+        def check(args, callback, progress):
+            checked = {'entries': [{'name': 'sample', 'config': config}], 'path': '/fixture/.pi/mcp.json',
+                       'issues': [], 'conflicts': []}
+            progress([{'name': 'sample', 'state': 'connecting', 'count': 0}])
+            callback({'text': args['text'], 'replace': False}, public_mcp_check(checked, True, True))
+
+        app.check_mcp = check
+        def commit(value, callback, progress):
+            committed.append(value)
+            progress([{'name': 'sample', 'state': 'installing', 'count': 0}])
+            callback({'ok': True})
+        app.commit_mcp = commit
+
+        def request(operation, arguments, *, owner=widget, page=True):
+            identifier = self.host.request_for(owner, {'operation': operation, 'arguments': arguments,
+                                                       'session': dict(self.manager._session)}, page=page)
+            self.app.processEvents()
+            return identifier
+
+        check_args = {'text': json.dumps(config), 'project': True}
+        rejected = request('pi.mcpCheck', check_args, owner='a')
+        self.assertFalse(self.manager.replies[rejected]['ok'])
+        rejected = request('pi.mcpCheck', check_args, page=False)
+        self.assertFalse(self.manager.replies[rejected]['ok'])
+        ticket = request('pi.mcpCheck', check_args)
+        checked = self.manager.replies[ticket]['result']
+        self.assertEqual(progress_events, [(ticket, {'progress': [{'name': 'sample', 'state': 'connecting', 'count': 0}]})])
+        self.assertNotIn(secret, json.dumps(checked))
+        self.assertEqual(checked['configs']['sample']['headers'], {'Authorization': '••••', 'X-Token': 'Bearer ${TOKEN}'})
+        self.manager.b.busy = True
+        add = request('pi.mcpAdd', {'id': checked['id']})
+        self.assertEqual(committed, [])
+        self.assertNotIn(secret, self.host._approval['detail'])
+        self.host.respondApproval(True)
+        self.assertTrue(self.manager.replies[add]['ok'])
+        self.assertEqual(committed, [{'text': check_args['text'], 'replace': False}])
+        self.assertEqual(progress_events[-1], (add, {'progress': [{'name': 'sample', 'state': 'installing', 'count': 0}]}))
+        reused = request('pi.mcpAdd', {'id': checked['id']})
+        self.assertFalse(self.manager.replies[reused]['ok'])
+
+        callbacks, cancelled, discarded = [], [], []
+        app.check_mcp = lambda args, callback, progress: callbacks.append(callback)
+        app.cancel_mcp_test = lambda: cancelled.append(True)
+        app.discard_mcp = discarded.append
+        ticket = request('pi.mcpCheck', check_args)
+        request('pi.mcpCancel', {'id': ticket}, owner='a')
+        self.assertFalse(cancelled)
+        request('pi.mcpCancel', {'id': ticket})
+        self.assertEqual(cancelled, [True])
+        prepared = {'stage': '/test-only'}
+        callbacks[0](prepared, {})
+        self.assertEqual(discarded, [prepared])
+        self.assertEqual(self.manager.replies[ticket]['code'], 'cancelled')
 
     def test_im_calls_require_the_authorized_application_worker(self):
         from app.im_widget_channel import OPERATIONS, WIDGET_ID

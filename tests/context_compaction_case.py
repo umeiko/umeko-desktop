@@ -101,6 +101,7 @@ class ContextCompactionTests(unittest.TestCase):
         agent.mkdir(); workspace.mkdir()
         (agent / "settings.json").write_text(json.dumps({"compaction": {"keepRecentTokens": 50, "reserveTokens": 100}}), encoding="utf-8")
         self.backend = Controller(ROOT)
+        self.backend.store.data['desktop']['composerSuggestions'] = False
         self.model_resets = []
         self.backend.messageModel.modelReset.connect(lambda: self.model_resets.append(self.backend._view.key))
         self.adapter = FixtureProvider()

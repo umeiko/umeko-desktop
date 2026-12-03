@@ -68,6 +68,7 @@ smokes=(
   tests/desktop_pet_drag_ui_smoke.py
   tests/subagent_pane_ui_smoke.py
   tests/multimodal_ui_smoke.py
+  tests/voice_input_ui_smoke.py
   tests/image_providers_ui_smoke.py
   tests/auxiliary_vision_ui_smoke.py
   tests/appearance_ui_smoke.py
@@ -96,6 +97,7 @@ smokes=(
   tests/login_startup_ui_smoke.py
   tests/login_startup_launch_smoke.py
   tests/sidebar_highlight_ui_smoke.py
+  tests/sidebar_scrollbar_ui_smoke.py
   tests/chat_loading_ui_smoke.py
   tests/recent_history_ui_smoke.py
   tests/scroll_paging_ui_smoke.py
@@ -105,6 +107,7 @@ smokes=(
   tests/subagent_report_status_ui_smoke.py
   tests/conversation_search_ui_smoke.py
   tests/sidebar_menu_position_ui_smoke.py
+  tests/sidebar_project_reorder_ui_smoke.py
   tests/pi_manager_initial_tools_ui_smoke.py
   tests/slash_commands_ui_smoke.py
   tests/large_markdown_ui_smoke.py
