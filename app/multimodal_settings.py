@@ -12,7 +12,7 @@ DEFAULTS = {
     'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0, 'toolEnabled': True},
     'video': {'providerId': '', 'model': '', 'seconds': '', 'size': '', 'toolEnabled': True},
     'transcription': {'providerId': '', 'model': '', 'correctionProviderId': '', 'correctionModel': '',
-                      'toolEnabled': False, 'voiceInputEnabled': False},
+                      'toolEnabled': False, 'voiceInputEnabled': False, 'microphoneId': ''},
 }
 IMAGE_FORMATS = ('', 'png', 'jpeg', 'webp')
 SPEECH_FORMATS = ('mp3', 'opus', 'aac', 'flac', 'wav', 'pcm')
@@ -128,8 +128,16 @@ def repair_edited_voice(row, provider, edits):
 
 
 def clear_selections(settings, provider_ids):
-    return {kind: {**row, 'providerId': '', 'model': ''} if row['providerId'] in provider_ids else row
-            for kind, row in settings.items()}
+    cleared = {}
+    for kind, row in settings.items():
+        if row['providerId'] in provider_ids:
+            updated = {**row, 'providerId': '', 'model': ''}
+            if kind == 'transcription':
+                updated['voiceInputEnabled'] = False
+            cleared[kind] = updated
+        else:
+            cleared[kind] = row
+    return cleared
 
 
 def repair_correction_selection(data):

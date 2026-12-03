@@ -131,7 +131,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                 saved = Store(Path(directory)).data['multimodal']['transcription']
                 self.assertEqual(saved, {'providerId': asr['id'], 'model': 'asr-model',
                                          'correctionProviderId': llm['providerId'], 'correctionModel': llm['model'],
-                                         'toolEnabled': False, 'voiceInputEnabled': True})
+                                         'toolEnabled': False, 'voiceInputEnabled': True, 'microphoneId': ''})
                 self.assertIsNone(generation_config(controller.store.data)['transcription'])
                 controller.removeProvider(llm['providerId'])
                 self.assertEqual(controller.multimodalPreferences['transcription'],

@@ -215,7 +215,7 @@ def run():
                     switch = find(window, kind + 'ToolEnabled')
                     assert not switch.isEnabled() and not switch.property('checked')
                 if kind == 'transcription':
-                    assert not find(window, 'voiceInputEnabled').isEnabled()
+                    assert not find(window, 'transcriptionVoiceInputToggle').isEnabled()
                 click('backMultimodalSettings')
 
             fixture = Path(profile) / 'provider-fixture'
@@ -280,26 +280,36 @@ def run():
                   lambda: str(warnings))
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
             assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
-            mic_toggle = find(window, 'voiceInputEnabled')
+            mic_toggle = find(window, 'transcriptionVoiceInputToggle')
             assert mic_toggle.isEnabled()
             mic_toggle.setProperty('checked', True)
-            click('voiceInputEnabled')
+            click('transcriptionVoiceInputToggle')
             assert Store(Path(profile)).data['multimodal']['transcription']['voiceInputEnabled']
             mic_toggle.setProperty('checked', False)
-            click('voiceInputEnabled')
+            click('transcriptionVoiceInputToggle')
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
                           'correctionProviderId': backend.store.data['providers'][0]['id'],
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
-                          'voiceInputEnabled': False}
+                          'voiceInputEnabled': False, 'microphoneId': ''}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            assert not backend.voiceInput.enabled
+            voice_toggle = find(window, 'transcriptionVoiceInputToggle')
+            voice_toggle.setProperty('checked', True)
+            click('transcriptionVoiceInputToggle')
+            configured_enabled = {**configured, 'voiceInputEnabled': True}
+            until(lambda: Store(Path(profile)).data['multimodal']['transcription'] == configured_enabled,
+                  lambda: str(warnings))
+            assert backend.voiceInput.enabled
             click('backMultimodalSettings')
             category('transcription')
             assert find(window, 'transcriptionCorrectionModel').property('displayText') == 'Chat LLM / test-image-model'
+            assert find(window, 'transcriptionVoiceInputToggle').property('checked') is True
             if os.environ.get('UMEKO_TRANSCRIPTION_SCREENSHOT'):
                 screenshot(window, Path(os.environ['UMEKO_TRANSCRIPTION_SCREENSHOT']))
             assert manager.uninstall('fixture-transcription', manifest['version'])
             assert backend.multimodalPreferences['transcription'] == {
-                **configured, 'providerId': '', 'model': ''}
+                **configured_enabled, 'providerId': '', 'model': '', 'voiceInputEnabled': False}
+            assert not backend.voiceInput.enabled
             assert backend.removeMultimodalProvider(native_id)
             assert backend.saveMultimodalSettings(json.dumps({'transcription': {'correctionProviderId': ''}}))
 
@@ -420,8 +430,9 @@ def run():
             click('backMultimodalSettings')
             assert find(window, 'apiProvidersSection').isVisible()
             screenshot_dir = ROOT / 'docs/images'
-            screenshot_dir.mkdir(exist_ok=True)
             capture = '--screenshots' in sys.argv
+            if capture:
+                screenshot_dir.mkdir(parents=True, exist_ok=True)
             for language, permission in (('zh', 'auto'), ('en', 'ask')):
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)

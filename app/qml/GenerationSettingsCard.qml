@@ -115,18 +115,6 @@ SectionCard {
                 root.save({toolEnabled: value})
             }
         }
-        Switch {
-            objectName: "voiceInputEnabled"
-            visible: root.kind === "transcription"
-            text: I18n.t("启用语音输入功能")
-            enabled: root.toolReady
-            checked: root.toolReady && root.saved.voiceInputEnabled === true
-            onClicked: {
-                const value = checked
-                checked = Qt.binding(() => root.toolReady && root.saved.voiceInputEnabled === true)
-                root.save({voiceInputEnabled: value})
-            }
-        }
         Picker {
             id: modelPicker
             objectName: root.kind + "GenerationModel"; Layout.fillWidth: true

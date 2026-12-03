@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib
+import inspect
 import json
 import shutil
 import sys
@@ -314,19 +315,32 @@ class ProviderPlugins(QObject):
             method = client.generate_image if kind == 'image' else client.generate_speech
             return method(model, text, parameters)
 
-    def transcribe(self, provider_id, model, audio, filename):
+    def transcribe(self, provider_id, model, audio, parameters):
         _, (manifest, _, _) = self._package(self._record(provider_id))
-        if 'transcription' not in manifest['generationCapabilities']:
-            raise ProviderError('该供应商未声明音频识别能力')
+        if 'transcription' not in manifest.get('generationCapabilities', []):
+            raise ProviderError('该供应商未声明语音转写能力')
         with self._lease(provider_id) as client:
-            return client.transcribe_audio(model, audio, filename)
+            params = list(inspect.signature(client.transcribe_audio).parameters)
+            if len(params) >= 3 and params[2] == 'filename':
+                filename = parameters.get('filename', 'audio.wav') if isinstance(parameters, dict) else str(parameters)
+                return client.transcribe_audio(model, audio, filename)
+            return client.transcribe_audio(model, audio, parameters)
 
-    def stream_transcription(self, provider_id, model, sample_rate, frames, on_partial):
+    @contextmanager
+    def transcription_stream(self, provider_id, model, parameters):
         _, (manifest, _, _) = self._package(self._record(provider_id))
-        if 'transcription' not in manifest['generationCapabilities']:
-            raise ProviderError('该供应商未声明音频识别能力')
+        if 'transcription' not in manifest.get('generationCapabilities', []):
+            raise ProviderError('该供应商未声明语音转写能力')
         with self._lease(provider_id) as client:
-            return client.stream_transcription(model, sample_rate, frames, on_partial)
+            session = client.open_transcription_stream(model, parameters)
+            try:
+                yield session
+            finally:
+                if session is not None and hasattr(session, 'close'):
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
 
     def _idle(self, provider_id):
         if self.closed: raise ProviderError("应用正在关闭")

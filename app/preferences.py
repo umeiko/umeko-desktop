@@ -179,6 +179,10 @@ class PreferencesMixin:
                         raise ValueError('请选择已配置的聊天模型用于文本纠错')
                 if not row['providerId']:
                     row['model'] = ''
+                    if kind == 'transcription':
+                        if row.get('voiceInputEnabled') and 'voiceInputEnabled' in patch.get('transcription', {}):
+                            raise ValueError('请先选择语音转写模型后再开启语音输入')
+                        row['voiceInputEnabled'] = False
                     if kind == 'speech':
                         row['voice'] = ''
                     continue
@@ -213,6 +217,8 @@ class PreferencesMixin:
             return False
         if generation_config(self.store.data) != tools:
             self._restart_pi()
+        if hasattr(self, '_voice_input') and self._voice_input is not None:
+            self._voice_input.settings_changed()
         self.changed.emit()
         return True
 
