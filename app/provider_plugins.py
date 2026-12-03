@@ -26,7 +26,7 @@ from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
 from .multimodal_settings import (
-    clear_selections, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
+    clear_selections, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
     repair_edited_voice, update_speech_voices,
 )
 from .storage import protect
@@ -305,6 +305,16 @@ class ProviderPlugins(QObject):
         with self._lease(provider_id) as client:
             yield from client.events(model, messages, tools, max_tokens, parameters)
 
+    def embeddings(self, provider_id, model, inputs, parameters):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if manifest.get('generationCapabilities') != ['embedding']:
+            raise ProviderError('该供应商未声明向量嵌入能力')
+        with self._lease(provider_id) as client:
+            try:
+                return client.embeddings(model, inputs, parameters)
+            except ProviderError as error:
+                raise ProviderError(self._public_error(provider_id, error)) from None
+
     def generate(self, provider_id, kind, model, text, parameters, on_progress=None):
         _, (manifest, _, _) = self._package(self._record(provider_id))
         if kind not in manifest.get('generationCapabilities', []):
@@ -494,7 +504,7 @@ class ProviderPlugins(QObject):
     @Property("QVariantList", notify=changed)
     def chatRows(self):
         return [self._account_row(record) for record in self.c.store.data["providers"]
-                if record["api"] == "plugin" and not is_generation_plugin(record)]
+                if record["api"] == "plugin" and (not is_generation_plugin(record) or is_embedding_plugin(record))]
 
     @Slot(str, result="QVariantList")
     def accountRows(self, provider_id):
@@ -510,7 +520,7 @@ class ProviderPlugins(QObject):
                "cardStatus": "", "busy": identifier in self.busy,
                "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
                "loginCancellable": identifier in self._login_cancels and not self._login_cancels[identifier].is_set()}
-        if is_generation_plugin(record):
+        if is_generation_plugin(record) and not is_embedding_plugin(record):
             row["generationModels"] = {kind: provider_models(record, kind)
                                        for kind in record.get("generationCapabilities", [])}
         try:
@@ -601,7 +611,7 @@ class ProviderPlugins(QObject):
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
             manifest, _, _ = unpack_package(path, staging)
-            if chat_only and manifest['generationCapabilities']:
+            if chat_only and manifest['generationCapabilities'] not in ([], ['embedding']):
                 raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
                 raise ProviderError("这个 ZIP 不支持当前的多模态类型")
@@ -628,7 +638,7 @@ class ProviderPlugins(QObject):
                         destination.rename(staging)
                     raise
                 self._notify(save=False)
-            if kind is None and is_generation_plugin(record):
+            if kind is None and is_generation_plugin(record) and not is_embedding_plugin(record):
                 self.c.toast.emit("供应商已导入，请在对应的多模态设置中登录并刷新模型")
             else:
                 self.c.toast.emit("供应商已导入，请在当前页面登录并刷新模型")
@@ -788,7 +798,7 @@ class ProviderPlugins(QObject):
             record = self._record(provider_id)
             result = payload["result"]
             if "models" in result:
-                if is_generation_plugin(record):
+                if is_generation_plugin(record) and not is_embedding_plugin(record):
                     rows = result["models"]
                     if not isinstance(rows, list):
                         raise ProviderError("供应商返回的模型列表无效")
