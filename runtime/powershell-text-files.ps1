@@ -5,9 +5,8 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
 
 if ($PSVersionTable.PSVersion.Major -eq 5) {
     $PSDefaultParameterValues['Set-Content:Encoding'] = 'UTF8'
-    $PSDefaultParameterValues['Out-File:Encoding'] = {
-        if ('Append' -notin $args[0].BoundParameters) { 'UTF8' }
-    }
+    # 让 > 和 >> 使用同一编码，两者都调用 Out-File。
+    $PSDefaultParameterValues['Out-File:Encoding'] = 'UTF8'
 }
 
 # 追加到已有文件时沿用原编码。新建文件继续使用该版本的 UTF-8 写入方式。
