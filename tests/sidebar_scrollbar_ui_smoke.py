@@ -102,6 +102,12 @@ try:
 
     assert bar.isVisible(), "No scroll bar for an overflowing sidebar"
     assert not warnings, "\n".join(warnings)
+    # The bar stays invisible until the pointer is inside the panel.
+    QTest.mouseMove(window, QPoint(900, 400))
+    QTest.qWait(350)
+    assert bar.property("opacity") < .05, ("Scroll bar showed without hovering the sidebar", bar.property("opacity"))
+    QTest.mouseMove(window, QPoint(40, 110))
+    wait_for(lambda: bar.property("opacity") > .9, "Scroll bar did not fade in while hovering the sidebar")
     assert abs(bar.height() - listing.height()) < .5, (bar.height(), listing.height())
     assert 0 < bar.property("size") < 1, bar.property("size")
     handle = find("sidebarResizeHandle")
@@ -156,6 +162,10 @@ try:
     wait_for(lambda: not window.property("searchVisible"), "conversation search did not close")
     wait_for(lambda: bar.isVisible(), "Scroll bar did not return after searching")
 
+    # Leaving the panel starts the fade-out right away.
+    QTest.mouseMove(window, QPoint(900, 400))
+    wait_for(lambda: bar.property("opacity") < .05, "Scroll bar did not fade out when leaving the sidebar")
+
     # A collapsed sidebar must not leave the bar behind.
     window.setProperty("sidebarCollapsed", True)
     wait_for(lambda: not bar.isVisible(), "Scroll bar stayed visible while the sidebar collapsed")
@@ -164,7 +174,7 @@ try:
     wait_for(lambda: bar.isVisible(), "Scroll bar did not return after expanding the sidebar")
 
     assert not warnings, "\n".join(warnings)
-    print("SIDEBAR_SCROLLBAR_OK: hidden when short, drag/wheel sync, last row reachable, hides on search/collapse")
+    print("SIDEBAR_SCROLLBAR_OK: hover fade, drag/wheel sync, last row reachable, hides on search/collapse")
 finally:
     backend.close()
     import shiboken6

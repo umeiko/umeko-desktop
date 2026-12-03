@@ -505,6 +505,8 @@ ApplicationWindow {
         visible: width > 0.5; clip: true
         anchors.top: parent.top; anchors.bottom: parent.bottom
         color: Theme.sidebar
+        // Only reveal the list scroll bar while the pointer is in the panel.
+        HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
         Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: Theme.line }
         Item {
             // Keep content at its expanded width while the outer panel reveals or clips it.
@@ -582,6 +584,8 @@ ApplicationWindow {
                     width: 7; padding: 1
                     policy: ScrollBar.AsNeeded
                     visible: size < 1
+                    opacity: sidebarHover.hovered || pressed ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                     hoverEnabled: true
                     contentItem: Rectangle {
                         implicitWidth: 5
