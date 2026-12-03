@@ -69,9 +69,11 @@ def validate_folder(folder):
         raise ProviderError("Provider description must be a string")
     manifest["description"] = description.strip()
     capabilities = manifest.get('generationCapabilities', [])
-    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video', 'transcription') for item in capabilities)
+    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video', 'transcription', 'embedding') for item in capabilities)
             or len(set(capabilities)) != len(capabilities)):
-        raise ProviderError('generationCapabilities must list image, speech, video and/or transcription without duplicates')
+        raise ProviderError('Unknown or repeated generationCapabilities entry')
+    if 'embedding' in capabilities and capabilities != ['embedding']:
+        raise ProviderError('An embedding Provider must declare embedding as its only generation capability')
     manifest['generationCapabilities'] = capabilities
     if 'speechVoices' in manifest:
         manifest['speechVoices'] = validate_speech_voices(manifest['speechVoices'], capabilities)
@@ -98,7 +100,7 @@ def validate_folder(folder):
     return manifest, config, schema
 
 
-def validate_speech_voices(value, capabilities):
+def validate_speech_voices(value, capabilities, *, allow_empty=False):
     """A bounded, optional model-to-voices catalog. Voice IDs remain opaque."""
     def valid_text(text, limit):
         return (isinstance(text, str) and 0 < len(text) <= limit and text == text.strip()
@@ -108,7 +110,7 @@ def validate_speech_voices(value, capabilities):
         raise ProviderError('speechVoices must be an object for a speech provider')
     catalog = {}
     for model, voices in value.items():
-        if not valid_text(model, 200) or not isinstance(voices, list) or not 0 < len(voices) <= 100:
+        if not valid_text(model, 200) or not isinstance(voices, list) or len(voices) > 100 or (not voices and not allow_empty):
             raise ProviderError('Invalid speech voice catalog')
         seen = set()
         rows = []

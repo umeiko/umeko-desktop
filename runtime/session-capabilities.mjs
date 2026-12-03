@@ -16,13 +16,16 @@ export function effectiveProfile(value) {
 }
 export function pluginSelection(value, source, nativeEnabled = true) {
   const profile=effectiveProfile(value);
+  if (source.startsWith('mcp:')) {
+    return pluginSelection(value, 'builtin:mcp') && (profile.plugins[source] ?? nativeEnabled);
+  }
   if (typeof profile.plugins[source]==='boolean') return profile.plugins[source];
   return source==='native' || (profile.base==='full' && nativeEnabled);
 }
 export function sourceOf(tool) {
   const source=tool.sourceInfo?.path || tool.source;
   if (CORE_TOOLS.includes(tool.name) && (source==='builtin:'+tool.name || source==='native' || (!source && tool.sourceInfo?.kind==='builtin'))) return 'native';
-  if (tool.name.startsWith('mcp__')) return 'builtin:mcp';
+  if (tool.name.startsWith('mcp__')) return tool.owner || 'builtin:mcp';
   return tool.owner || tool.sourceInfo?.path || tool.source || 'Pi';
 }
 export function toolSelection(value, tool, nativeEnabled = true) {
@@ -46,7 +49,7 @@ export function controlledExtensions(value, rows, legacy = {}) {
   }
   return overrides;
 }
-export function collectToolCatalog(session) {
+export function collectToolCatalog(session, mcpTools = new Map()) {
   const tools=new Map();
   // Extension definitions survive tool allow/deny filtering, so disabled tools
   // remain visible and can be re-enabled after reload. Dynamic MCP tools too.
@@ -59,5 +62,5 @@ export function collectToolCatalog(session) {
   }
   for(const tool of session.getAllTools()) tools.set(tool.name,{name:tool.name,description:tool.description,parameters:tool.parameters,
     exposure:tool.exposure,source:tool.sourceInfo?.path || tool.sourceInfo?.kind || 'Pi',owner:sourceOf(tool)});
-  return [...tools.values()];
+  return [...tools.values()].map(tool => ({...tool, ...mcpTools.get(tool.name)}));
 }

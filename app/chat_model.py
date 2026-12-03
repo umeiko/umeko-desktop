@@ -37,6 +37,7 @@ class ChatModel(QAbstractListModel):
         self._source_starts = []
         self._source_count = 0
         self._source = None
+        self._preparing_index = None
         self.snapshot = None
         self._generation = 0
         self._pending, self._failed = set(), set()
@@ -634,10 +635,13 @@ class ChatModel(QAbstractListModel):
         if index.isValid() and role == self.MessageRole and index.row() < self.rowCount():
             return self.message(index.row())
 
-    def update(self, messages, dirty_from=None):
+    def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages
         first = start = 0
+        preparing_index = next((index for index in range(len(source) - 1, -1, -1)
+                                if source[index].get('role') == 'assistant' and not source[index].get('customType')), None) if preparing_tools else None
         if dirty_from is not None and self._source is source and self._source_starts and len(source) >= self._source_count:
+            dirty_from = min(index for index in (dirty_from, self._preparing_index, preparing_index) if index is not None)
             # An appended terminal transition belongs to the event's first row,
             # even if ordinary conversation now separates those transitions.
             events = {value.get('compaction', {}).get('eventId') for value in source[dirty_from:]
@@ -648,7 +652,17 @@ class ChatModel(QAbstractListModel):
             first = max(0, bisect_right(self._source_starts, min(dirty_from, self._source_count - 1)) - 1)
             start = self._source_starts[first]
             first = bisect_left(self._source_starts, start)
-        projected, native_starts = self.project(source[start:], with_starts=True, max_group=16)
+        visible_source = source[start:]
+        if preparing_index is not None:
+            relative = preparing_index - start
+            row = visible_source[relative]
+            actual = row.get('tools', ())
+            # Project one live batch into the tool history. The source rows
+            # contain actual calls only, including when the history is saved.
+            preparing = {'state': 'preparing', 'calls': preparing_tools, 'handoff': bool(actual)}
+            visible_source[relative] = {**row, 'tools': [*actual, preparing]}
+        projected, native_starts = self.project(visible_source, with_starts=True, max_group=16)
+        self._preparing_index = preparing_index
         from .transcript_index import display_fragments, estimated_height
         messages, starts = [], []
         for row, native in zip(projected, native_starts):

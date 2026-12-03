@@ -1,6 +1,7 @@
 // Desktop commands always use the loaded Pi runtime and its actual configuration.
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname, join, resolve, delimiter, matchesGlob } from 'node:path';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, mkdtempSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve, delimiter, matchesGlob } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -54,7 +55,7 @@ export function commandWords(text) {
 
 function scopedMcpArgs(words, local) {
   const result = []; let positional = 0;
-  const takesValue = new Set(['--url','--env','--cwd','--header','--bearer-token-env-var','--oauth-client-id','--oauth-client-secret','--oauth-callback-port','--oauth-client-name','--exposure','--description']);
+  const takesValue = new Set(['--url','--env','--cwd','--header','--bearer-token-env-var','--oauth-client-id','--oauth-client-secret','--oauth-callback-port','--oauth-client-name','--oauth-client-registration','--exposure','--description']);
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (word === '--' || positional >= 2) { result.push(...words.slice(i)); break; }
@@ -68,34 +69,186 @@ function scopedMcpArgs(words, local) {
 
 async function mcpModules() {
   const entry = import.meta.resolve('@earendil-works/pi-coding-agent');
-  const [cli, config, schema] = await Promise.all([
+  const [cli, config, schema, json] = await Promise.all([
     import(new URL('./extensions/mcp/cli.js', entry)),
     import(new URL('./extensions/mcp/config.js', entry)),
     import(new URL('./core/mcp-servers.js', entry)),
+    import(new URL('./utils/json.js', entry)),
   ]);
-  return { ...cli, ...config, ...schema };
+  return { ...cli, ...config, ...schema, ...json };
 }
 
-export async function addMcpFromInput(input) {
-  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1000000) throw new Error('请粘贴 pi mcp add 命令或 MCP JSON');
-  const { runMcpCommand, validateMcpServerConfig } = await mcpModules();
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const serverName = /^[A-Za-z0-9_-]+$/;
+const envReference = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const literalValue = value => typeof value === 'string' && value.replace(envReference, '').replace(/^Bearer\s*/i, '').trim();
+const recordValues = value => isObject(value) ? Object.values(value) : [];
+
+export function redactMcpDiagnostic(message, entries) {
+  let safe = String(message || '');
+  const values = entries.flatMap(({config}) => [...recordValues(config.env), ...recordValues(config.headers), config.oauth?.clientSecret]);
+  const privateValues = new Set(values.filter(value => typeof value === 'string').flatMap(value => {
+    const resolved = value.replace(envReference, (reference, key) => process.env[key] || reference);
+    return [value, resolved, resolved.replace(/^Bearer\s+/i, '')];
+  }));
+  for (const value of [...privateValues].sort((left, right) => right.length - left.length)) {
+    if (value && !/^\$\{\w+\}$/.test(value)) safe = safe.split(value).join('••••');
+  }
+  return safe.replace(/https?:\/\/[^\s"'<>]+/gi, url => url.replace(/(^https?:\/\/)[^/@\s]+@/i, '$1••••@').replace(/[?#].*$/, '?••••'));
+}
+
+class McpInputError extends Error {
+  constructor(issue) {
+    super(issue.details || issue.code);
+    this.issue = issue;
+  }
+}
+
+const invalidMcp = (code, values = {}) => { throw new McpInputError({code, ...values}); };
+
+function suggestedMcpName(config) {
+  if (typeof config.url === 'string') {
+    try { return new URL(config.url).hostname.split('.').find(part => !['mcp', 'www'].includes(part)) || ''; }
+    catch { return ''; }
+  }
+  const args = Array.isArray(config.args) ? config.args.filter(arg => typeof arg === 'string') : [];
+  const executable = typeof config.command === 'string' ? basename(config.command).replace(/\.(exe|cmd)$/i, '') : '';
+  const source = ['npx', 'uvx'].includes(executable) ? args.find(arg => !arg.startsWith('-')) : executable;
+  return (source || '').split('/').at(-1).split(/@|==/)[0].replace(/^server-/, '').replace(/-mcp$/, '').replace(/[^A-Za-z0-9_-]/g, '-');
+}
+
+function pastedJson(text, stripJsonComments) {
+  const fragment = /^\s*"(?:[^"\\]|\\.)*"\s*:/.test(text);
+  const json = fragment ? '{' + text + '}' : text;
+  // Preserve line offsets for leading comments and block comments.
+  const clean = stripJsonComments(json.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\//g,
+    value => value.startsWith('"') ? value : value.replace(/[^\r\n]/g, ' ')));
+  try { return JSON.parse(clean); }
+  catch (error) {
+    const offset = / at position (\d+)/.exec(error.message)?.[1];
+    const lines = clean.slice(0, offset === undefined ? clean.length : Number(offset)).split('\n');
+    invalidMcp('syntax', { line: lines.length, column: Math.max(1, lines.at(-1).length + 1 - Number(fragment && lines.length === 1)),
+      details: error.message.startsWith('Unexpected end') ? 'Unexpected end of JSON input' : 'Invalid JSON' });
+  }
+}
+
+function openCodeServer(value) {
+  if (!isObject(value)) return value;
+  const { type, command, environment, headers, enabled, timeout, ...rest } = value;
+  const convert = record => Object.fromEntries(Object.entries(record).map(([name, item]) => [name,
+    typeof item === 'string' ? item.replace(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key) => '${' + key + '}') : item]));
+  if (type !== 'local' && type !== 'remote') return value;
+  return { ...rest, ...(enabled === undefined ? {} : { enabled }),
+    ...(timeout === undefined ? {} : { timeout: typeof timeout === 'number' ? timeout / 1000 : timeout }),
+    ...(type === 'local' ? { command: Array.isArray(command) ? command[0] : command,
+      ...(Array.isArray(command) ? { args: command.slice(1).map(arg => typeof arg === 'string' ? convert({arg}).arg : arg) } : {}),
+      ...(environment === undefined ? {} : { env: isObject(environment) ? convert(environment) : environment }) }
+      : headers === undefined ? {} : { headers: isObject(headers) ? convert(headers) : headers }) };
+}
+
+async function parsePastedMcp(input, modules) {
+  const text = input.text.replace(/^\uFEFF/, '');
+  if (/^\s*(?:pi\s+)?mcp\s+add(?:\s|$)/.test(text)) {
+    const temp = mkdtempSync(join(tmpdir(), 'umeko-mcp-command-'));
+    const usage = 'pi mcp add <server> [options] (--url <url> | -- <command> [args...])';
+    try {
+      let words;
+      try { words = commandWords(text.trim()); }
+      catch (error) { invalidMcp('command', { details: error.message }); }
+      if (words[0] === 'pi') words.shift();
+      const code = await modules.runMcpCommand(words.slice(1, 2).concat(scopedMcpArgs(words.slice(2), false)), {
+        cwd: temp, agentDir: temp, log: () => {}, error: () => {},
+      });
+      if (code) invalidMcp('command', { details: usage });
+      return JSON.parse(readFileSync(join(temp, 'mcp.json'), 'utf8')).mcpServers;
+    } finally { rmSync(temp, { recursive: true, force: true }); }
+  }
+  const parsed = pastedJson(text, modules.stripJsonComments);
+  if (!isObject(parsed)) invalidMcp('shape');
+  if (Object.hasOwn(parsed, 'mcpServers')) return parsed.mcpServers;
+  if (Object.hasOwn(parsed, 'servers')) return parsed.servers;
+  if (Object.hasOwn(parsed, 'mcp')) return isObject(parsed.mcp)
+    ? Object.fromEntries(Object.entries(parsed.mcp).map(([name, config]) => [name, openCodeServer(config)])) : parsed.mcp;
+  if ((Object.hasOwn(parsed, 'command') && !isObject(parsed.command)) || (Object.hasOwn(parsed, 'url') && !isObject(parsed.url)) ||
+      typeof parsed.type === 'string' || Array.isArray(parsed.args)) {
+    if (!input.name) invalidMcp('name-required', { suggestion: suggestedMcpName(parsed) });
+    return { [input.name]: parsed };
+  }
+  return parsed;
+}
+
+function readMcpTarget(path) {
+  if (!path || !existsSync(path)) return { raw: null, config: {} };
+  const raw = readFileSync(path, 'utf8');
+  let config;
+  try { config = JSON.parse(raw.replace(/^\uFEFF/, '')); }
+  catch { invalidMcp('existing-config', { path, details: 'Invalid JSON' }); }
+  if (!isObject(config) || Object.hasOwn(config, 'mcpServers') && !isObject(config.mcpServers))
+    invalidMcp('existing-config', { path, details: 'mcpServers / JSON object' });
+  return { raw, config };
+}
+
+export async function checkMergedMcp(global, project, paths) {
+  const entry = import.meta.resolve('@earendil-works/pi-coding-agent');
+  const { loadMcpConfig } = await import(new URL('./extensions/mcp/config.js', entry));
+  const temp = mkdtempSync(join(tmpdir(), 'umeko-mcp-check-'));
+  try {
+    const agentDir = join(temp, 'agent'), cwd = join(temp, 'project');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(join(cwd, '.pi'), { recursive: true });
+    writeFileSync(join(agentDir, 'mcp.json'), global, { mode: 0o600 });
+    writeFileSync(join(cwd, '.pi/mcp.json'), project, { mode: 0o600 });
+    const { errors } = loadMcpConfig({ agentDir, cwd, projectTrusted: true });
+    if (errors.length) {
+      const globalFile = join(agentDir, 'mcp.json'), projectFile = join(cwd, '.pi/mcp.json');
+      const path = paths && (errors[0].includes(projectFile) ? paths.project : errors[0].includes(globalFile) ? paths.global : paths.target);
+      const details = errors.map(error => error.includes('Unexpected') || error.includes('JSON at position')
+        ? 'Invalid JSON' : error.replaceAll(globalFile, paths?.global || 'mcp.json').replaceAll(projectFile, paths?.project || '.pi/mcp.json')).join('\n');
+      invalidMcp(path ? 'existing-config' : 'merged-config', { path, details });
+    }
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+function writeMcpTarget(path, next) {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
+    renameSync(temporary, path);
+  } finally { rmSync(temporary, { force: true }); }
+}
+
+export async function removeMcpFromInput(input) {
+  if (typeof input.name !== 'string' || !serverName.test(input.name)) invalidMcp('shape');
+  const globalPath = join(resolve(input.agentDir), 'mcp.json');
+  const projectPath = input.workspace === false ? null : join(resolve(input.cwd), '.pi/mcp.json');
+  if (input.local && !projectPath) invalidMcp('workspace');
+  const global = readMcpTarget(globalPath), project = readMcpTarget(projectPath);
+  const target = input.local ? project : global;
+  const path = input.local ? projectPath : globalPath;
+  if (!Object.hasOwn(target.config.mcpServers || {}, input.name)) invalidMcp('changed');
+  const servers = { ...target.config.mcpServers };
+  delete servers[input.name];
+  const next = { ...target.config, mcpServers: servers };
+  await checkMergedMcp(JSON.stringify(input.local ? global.config : next), JSON.stringify(input.local ? next : project.config),
+    { global: globalPath, project: projectPath, target: path });
+  if (global.raw !== readMcpTarget(globalPath).raw || project.raw !== readMcpTarget(projectPath).raw) invalidMcp('changed');
+  writeMcpTarget(path, next);
+  return { path };
+}
+
+export async function addMcpFromInput(input, prepare) {
+  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1000000) invalidMcp('shape');
+  const modules = await mcpModules();
+  const { validateMcpServerConfig } = modules;
   const cwd = resolve(input.cwd), agentDir = resolve(input.agentDir);
-  if (input.local && !existsSync(cwd)) throw new Error('请先打开项目目录');
+  if (input.local && !existsSync(cwd)) invalidMcp('workspace');
   const path = input.local ? join(cwd, '.pi/mcp.json') : join(agentDir, 'mcp.json');
   const text = input.text.trim();
-  if (!text.startsWith('{')) {
-    if (input.jsonOnly) throw new Error('请粘贴 MCP 服务器 JSON / Paste MCP server JSON');
-    let words = commandWords(text);
-    if (words[0] === 'pi') words.shift();
-    if (words.shift() !== 'mcp' || words.shift() !== 'add') throw new Error('请使用 pi mcp add <名称> -- <命令>，或 --url <网址>');
-    const messages = [], errors = [];
-    const code = await runMcpCommand(['add', ...scopedMcpArgs(words, !!input.local)], { cwd, agentDir, log: line => messages.push(line), error: line => errors.push(line) });
-    if (code) throw new Error(errors.join('\n') || 'Pi 未接受此 MCP 命令');
-    return { path, message: 'MCP 服务器已添加', output: messages.join('\n') };
-  }
-  const parsed = JSON.parse(text);
-  const servers = parsed.mcpServers ?? parsed;
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers) || !Object.keys(servers).length) throw new Error('JSON 中需要包含具名的 mcpServers 配置');
+  if (!input.jsonOnly) return importMcpServers(input, modules, path, cwd, agentDir, prepare);
+  if (!text.startsWith('{')) throw new Error('请粘贴 MCP 服务器 JSON / Paste MCP server JSON');
+  const parsed = JSON.parse(text), servers = parsed.mcpServers ?? parsed;
+  if (!isObject(servers) || !Object.keys(servers).length) throw new Error('JSON 中需要包含具名的 mcpServers 配置');
   const validated = {};
   for (const [name, value] of Object.entries(servers)) {
     const server = validateMcpServerConfig(name, value);
@@ -111,11 +264,70 @@ export async function addMcpFromInput(input) {
     if (names.length > 16) throw new Error('此 Coworker 大类最多配置 16 个 MCP 服务器');
     if (new Set(names.map(mcpNamespace)).size !== names.length) throw new Error('MCP 服务器名称冲突（连字符和下划线会映射为同一名称）');
   }
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = path + '.' + randomUUID() + '.tmp';
-  writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-  renameSync(temporary, path);
+  writeMcpTarget(path, next);
   return { path, message: `已添加 ${Object.keys(validated).length} 个 MCP 服务器` };
+}
+
+async function importMcpServers(input, modules, path, cwd, agentDir, prepare) {
+  const { mcpNamespace } = await import('@earendil-works/pi-mcp');
+  const servers = await parsePastedMcp(input, modules);
+  if (!isObject(servers) || !Object.keys(servers).length) invalidMcp('shape');
+  const count = Object.keys(servers).length;
+  if (count > 16) invalidMcp('server-limit', { count });
+  const globalPath = join(agentDir, 'mcp.json');
+  const projectPath = input.workspace === false ? null : join(cwd, '.pi/mcp.json');
+  const global = readMcpTarget(globalPath), project = readMcpTarget(projectPath);
+  const snapshot = [global.raw, project.raw];
+  if (input.snapshot && snapshot.some((raw, index) => raw !== input.snapshot[index])) invalidMcp('changed');
+  const target = input.local ? project.config : global.config;
+  const other = input.local ? global.config : project.config;
+  const names = [...Object.keys(target.mcpServers || {}), ...Object.keys(other.mcpServers || {}), ...Object.keys(servers)];
+  const issues = [], conflicts = [], entries = [];
+  const validated = Object.fromEntries(Object.entries(servers).map(([name, value]) => {
+    if (!serverName.test(name)) invalidMcp('name', {name});
+    if (!isObject(value)) invalidMcp('field-type', { name, field: name, type: 'object' });
+    if (/\$\{input:[^}]+\}/.test(JSON.stringify(value))) invalidMcp('vscode-input');
+    if (value?.type === 'sse') invalidMcp('sse', {name});
+    for (const field of ['command', 'url', 'type']) {
+      if (Object.hasOwn(value, field) && typeof value[field] !== 'string') invalidMcp('field-type', { name, field, type: 'string' });
+    }
+    if (!value.command && !value.url) invalidMcp('transport', {name});
+    if (typeof value.command === 'string' && /\s/.test(value.command) &&
+        !/^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]).+\.(?:exe|cmd|bat|com)$/i.test(value.command)) invalidMcp('command-args', {name});
+    const config = modules.validateMcpServerConfig(name, value);
+    if (typeof config === 'string') {
+      const [match, field, expected] = /([\w.]+) must (?:be (?:a[n]? )?|map names to )(non-empty string|positive number|port number|array of strings|boolean|object|strings?)/.exec(config) || [];
+      const type = { 'non-empty string': 'string', 'positive number': 'number', 'port number': 'number',
+        'array of strings': 'strings', 'strings': 'object' }[expected] || expected;
+      if (match) invalidMcp('field-type', { name, field, type });
+      invalidMcp('unavailable', { details: redactMcpDiagnostic(config, [{ config: value }]) });
+    }
+    const clash = names.find(other => other !== name && mcpNamespace(other) === mcpNamespace(name));
+    if (clash) invalidMcp('namespace', {name, existing: clash});
+    if (Object.hasOwn(target.mcpServers || {}, name)) conflicts.push({name, before: target.mcpServers[name]});
+    if (Object.hasOwn(other.mcpServers || {}, name)) issues.push({code: 'shadow', name});
+    if (name.length > 32) issues.push({code: 'name-length', name});
+    const literals = [...recordValues(config.env), ...recordValues(config.headers), config.oauth?.clientSecret].map(literalValue).filter(Boolean);
+    if (literals.some(value => value.length >= 16)) {
+      issues.push({code: 'literal-secret', name});
+      if (input.local) issues.push({code: 'project-secret', name});
+    }
+    for (const variable of new Set([...JSON.stringify(config).matchAll(envReference)].map(match => match[1]))) {
+      if (!Object.hasOwn(process.env, variable) || /^NODE_|^(HTTP|HTTPS|ALL)_PROXY$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$/i.test(variable))
+        invalidMcp('missing-env', {variable});
+    }
+    entries.push({ name, config, scope: input.local ? 'project' : 'global', source: path });
+    return [name, config];
+  }));
+  const next = { ...target, mcpServers: { ...target.mcpServers, ...validated } };
+  await checkMergedMcp(JSON.stringify(input.local ? global.config : next), JSON.stringify(input.local ? next : project.config),
+    { global: globalPath, project: projectPath, target: path });
+  if (input.check) return { path, issues, conflicts, entries, snapshot };
+  if (conflicts.length && !input.replace) invalidMcp(input.local ? 'duplicate-project' : 'duplicate-global', {name: conflicts[0].name});
+  await prepare?.(entries);
+  if (snapshot[0] !== readMcpTarget(globalPath).raw || snapshot[1] !== readMcpTarget(projectPath).raw) invalidMcp('changed');
+  writeMcpTarget(path, next);
+  return { path, message: `已添加 ${entries.length} 个 MCP 服务器` };
 }
 
 export function createPiCommandController({ Pi, getRuntime, getConfig, reload, invokeSlash, notify, getSandbox }) {
@@ -236,5 +448,5 @@ if (import.meta.main && process.argv.includes('--add-mcp')) {
     const input = JSON.parse(raw);
     const result = await addMcpFromInput(input);
     process.stdout.write(JSON.stringify({ ok: true, ...result }) + '\n');
-  } catch (error) { process.stdout.write(JSON.stringify({ ok: false, error: error.message }) + '\n'); process.exitCode = 1; }
+  } catch (error) { process.stdout.write(JSON.stringify({ ok: false, error: error.message, issue: error.issue }) + '\n'); process.exitCode = 1; }
 }

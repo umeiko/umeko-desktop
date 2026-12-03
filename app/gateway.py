@@ -33,7 +33,7 @@ from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor
-from .multimodal_settings import MULTIMODAL_APIS, is_generation_plugin
+from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
@@ -49,7 +49,7 @@ from umeko_provider_sdk.network import (
     tls_context,
     trace,
 )
-from umeko_provider_sdk import current_request_cancelled, request_scope
+from umeko_provider_sdk import ProviderError, current_request_cancelled, request_scope
 from umeko_provider_sdk.compatibility import ParameterMemory, compatible_open, raise_api_error
 from umeko_provider_sdk.streaming import normalize_openai_events
 from .project_info import VERSION
@@ -216,6 +216,53 @@ class Gateway:
     def generate(self, body, on_progress=None, *, poll_interval=2.0):
         from .generation import generate
         return generate(self, body, on_progress, poll_interval=poll_interval)
+
+    def embedding_models(self):
+        return [
+            {"id": model["alias"], "object": "model", "owned_by": provider["name"]}
+            for provider in self.store.data["providers"] if is_embedding_plugin(provider)
+            for model in provider["models"]
+        ]
+
+    def embeddings(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
+            raise ValueError("An embedding model ID is required")
+        inputs = body.get("input")
+
+        def token_ids(item):
+            return isinstance(item, list) and bool(item) and all(
+                type(token) is int and 0 <= token < 2**32 for token in item
+            )
+
+        if not isinstance(inputs, str) and not (
+            isinstance(inputs, list) and bool(inputs) and (
+                all(isinstance(text, str) for text in inputs)
+                or token_ids(inputs)
+                or all(token_ids(item) for item in inputs)
+            )
+        ):
+            raise ValueError("input must contain text or token IDs")
+        dimensions = body.get("dimensions")
+        if "dimensions" in body and (type(dimensions) is not int or dimensions <= 0):
+            raise ValueError("dimensions must be a positive integer")
+        if body.get("encoding_format", "float") not in ("float", "base64"):
+            raise ValueError("encoding_format must be float or base64")
+        parameters = {key: body[key] for key in ("dimensions", "encoding_format") if key in body}
+        alias = body["model"]
+        for provider in self.store.data["providers"]:
+            if not is_embedding_plugin(provider):
+                continue
+            for model in provider["models"]:
+                if model["alias"] != alias:
+                    continue
+                if self.plugins is None:
+                    raise ProviderError("向量嵌入供应商当前不可用")
+                with network_scope(provider.get("proxy"), []):
+                    result = self.plugins.embeddings(provider["id"], model["upstream"], inputs, parameters)
+                if not isinstance(result, dict) or result.get("object") != "list" or not isinstance(result.get("data"), list):
+                    raise ProviderError("供应商返回了无效的向量嵌入响应")
+                return {**result, "model": alias}
+        raise ValueError("Embedding model ID does not exist")
 
     def models(self):
         rows = []
@@ -706,7 +753,10 @@ class LocalServer:
                 if not self.authorized():
                     return self.respond(401, {"error": {"message": "Invalid API key", "type": "authentication_error"}})
                 if self.path in ("/v1/models", "/models"):
-                    return self.respond(200, {"object": "list", "data": owner.gateway.models()})
+                    models = owner.gateway.models()
+                    if not owner.private and owner.protocols["openai"]:
+                        models += owner.gateway.embedding_models()
+                    return self.respond(200, {"object": "list", "data": models})
                 if self.path == "/":
                     return self.respond(200, {"status": "running", "name": "Umeko"})
                 self.respond(404, {"error": {"message": "Not found"}})
@@ -717,9 +767,11 @@ class LocalServer:
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     cowork_route = self.path == '/umeko/cowork-web-route'
+                    embedding_route = self.path in ("/v1/embeddings", "/embeddings")
                     if cowork_route and (not owner.private or not owner.cowork_web_route or self.headers.get('Origin')):
                         return self.respond(404, {"error": {"message": "Not found"}})
-                    if not 0 < size <= (16384 if cowork_route else 32_000_000):
+                    if not 0 < size <= (16384 if cowork_route else 4 * 1024 * 1024 if embedding_route else 32_000_000):
+                        self.close_connection = True
                         return self.respond(413, {"error": {"message": "Invalid request size"}})
                     self.connection.settimeout(100)
                     try:
@@ -739,6 +791,14 @@ class LocalServer:
                         if not isinstance(body, dict):
                             raise ValueError('无效的音频识别请求')
                         return self.respond(200, self.request_call(lambda: recognize_request(owner.gateway, body)))
+                    if embedding_route:
+                        if not owner.protocols["openai"]:
+                            return self.respond(404, {"error": {"message": "Protocol disabled"}})
+                        try:
+                            result = self.request_call(lambda: owner.gateway.embeddings(body))
+                        except ProviderError as error:
+                            return self.respond(502, {"error": {"type": "upstream_error", "message": str(error)[:300]}})
+                        return self.respond(200, result)
                     if self.path not in ("/v1/chat/completions", "/v1/messages", "/chat/completions", "/messages"):
                         return self.respond(404, {"error": {"message": "Not found"}})
                     anth = self.path in ("/v1/messages", "/messages")
