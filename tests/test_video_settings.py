@@ -86,24 +86,39 @@ class VideoSettingsTests(unittest.TestCase):
         self.assertFalse(result.isError(), result.toString())
         return result.toVariant()
 
-    def test_real_card_load_and_values_keep_video_options_as_strings(self):
+    def test_real_card_autosaves_video_options_as_strings(self):
         source = (QML / 'GenerationSettingsCard.qml').read_text(encoding='utf-8')
-        methods = '\n'.join(re.findall(r'    function (?:load|values)\(\) \{[\s\S]*?\n    }', source))
-        self.assertEqual(methods.count('function '), 2)
-        for kind, settings in [('video', {**VIDEO_DEFAULTS, 'providerId': 'existing-account',
-                                         'model': 'manual-video', 'seconds': '8', 'size': '1280x720'}),
-                               ('video', VIDEO_DEFAULTS), ('image', DEFAULTS['image']),
-                               ('speech', DEFAULTS['speech'])]:
-            with self.subTest(kind=kind, settings=settings):
+        methods = '\n'.join(re.findall(r'    function (?:load|save|saveField)\([^\n]*\) \{[\s\S]*?\n    }', source))
+        self.assertEqual(methods.count('function '), 3)
+        for seconds, size in [('', ''), ('8', '1280x720')]:
+            with self.subTest(seconds=seconds, size=size):
+                settings = {**VIDEO_DEFAULTS, 'providerId': 'existing-account', 'model': 'manual-video',
+                            'seconds': seconds, 'size': size}
                 fixture = f"""
-                    var kind = {json.dumps(kind)}, providerId = '', modelId = '', formatValue = '', imagePreset = null;
+                    var kind = 'video', loaded = true, account = {{}};
                     var saved = {json.dumps(settings)};
-                    var size = {{}}, quality = {{}}, count = {{}}, voice = {{}}, speed = {{}};
-                    var voiceValue = "", voiceChoices = []; // Legacy speech provider has no catalog.
+                    var size = {{}}, quality = {{}}, count = {{}}, speed = {{}};
                     var videoSize = {{}}, seconds = {{}};
                     var Qt = {{callLater: function() {{}}}}, syncPickers = function() {{}};
+                    var writes = [], backend = {{saveMultimodalSettings: function(raw) {{
+                        writes.push(JSON.parse(raw)); return true;
+                    }}}};
                 """
-                self.assertEqual(self.evaluate(fixture + methods + '\nload(); values();'), settings)
+                edit = """
+                    load();
+                    var initial = [seconds.text, videoSize.text];
+                    saveField('seconds', seconds, false);
+                    saveField('size', videoSize, false);
+                    seconds.text = ' 12 ';
+                    videoSize.text = ' 720x1280 ';
+                    saveField('seconds', seconds, false);
+                    saveField('size', videoSize, false);
+                    ({initial: initial, writes: writes});
+                """
+                self.assertEqual(self.evaluate(fixture + methods + edit), {
+                    'initial': [seconds, size],
+                    'writes': [{'video': {'seconds': '12'}}, {'video': {'size': '720x1280'}}],
+                })
 
     def test_card_uses_only_accounts_supporting_its_kind(self):
         source = (QML / 'GenerationSettingsCard.qml').read_text(encoding='utf-8')

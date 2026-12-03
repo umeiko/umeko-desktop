@@ -39,6 +39,7 @@ out=ROOT/'build/auxiliary-vision-ui';out.mkdir(parents=True,exist_ok=True)
 try:
     with patch('app.controller.Controller.loadNativeIndex',lambda self:None):
         app,engine,b=create_application()
+    assert b.saveDesktopSettings('{"composerSuggestions":false}')
     window=engine.rootObjects()[0];window.setWidth(1250);window.setHeight(900)
     warnings=[];engine.warnings.connect(lambda rows:warnings.extend(row.toString() for row in rows))
     b.store.data['agent'].update(agentDir=str(Path(temp.name)/'agent'),safeMode=True,autoCompaction=False)

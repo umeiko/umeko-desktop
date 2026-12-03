@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.controller_runtime import PiControllerMixin
+from app.pi_sessions import SessionState
 from app.transcripts import present, preview
 
 
@@ -90,9 +91,9 @@ class SubagentHistoryTests(unittest.TestCase):
 
     def test_live_update_refreshes_metadata_args_and_original_dirty_row(self):
         tool = snapshot("s")["data"]["tool"]
-        record = SimpleNamespace(messages=[{"role": "assistant", "text": "", "tools": [tool]},
+        record = SessionState(messages=[{"role": "assistant", "text": "", "tools": [tool]},
             {"role": "user", "text": "Continue"}, {"role": "assistant", "text": "Later"}],
-            workspace=".", projection_dirty_from=None, body_dirty=False)
+            workspace=".", body_dirty=False)
         host = SimpleNamespace(_closing=False, _view=object(), _subagents=SimpleNamespace(merge=lambda *_: None))
         updated = snapshot("final", state="done", background=False, continued=True)["data"]["tool"]
         PiControllerMixin._handle_pi_event(host, record, {"type": "tool", "id": updated["id"],

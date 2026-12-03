@@ -28,7 +28,19 @@ Rectangle {
         initialize()
     }
     readonly property bool sessionBusy: !!sdk.session.busy
-    onSessionBusyChanged:if(initialized && !sessionBusy && sdk.active && Object.keys(pending).length===0)status(false)
+    onSessionBusyChanged:if(initialized && !sessionBusy && sdk.active && Object.keys(pending).length===0){ mcpDeferred=false; status(false) }
+    property var mcpInstall: ({})
+    property bool mcpDeferred: false
+    readonly property var scopeChoices: [t("全局 · 所有项目", "Global · all projects"), t("当前项目", "Current project")]
+    function mcpStatus(row) {
+        const state = row.mcpState || ""
+        if (state.startsWith("connected")) return t("已连接 · %1 个工具", "Connected · %1 tools").replace("%1", row.toolCount)
+        if (state === "needs sign-in" || state === "needs-auth") return t("需要登录", "Sign-in required")
+        if (state.startsWith("starting") || state.startsWith("connecting")) return t("连接中", "Connecting")
+        if (state === "disabled") return t("已停用", "Disabled")
+        if (state.startsWith("failed") || state === "disconnected") return t("失败：%1", "Failed: %1").replace("%1", state.replace(/^failed:\s*/, ""))
+        return ""
+    }
     property string expandedId: ""
     property var toolPages: ({})
     function loadTools(id,append) {
@@ -65,7 +77,8 @@ Rectangle {
         }
         const id=sdk.requestHost(operation,args || {})
         if (!id) {notice=t("宿主忙碌，请稍后重试","Host is busy; please retry");return}
-        const next=Object.assign({},pending);next[id]={operation:operation,kind:kind || "",detail:root.selected ? root.selected.id : "",query:root.query,args:args || {}};pending=next
+        const next=Object.assign({},pending);next[id]={operation:operation,kind:kind || "",detail:root.selected ? root.selected.id : "",query:root.query,args:operation === "pi.mcpCheck" ? {} : args || {}};pending=next
+        return id
     }
     function status(append) {
         const args=selected ? {details:selected.id,limit:1} : {query:query,offset:append ? rows.length : 0,limit:12}
@@ -83,7 +96,7 @@ Rectangle {
         const identity=[sdk.session.token,sdk.session.workspace]
         if(sdk.session.cowork) identity.push(sdk.session.coworkRevision || 0)
         const key=JSON.stringify(identity)
-        if(sessionKey!==key){sessionKey=key;initialized=false;selected=null;rows=[];toolPages={};pending={};job="";hostBusy=false;inventoryRequested=false;inventoryLoading=false;expandedId=""}
+        if(sessionKey!==key){sessionKey=key;initialized=false;selected=null;rows=[];toolPages={};pending={};job="";hostBusy=false;inventoryRequested=false;inventoryLoading=false;expandedId="";mcpDeferred=false;if(mcpDialog.opened)mcpDialog.close()}
         if(sdk.active && !initialized){initialized=true;status(false)}
     }
     Component.onCompleted: initialize()
@@ -99,6 +112,22 @@ Rectangle {
         }
         ToolTip.visible: hovered && ToolTip.text!==""
     }
+    component ThemedInput: TextField {
+        id: field
+        implicitHeight: 38 * root.sdk.scale
+        padding: 10 * root.sdk.scale
+        selectByMouse: true
+        font.pixelSize: 12 * root.sdk.scale
+        color: root.sdk.colors.ink
+        placeholderTextColor: root.sdk.colors.muted
+        selectionColor: root.sdk.colors.accentBg
+        selectedTextColor: root.sdk.colors.ink
+        background: Rectangle {
+            radius: 8
+            color: field.enabled ? root.sdk.colors.bg : root.sdk.colors.hover
+            border.color: field.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line
+        }
+    }
     component ScopePicker: ComboBox {
         id: picker
         implicitHeight: 38; leftPadding: 12; rightPadding: 30
@@ -111,6 +140,35 @@ Rectangle {
         background: Rectangle {radius:8;color:picker.enabled ? root.sdk.colors.bg : root.sdk.colors.hover;border.color:picker.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
         contentItem: Text {text:picker.displayText;textFormat:Text.PlainText;elide:Text.ElideRight;color:picker.enabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;verticalAlignment:Text.AlignVCenter}
         indicator:Text {x:picker.width-width-12;y:(picker.height-height)/2;text:"⌄";color:root.sdk.colors.muted;font.pixelSize:16}
+        popup: Popup {
+            y: picker.height + 4; width: picker.width; padding: 5
+            implicitHeight: entries.implicitHeight + 10
+            background: Rectangle {radius:8;color:root.sdk.colors.surface;border.color:root.sdk.colors.line}
+            contentItem: ListView {
+                id: entries
+                clip: true; implicitHeight: contentHeight
+                model: picker.popup.visible ? picker.delegateModel : null
+                currentIndex: picker.highlightedIndex
+            }
+        }
+        delegate: ItemDelegate {
+            id: scopeItem
+            required property string modelData
+            required property int index
+            width: picker.width - 10; height: picker.implicitHeight
+            leftPadding: 10
+            highlighted: picker.highlightedIndex === index
+            Accessible.name: modelData
+            contentItem: Text {
+                text: scopeItem.modelData; color: root.sdk.colors.ink
+                font.pixelSize: 12*root.sdk.scale; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: 5
+                color: scopeItem.highlighted || picker.currentIndex === scopeItem.index ? root.sdk.colors.accentBg
+                    : scopeItem.hovered ? root.sdk.colors.hover : "transparent"
+            }
+        }
     }
     component SessionSwitch: Switch {
         id:toggle
@@ -130,16 +188,18 @@ Rectangle {
                 id:toolRow
                 required property var modelData
                 objectName:"piTool_"+modelData.name
+                Accessible.name:modelData.label || modelData.name
                 width:group.width;height:36*root.sdk.scale;padding:0
                 background:Rectangle {radius:5;color:toolRow.hovered ? root.sdk.colors.hover : "transparent"}
                 contentItem:RowLayout {
                     spacing:8
-                    Text {Layout.leftMargin:12;Layout.fillWidth:true;text:toolRow.modelData.name;textFormat:Text.PlainText;elide:Text.ElideMiddle;color:group.pluginEnabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+                    Text {Layout.leftMargin:12;Layout.fillWidth:true;text:toolRow.modelData.label || toolRow.modelData.name;textFormat:Text.PlainText;elide:Text.ElideMiddle;color:group.pluginEnabled ? root.sdk.colors.ink : root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
                     SessionSwitch {objectName:"piToolSwitch_"+toolRow.modelData.name;Layout.rightMargin:4;checked:!!toolRow.modelData.enabled;enabled:!root.readOnly && group.pluginEnabled && !root.working && !root.sessionBusy;onClicked:root.request("pi.tool",{name:toolRow.modelData.name,enabled:checked})}
                 }
                 onClicked:if(!root.readOnly && group.pluginEnabled && !root.working && !root.sessionBusy)root.request("pi.tool",{name:modelData.name,enabled:!modelData.enabled})
                 ToolTip.visible:hovered;ToolTip.delay:450;ToolTip.timeout:12000
-                ToolTip.text:modelData.description || modelData.name
+                ToolTip.text:modelData.label && modelData.label !== modelData.name && modelData.description
+                    ? modelData.name + "\n" + modelData.description : modelData.description || modelData.name
                 HoverHandler {cursorShape:Qt.PointingHandCursor}
             }
         }
@@ -154,6 +214,7 @@ Rectangle {
             IconImage {visible:!root.selected;source:"assets/pi.svg";color:root.sdk.colors.muted;sourceSize:Qt.size(48,48);Layout.preferredWidth:24;Layout.preferredHeight:24}
             Text {Layout.fillWidth:true;text:root.selected ? "" : root.t("Pi 能力","Pi capabilities");textFormat:Text.PlainText;elide:Text.ElideRight;color:root.sdk.colors.ink;font.pixelSize:16*root.sdk.scale;font.bold:true}
             SmallButton {objectName:"piManagerCancelInstall";visible:root.jobOperation==="pi.install" && !!root.job;enabled:root.canCancel;text:root.t("取消安装","Cancel install");onClicked:{root.canCancel=false;root.request("pi.cancel",{id:root.job})}}
+            SmallButton {objectName:"piManagerAddMcp";visible:!root.selected && !root.readOnly;enabled:!root.working;text:root.t("添加 MCP", "Add MCP");onClicked:mcpDialog.open()}
             SmallButton {objectName:"piManagerInstall";visible:!root.selected && !root.readOnly;iconName:"add";text:"";ToolTip.text:root.t("安装插件","Install extension");enabled:!root.working;onClicked:install.open()}
             SmallButton {objectName:"piManagerRefresh";visible:!root.selected;iconName:"refresh";text:"";ToolTip.text:root.t("刷新本地列表","Refresh local inventory");enabled:!root.working;onClicked:root.scan()}
         }
@@ -177,18 +238,16 @@ Rectangle {
         }
         Text {
             objectName:"piManagerNotice";visible:text!=="";Layout.fillWidth:true
-            text:root.notice || (root.readOnly ? root.t("工具由所属 Coworker 大类配置。","Tools are configured by the Coworker type.") : "");textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+            text:root.mcpDeferred ? root.t("当前任务结束后加载", "Loads when the current task ends") : root.notice || (root.readOnly ? root.t("工具由所属 Coworker 大类配置。","Tools are configured by the Coworker type.") : "");textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
             wrapMode:Text.Wrap;maximumLineCount:3;elide:Text.ElideRight
         }
         ColumnLayout {
             visible:!root.selected;Layout.fillWidth:true;Layout.fillHeight:true;spacing:12
             RowLayout {
                 Layout.fillWidth:true
-                TextField {
-                    id:search;objectName:"piManagerSearch";Layout.fillWidth:true;selectByMouse:true
+                ThemedInput {
+                    id:search;objectName:"piManagerSearch";Layout.fillWidth:true
                     placeholderText:root.t("搜索插件或工具…","Search extensions or tools…")
-                    color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale
-                    background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:search.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
                     onTextChanged:filterTimer.restart()
                     onAccepted:{filterTimer.stop();root.query=text;root.status(false)}
                 }
@@ -213,10 +272,21 @@ Rectangle {
                             ExtensionIcon {colors:root.paletteColors;iconName:entry.modelData.info.icon || "package";Layout.preferredWidth:25;Layout.preferredHeight:25}
                             ColumnLayout {Layout.fillWidth:true;spacing:1
                                 Text {Layout.fillWidth:true;text:entry.modelData.id==="builtin:pi-tools" ? root.t("Pi 原生工具","Native Pi tools") : entry.modelData.name;elide:Text.ElideRight;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale}
-                                Text {visible:entry.modelData.toolCount>0;text:entry.modelData.enabledToolCount+" / "+entry.modelData.toolCount;color:root.sdk.colors.muted;font.pixelSize:11*root.sdk.scale}
+                                Text {Layout.fillWidth:true;visible:entry.modelData.source==="mcp" || entry.modelData.toolCount>0;text:entry.modelData.source==="mcp" ? [entry.modelData.scope==="project" ? root.scopeChoices[1] : root.scopeChoices[0], root.mcpStatus(entry.modelData)].filter(Boolean).join(" · ") : entry.modelData.enabledToolCount+" / "+entry.modelData.toolCount;textFormat:Text.PlainText;elide:Text.ElideRight;color:root.sdk.colors.muted;font.pixelSize:11*root.sdk.scale}
                             }
                             SessionSwitch {objectName:"piPluginSwitch_"+entry.modelData.id;checked:!!entry.modelData.sessionEnabled;enabled:!root.readOnly && !root.working && !root.sessionBusy;onClicked:root.request("pi.plugin",{id:entry.modelData.id,enabled:checked})}
-                            SmallButton {objectName:"piExtensionDetails_"+entry.modelData.id;visible:!root.readOnly && entry.modelData.id!=="builtin:pi-tools";iconName:"more";text:"";padding:4*root.sdk.scale;horizontalPadding:4*root.sdk.scale;verticalPadding:4*root.sdk.scale;implicitWidth:28*root.sdk.scale;implicitHeight:28*root.sdk.scale;Layout.minimumWidth:implicitWidth;Layout.maximumWidth:implicitWidth;Layout.preferredHeight:implicitHeight;Layout.alignment:Qt.AlignVCenter;ToolTip.text:root.t("说明与管理","Details and management");onClicked:root.select(entry.modelData)}
+                            SmallButton {
+                                objectName:"piManagerMcpRemove_"+entry.modelData.id
+                                visible:!root.readOnly && entry.modelData.source==="mcp" && ["global","project"].includes(entry.modelData.scope)
+                                enabled:!root.working
+                                iconName:"trash"
+                                padding:4*root.sdk.scale; implicitWidth:28*root.sdk.scale; implicitHeight:implicitWidth
+                                Layout.preferredWidth:implicitWidth; Layout.preferredHeight:implicitWidth
+                                ToolTip.text:root.t("删除 MCP 服务器","Remove MCP server")
+                                Accessible.name:ToolTip.text
+                                onClicked:root.request("pi.mcpRemove",{id:entry.modelData.id})
+                            }
+                            SmallButton {objectName:"piExtensionDetails_"+entry.modelData.id;visible:!root.readOnly && entry.modelData.id!=="builtin:pi-tools" && entry.modelData.source!=="mcp";iconName:"more";text:"";padding:4*root.sdk.scale;horizontalPadding:4*root.sdk.scale;verticalPadding:4*root.sdk.scale;implicitWidth:28*root.sdk.scale;implicitHeight:28*root.sdk.scale;Layout.minimumWidth:implicitWidth;Layout.maximumWidth:implicitWidth;Layout.preferredHeight:implicitHeight;Layout.alignment:Qt.AlignVCenter;ToolTip.text:root.t("说明与管理","Details and management");onClicked:root.select(entry.modelData)}
                         }
                         onClicked:root.expand(entry.modelData)
                         HoverHandler {cursorShape:Qt.PointingHandCursor}
@@ -271,14 +341,30 @@ Rectangle {
     Timer {interval:450;repeat:true;running:root.sdk.active && !!((root.toolPages[root.selected ? root.selected.id : root.expandedId] || {}).loading);onTriggered:if(Object.keys(root.pending).length===0)root.loadTools(root.selected ? root.selected.id : root.expandedId,false)}
     Timer {id:filterTimer;interval:180;onTriggered:{root.query=search.text;root.status(false)}}
     Timer {interval:400;repeat:true;running:root.sdk.active && (!!root.job || root.hostBusy || root.inventoryLoading);onTriggered:{if(root.job && !root.polling){root.polling=true;root.request("pi.job",{id:root.job})}else if(!root.job && (root.hostBusy || root.inventoryLoading) && Object.keys(root.pending).length===0)root.status(false)}}
+    Timer {interval:750;repeat:true;running:root.sdk.active && !root.sessionBusy && root.rows.some(row=>/^(starting|connecting)/.test(row.mcpState || ""));onTriggered:if(!root.working)root.status(false)}
     Connections {
         target:root.sdk;ignoreUnknownSignals:true
         function onActiveChanged() { root.initialize() }
         function onSessionChanged() {root.initialize()}
         function onHostResponse(id,value) {
             const entry=root.pending[id];if(!entry)return
+            if((entry.operation==="pi.mcpCheck" || entry.operation==="pi.mcpAdd") && value.progress) {
+                if(id===mcpDialog.ticket)mcpDialog.updateProbes(value.progress)
+                return
+            }
             const next=Object.assign({},root.pending);delete next[id];root.pending=next
             const op=entry.operation
+            if(op==="pi.mcpCheck" || op==="pi.mcpAdd") {
+                if(id===mcpDialog.ticket)mcpDialog.receive(id,op,value)
+                return
+            }
+            if(op==="pi.mcpCancel")return
+            if(op==="pi.mcpRemove" && value.ok) {
+                root.mcpDeferred=!!value.result.deferred
+                if(root.expandedId===entry.args.id)root.expandedId=""
+                root.status(false)
+                return
+            }
             if(op==="pi.job")root.polling=false
             if(!value.ok){root.lastError=true;root.notice=value.error || value.status;root.job="";root.inventoryLoading=false;if(["pi.preset","pi.tool","pi.plugin"].indexOf(op)>=0)root.status(false);return}
             if(value.jobId){root.job=value.jobId;root.jobOperation=op;root.notice=root.t("处理中…","Working…");return}
@@ -292,6 +378,7 @@ Rectangle {
             if(op==="pi.status") {
                 if(entry.detail!==(root.selected ? root.selected.id : "") || (!root.selected && entry.query!==root.query))return
                 const result=value.result
+                root.mcpInstall=result.mcpInstall || {}
                 root.hostBusy=!!result.busy;root.profile=result.profile || {preset:"full"}
                 const inventoryFailed=!result.inventoryReady && !!result.inventoryFailed && root.inventoryRequested
                 if(result.inventoryReady || inventoryFailed)root.inventoryLoading=false
@@ -325,8 +412,14 @@ Rectangle {
             width:parent.width;spacing:14
             Text {text:root.t("安装 Pi 插件","Install a Pi extension");color:root.sdk.colors.ink;font.pixelSize:18*root.sdk.scale}
             Text {Layout.fillWidth:true;text:root.t("粘贴安装命令，或输入 npm、Git、本地来源。","Paste a Pi install command, npm, Git or local source.");wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
-            TextField {id:command;objectName:"piManagerInstallCommand";Layout.fillWidth:true;selectByMouse:true;placeholderText:"pi install npm:package";onAccepted:installNow.clicked()}
-            ScopePicker {id:scope;objectName:"piManagerInstallScope";Layout.fillWidth:true;model:[root.t("全局 · 所有项目","Global · all projects"),root.t("当前项目","Current project")];property bool forced:false;enabled:!forced}
+            ThemedInput {
+                id: command
+                objectName: "piManagerInstallCommand"
+                Layout.fillWidth: true
+                placeholderText: "pi install npm:package"
+                onAccepted: if (installNow.enabled) installNow.clicked()
+            }
+            ScopePicker {id:scope;objectName:"piManagerInstallScope";Layout.fillWidth:true;model:root.scopeChoices;property bool forced:false;enabled:!forced}
             Text {id:installError;Layout.fillWidth:true;visible:text!=="";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
             SmallButton {objectName:"piManagerCatalog";text:root.t("↗ Pi 官方插件目录","↗ Official Pi packages");onClicked:root.openLink("https://pi.dev/packages")}
             RowLayout {
@@ -340,5 +433,186 @@ Rectangle {
             }
         }
         Connections {target:command;function onTextChanged(){try{const args=Commands.parse(command.text,false);scope.forced=args.forcedProject;if(args.forcedProject)scope.currentIndex=1}catch(error){scope.forced=false}}}
+    }
+
+    Popup {
+        id: mcpDialog
+        objectName: "piManagerMcpInstaller"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(650, parent.width - 32)
+        height: Math.min(parent.height - 32, mcpContent.implicitHeight + 40)
+        modal: true
+        focus: true
+        padding: 20
+        closePolicy: activity==="add" ? Popup.NoAutoClose : Popup.CloseOnEscape
+        background: Rectangle {radius:14;color:root.sdk.colors.surface;border.color:root.sdk.colors.line}
+        property var preview: null
+        property string error: ""
+        property bool nameRequired: false
+        property string activity: ""
+        property string ticket: ""
+        property string previewTicket: ""
+        readonly property bool submitting: activity !== ""
+        readonly property bool canSubmit: !root.mcpInstall.recovery && !submitting
+            && mcpInput.text.trim() !== "" && (!nameRequired || mcpName.text.trim() !== "")
+        property bool showDetails: false
+        property var probes: []
+        readonly property bool hasConflict: !!preview && preview.conflicts.length > 0
+        onOpened: { mcpScope.currentIndex=0; mcpInput.forceActiveFocus() }
+        onClosed: {
+            if (ticket && activity!=="add") root.request("pi.mcpCancel",{id:ticket})
+            ticket=""
+            resetResults()
+            nameRequired=false; activity=""; mcpInput.text=""; mcpName.text=""
+        }
+        function resetResults() {
+            if (previewTicket) root.request("pi.mcpCancel",{id:previewTicket})
+            previewTicket=""
+            preview=null
+            probes=[]
+            showDetails=false
+            error=""
+        }
+        function check(testing) {
+            error=""
+            if (testing) probes=[]
+            ticket=root.request("pi.mcpCheck",{text:mcpInput.text,project:mcpScope.currentIndex===1,
+                    name:mcpName.text,probe:testing}) || ""
+            if (ticket)
+                activity=testing ? "test" : "prepare"
+        }
+        function updateProbes(rows) {
+            if (!opened) return
+            const next=probes.slice()
+            for (const row of rows) {
+                const index=next.findIndex(current=>current.name===row.name)
+                if (index < 0) next.push(row)
+                else next[index]=row
+            }
+            probes=next
+        }
+        function add() {
+            error=""
+            ticket=root.request("pi.mcpAdd",{id:preview.id,replace:hasConflict}) || ""
+            if (ticket) activity="add"
+        }
+        function probeText(row) {
+            if (row.state==="installing") return root.t("正在准备依赖…", "Preparing dependencies…")
+            if (row.state==="connecting") return root.t("连接中", "Connecting")
+            if (row.state==="connected") return root.t("已连接 · %1 个工具", "Connected · %1 tools").replace("%1",row.count)
+            if (row.state==="needs-auth") return root.t("需要登录", "Sign-in required")+"\n"+row.message
+            if (row.state==="disabled") return root.t("已停用", "Disabled")
+            const failure=root.t("失败：%1", "Failed: %1").replace("%1",row.detail)
+            return row.message===failure ? failure : failure+"\n"+row.message
+        }
+        function receive(id, operation, reply) {
+            const finished=activity
+            activity=""
+            ticket=""
+            if (!opened) return
+            if (!reply.ok) {
+                error=reply.error || root.t("MCP 管理暂时不可用：%1", "MCP management is not available right now: %1").replace("%1",operation)
+                preview=null
+                probes=probes.filter(row=>row.state!=="connecting" && row.state!=="installing")
+                if (reply.code==="name-required") { nameRequired=true; mcpName.text=reply.suggestion || ""; mcpName.forceActiveFocus() }
+                return
+            }
+            if (operation==="pi.mcpCheck") {
+                preview=reply.result
+                previewTicket=id
+                if (finished==="test") probes=preview.probes || []
+                if (finished==="prepare" && preview.id && !hasConflict) add()
+                return
+            }
+            root.mcpDeferred=!!reply.result.deferred
+            previewTicket=""
+            close()
+            root.status(false)
+        }
+        function previewText() {
+            if (!preview) return ""
+            const before={}
+            for (const row of preview.conflicts || []) before[row.name]=row.before
+            const review={mcpServers:preview.configs}
+            if (Object.keys(before).length) review.before=before
+            return JSON.stringify(review,null,2)
+        }
+        ScrollView {
+            anchors.fill: parent
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                id: mcpContent
+                width: parent.width
+                spacing: 12
+                Text {text:root.t("添加 MCP 服务器", "Add MCP server");color:root.sdk.colors.ink;font.pixelSize:18*root.sdk.scale}
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 130*root.sdk.scale
+                    contentWidth: availableWidth
+                    clip: true
+                    TextArea {
+                        id:mcpInput;objectName:"piManagerMcpInput";selectByMouse:true;wrapMode:TextEdit.Wrap
+                        enabled:!mcpDialog.submitting && !root.mcpInstall.recovery
+                        textFormat:TextEdit.PlainText;color:root.sdk.colors.ink
+                        placeholderText:root.t("粘贴 MCP 配置（JSON）", "Paste the MCP configuration (JSON)")
+                        placeholderTextColor:root.sdk.colors.muted
+                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
+                        background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:mcpInput.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
+                        onTextChanged: { mcpDialog.nameRequired=false; mcpName.text=""; mcpDialog.resetResults() }
+                    }
+                }
+                ThemedInput {id:mcpName;objectName:"piManagerMcpName";Layout.fillWidth:true;visible:mcpDialog.nameRequired;enabled:!mcpDialog.submitting;onTextEdited:mcpDialog.resetResults()}
+                ScopePicker {id:mcpScope;objectName:"piManagerMcpScope";Layout.fillWidth:true;model:root.scopeChoices;enabled:!mcpDialog.submitting && !!root.mcpInstall.projectPath && !root.mcpInstall.recovery;onActivated:mcpDialog.resetResults()}
+                Text {Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale;text:root.t("将写入：", "Will write to: ")+(mcpDialog.preview ? mcpDialog.preview.path : (mcpScope.currentIndex===1 ? root.mcpInstall.projectPath : root.mcpInstall.globalPath) || "")}
+                Text {Layout.fillWidth:true;visible:text!=="";wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale;text:root.mcpInstall.recovery ? root.t("恢复模式下不加载 MCP 配置，请先关闭恢复模式", "MCP configuration is not loaded in recovery mode. Turn off recovery mode first") : mcpDialog.error}
+                Repeater {
+                    model:mcpDialog.preview ? (mcpDialog.preview.conflicts || []).map(row=>row.message).concat(mcpDialog.preview.issues || []) : []
+                    Text {required property string modelData;Layout.fillWidth:true;text:modelData;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+                }
+                Repeater {
+                    model:mcpDialog.probes
+                    Text {
+                        required property var modelData
+                        Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale
+                        text:modelData.name + " · " + mcpDialog.probeText(modelData)
+                    }
+                }
+                SmallButton {visible:!!mcpDialog.preview;text:root.t("详情", "Details");onClicked:mcpDialog.showDetails=!mcpDialog.showDetails}
+                ScrollView {
+                    Layout.fillWidth:true;Layout.preferredHeight:160*root.sdk.scale;contentWidth:availableWidth;clip:true
+                    visible:!!mcpDialog.preview && mcpDialog.showDetails
+                    TextArea {
+                        readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        color:root.sdk.colors.ink;text:mcpDialog.previewText()
+                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
+                        background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:root.sdk.colors.line}
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    BusyIndicator {visible:mcpDialog.submitting;running:visible;implicitWidth:24;implicitHeight:24}
+                    Text {
+                        visible:mcpDialog.submitting
+                        text:mcpDialog.activity==="test" ? root.t("正在测试…", "Testing…")
+                            : root.t("正在添加…", "Adding…")
+                        color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+                    }
+                    Item {Layout.fillWidth:true}
+                    SmallButton {objectName:"piManagerMcpCancel";text:root.t("取消", "Cancel");enabled:mcpDialog.activity!=="add";onClicked:mcpDialog.close()}
+                    SmallButton {objectName:"piManagerMcpTest";text:root.t("测试", "Test");enabled:mcpDialog.canSubmit;onClicked:mcpDialog.check(true)}
+                    SmallButton {
+                        objectName:"piManagerMcpConfirm"
+                        text:mcpDialog.hasConflict ? root.t("替换并添加", "Replace and add") : root.t("添加", "Add")
+                        enabled:mcpDialog.canSubmit
+                        onClicked: {
+                            if (mcpDialog.preview?.id) mcpDialog.add()
+                            else mcpDialog.check(false)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
