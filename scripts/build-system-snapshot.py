@@ -1,4 +1,4 @@
-"""Build the native system snapshot collector for desktop packaging."""
+"""构建桌面包所需的本机系统信息采集程序。"""
 
 from pathlib import Path
 import shutil

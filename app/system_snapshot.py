@@ -1,4 +1,4 @@
-"""Wire a session's asynchronous system.get request to the local collector."""
+"""把会话的 system.get 请求异步交给本机采集程序。"""
 
 import json
 import os
