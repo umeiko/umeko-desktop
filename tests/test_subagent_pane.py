@@ -101,6 +101,41 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual(self.hub.messageCount,2)
         self.assertFalse(record.messages)
 
+    def test_roster_updates_existing_name_when_avatar_is_reused(self):
+        from PySide6.QtCore import QPersistentModelIndex
+
+        record = self.host._view
+        self.hub.merge(record, {"id": "one", "status": "running", "avatarSlot": 0})
+        roster = self.hub.activeModel.sourceModel()
+        old_index = QPersistentModelIndex(roster.index(0, 0))
+        entry = self.hub.rowForId("one")
+        updated = []
+        counts = []
+        roster.dataChanged.connect(lambda first, last, _: updated.append((first.row(), last.row())))
+        self.hub.activeCountChanged.connect(lambda: counts.append(self.hub.activeCount))
+        self.hub.merge(record, {"id": "two", "status": "running", "avatarSlot": 0})
+        self.assertEqual(updated, [(0, 0)])
+        self.assertIs(entry, self.hub.rowForId("one"))
+        self.assertTrue(old_index.isValid())
+        self.assertEqual(entry.fields["name"], self.host.characterNames[0] + " · 1")
+        self.assertEqual(self.hub.rowForId("two").fields["name"], self.host.characterNames[0] + " · 2")
+        self.assertEqual(counts, [2])
+
+        updated.clear()
+        self.hub.merge(record, {"id": "two", "activity": "继续读文件"})
+        QTest.qWait(35)
+        self.assertEqual(updated, [(1, 1)])
+        self.assertEqual(counts, [2])
+        self.hub.merge(record, {"id": "one", "status": "completed"})
+        self.assertEqual(counts, [2, 1])
+        self.assertIs(self.hub.firstActive, self.hub.rowForId("two"))
+
+        self.host._view = SessionState(id="other")
+        self.host.viewChanged.emit()
+        self.assertFalse(old_index.isValid())
+        self.assertIsNone(self.hub.rowForId("one"))
+        self.assertEqual(counts, [2, 1, 0])
+
     def test_live_child_failure_keeps_request_details_with_partial_or_empty_output(self):
         failure = 'Provider failed [Umeko:12345678-1234-1234-1234-123456789abc]'
         for text in ('partial child response', ''):

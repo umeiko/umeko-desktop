@@ -129,6 +129,13 @@ try:
     render(4)
     assert sum(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items()) == 4
     compact_summaries()
+    first_card = find("subagentCard_collection-0")
+    first_title = find("subagentTitle_collection-0")
+    old_title = first_title.property("text")
+    backend.subagents.merge(record, {"id": "collection-0", "profileName": "代码检查"})
+    wait(lambda: first_title.property("text") != old_title, "History card did not receive its row update")
+    assert "代码检查" in first_title.property("text")
+    assert find("subagentCard_collection-0") == first_card
     render(80)
     assert find("subagentGroupCard").isVisible()
     assert not any(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items())
@@ -225,6 +232,11 @@ try:
         active = find("activeSubagentList")
         assert active.property("count") == 80 and active.property("contentHeight") > active.height()
         assert sum(item.objectName().startswith("activeSubagent_collection-") for item in items()) < 35
+        first_active = find("activeSubagent_collection-0")
+        backend.subagents.merge(record, {"id": "collection-0", "activity": "核对测试入口"})
+        wait(lambda: "核对测试入口" in find("subagentSummary_collection-0").property("text"),
+             "Active delegate did not receive its progress")
+        assert find("activeSubagent_collection-0") == first_active
         compact_summaries()
         active.setProperty("contentY", active.property("contentHeight") - active.height())
         QTest.qWait(100)
