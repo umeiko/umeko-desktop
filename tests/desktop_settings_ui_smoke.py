@@ -122,6 +122,17 @@ try:
     assert not find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
     assert find('remoteEnvironmentHostInput') is None
+    retention = find('desktopBackgroundJobLogRetention')
+    assert retention.property('displayText') == '24 小时'
+    click('desktopBackgroundJobLogRetention')
+    QTest.keyClick(window, Qt.Key_End); QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
+    assert retention.property('displayText') == '1 小时'
+    assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 1
+    window.grabWindow().save(str(output/'background-job-retention.png'))
+    click('desktopBackgroundJobLogRetention')
+    QTest.keyClick(window, Qt.Key_Home); QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
+    assert retention.property('displayText') == '24 小时'
+    assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 24
     click('desktopCoworkEnabled')
     assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopCoworkEnabled')
@@ -164,6 +175,12 @@ try:
     assert not find('chatWidthControls').property('hintsEnabled')
     click('desktopChatWidthHints')
     assert backend.config['desktop']['chatWidthHints'] and find('chatWidthControls').property('hintsEnabled')
+    suggestions = find('desktopComposerSuggestions')
+    assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
+    click('desktopComposerSuggestions')
+    assert not suggestions.property('checked') and not Store(store.directory).data['desktop']['composerSuggestions']
+    click('desktopComposerSuggestions')
+    assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
     click('backFromUmekoDesktopButton')
     assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
     window.setProperty('settingsTab', 0); QTest.qWait(100)

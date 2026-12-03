@@ -13,14 +13,20 @@ Column {
     property var selectionController: null
     property int messageIndex: -1
     property int blockOffset: 0
-    readonly property bool running: tools.some(tool => tool.state === "running")
-    readonly property string runningNames: tools.filter(tool => tool.state === "running").map(tool => tool.video ? tool.name + " · " + videoProgress(tool.video) : tool.name === "analyze_image" && tool.arguments?.model ? preview(tool) : tool.name).join(", ")
-    readonly property int failures: tools.filter(tool => tool.state === "error").length
-    readonly property bool commandsOnly: tools.length > 0 && tools.every(tool => command(tool.name))
-    readonly property string summary: (running ? (commandsOnly ? I18n.t("正在运行 ") : I18n.t("正在执行 ")) : (commandsOnly ? I18n.t("运行了 ") : I18n.t("执行了 "))) + tools.length + (commandsOnly ? I18n.t(" 条命令") : I18n.t(" 项操作")) + (failures ? "（" + failures + I18n.t(" 失败）") : "") + (runningNames ? " · " + runningNames : "")
+    readonly property var actualTools: tools.filter(tool => tool.state !== "preparing")
+    readonly property var preparingTool: tools.find(tool => tool.state === "preparing")
+    readonly property var pendingCalls: preparingTool?.calls || []
+    readonly property bool handingOff: actualTools.length > 0 && preparingTool?.handoff === true
+    readonly property string preparation: handingOff ? "" : preparationSummary()
+    readonly property bool running: handingOff || actualTools.some(tool => tool.state === "running")
+    readonly property string runningNames: actualTools.filter(tool => tool.state === "running").map(tool => tool.video ? tool.name + " · " + videoProgress(tool.video) : tool.name === "analyze_image" && tool.arguments?.model ? preview(tool) : tool.name).join(", ")
+    readonly property int failures: actualTools.filter(tool => tool.state === "error").length
+    readonly property bool commandsOnly: actualTools.length > 0 && actualTools.every(tool => command(tool.name))
+        && (!handingOff || pendingCalls.every(tool => command(tool.name)))
+    readonly property string summary: [executionSummary(), preparation].filter(Boolean).join(" · ")
     spacing: 2
     visible: tools.length > 0
-    onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, tools.length)
+    onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
     function command(name) { return name === "bash" || name === "powershell" }
     function openFile(path) {
         const window = root.Window.window
@@ -31,6 +37,36 @@ Column {
     // the inline row because the error text is the useful content there.
     function opensPreview(tool) { return tool.name === "read" && !!tool.path && tool.state !== "error" }
     function action(name) { return ({read:I18n.t("读取"),write:I18n.t("写入"),edit:I18n.t("编辑"),apply_patch:I18n.t("应用补丁"),bash:I18n.t("运行"),powershell:I18n.t("运行"),grep:I18n.t("搜索"),find:I18n.t("查找"),ls:I18n.t("浏览"),codemode:I18n.t("执行代码"),tool_search:I18n.t("查找工具"),submit_to_chatbox:I18n.t("展示附件"),subagent:I18n.t("子代理")})[name] || name }
+    function executionSummary() {
+        if (!actualTools.length) return ""
+        const label = commandsOnly ? (running ? "正在运行 " : "运行了 ") : (running ? "正在执行 " : "执行了 ")
+        const count = actualTools.length + (handingOff ? pendingCalls.length : 0)
+        return I18n.t(label) + count + I18n.t(commandsOnly ? " 条命令" : " 项操作")
+            + (failures ? "（" + failures + I18n.t(" 失败）") : "") + (runningNames ? " · " + runningNames : "")
+    }
+    function preparationSummary() {
+        if (!pendingCalls.length) return ""
+        if (pendingCalls.length === 1) return preparingLabel(pendingCalls[0].name)
+        const names = [...new Set(pendingCalls.map(tool => {
+            if (tool.name === "bash") return "Bash"
+            if (tool.name === "powershell") return "PowerShell"
+            return action(tool.name)
+        }).filter(Boolean))]
+        const displayed = names.length > 1 ? I18n.t("%1、%2").arg(names[0]).arg(names[1]) : names[0]
+        const label = I18n.t("正在准备 %1 项操作").arg(pendingCalls.length)
+        return displayed ? label + " · " + (names.length > 2 ? I18n.t("%1 等").arg(displayed) : displayed) : label
+    }
+    function preparingLabel(name) {
+        switch (name) {
+        case "edit": return I18n.t("正在准备编辑")
+        case "read": return I18n.t("正在准备读取")
+        case "write": return I18n.t("正在准备写入")
+        case "apply_patch": return I18n.t("正在准备应用补丁")
+        case "bash": return I18n.t("正在准备使用 Bash")
+        case "powershell": return I18n.t("正在准备使用 PowerShell")
+        default: return name ? I18n.t("正在准备调用 %1").arg(name) : I18n.t("正在准备调用工具")
+        }
+    }
     function agentType(value) {
         return ({"general-purpose":I18n.t("通用"), Explore:I18n.t("探索"), Plan:I18n.t("规划")})[value] || value || I18n.t("子代理")
     }
@@ -77,39 +113,43 @@ Column {
     Item {
         objectName: "toolHistoryHeader"
         visible: !root.flat
-        width: Math.min(root.width, headerLabel.implicitWidth + headerArrow.width + 7 + (headerSpinner.visible ? headerSpinner.width + 7 : 0))
+        width: Math.min(root.width, headerLabel.implicitWidth + (headerArrow.visible ? headerArrow.width + 7 : 0) + (headerSpinner.visible ? headerSpinner.width + 7 : 0))
         height: Theme.control(22)
         ActivitySpinner {
-            id: headerSpinner; visible: root.running
+            id: headerSpinner; visible: root.running || !!root.preparation
             width: Theme.icon(12); height: Theme.icon(12); anchors.verticalCenter: parent.verticalCenter
         }
         Text { font.family: Theme.fontFamily;
             id: headerLabel; objectName: "toolHistorySummary"
             x: headerSpinner.visible ? headerSpinner.width + 7 : 0
-            width: Math.max(0, headerArrow.x - 7 - x)
-            text: root.summary; elide: Text.ElideRight; wrapMode: Text.NoWrap; maximumLineCount: 1
+            width: Math.max(0, parent.width - x - (headerArrow.visible ? headerArrow.width + 7 : 0))
+            text: root.summary; textFormat: Text.PlainText; elide: Text.ElideRight; wrapMode: Text.NoWrap; maximumLineCount: 1
             color: headerMouse.interactionHovered ? Theme.ink : Theme.muted
             font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter
         }
         Glyph {
             id: headerArrow; objectName: "toolHistoryArrow"
+            visible: root.actualTools.length > 0
             name: root.expanded ? "chevron-down" : "chevron-right"
             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
             width: Theme.icon(12); height: Theme.icon(12)
         }
         ChatHitArea {
             id: headerMouse; objectName: "toggleTools_" + root.messageIndex + "_" + root.blockOffset
+            enabled: root.actualTools.length > 0
             anchors.fill: parent; selectionController: root.selectionController
             onClicked: { root.expanded = !root.expanded; root.expansionState.expanded = root.expanded; root.foldChanged() }
         }
-        Accessible.role: Accessible.Button; Accessible.name: root.summary; Accessible.description: root.expanded ? I18n.t("已展开") : I18n.t("已折叠")
+        Accessible.role: root.actualTools.length ? Accessible.Button : Accessible.StaticText
+        Accessible.name: root.summary
+        Accessible.description: root.actualTools.length ? (root.expanded ? I18n.t("已展开") : I18n.t("已折叠")) : ""
     }
     Repeater {
-        model: root.expanded || root.flat ? root.tools.length : 0
+        model: root.expanded || root.flat ? root.actualTools.length : 0
         Column {
             id: toolRow
             required property int index
-            property var tool: root.tools[index] || ({})
+            property var tool: root.actualTools[index] || ({})
             property bool details: !!root.expansionState.details[tool.id]
             readonly property bool opensPreview: root.opensPreview(tool)
             function activate() {
@@ -128,7 +168,12 @@ Column {
                 }
                 HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: toolRow.tool.path + I18n.t("\n点击预览") }
                 Glyph {
-                    name: root.command(toolRow.tool.name) ? "terminal" : ["edit", "write", "apply_patch"].includes(toolRow.tool.name) ? "edit" : "file"
+                    name: {
+                        const toolName = toolRow.tool.name
+                        if (toolName === "background_job_end") return "clock"
+                        if (root.command(toolName)) return "terminal"
+                        return ["edit", "write", "apply_patch"].includes(toolName) ? "edit" : "file"
+                    }
                     width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter
                 }
                 Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.action(toolRow.tool.name); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }

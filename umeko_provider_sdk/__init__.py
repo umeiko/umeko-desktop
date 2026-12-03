@@ -136,6 +136,12 @@ class Provider:
         cancellation, and attempt remote cleanup when the provider supports it.
         """
         raise ProviderError('该供应商不支持视频生成')
+    def transcribe_audio(self, model: str, audio: bytes, parameters: dict) -> dict:
+        """Return {text: str}. Advertise 'transcription' in generationCapabilities."""
+        raise ProviderError('该供应商不支持语音转写')
+    def open_transcription_stream(self, model: str, parameters: dict):
+        """Return a session with start(), push(), finish(), cancel(), and close()."""
+        return None
     def close(self): self.context.cancelled.set()
 
 

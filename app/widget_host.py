@@ -43,6 +43,7 @@ OPERATIONS = {
     **{name: ('tasks.read' if name in ('tasks.list', 'tasks.get', 'tasks.detail') else 'tasks.manage', None)
        for name in TASK_FIELDS},
     **{name: ('sessions.manage', None) for name in (*SESSION_OPERATIONS, *IM_OPERATIONS)},
+    'widgetTools.bind': ('sessions.manage', None),
     'scheduledTasks.profiles': ('sessions.manage', None),
     'scheduledTasks.openSession': ('sessions.manage', None),
     **{name: ('sessions.manage', None) for name in ('scheduledTasks.targets', 'scheduledTasks.trigger', 'scheduledTasks.status', 'scheduledTasks.openTarget')},
@@ -219,8 +220,9 @@ class WidgetHost(QObject):
                 self._mcp_check_request = None
             self._discard_mcp_preview()
         if self._sessions: self._sessions.stop(identifier)
-        if identifier == IM_WIDGET_ID:
-            self.m.global_agents.im_channel.stop()
+        if registry := getattr(self.m, 'widget_tools', None):
+            registry.set_bindings(identifier, set())
+            self.m.global_agents.im_channel.stop_widget(identifier)
         for token in [token for token, lock in self.checkpoint_locks.items() if lock['widget'] == identifier]:
             self.release_checkpoint(identifier, token)
         if self._skills: self._skills.stop(identifier)
@@ -269,8 +271,14 @@ class WidgetHost(QObject):
         if not self.m.enabled(identifier) or not self.m.session_enabled(identifier):
             raise ValueError('Widget is not enabled')
         if request['operation'] in IM_OPERATIONS:
-            if identifier != IM_WIDGET_ID or request['page'] or not self.m.application(identifier):
+            registry = getattr(self.m, 'widget_tools', None)
+            channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
+            if (identifier != IM_WIDGET_ID and not channel) or request['page'] or not self.m.application(identifier):
                 raise ValueError('IM host operations require the authorized application Widget worker')
+            return identifier
+        if request['operation'] == 'widgetTools.bind':
+            if request['page'] or not self.m.application(identifier):
+                raise ValueError('Tool bindings require an application Widget worker')
             return identifier
         if request['operation'] in SESSION_OPERATIONS:
             if not self.m.application(identifier):
@@ -406,7 +414,11 @@ class WidgetHost(QObject):
                     return
                 raise ValueError('Invalid Scheduled Tasks arguments')
             if operation in IM_OPERATIONS:
-                result = self.m.global_agents.im_channel.request(operation, args)
+                result = self.m.global_agents.im_channel.request(operation, args, identifier)
+                self._reply(request, {'ok': True, 'result': result})
+                return
+            if operation == 'widgetTools.bind':
+                result = self.m.widget_tools.bind(identifier, args)
                 self._reply(request, {'ok': True, 'result': result})
                 return
             if operation in SESSION_OPERATIONS:

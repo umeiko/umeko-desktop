@@ -63,8 +63,11 @@ class PiControllerMixin:
         if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
             elapsed = max(0, time.monotonic() - record.prompt_started)
             state = getattr(record, 'stop_state', '')
-            return {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
+            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
                 'startedAt': (time.time() - elapsed) * 1000}
+            if not record.cancelled and getattr(record, 'preparing_tools', ()):
+                status['toolArgsPreparing'] = True
+            return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
             return dict(saved)
@@ -305,7 +308,10 @@ class PiControllerMixin:
         if record.global_agent:
             service=self._desktop_plugins.global_agents
             directory = service.root / "sessions" / record.global_agent
-            if record.bus_task:
+            if record.im_channel:
+                directory = Path(record.workspace).parent / "sessions"
+                payload["docsDir"] = str(directory.parent / "agent-docs")
+            elif record.bus_task:
                 directory = directory / record.bus_task
                 # The bridge generates its handbook at startup. Concurrent
                 # members on Windows must not replace the same output files.
@@ -313,7 +319,8 @@ class PiControllerMixin:
             payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
-                petReminderBinding=service.m._pet.assistant.reminder_binding_for(record),
+                reminderBinding=service.m.reminders.binding_for(record),
+                boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
@@ -363,6 +370,7 @@ class PiControllerMixin:
             self._pool.retire(record)
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
+        record.preparing_tools = []
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
@@ -546,12 +554,51 @@ class PiControllerMixin:
             if record is self._view:
                 self.agentResourcesChanged.emit()
 
+    def _open_chatbox_previews(self, record, event, presentation=None):
+        settings = self.store.data['desktop']
+        if record.cowork or not settings['autoOpenSubmissions'] or event.get('name') != 'submit_to_chatbox' or event.get('state') != 'done':
+            return
+        from .document_preview import document_kind
+        for item in event.get('media') or []:
+            path, title = item.get('path', ''), item.get('title', '')
+            if item.get('kind') == 'web':
+                url = item.get('url', path)
+                if settings['webDisplay'] == 'external':
+                    self.openWebPreview(url, title)
+                elif self.webviewAvailable and item.get('presentation') == 'webview':
+                    if presentation is None:
+                        self.openWebPreview(url, title)
+                    else:
+                        presentation.previewRequested.emit({**item, 'url': url})
+                continue
+            kind = document_kind(path, item.get('kind', ''))
+            if kind and Path(path).is_absolute() and not self.openExternalHtml(path):
+                if presentation is None:
+                    self.documentRequested.emit(path, title, kind)
+                else:
+                    presentation.previewRequested.emit({**item, 'kind': kind})
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "tool_args_preparing":
+            preparing = event.get('tools', [])
+            if record.phase != "running" or record.cancelled:
+                preparing = []
+            if preparing != record.preparing_tools:
+                record.preparing_tools = preparing
+                if visible:
+                    self._publish_stream()
+            return
+        if kind in ("assistant_start", "error", "done", "exit") or (
+                kind == "network_retry" and event.get("active") is True):
+            record.preparing_tools = []
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
+            return
+        if isinstance(kind, str) and kind.startswith('side_'):
+            self._side_chat.handle(record, event)
             return
         if kind == 'remote_environment_state':
             self._remote_environments.observe(record.key, event)
@@ -591,6 +638,7 @@ class PiControllerMixin:
                 if visible:
                     self.chatChanged.emit()
             self._subagents.process_ready(record)
+            self._side_chat.process_ready(record)
             return
         if kind in ('warm_error', 'exit') and getattr(record, 'prewarming', False):
             command = record.warm_command
@@ -647,8 +695,8 @@ class PiControllerMixin:
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
-            if request['operation'] == 'im_widget.send':
-                result = self._desktop_plugins.global_agents.im_channel.send(record, request['arguments'], respond)
+            if request['operation'] == 'widget_tools.call':
+                result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
             else:
                 result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
@@ -817,6 +865,8 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            if record.preparing_tools:
+                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
             if isinstance(event.get("subagent"), dict):
                 self._subagents.merge(record, event["subagent"])
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
@@ -852,15 +902,8 @@ class PiControllerMixin:
                 tool['arguments'] = dict(event['args'])
             if event.get("media"):
                 tool["media"] = event["media"]
-                if visible and not record.cowork and self.store.data['desktop']['autoOpenSubmissions'] and event.get('name')=='submit_to_chatbox' and event.get('state')=='done':
-                    for item in event['media']:
-                        if item.get('kind')=='web':
-                            if self.store.data['desktop']['webDisplay']=='external' or (self.webviewAvailable and item.get('presentation')=='webview'):
-                                self.openWebPreview(item.get('url',item.get('path','')),item.get('title',''))
-                        from .document_preview import document_kind
-                        path = item.get('path', '')
-                        document = document_kind(path, item.get('kind', ''))
-                        if document and Path(path).is_absolute() and not self.openExternalHtml(path): self.documentRequested.emit(path, item.get('title', ''), document)
+                if visible:
+                    self._open_chatbox_previews(record, event)
             if event.get("result") is not None:
                 tool["result"] = event["result"]
             transcript = True
@@ -1026,7 +1069,9 @@ class PiControllerMixin:
             self._apply_pending_selection(record)
             if kind == "done":
                 self._subagents.process_ready(record)
+                self._side_chat.process_ready(record)
             if kind == "exit":
+                self._side_chat.process_exit(record)
                 if (removed := _clear_async_compaction_notice(record)) is not None:
                     dirty, transcript = min(dirty, removed), True
                 record.async_compaction_running = False
@@ -1079,6 +1124,7 @@ class PiControllerMixin:
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
+            record.preparing_tools = []
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}

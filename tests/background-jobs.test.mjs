@@ -243,6 +243,36 @@ test("running output retains a partial UTF-8 character until its remaining bytes
   }
 });
 
+test("job monitor tails each stream and shows acknowledged stdin without changing tool reads", async () => {
+  const jobs = await createJobManager({ getBashConfig: async () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    const command = `process.stdout.write("old ".repeat(20000)); console.log("ready"); console.error("diagnostic");
+      process.stdin.on("data", chunk => { console.log("received:" + chunk.toString().trim()); process.exitCode = 7; process.stdin.pause(); });`;
+    const { id } = await jobs.start({ command, stdinOpen: true, background: true });
+    const first = await jobs.monitor(id, { initial: true, stdinRevision: -1 });
+    assert.equal(first.command, command);
+    assert.equal(first.stdin, "");
+    await jobs.write(id, "fixture input\n");
+    let output = first;
+    for (let i = 0; i < 100; i++) {
+      output = await jobs.monitor(id, { stdinRevision: -1 });
+      if (!output.hasMore && output.stdout.includes("received:fixture input")) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.ok(output.stdoutGap, JSON.stringify({ size: output.stdoutOffset, stderr: output.stderr, status: output.status }));
+    assert.match(output.stdout, /received:fixture input/);
+    assert.match(output.stderr, /diagnostic/);
+    assert.equal(output.stdin, "fixture input\n");
+    const delta = await jobs.monitor(id, output);
+    assert.equal(delta.stdin, undefined);
+    assert.equal(delta.stdout + delta.stderr, "");
+    assert.match((await jobs.read(id, { maxBytes: 10 })).stdout, /^old/);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("extension registers a natural-language tool, pre-execution hook and per-session cleanup", async () => {
   const handlers = new Map(), tools = [];
   const adapter = createBackgroundJobsExtension();
@@ -318,7 +348,7 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
       if (tool) {
         const code = lastMessage.includes("Start after releasing")
           ? `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(finishName)})) process.exit(0) }, 30)`
-          : "setInterval(()=>{},1000)";
+          : "console.log('monitor-ready'); setInterval(()=>{},1000)";
         delta = { role: "assistant", content: null, tool_calls: [{ id: "background", type: "function",
           function: { name: "background_job", arguments: JSON.stringify({ action: "start", command: nodeCommand(code) }) } }] };
       }
@@ -369,6 +399,12 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     await wait(() => events.some(event => event.type === "done" && event.action === "prompt"));
     const started = events.find(event => event.type === "tool" && event.name === "background_job" && event.state === "done");
     const jobId = JSON.parse(started.result).id;
+    const sessionId = events.findLast(event => event.type === "background_jobs").sessionId;
+    const monitor = async (id, owner, job = jobId, extra = {}) => {
+      send({ type: "background_job_output", id, jobId: job, sessionId: owner, ...extra });
+      await wait(() => events.some(event => event.type === "background_job_output" && event.id === id));
+      return events.find(event => event.type === "background_job_output" && event.id === id);
+    };
     const running = await catalog("running");
     assert.equal(running.ok, true);
     assert.deepEqual(running.value.jobs.map(job => job.id), [jobId]);
@@ -391,8 +427,16 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     const promptDoneCount = () => events.filter(event => event.type === "done" && event.action === "prompt").length;
     send({ type: "prompt", text: "Probe during background completion" });
     await wait(() => probeStarted);
+    assert.equal((await monitor("wrong-owner", "another-session")).ok, false);
+    const live = await monitor("live-monitor", sessionId, jobId, { initial: true });
+    assert.equal(live.ok, true);
+    assert.match(live.value.stdout, /monitor-ready/);
+    assert.equal(live.value.status, "running");
     await writeFile(finishFile, "");
     await wait(() => events.some(event => event.type === "background_job_result" && event.status === "completed"));
+    // The exit event precedes the async output read and the queued steering
+    // message. Keep the fake model streaming through those operations.
+    await new Promise(done => setTimeout(done, 150));
     assert.equal(promptDoneCount(), 3, "the active prompt was still streaming when the result arrived");
     finishProbe();
     await wait(() => reports.some(message => message.includes("completed")) && view().jobs.length === 1 && !view().reporting);
@@ -406,7 +450,6 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     assert.equal(reports.length, 1);
     send({ type: "stop-background-job", id: jobId, sessionId: "different-session" });
     assert.equal((await catalog("after-mismatched-stop")).value.jobs[0].status, "running");
-    const sessionId = view().sessionId;
     send({ type: "stop-background-job", id: jobId, sessionId });
     send({ type: "stop-background-job", id: jobId, sessionId });
     await wait(() => reports.some(message => message.includes(jobId) && message.includes("stopped")) &&

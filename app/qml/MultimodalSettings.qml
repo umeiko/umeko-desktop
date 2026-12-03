@@ -13,6 +13,7 @@ Column {
         {id: "vision", label: I18n.t("图像理解"), glyph: "eye"},
         {id: "image", label: I18n.t("图像生成"), glyph: "image"},
         {id: "speech", label: I18n.t("语音生成"), glyph: "voice"},
+        {id: "transcription", label: I18n.t("语音转写"), glyph: "mic"},
         {id: "video", label: I18n.t("视频生成"), glyph: "video"}
     ]
     readonly property var category: categories.find(row => row.id === kind)
@@ -92,6 +93,7 @@ Column {
         }
     }
     Component { id: visionPage; AuxiliaryVisionSettings {} }
+    Component { id: voiceInputSettingsComponent; VoiceInputSettingsCard {} }
     Component {
         id: generationPage
         Column {
@@ -100,6 +102,12 @@ Column {
                 id: defaults
                 width: parent.width
                 kind: root.kind; title: root.category ? root.category.label : ""
+            }
+            Loader {
+                width: parent.width
+                active: root.kind === "transcription"
+                visible: active
+                sourceComponent: voiceInputSettingsComponent
             }
             GenerationProviders {
                 width: parent.width; kind: defaults.kind; accounts: defaults.accounts

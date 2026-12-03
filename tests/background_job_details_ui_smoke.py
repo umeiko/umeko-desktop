@@ -1,0 +1,199 @@
+"""Watch a real Pi background command from the chat composer using a local model fixture."""
+import json
+import os
+import shlex
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+show = "--show" in sys.argv
+if not show:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ.setdefault("UMEKO_LANGUAGE", "zh")
+
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from app.pi_runtime import node_executable
+from app.storage import Store
+from main import create_application
+
+output = ROOT / "build/background-job-details-ui"
+output.mkdir(parents=True, exist_ok=True)
+
+
+def run(base):
+    os.environ.update(UMEKO_DATA_DIR=str(base / "profile"), PI_CODING_AGENT_DIR=str(base / "agent"))
+    finish_name = "finish-build-preview"
+    marker = "job-details-fixture"
+    seed_input = "release candidate 2"
+    code = (
+        'let tick=0; const fs=require("node:fs"); console.log("build: preparing workspace"); '
+        'console.error("warning: optional cache unavailable"); '
+        'process.stdin.on("data", b=>console.log("build: received "+b.toString().trim())); '
+        'for(let i=1;i<=80;++i) console.log("build: loaded input "+i); '
+        'setInterval(()=>{ if(fs.existsSync(process.argv[2]) || tick >= 1200){console.log("build: complete"); process.exit(0)} '
+        'console.log("build: verification step "+(++tick)); }, 500)'
+    )
+    command = shlex.join([str(node_executable()).replace("\\", "/"), "build-preview.cjs", finish_name])
+    errors = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            try:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                last = body["messages"][-1]
+                arguments = {}
+                if last["role"] == "user" and marker in str(last.get("content", "")):
+                    arguments = {"action": "start", "command": command}
+                elif last["role"] == "tool":
+                    result = json.loads(last["content"])
+                    if result.get("command") == command and result.get("status") == "running" and last.get("tool_call_id") == "fixture-start":
+                        arguments = {"action": "write", "id": result["id"], "input": seed_input + "\n"}
+                delta = {"role": "assistant", "content": "The background build is running."}
+                if arguments:
+                    delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "fixture-" + arguments["action"],
+                        "type": "function", "function": {"name": "background_job", "arguments": json.dumps(arguments)}}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for part, reason in [(delta, None), ({}, "tool_calls" if arguments else "stop")]:
+                    chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "fixture",
+                             "choices": [{"index": 0, "delta": part, "finish_reason": reason}]}
+                    self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as error:
+                errors.append(repr(error))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        seed = Store()
+        seed.default_workspace.mkdir(exist_ok=True)
+        (seed.default_workspace / "build-preview.cjs").write_text(code, encoding="utf-8")
+        seed.data["agent"].update(agentDir=os.environ["PI_CODING_AGENT_DIR"], safeMode=True)
+        seed.data.update(selectedProvider="local", selectedModel="fixture", providers=[{
+            "id": "local", "name": "Local fixture", "api": "openai", "key": "fixture-key",
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "proxy": {"mode": "direct"},
+            "models": [{"upstream": "fixture", "alias": "fixture"}],
+        }])
+        seed.save()
+        app, engine, backend = create_application(owns_profile_lock=True)
+        window = engine.rootObjects()[0]
+        window.resize(1260, 820)
+        window.setTitle("Umeko · 后台任务只读详情预览")
+        warnings = []
+        engine.warnings.connect(lambda values: warnings.extend(value.toString() for value in values))
+
+        def find(name, visible=True):
+            stack = [window.contentItem()]
+            while stack:
+                item = stack.pop()
+                if item.objectName() == name and (not visible or item.isVisible()):
+                    return item
+                stack.extend(item.childItems())
+
+        def wait(check, description):
+            until = monotonic() + 20
+            while monotonic() < until:
+                QTest.qWait(25)
+                assert not errors, errors
+                if value := check():
+                    return value
+            raise AssertionError((description, warnings, backend._view.messages[-5:]))
+
+        def click(name):
+            item = wait(lambda: find(name), name)
+            pos = item.mapToScene(item.boundingRect().center()).toPoint()
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, pos)
+
+        def wheel(item, steps):
+            local = item.mapToScene(item.boundingRect().center())
+            screen = QPointF(window.mapToGlobal(local.toPoint()))
+            app.sendEvent(window, QWheelEvent(local, screen, QPoint(), QPoint(0, 120 * steps),
+                                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+
+        try:
+            assert backend.send(marker)
+            wait(lambda: backend.backgroundJobs, "running job")
+            job_id = backend.backgroundJobs[0]["id"]
+            click("backgroundJobsBadge")
+            QTest.qWait(600)
+            click("viewBackgroundJobButton_" + job_id)
+            text = wait(lambda: find("backgroundJobStreamText"), "console")
+            assert text.property("readOnly")
+            assert "node" in find("backgroundJobCommand").property("text").lower()
+            wait(lambda: "build: received " + seed_input in text.property("text"), "acknowledged stdin echoed to stdout")
+            flick = find("backgroundJobConsole")
+            jump = find("backgroundJobJumpToLatest", visible=False)
+            wait(lambda: flick.property("atYEnd") and flick.property("contentHeight") > flick.height(), "scrollable stdout at tail")
+            flashes = []
+            jump.visibleChanged.connect(lambda: flashes.append(jump.isVisible()))
+            original = text.property("text")
+            wait(lambda: len(text.property("text")) > len(original) + 55 and flick.property("atYEnd"), "several live updates at the tail")
+            assert not flashes, ("jump button changed while following output", flashes)
+            viewport_height = flick.height()
+            wheel(flick, 3)
+            wait(jump.isVisible, "scrolling up shows jump to latest")
+            flashes.clear()
+            original = text.property("text")
+            position = flick.property("contentY")
+            wait(lambda: len(text.property("text")) > len(original) + 55, "stdout grows while browsing")
+            assert jump.isVisible() and abs(flick.property("contentY") - position) <= 1, (
+                jump.isVisible(), position, flick.property("contentY"), flick.height(), flashes,
+            )
+            assert not flashes and flick.height() == viewport_height
+            click("backgroundJobJumpToLatest")
+            wait(lambda: flick.property("atYEnd") and not jump.isVisible(), "jump resumes following")
+            flashes.clear()
+            original = text.property("text")
+            wait(lambda: len(text.property("text")) > len(original) + 55 and flick.property("atYEnd"), "follow holds after jumping")
+            assert not flashes, ("jump button changed after resuming", flashes)
+            click("backgroundJobTab_stderr")
+            wait(lambda: "optional cache unavailable" in text.property("text"), "stderr")
+            click("backgroundJobTab_stdin")
+            assert text.property("text") == seed_input + "\n"
+            click("backgroundJobStreamText")
+            QTest.keyClick(window, Qt.Key_T)
+            assert text.property("text") == seed_input + "\n"
+            click("backgroundJobTab_stdout")
+            QTest.qWait(80)
+            assert window.grabWindow().save(str(output / "stdout.png"))
+            if show:
+                (output / "preview.pid").write_text(str(os.getpid()), encoding="utf-8")
+                return app.exec()
+            (seed.default_workspace / finish_name).touch()
+            wait(lambda: "build: complete" in text.property("text"), "final stdout")
+            wait(lambda: not backend.backgroundJobs, "active badge hidden")
+            wait(lambda: "退出码 0" in find("backgroundJobState").property("text"), "recorded exit status")
+            assert find("backgroundJobStreamText") is not None
+            QTest.keyClick(window, Qt.Key_Escape)
+            wait(lambda: find("backgroundJobStreamText") is None, "Escape closes the console")
+            assert not warnings, warnings
+            print("BACKGROUND_JOB_DETAILS_UI_OK: stable live scrolling, actual stdin/stderr, final output and read-only controls")
+        finally:
+            window.hide()
+            backend.close()
+            import shiboken6
+            shiboken6.delete(engine)
+            app.processEvents()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+with TemporaryDirectory(prefix="umeko-background-job-details-") as directory:
+    sys.exit(run(Path(directory)))

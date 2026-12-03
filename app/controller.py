@@ -13,6 +13,7 @@ import sys
 import threading
 import urllib.request
 import uuid
+from collections import deque
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
@@ -57,6 +58,7 @@ from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin
+from .multimodal_settings import MULTIMODAL_APIS
 
 
 GREETINGS = (
@@ -107,7 +109,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantMap', notify=changed)
     def multimodalPreferences(self):
-        return copy.deepcopy(self.store.data['multimodal'])
+        from .multimodal_settings import speech_options
+        settings = copy.deepcopy(self.store.data['multimodal'])
+        speech = settings['speech']
+        provider = self.gateway.provider(speech['providerId']) if speech['providerId'] else None
+        if provider:
+            settings['speech'] = speech_options(provider, speech)
+        return settings
+
+    @Property('QVariantList', notify=changed)
+    def transcriptionCorrectionModels(self):
+        return [{'providerId': row['providerID'], 'model': row['id'],
+                 'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
+
+    @Property(QObject, constant=True)
+    def voiceInput(self):
+        return self._voice_input
 
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
@@ -210,6 +227,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     attachmentsChanged = Signal()
     contextUsageChanged = Signal()
     backgroundJobsChanged = Signal()
+    backgroundJobOutputReceived = Signal("QVariantMap")
     reasoningChanged = Signal()
     reasoningDetectionChanged = Signal()
     retryChanged = Signal()
@@ -335,9 +353,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             portrait_manifest.read_text(encoding='utf-8')
         )['count']
         self._welcome_greetings, self._welcome_portraits = [], []
-        self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'])
+        self._pool = PiSessionPool(self, limit=self.store.data['ui']['sessionCacheSize'],
+                                   command_log_profile=self.store.directory)
+        if self._owns_profile_lock:
+            QTimer.singleShot(0, self._pool, self._pool.start_command_host)
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
+        self._background_job_output = None
         self._view = self._new_view()
+        from .voice_input import VoiceInputController
+        self._voice_input = VoiceInputController(self)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -368,9 +392,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._closing = False
         self._transcript_warmup = None
         self._copy_request = 0
+        self._side_selection_jobs = deque()
         self._selection_attachment = None
         self._selection_epoch = 0
-        self.viewChanged.connect(self._invalidate_selection_attachment)
+        self.viewChanged.connect(self._invalidate_chat_selection)
         self._session_preview = SessionPreview(self)
         from .transcript_history import RecentHistory
         self._recent_history = RecentHistory(self)
@@ -381,6 +406,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_group = SessionGroup(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         self._subagents = Subagents(self)
+        from .side_chat import SideChat
+        self._side_chat = SideChat(self)
         self._view.id = ""
         self._view.messages = []
         self._view.history = []
@@ -425,11 +452,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._umeko_control = UmekoControl(self)
         from .desktop_plugins import DesktopPlugins
         self._desktop_plugins = DesktopPlugins(self)
+        self._desktop_plugins.changed.connect(self._side_chat.changed)
+        self.reasoningChanged.connect(self._side_chat.changed)
+        self.reasoningDetectionChanged.connect(self._side_chat.changed)
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .composer_assist import ComposerAssist
+        self._composer_assist = ComposerAssist(self)
+
+    @Property(QObject, constant=True)
+    def composerAssist(self):
+        return self._composer_assist
 
     @Property(QObject, constant=True)
     def loginStartup(self):
@@ -515,6 +551,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._subagents
 
     @Property(QObject, constant=True)
+    def sideChat(self):
+        return self._side_chat
+
+    @Property(QObject, constant=True)
     def providerPlugins(self):
         return self._provider_plugins
 
@@ -567,7 +607,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # The index can name a deleted supplier or a retired pre-plugin model.
         # Keep a valid historical selection; otherwise use the current selection.
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
-                     if p["api"] not in ("image", "speech", "video") and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
+                     if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
                      for m in p["models"]]
         if not is_dsh(record) and self.modelGroupReady:
             available.append(GROUP_SELECTION)
@@ -641,7 +681,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
-        self._chat_model.update(self._view.messages, dirty_from=dirty)
+        self._chat_model.update(self._view.messages, dirty_from=dirty, preparing_tools=self._view.preparing_tools)
         self._view.projection_dirty_from = None
         if count != self._chat_model.rowCount():
             self.messageCountChanged.emit()
@@ -843,17 +883,56 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             pieces.extend([prose or value.get('text', ''), *(item.get('name', '') for item in value.get('attachments', []))])
         self.copy('\n'.join(piece for piece in pieces if piece))
 
-    @Slot(str)
-    def copyChatSelection(self, raw):
+    def _chat_selection_reader(self, selection, *, preserve_loaded=False):
         from .chat_copy import selected_text
-        selection = json.loads(raw)
         model = self._chat_model
         snapshot, overlay = model.snapshot, list(model.rows)
-        script = (self.root / 'app/qml/markdown.js').read_text(encoding='utf-8')
-        self._copy_chat(lambda: selected_text(script, snapshot, overlay, selection['anchor'], selection['cursor'], selection.get('expanded', {})))
+        loaded = {}
+        if preserve_loaded and snapshot:
+            first, last = sorted((selection['anchor']['row'], selection['cursor']['row']))
+            for row in range(max(0, first), min(last + 1, snapshot.count)):
+                message = model._prepared.get(row) or snapshot.cached(row)
+                if message:
+                    loaded[row] = message
+        script_path = self.root / 'app/qml/markdown.js'
 
-    def _invalidate_selection_attachment(self):
+        def read():
+            return selected_text(script_path.read_text(encoding='utf-8'), snapshot, overlay,
+                                 selection['anchor'], selection['cursor'], selection.get('expanded', {}), loaded)
+
+        return read
+
+    @Slot(str)
+    def copyChatSelection(self, raw):
+        self._copy_chat(self._chat_selection_reader(json.loads(raw)))
+
+    @Slot(str)
+    def attachSideChatSelection(self, raw):
+        if not self._side_chat.available(self._view):
+            return
+        try:
+            selection = json.loads(raw)
+            anchor, cursor = selection['anchor'], selection['cursor']
+            for point in (anchor, cursor):
+                if not all(isinstance(point[key], int) for key in ('row', 'block', 'offset')):
+                    return
+            if abs(anchor['row'] - cursor['row']) > 100:
+                return
+        except (ValueError, KeyError, TypeError):
+            return
+
+        from .selection_attachment import write_selection
+        workspace = self._view.workspace or self.store.data['workspace']
+        read = self._chat_selection_reader(selection, preserve_loaded=True)
+
+        # Keep attachments in click order even when the selection spans paged history.
+        self._side_selection_jobs.append(lambda: write_selection(workspace, read()))
+        if len(self._side_selection_jobs) == 1:
+            self._job(f'attach-side-selection:{self._selection_epoch}', self._side_selection_jobs[0])
+
+    def _invalidate_chat_selection(self):
         self._selection_epoch += 1
+        self._side_selection_jobs.clear()
 
     @Property(bool, notify=attachmentsChanged)
     def selectionAttachmentBusy(self):
@@ -975,14 +1054,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def attachChatboxUrl(self, raw):
         if self._view.busy and self._view.phase != "running":
             return self.toast.emit("Pi 加载完成后可添加附件")
-        url = self.normalizeWebUrl(raw)
-        if not url or any(item["path"] == url for item in self._view.attachments):
+        attachment = self._web_attachment(raw)
+        if not attachment or any(item["path"] == attachment["path"] for item in self._view.attachments):
             return
         if len(self._view.attachments) >= 20:
             return self.toast.emit("一次最多添加 20 个附件")
-        self._view.attachments.append({"id": uuid.uuid4().hex, "name": QUrl(url).host(),
-                                       "kind": "web", "path": url, "url": url})
+        self._view.attachments.append(attachment)
         self.attachmentsChanged.emit()
+
+    def _web_attachment(self, raw):
+        url = self.normalizeWebUrl(raw)
+        if url:
+            return {"id": uuid.uuid4().hex, "name": QUrl(url).host(), "kind": "web", "path": url, "url": url}
 
     @Slot()
     def activateChatWindow(self):
@@ -1271,6 +1354,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
 
+    @Slot(str, str, result=bool)
+    def moveProject(self, project_id, before_id=""):
+        """Reorder the sidebar project folders, keeping pinned ones grouped on top."""
+        projects = self.store.data["projects"]
+        source = next((p for p in projects if p.get("id") == project_id), None)
+        if source is None or before_id == project_id:
+            return False
+        target = next((p for p in projects if p.get("id") == before_id), None) if before_id else None
+        if (before_id and target is None) or (target is not None and bool(target.get("pinned")) != bool(source.get("pinned"))):
+            return False
+        ordered = [p for p in projects if p is not source]
+        ordered.insert(next((i for i, p in enumerate(ordered) if p is target), len(ordered)) if target is not None else len(ordered), source)
+        if ordered == projects:
+            return False
+        projects[:] = ordered
+        self.store.save()
+        self.chatChanged.emit()
+        return True
+
     @Slot(str)
     def toggleProject(self, project_id):
         if project_id in self._collapsed_projects:
@@ -1333,8 +1435,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.attachmentsChanged.emit()
         return accepted
 
-    def _file_attachment(self, url, *, encode_image=True):
+    def _file_attachment(self, url, *, encode_image=True, include_web=False):
         parsed = QUrl(url)
+        if include_web and parsed.scheme().lower() in ("http", "https"):
+            return self._web_attachment(url)
         if not parsed.isLocalFile(): return None
         path = Path(parsed.toLocalFile()).resolve(strict=True)
         if not path.is_file() and not path.is_dir(): return None
@@ -1809,6 +1913,34 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=backgroundJobsChanged)
     def backgroundJobs(self):
         return self._view.background_jobs
+
+    @Slot(str, result=bool)
+    def openBackgroundJobOutput(self, job_id):
+        record = self._view
+        if not (record.ready and record.process and record.background_jobs_session
+                and any(job['id'] == job_id for job in record.background_jobs)):
+            return False
+        self._background_job_output = (record, record.process, record.background_jobs_session, job_id)
+        return True
+
+    @Slot()
+    def closeBackgroundJobOutput(self):
+        self._background_job_output = None
+
+    @Slot("QVariantMap", result=bool)
+    def pollBackgroundJobOutput(self, offsets):
+        selection = self._background_job_output
+        if not selection:
+            return False
+        record, process, session_id, job_id = selection
+        if record is not self._view or process is not record.process:
+            return False
+
+        def receive(result):
+            if self._background_job_output is selection and record is self._view:
+                self.backgroundJobOutputReceived.emit(result)
+
+        return self._pool.query_job_output(record, session_id, job_id, offsets, receive)
 
     @Slot(str)
     def stopBackgroundJob(self, job_id):
@@ -2726,7 +2858,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def removeProvider(self, provider_id):
         provider = self.gateway.provider(provider_id)
-        if provider and provider['api'] in ('image', 'speech', 'video'):
+        if provider and provider['api'] in MULTIMODAL_APIS:
             return self.removeMultimodalProvider(provider_id)
         if provider and provider["api"] == "plugin":
             return self._provider_plugins.remove(provider_id)
@@ -2741,7 +2873,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def setModelApplyPatch(self, provider_id, alias, enabled):
         provider = self.gateway.provider(provider_id)
         model = next((row for row in (provider or {}).get('models', []) if row['alias'] == alias), None)
-        if model is None or provider['api'] in ('image', 'speech', 'video'):
+        if model is None or provider['api'] in MULTIMODAL_APIS:
             raise ValueError('找不到指定的聊天模型')
         if (model.get('applyPatch') is True) != enabled:
             if enabled:
@@ -3019,6 +3151,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
+        if name.startswith(('composer-history:', 'composer-suggestion:')):
+            return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
             self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
@@ -3037,6 +3171,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if name == 'attach-chat-selection':
             return self._selection_attachment_ready(result)
         if name == 'discard-selection-attachment':
+            return
+        if name.startswith('attach-side-selection:'):
+            epoch = int(name.split(':', 1)[1])
+            current = epoch == self._selection_epoch and bool(self._side_selection_jobs)
+            if current:
+                self._side_selection_jobs.popleft()
+            if result['ok']:
+                item = result['value']
+                if item and not (current and self._side_chat.stage_selection(item)):
+                    self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+            elif current and self._side_chat.available(self._view):
+                self.toast.emit('无法附加所选内容：' + result['value'])
+            if epoch == self._selection_epoch and self._side_selection_jobs:
+                self._job(name, self._side_selection_jobs[0])
             return
         if name.startswith('copy-chat:'):
             if int(name.split(':', 1)[1]) != self._copy_request:
@@ -3198,6 +3346,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
+        self._voice_input.close()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
@@ -3212,6 +3361,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._conversation_views.close()
         self._document_preview.close()
         self._subagents.close()
+        self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
         self._remote_service.close()

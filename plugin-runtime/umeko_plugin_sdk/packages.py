@@ -104,6 +104,17 @@ def validate(folder):
         if not isinstance(spec.get('description'),str) or not spec['description'].strip() or len(spec['description'])>500:raise PluginError('公开方法必须提供 description')
         validate_schema(spec.get('parameters'))
         if spec['parameters'].get('type')!='object':raise PluginError('公开方法参数必须为 JSON 对象')
+    declared_tools=agent.get('tools',{})
+    if not isinstance(declared_tools,dict) or len(declared_tools)>16:
+        raise PluginError('Widget 工具清单无效')
+    for name, declaration in declared_tools.items():
+        if (len(name)>64 or not re.fullmatch(r'(?:widget_|send_to_)[a-z0-9_]+',name) or name=='send_to_user'
+                or not isinstance(declaration,dict) or set(declaration)!={'method','scope'}
+                or not isinstance(declaration['method'],str) or declaration['method'] not in methods
+                or declaration['scope'] not in ('binding','channel')):
+            raise PluginError('Widget 工具需要引用公开方法并声明作用范围')
+    if declared_tools and (m.get('lifecycle')!='application' or 'sessions.manage' not in m.get('permissions',[])):
+        raise PluginError('绑定工具需要支持会话管理的应用级 Widget')
     m['config']=m.get('config','config.json');m['configSchema']=m.get('configSchema','config.schema.json')
     if file(m['config']).stat().st_size>65536 or file(m['configSchema']).stat().st_size>65536:raise PluginError('插件配置或 schema 超过 64 KiB')
     defaults=json.loads(file(m['config']).read_text(encoding='utf-8-sig'))

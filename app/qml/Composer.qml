@@ -1,12 +1,12 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "ReasoningLevels.js" as Reasoning
 
 Item {
     id: root
     property bool launchMode: false
     readonly property bool modelConfigured: !!backend.config.selectedModel || backend.modelGroupSelected
+    readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
     readonly property Item modelAnchor: modelButton
@@ -17,7 +17,46 @@ Item {
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
+    property string voicePrefix: ""
+    property string voiceSuffix: ""
+    property string voiceUtteranceId: ""
+    property string voiceCommittedText: ""
+    property bool voiceUpdating: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
+        && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
+        && !(backend.voiceInput && backend.voiceInput.active)
+        && !prompt.inputMethodComposing && backend.desktopSettings.composerSuggestions === true
+    readonly property string suggestedQuestion: wantsSuggestion ? backend.composerAssist.suggestion : ""
+    property var historyItems: []
+    property int historyIndex: -1
+    property string historyDraft: ""
+    property bool recallingHistory: false
+    onWantsSuggestionChanged: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    Component.onCompleted: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    function resetHistory() {
+        historyItems = []
+        historyIndex = -1
+        historyDraft = ""
+    }
+    function recallHistory(direction) {
+        if (launchMode || (backend.voiceInput && backend.voiceInput.active)
+                || prompt.selectionStart !== prompt.selectionEnd) return false
+        if (historyIndex === -1) {
+            if (direction > 0 || prompt.cursorRectangle.y > prompt.positionToRectangle(0).y + 1)
+                return false
+            historyItems = backend.composerAssist.history
+            if (historyItems.length === 0) return false
+            historyDraft = prompt.text
+        }
+        const next = Math.min(historyItems.length - 1, historyIndex - direction)
+        recallingHistory = true
+        setText(next < 0 ? historyDraft : historyItems[next])
+        recallingHistory = false
+        historyIndex = next
+        if (next < 0) resetHistory()
+        return true
+    }
     function chooseSlash(entry) {
         if (entry.group === "命令") {
             setText(entry.command + " ")
@@ -27,6 +66,7 @@ Item {
         }
     }
     function focusInput() { prompt.forceActiveFocus() }
+    function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
@@ -40,12 +80,53 @@ Item {
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
         }
-        if (!steering && !prompt.text.trim().length && !backend.attachments.length) return
-        const accepted = steering ? backend.steer(prompt.text) : backend.send(prompt.text)
+        const text = !steering && root.suggestedQuestion ? root.suggestedQuestion : prompt.text
+        if (!steering && !text.trim().length && !backend.attachments.length) return
+        const accepted = steering ? backend.steer(text) : backend.send(text)
         if (accepted) messageSent()
     }
-    Connections { target: backend; function onEditorText(text) { root.setText(text) } }
-    Connections { target: backend; function onViewChanged() { root.slashDismissed = false } }
+    function applyVoiceText(value) {
+        voiceUpdating = true
+        prompt.text = voicePrefix + value + voiceSuffix
+        prompt.cursorPosition = voicePrefix.length + value.length
+        voiceUpdating = false
+    }
+    Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
+    Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
+    Connections {
+        target: backend ? backend.voiceInput : null
+        enabled: root.visible && !root.launchMode
+        function onSessionStarted() {
+            const start = Math.min(prompt.selectionStart, prompt.selectionEnd)
+            const end = Math.max(prompt.selectionStart, prompt.selectionEnd)
+            root.voicePrefix = prompt.text.slice(0, start)
+            root.voiceSuffix = prompt.text.slice(end)
+            root.voiceUtteranceId = ""
+            root.voiceCommittedText = ""
+            prompt.forceActiveFocus()
+        }
+        function onLiveTextUpdated(text) {
+            root.applyVoiceText(text)
+        }
+        function onFinalTextReady(text, utteranceId) {
+            root.voiceUtteranceId = utteranceId
+            root.voiceCommittedText = text
+            root.applyVoiceText(text)
+            prompt.forceActiveFocus()
+        }
+        function onCorrectedTextReady(text, utteranceId) {
+            if (!utteranceId || utteranceId !== root.voiceUtteranceId) return
+            if (prompt.text !== root.voicePrefix + root.voiceCommittedText + root.voiceSuffix) return
+            root.voiceCommittedText = text
+            root.applyVoiceText(text)
+        }
+        function onSessionCancelled() {
+            root.applyVoiceText("")
+            root.voiceUtteranceId = ""
+            root.voiceCommittedText = ""
+        }
+    }
+    onVisibleChanged: if (!visible && !launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -80,17 +161,24 @@ Item {
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 color: Theme.ink; placeholderTextColor: Theme.muted
-                placeholderText: root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
+                placeholderText: root.suggestedQuestion ? root.suggestedQuestion
+                    : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
                     : backend.config.workspace ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
                 wrapMode: TextArea.Wrap; selectByMouse: true
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
                 background: null
-                onTextChanged: { root.slashDismissed = false; backend.setDraft(text) }
+                onTextChanged: {
+                    if (!root.recallingHistory) root.resetHistory()
+                    root.slashDismissed = false
+                    if (!root.voiceUpdating) root.voiceUtteranceId = ""
+                    backend.setDraft(text)
+                }
                 Keys.onPressed: event => {
                     if (event.matches(StandardKey.Paste) && backend.pasteAttachments()) event.accepted = true
-                    else if (root.slashVisible && !inputMethodComposing) {
+                    else if (inputMethodComposing) return
+                    else if (root.slashVisible) {
                         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
                             slashMenu.moveSelection(event.key === Qt.Key_Up ? -1 : 1); event.accepted = true
                         } else if (event.key === Qt.Key_Tab) {
@@ -98,20 +186,34 @@ Item {
                         } else if (event.key === Qt.Key_Escape) {
                             root.slashDismissed = true; event.accepted = true
                         }
+                    } else if (event.modifiers === Qt.NoModifier) {
+                        if (event.key === Qt.Key_Tab && root.suggestedQuestion) {
+                            root.setText(root.suggestedQuestion)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                            event.accepted = root.recallHistory(event.key === Qt.Key_Up ? -1 : 1)
+                        }
                     }
                 }
-                onSubmitted: if (root.slashVisible) slashMenu.chooseSelection(); else root.sendMessage()
+                // "/btw <question>" sends the side question instead of picking a menu row.
+                onSubmitted: if (root.slashVisible && !/^\/(btw|side)\s+\S/.test(text)) slashMenu.chooseSelection(); else root.sendMessage()
             }
         }
         Item {
             id: footer; objectName: "composerToolbar"
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
-            readonly property real minimumModelWidth: root.launchMode ? 0 : Theme.control(96)
-            readonly property bool permissionTextVisible: width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + gap * 3
+            readonly property bool compactControls: width < Theme.control(330)
+            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.naturalWidth : Theme.control(96)
+            // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
+            readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
+                : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
+            readonly property real voiceReserve: voiceButton.visible ? voiceButton.width + trailingRow.spacing : 0
+            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + voiceReserve + gap * 3
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
-            readonly property real utilityGap: Math.min(5, Math.max(0, (width - (utilityIcons.naturalWidth - utilityIcons.maximumGaps * 5) - permissionButton.width) / utilityIcons.maximumGaps))
-            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + gap * 2
+            readonly property real utilityGap: root.launchMode ? 0
+                : Math.min(5, Math.max(0, (width - utilityIcons.controlsWidth - permissionButton.width) / utilityIcons.gapCount))
+            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + voiceReserve + gap * 2
             readonly property real trailingBudget: width - (stacked ? 0 : utilityRow.implicitWidth + gap) - minimumModelWidth - gap
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
             // Advance widths match Row layout; glyph ink bounds vary by font/platform.
@@ -123,11 +225,13 @@ Item {
                 y: (Theme.control(33) - height) / 2
                 Row {
                     id: utilityIcons; objectName: "composerUtilityIcons"; spacing: footer.utilityGap
-                    readonly property int maximumGaps: backgroundJobs.visible ? 5 : 4
-                    readonly property real naturalWidth: attachButton.width + directoryButton.width + utilityDivider.width + contextIndicator.width
-                        + (backgroundJobs.visible ? backgroundJobs.width : 0) + (maximumGaps - 1) * 5
-                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
-                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: Theme.control(31); height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
+                    readonly property int gapCount: backgroundJobs.visible ? 5 : 4
+                    readonly property real fixedWidth: root.launchMode ? 0 : utilityDivider.width + contextIndicator.width
+                        + (backgroundJobs.visible ? backgroundJobs.width : 0)
+                    readonly property real controlsWidth: attachButton.width + (root.launchMode ? 0 : directoryButton.width) + fixedWidth
+                    readonly property real naturalWidth: controlsWidth + (root.launchMode ? 0 : (gapCount - 1) * 5)
+                    ActionButton { id: attachButton; objectName: "attachFilesButton"; glyph: "plus"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("添加文件"); onClicked: root.chooseFiles() }
+                    ActionButton { id: directoryButton; objectName: "openChatDirectoryButton"; visible: !root.launchMode; glyph: "folder"; quiet: true; width: footer.utilityButtonWidth; height: Theme.control(31); hint: I18n.t("在文件管理器中打开当前目录"); onClicked: backend.openChatDirectory() }
                     Rectangle { id: utilityDivider; visible: !root.launchMode; width: 1; height: 15; color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
                     ContextUsage { id: contextIndicator; visible: !root.launchMode }
                     BackgroundJobs { id: backgroundJobs; available: !root.launchMode }
@@ -138,7 +242,7 @@ Item {
                     glyph: "lock"; quiet: true; height: Theme.control(31)
                     readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
-                    width: footer.permissionTextVisible ? implicitWidth : Theme.control(31)
+                    width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
                     onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
@@ -177,37 +281,14 @@ Item {
                 hint: text || (backend.language === "en" ? "Choose capability (Ctrl+K)" : "选择能力（Ctrl+K）")
                 onClicked: root.modelConfigured ? root.chooseCapability() : root.configureProvider()
             }
-            ActionButton {
+            ModelSelectorButton {
+                id: modelButton
                 visible: !root.launchMode
-                id: modelButton; objectName: "modelSelector"; quiet: true; height: Theme.control(31)
+                compact: footer.compactControls
                 x: footer.stacked ? 0 : utilityRow.implicitWidth + footer.gap
                 y: footer.height - Theme.control(33) + (Theme.control(33) - height) / 2
                 width: Math.max(0, Math.min(Theme.control(350), naturalWidth, footer.width - x - trailingRow.width - footer.gap))
-                readonly property bool useDshModels: backend.sessionBackend === "dsh" && backend.dshOwnConfig === true
-                readonly property string providerName: { if (useDshModels) return I18n.t(backend.dshProviderName); if (backend.modelGroupSelected) return I18n.t("模型组"); const p = backend.config.providers.find(p => p.id === backend.config.selectedProvider); return p ? p.name : I18n.t("选择供应商") }
-                readonly property string modelName: useDshModels ? I18n.t(backend.dshModelName) : backend.modelGroupSelected ? "" : backend.config.selectedModel
-                readonly property string effort: !backend.modelGroupSelected && backend.reasoningEffort !== "off"
-                    ? "· " + (!useDshModels && Reasoning.isSwitchOnly(backend.reasoningFormat)
-                        ? I18n.reasoningLabel("开启") : Reasoning.label(backend.reasoningEffort)) : ""
-                readonly property real naturalWidth: providerMetrics.advanceWidth + (modelName.length ? slashMetrics.advanceWidth + Math.min(modelMetrics.advanceWidth, Theme.control(135)) + 14 : 0) + (effort.length ? effortMetrics.advanceWidth + 7 : 0) + Theme.icon(12) + 27
-                readonly property real namesWidth: Math.max(0, width - 20 - Theme.icon(12) - 7 - (effortBadge.visible ? effortMetrics.advanceWidth + 7 : 0))
-                readonly property bool showProvider: !modelName.length || namesWidth >= Math.min(providerMetrics.advanceWidth, Theme.control(48)) + Math.min(modelMetrics.advanceWidth, Theme.control(90)) + slashMetrics.advanceWidth + 14
-                readonly property real providerWidth: Math.min(providerMetrics.advanceWidth, modelName.length ? Math.max(Math.min(providerMetrics.advanceWidth, Theme.control(48)), namesWidth - Math.min(modelMetrics.advanceWidth, Theme.control(135)) - slashMetrics.advanceWidth - 14) : namesWidth)
-                hint: (backend.sessionBackend === "dsh" ? "DeepSeek Harness · " : "") + providerName + (modelName.length ? " / " + modelName : "") + (effort.length ? " " + effort : "")
-                Accessible.name: hint
-                TextMetrics { renderType: Text.QtRendering; id: providerMetrics; text: modelButton.providerName; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: modelMetrics; text: modelButton.modelName; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: slashMetrics; text: "/"; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-                TextMetrics { renderType: Text.QtRendering; id: effortMetrics; text: modelButton.effort; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
                 onClicked: root.openModels()
-                contentItem: Item { clip: true; Row {
-                    id: modelRow; objectName: "composerModelLabels"; spacing: 7; anchors.verticalCenter: parent.verticalCenter; x: 10
-                    Text { id: providerText; objectName: "composerProviderName"; visible: modelButton.showProvider; width: modelButton.providerWidth; text: modelButton.providerName; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Text { visible: providerText.visible && modelButton.modelName.length > 0; width: slashMetrics.advanceWidth; text: "/"; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                    Text { objectName: "composerModelName"; visible: modelButton.modelName.length > 0; width: Math.min(modelMetrics.advanceWidth, Math.max(0, modelButton.namesWidth - (providerText.visible ? providerText.width + slashMetrics.advanceWidth + 14 : 0))); text: modelButton.modelName; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Text { id: effortBadge; objectName: "reasoningEffortBadge"; width: effortMetrics.advanceWidth; visible: modelButton.effort.length > 0 && modelButton.width >= effortMetrics.advanceWidth + Theme.icon(12) + Theme.control(36) + 34; text: modelButton.effort; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); anchors.verticalCenter: parent.verticalCenter }
-                    Glyph { objectName: "composerModelChevron"; name: "chevron-down"; width: Theme.icon(12); height: Theme.icon(12); anchors.verticalCenter: parent.verticalCenter }
-                } }
             }
             Text {
                 id: modelSwitchHint; objectName: "modelSwitchHint"
@@ -219,22 +300,56 @@ Item {
             }
             Row {
                 id: trailingRow; objectName: "composerSendControls"
-                anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 13
-                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + width + 13; anchors.verticalCenter: parent.verticalCenter }
+                anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 10
+                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + footer.voiceReserve + width + 10; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     id: statusText; objectName: "composerStatus"
-                    readonly property real availableWidth: footer.trailingBudget - sendButton.width
+                    readonly property real availableWidth: footer.trailingBudget - sendButton.width - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: backend.compacting ? I18n.t(backend.toolStatus)
+                    text: backend.voiceInput && backend.voiceInput.statusText ? I18n.t(backend.voiceInput.statusText)
+                        : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
-                    color: Theme.muted; anchors.verticalCenter: parent.verticalCenter
+                    color: backend.voiceInput && backend.voiceInput.listening ? "#dc2626" : Theme.muted
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Rectangle {
+                    id: voiceButton; objectName: "voiceInputButton"
+                    visible: !root.launchMode && !!backend && !!backend.voiceInput && backend.voiceInput.enabled
+                    readonly property bool listening: visible && backend.voiceInput.listening
+                    readonly property bool processing: visible && backend.voiceInput.processing
+                    Accessible.role: Accessible.Button
+                    Accessible.name: listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
+                    Accessible.onPressAction: { if (!processing) backend.voiceInput.toggleClick() }
+                    width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
+                    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
+                    border.width: listening ? 0 : 1
+                    border.color: Theme.line
+                    opacity: processing ? 0.6 : 1
+                    Behavior on color { ColorAnimation { duration: 150 } }
+                    scale: voiceArea.pressed ? 0.92 : listening ? (1.0 + Math.min(0.08, backend.voiceInput.audioLevel * 0.08)) : 1
+                    Behavior on scale { NumberAnimation { duration: 90 } }
+                    Glyph {
+                        objectName: "voiceGlyph"
+                        anchors.centerIn: parent
+                        name: voiceButton.listening ? "stop" : "mic"
+                        color: voiceButton.listening ? "#ffffff" : Theme.ink
+                        width: Theme.icon(17); height: Theme.icon(17)
+                    }
+                    MouseArea {
+                        id: voiceArea; objectName: "voiceInputArea"
+                        anchors.fill: parent; enabled: !voiceButton.processing
+                        hoverEnabled: true
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: backend.voiceInput.toggleClick()
+                    }
+                    HoverTip { active: voiceArea.containsMouse; text: voiceButton.Accessible.name }
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool stopAction: backend.running
-                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length)
+                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
                     Accessible.role: Accessible.Button
                     Accessible.name: backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")
                     Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }
@@ -244,7 +359,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 150 } }
                     scale: sendArea.pressed ? 0.92 : 1
                     Behavior on scale { NumberAnimation { duration: 100 } }
-                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : prompt.text.trim().length > 0 && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
+                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : (prompt.text.trim().length > 0 || root.suggestedQuestion) && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
                     MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: { if (backend.running) backend.stop(); else root.sendMessage(false) } }
                     HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }

@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "threads": {
+      "type": "integer"
+    },
+    "hotwords_file": {
+      "type": "string"
+    }
+  }
+}

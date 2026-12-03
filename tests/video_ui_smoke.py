@@ -157,10 +157,12 @@ def run():
                 assert picker.property('count') == 2
                 assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
                 find(window, 'videoGenerationSeconds').setProperty('text', '8')
+                QMetaObject.invokeMethod(find(window, 'videoGenerationSeconds'), 'editingFinished')
                 find(window, 'videoGenerationSize').setProperty('text', '1280x720')
-                QMetaObject.invokeMethod(find(window, 'saveMultimodalSettings'), 'clicked')
+                QMetaObject.invokeMethod(find(window, 'videoGenerationSize'), 'editingFinished')
                 assert backend.store.data['multimodal']['video'] == {
-                    'providerId': provider['id'], 'model': 'test-video-model', 'seconds': '8', 'size': '1280x720'}
+                    'providerId': provider['id'], 'model': 'test-video-model', 'seconds': '8',
+                    'size': '1280x720', 'toolEnabled': True}
                 assert Store(profile).data['multimodal'] == backend.store.data['multimodal']
                 capture = '--screenshots' in sys.argv
                 images = ROOT / 'docs/images'

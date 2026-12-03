@@ -206,6 +206,8 @@ Popup {
         property bool manageLibrary: false
         property string group: "bundled"
         readonly property var filtered: {
+            // Cancel delegate creation before the closing popup's Loader releases it.
+            if (!root.visible) return []
             const query = filter.text.trim().toLowerCase()
             const known = new Set(options.map(row => row.id))
             const missing = selection.filter(id => !known.has(id)).map(id => ({
@@ -288,6 +290,7 @@ Popup {
             placeholderText: root.tr("按名称或来源搜索…", "Search by name or source…")
         }
         ListView {
+            objectName: "coworkCapabilityList_" + picker.groupKind
             Layout.fillWidth: true; Layout.fillHeight: true
             clip: true; spacing: 2
             model: picker.filtered

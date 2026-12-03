@@ -21,7 +21,7 @@ import urllib.request
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
-from .multimodal_settings import normalize
+from .multimodal_settings import MULTIMODAL_APIS, normalize, speech_options
 from .provider_errors import format_http_error, safe_text
 
 MAX_RESPONSE = 48 * 1024 * 1024
@@ -41,14 +41,14 @@ class VideoJobFailed(ProviderError):
 
 def capabilities(provider):
     api = provider.get('api')
-    if api in ('image', 'speech', 'video'):
+    if api in MULTIMODAL_APIS:
         return [api]
     return provider.get('generationCapabilities', []) if api == 'plugin' else []
 
 
 def selection(data, kind):
-    if kind not in ('image', 'speech', 'video'):
-        raise ValueError('生成类型必须是 image、speech 或 video')
+    if kind not in MULTIMODAL_APIS:
+        raise ValueError('不支持的多模态类型 / Unsupported multimodal capability')
     settings = normalize(data.get('multimodal'))[kind]
     provider = next((p for p in data.get('providers', []) if p.get('id') == settings['providerId']), None)
     if not provider or kind not in capabilities(provider):
@@ -56,9 +56,9 @@ def selection(data, kind):
     model = settings.get('model', '').strip()
     if not model:
         raise ValueError('请先配置生成模型 ID')
-    if provider.get('api') in ('image', 'speech', 'video') and not provider.get('key'):
+    if provider.get('api') in MULTIMODAL_APIS and not provider.get('key'):
         raise ValueError('请先配置供应商 API Key')
-    if provider.get('api') in ('image', 'speech', 'video'):
+    if provider.get('api') in MULTIMODAL_APIS:
         from .gateway import validate_base_url
         validate_base_url(provider.get('baseUrl', ''))
     if provider.get('api') == 'image':
@@ -66,15 +66,20 @@ def selection(data, kind):
         profile(provider, model)
     if kind == 'speech' and provider.get('api') != 'plugin' and not settings.get('voice', '').strip():
         raise ValueError('请先配置语音 voice')
+    if kind == 'speech':
+        settings = speech_options(provider, settings)
     return provider, model, settings
 
 
 def generation_config(data):
     """Public tool descriptions only; selections are resolved again per request."""
     result = {}
-    for kind in ('image', 'speech', 'video'):
+    for kind in MULTIMODAL_APIS:
         try:
-            provider, model, _ = selection(data, kind)
+            provider, model, settings = selection(data, kind)
+            if not settings['toolEnabled']:
+                result[kind] = None
+                continue
             result[kind] = {'provider': provider.get('name', ''), 'model': model}
             if provider.get('api') == 'image':
                 from .image_providers import profile
@@ -352,7 +357,11 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
     if not isinstance(body, dict):
         raise ValueError('生成请求必须是对象')
     kind = body.get('kind')
+    if kind not in ('image', 'speech', 'video'):
+        raise ValueError('不支持的生成类型')
     provider, model, defaults = selection(gateway.store.data, kind)
+    if not defaults['toolEnabled']:
+        raise ValueError('对应的生成工具已关闭')
     text = body.get('text' if kind == 'speech' else 'prompt')
     if not isinstance(text, str) or not text.strip():
         raise ValueError('生成内容不能为空')

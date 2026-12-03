@@ -133,6 +133,46 @@ Column {
         RowLayout {
             width: parent.width
             spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("后台任务日志保留时间")
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14)
+                    font.weight: Font.DemiBold; wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("从任务结束时开始计时。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    wrapMode: Text.Wrap
+                }
+            }
+            Picker {
+                id: retentionChoice
+                objectName: "desktopBackgroundJobLogRetention"
+                Layout.preferredWidth: Theme.control(120)
+                model: [I18n.t("24 小时"), I18n.t("1 小时")]
+                Accessible.name: I18n.t("后台任务日志保留时间")
+                function syncSelection() {
+                    currentIndex = backend.desktopSettings.backgroundJobLogRetentionHours === 1 ? 1 : 0
+                }
+                onModelChanged: Qt.callLater(syncSelection)
+                Component.onCompleted: syncSelection()
+                Connections { target: backend; function onDesktopSettingsChanged() { retentionChoice.syncSelection() } }
+                onActivated: index => {
+                    backend.saveDesktopSettings(JSON.stringify({backgroundJobLogRetentionHours: index === 1 ? 1 : 24}))
+                    syncSelection()
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width
+            spacing: 12
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("远程工作区设置")
@@ -226,6 +266,20 @@ Column {
                 checked: backend.desktopSettings.chatWidthHints
                 Accessible.name: I18n.t("聊天区域左右展开提示")
                 onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.chatWidthHints }); backend.saveDesktopSettings(JSON.stringify({chatWidthHints:value})) }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("推荐后续提问"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopComposerSuggestions"
+                checked: backend.desktopSettings.composerSuggestions !== false
+                Accessible.name: I18n.t("推荐后续提问")
+                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.composerSuggestions !== false }); backend.saveDesktopSettings(JSON.stringify({composerSuggestions:value})) }
             }
         }
     }

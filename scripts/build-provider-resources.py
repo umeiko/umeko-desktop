@@ -47,7 +47,12 @@ def build(output):
             raise ValueError("Default provider ID does not match its directory")
         name = manifest["id"] + "-" + manifest["version"] + ".zip"
         pack_package(folder, output / name)
-        providers.append({key: manifest[key] for key in ("id", "version", "name")} | {"archive": name})
+        row = {key: manifest[key] for key in ("id", "version", "name")} | {"archive": name}
+        if manifest.get("autoInstall") is False:
+            row["autoInstall"] = False
+        if manifest["generationCapabilities"]:
+            row["generationCapabilities"] = manifest["generationCapabilities"]
+        providers.append(row)
     (output / "bundled-providers.json").write_text(
         json.dumps({"schemaVersion": 1, "providers": providers}, ensure_ascii=False, indent=2), encoding="utf-8")
 

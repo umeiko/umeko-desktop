@@ -12,7 +12,10 @@ import uuid
 
 from PySide6.QtCore import Slot
 
-from .multimodal_settings import DEFAULTS, model_ids, provider_models
+from .multimodal_settings import (
+    DEFAULTS, MULTIMODAL_APIS, model_ids, provider_models,
+    repair_edited_voice, speech_output_limits, speech_voices, update_speech_voices,
+)
 
 
 ARK_MODELS = [
@@ -52,9 +55,15 @@ SPEECH_CUSTOM_PRESET = {'id': 'openai-speech', 'name': '自定义（OpenAI 兼�
                         'protocol': 'openai', 'icon': '', 'keyUrl': '', 'custom': True}
 VIDEO_CUSTOM_PRESET = {'id': 'openai-video', 'name': '自定义（OpenAI 兼容）', 'label': '自定义（OpenAI 兼容）',
                        'protocol': 'openai', 'icon': '', 'keyUrl': '', 'custom': True}
-MULTIMODAL_APIS = ('image', 'speech', 'video')
-MULTIMODAL_CUSTOM_PRESETS = {'image': CUSTOM_PRESET, 'speech': SPEECH_CUSTOM_PRESET, 'video': VIDEO_CUSTOM_PRESET}
-MULTIMODAL_SAVED_TOAST = {'image': '图片供应商已保存', 'speech': '语音供应商已保存', 'video': '视频供应商已保存'}
+TRANSCRIPTION_CUSTOM_PRESET = {**SPEECH_CUSTOM_PRESET, 'id': 'openai-transcription'}
+MULTIMODAL_CUSTOM_PRESETS = {
+    'image': CUSTOM_PRESET, 'speech': SPEECH_CUSTOM_PRESET, 'video': VIDEO_CUSTOM_PRESET,
+    'transcription': TRANSCRIPTION_CUSTOM_PRESET,
+}
+MULTIMODAL_SAVED_TOAST = {
+    'image': '图片供应商已保存', 'speech': '语音供应商已保存', 'video': '视频供应商已保存',
+    'transcription': '语音转写供应商已保存',
+}
 
 
 def _text(value, limit, label):
@@ -181,11 +190,14 @@ class ImageProvidersMixin:
                 if selection['providerId'] == identifier and selection['model'] and selection['model'] not in models[kind]:
                     # Keep manually configured defaults from older profiles selectable.
                     models[kind].append(selection['model'])
+            formats, speed_range = speech_output_limits(provider)
             rows.append({'id': identifier, 'api': provider['api'], 'presetId': provider.get('presetId', ''),
+                         'pluginId': provider.get('pluginId', ''),
                          'name': provider['name'], 'accountLabel': provider.get('accountLabel', ''),
                          'hasKey': bool(provider.get('key')), 'baseUrl': provider.get('baseUrl', ''),
                          'kinds': kinds, 'models': models, 'model': (models[kinds[0]] or [''])[0],
-                         'speechVoices': provider.get('speechVoices', {}) if provider['api'] == 'plugin' else {}})
+                         'speechVoices': speech_voices(provider) if 'speech' in kinds else {},
+                         'speechFormats': list(formats), 'speechSpeedRange': list(speed_range)})
         return rows
 
     @Slot(str, str, result=bool)
@@ -250,12 +262,13 @@ class ImageProvidersMixin:
                     raise ValueError('请选择该供应商支持的生图模型 / Select a supported image model')
                 name, base = preset['name'], preset['baseUrl']
             return self._save_multimodal_account(kind, preset, existing, value.get('key', ''), name, base, models,
-                                                 select=False)
+                                                 select=False, speech_voice_edits=value.get('speechVoiceLists') if kind == 'speech' else None)
         except (ValueError, TypeError) as error:
             self.toast.emit(str(error))
             return False
 
-    def _save_multimodal_account(self, kind, preset, existing, key, name, base, models, *, select=True):
+    def _save_multimodal_account(self, kind, preset, existing, key, name, base, models, *, select=True,
+                                 speech_voice_edits=None):
         previous_providers = self.store.data['providers']
         previous_settings = self.store.data['multimodal']
         try:
@@ -279,14 +292,21 @@ class ImageProvidersMixin:
                 provider['imageProtocol'] = preset['protocol']
             else:
                 provider['generationModels'] = list(models)
+            if speech_voice_edits is not None:
+                provider['speechVoiceLists'] = update_speech_voices(provider, speech_voice_edits, models)
             settings = copy.deepcopy(previous_settings)
             if existing and settings[kind]['providerId'] == existing['id']:
                 settings[kind]['providerId'] = identifier
                 if settings[kind]['model'] not in models:
                     settings[kind].update(model=models[0] if select else '', providerId=identifier if select else '')
+            elif select and kind == 'transcription':
+                settings[kind].update(providerId=identifier, model=models[0])
             elif select:
                 preserved = {'voice': settings[kind]['voice']} if kind == 'speech' and settings[kind].get('voice') else {}
-                settings[kind] = {**DEFAULTS[kind], **preserved, 'providerId': provider['id'], 'model': models[0]}
+                settings[kind] = {**DEFAULTS[kind], **preserved, 'providerId': provider['id'], 'model': models[0],
+                                  'toolEnabled': settings[kind]['toolEnabled']}
+            if speech_voice_edits:
+                settings[kind] = repair_edited_voice(settings[kind], provider, speech_voice_edits)
             if existing == provider and settings == previous_settings:
                 return True
             self.store.data['providers'] = [p for p in previous_providers if p['id'] != (existing or {}).get('id')] + [provider]
@@ -324,7 +344,10 @@ class ImageProvidersMixin:
             self.store.data['providers'] = [p for p in previous_providers if p['id'] != provider['id']]
             settings = copy.deepcopy(previous_settings)
             if settings[kind]['providerId'] == provider['id']:
-                settings[kind] = copy.deepcopy(DEFAULTS[kind])
+                if kind == 'transcription':
+                    settings[kind].update(providerId='', model='')
+                else:
+                    settings[kind] = copy.deepcopy(DEFAULTS[kind])
             self.store.data['multimodal'] = settings
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
