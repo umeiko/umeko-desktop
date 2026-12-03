@@ -89,8 +89,12 @@ class DesktopPreferencesTests(unittest.TestCase):
             expected = {**DEFAULTS, **store.data['desktop']}
             self.assertEqual(startup_settings(), expected)
             self.assertEqual(Store(Path(temp)).data['desktop'], expected)
+            store.data['desktop']['composerSuggestions'] = False
+            store.save()
+            self.assertFalse(Store(Path(temp)).data['desktop']['composerSuggestions'])
         for value in ([], {'unknown':True}, {'autoOpenSubmissions':'false'}, {'webDisplay':'unsafe'},
-                      {'chatWidthHints':'false'}, {'chatWidthHints':0}, {'disableDxgiVblankThread':1}):
+                      {'chatWidthHints':'false'}, {'chatWidthHints':0}, {'disableDxgiVblankThread':1},
+                      {'composerSuggestions': 'false'}):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_patch(value)
 
     def test_graphics_compatibility_applies_from_saved_settings_on_windows_startup(self):
