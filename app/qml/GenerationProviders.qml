@@ -169,6 +169,7 @@ SectionCard {
             providerId = identifier
             modelsEdited = false
             modelEditor.load(account ? account.models[root.kind] : [])
+            voicesEditor.load()
             pluginScroll.contentItem.contentY = 0
             open()
         }
@@ -273,7 +274,7 @@ SectionCard {
                         }
                         Loader {
                             width: parent.width
-                            active: pluginEditor.visible && !!pluginEditor.account && !pluginEditor.isLocalAsr
+                            active: pluginEditor.visible && !!pluginEditor.account
                             sourceComponent: ProviderPluginsSection {
                                 onlyProviderId: pluginEditor.providerId
                             }
@@ -286,6 +287,15 @@ SectionCard {
                                 onEdited: pluginEditor.modelsEdited = true
                             }
                         }
+                        SectionCard {
+                            width: parent.width
+                            visible: root.kind === "speech" && modelEditor.models.length > 0
+                            SpeechVoicesEditor {
+                                id: voicesEditor; width: parent.width
+                                models: modelEditor.models
+                                catalog: pluginEditor.account?.speechVoices || ({})
+                            }
+                        }
                     }
                 }
                 RowLayout {
@@ -295,10 +305,14 @@ SectionCard {
                     ActionButton { text: I18n.t("关闭"); quiet: true; onClicked: pluginEditor.close() }
                     ActionButton {
                         objectName: "saveGenerationPluginModels"
-                        text: I18n.t("保存模型"); primary: true; enabled: pluginEditor.modelsEdited
+                        text: I18n.t("保存"); primary: true
+                        enabled: pluginEditor.modelsEdited || Object.keys(voicesEditor.savedEdits).length > 0
                         onClicked: {
-                            if (root.manager.saveGenerationModels(pluginEditor.providerId, root.kind, JSON.stringify(modelEditor.models)))
+                            const settings = {models: modelEditor.models, speechVoiceLists: voicesEditor.savedEdits}
+                            if (root.manager.saveGenerationModels(pluginEditor.providerId, root.kind, JSON.stringify(settings))) {
                                 pluginEditor.modelsEdited = false
+                                voicesEditor.load()
+                            }
                         }
                     }
                 }

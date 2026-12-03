@@ -87,6 +87,7 @@ class SessionState:
     task_attempt: int = 0
     task_record_error: bool = False
     tool_status: str = ""
+    preparing_tools: list = field(default_factory=list)
     pet_activity: str = "thinking"
     process: QProcess | None = None
     buffer: bytes = b""
@@ -101,6 +102,7 @@ class SessionState:
     stop_token: str = ""
     prompt_after_stop: tuple[str, bool] | None = None
     stale: bool = False
+    mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)

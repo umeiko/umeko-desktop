@@ -109,7 +109,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantMap', notify=changed)
     def multimodalPreferences(self):
-        return copy.deepcopy(self.store.data['multimodal'])
+        from .multimodal_settings import speech_options
+        settings = copy.deepcopy(self.store.data['multimodal'])
+        speech = settings['speech']
+        provider = self.gateway.provider(speech['providerId']) if speech['providerId'] else None
+        if provider:
+            settings['speech'] = speech_options(provider, speech)
+        return settings
 
     @Property('QVariantList', notify=changed)
     def transcriptionCorrectionModels(self):
@@ -354,8 +360,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
-        from .voice_input import VoiceInput
-        self._voice_input = VoiceInput(self)
+        from .voice_input import VoiceInputController
+        self._voice_input = VoiceInputController(self)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -454,6 +460,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery = ReasoningDiscovery(self)
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .composer_assist import ComposerAssist
+        self._composer_assist = ComposerAssist(self)
+
+    @Property(QObject, constant=True)
+    def composerAssist(self):
+        return self._composer_assist
 
     @Property(QObject, constant=True)
     def loginStartup(self):
@@ -669,7 +681,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
-        self._chat_model.update(self._view.messages, dirty_from=dirty)
+        self._chat_model.update(self._view.messages, dirty_from=dirty, preparing_tools=self._view.preparing_tools)
         self._view.projection_dirty_from = None
         if count != self._chat_model.rowCount():
             self.messageCountChanged.emit()
@@ -1341,6 +1353,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+
+    @Slot(str, str, result=bool)
+    def moveProject(self, project_id, before_id=""):
+        """Reorder the sidebar project folders, keeping pinned ones grouped on top."""
+        projects = self.store.data["projects"]
+        source = next((p for p in projects if p.get("id") == project_id), None)
+        if source is None or before_id == project_id:
+            return False
+        target = next((p for p in projects if p.get("id") == before_id), None) if before_id else None
+        if (before_id and target is None) or (target is not None and bool(target.get("pinned")) != bool(source.get("pinned"))):
+            return False
+        ordered = [p for p in projects if p is not source]
+        ordered.insert(next((i for i, p in enumerate(ordered) if p is target), len(ordered)) if target is not None else len(ordered), source)
+        if ordered == projects:
+            return False
+        projects[:] = ordered
+        self.store.save()
+        self.chatChanged.emit()
+        return True
 
     @Slot(str)
     def toggleProject(self, project_id):
@@ -2118,6 +2149,32 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except (ValueError, OSError):
                 pass
         return {name: os.environ[name] for name in names if name in os.environ}
+
+    def _reload_mcp_scope(self, scope, workspace, loading=(), *, removed=''):
+        record = self._view
+        records = list(self._pool.records.values())
+        if all(current is not record for current in records):
+            records.append(record)
+        for record in records:
+            if scope != 'global' and record.workspace != workspace:
+                continue
+            if self._pool.protected(record):
+                record.stale = record.mcp_reload_pending = True
+            else:
+                self._pool.retire(record)
+            if removed and not record.cowork:
+                record.resources['mcp'] = [server for server in record.resources.get('mcp', [])
+                                           if server['name'] != removed or server.get('scope') != scope]
+            if loading and not record.cowork:
+                servers = {server['name']: server for server in record.resources.get('mcp', [])}
+                for server in loading:
+                    if scope != 'global' or servers.get(server['name'], {}).get('scope') != 'project':
+                        servers[server['name']] = server
+                record.resources['mcp'] = list(servers.values())
+        record = self._view
+        if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
+            self._command_pi('inspect', record=record)
+        self.chatChanged.emit()
 
     @Slot()
     def pollCapabilities(self):
@@ -3094,6 +3151,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
+        if name.startswith(('composer-history:', 'composer-suggestion:')):
+            return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
             self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
@@ -3166,14 +3225,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record, scope, workspace = self._mcp_jobs.pop(name)
             record.operation = False
             if result["ok"]:
-                for cached in self._pool.records.values():
-                    if scope == "global" or cached.workspace == workspace:
-                        if cached.busy:
-                            cached.stale = True
-                        else:
-                            self._pool.retire(cached)
-                if record is self._view and not record.busy:
-                    self._command_pi("inspect", record=record)
+                self._reload_mcp_scope(scope, workspace)
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
@@ -3290,10 +3342,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._app_about._preview.cancel()
         self._chat_search.close()
         self.piManagement.cancelInstall()
+        self.piManagement.cancel_mcp_test()
         if self._closing:
             return
         self._closing = True
-        self._voice_input.cancel()
+        self._voice_input.close()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
