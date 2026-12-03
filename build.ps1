@@ -16,6 +16,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
 & '.venv/Scripts/python.exe' scripts/build-command-host.py
 if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
+& '.venv/Scripts/python.exe' scripts/build-system-snapshot.py
+if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
 & '.venv/Scripts/python.exe' prepare_runtime.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py

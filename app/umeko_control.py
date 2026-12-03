@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
+from .system_snapshot import request_snapshot
 from .themes import BASES
 
 
@@ -237,6 +238,14 @@ class UmekoControl(QObject):
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
                 if result is None:
                     return None
+            elif operation == 'system.get':
+                if reply is None or not caller or not caller.process:
+                    raise ValueError('system.get 必须在会话中单独调用')
+                if args:
+                    raise ValueError('system.get 无需参数')
+                result = request_snapshot(self.b, caller, lambda value: reply({'operation': operation, **value}), self)
+                if result is None:
+                    return None
             else:
                 result = self._execute(operation, args, caller, queue, _job_id, _widget_install=_widget_install)
             return {'ok': True, 'operation': operation, **result}
@@ -311,7 +320,7 @@ class UmekoControl(QObject):
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
-                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
+                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
         if operation == 'batch':
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
