@@ -27,3 +27,14 @@ test('catalog keeps filtered extension definitions, including dynamically regist
   const session={resourceLoader:{getExtensions:()=>({extensions:[{path:'builtin:mcp',tools:new Map([['x',{definition:{name:'mcp__sample__read',description:'Read'}}]])}]})},getAllTools:()=>[{name:'read',description:'Read file',sourceInfo:{kind:'builtin',path:'builtin:read'}}]};
   assert.deepEqual(collectToolCatalog(session).map(t=>[t.name,t.owner]),[['mcp__sample__read','builtin:mcp'],['read','native']]);
 });
+test('a server group uses recorded registration and the legacy total switch still wins',()=>{
+  const tool={name:'mcp__a_very_long_server_name_for_a_company_internal_too_05de53ee',source:'builtin:mcp'};
+  const session={resourceLoader:{getExtensions:()=>({extensions:[]})},getAllTools:()=>[tool]};
+  const owner='mcp:a-very-long-server-name-for-a-company-internal-tools';
+  const [row]=collectToolCatalog(session,new Map([[tool.name,{owner}]]));
+  const profile=plugins=>({preset:'custom',custom:{base:'full',plugins}});
+  assert.equal(row.owner,owner);
+  assert.equal(toolSelection(profile({[owner]:false}),row),false);
+  assert.equal(toolSelection(profile({'builtin:mcp':false,[owner]:true}),row),false);
+  assert.equal(toolSelection(profile({'mcp:second':false}),row),true);
+});
