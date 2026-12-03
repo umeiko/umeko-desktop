@@ -98,7 +98,7 @@ def validate_folder(folder):
     return manifest, config, schema
 
 
-def validate_speech_voices(value, capabilities):
+def validate_speech_voices(value, capabilities, *, allow_empty=False):
     """A bounded, optional model-to-voices catalog. Voice IDs remain opaque."""
     def valid_text(text, limit):
         return (isinstance(text, str) and 0 < len(text) <= limit and text == text.strip()
@@ -108,7 +108,7 @@ def validate_speech_voices(value, capabilities):
         raise ProviderError('speechVoices must be an object for a speech provider')
     catalog = {}
     for model, voices in value.items():
-        if not valid_text(model, 200) or not isinstance(voices, list) or not 0 < len(voices) <= 100:
+        if not valid_text(model, 200) or not isinstance(voices, list) or len(voices) > 100 or (not voices and not allow_empty):
             raise ProviderError('Invalid speech voice catalog')
         seen = set()
         rows = []

@@ -24,7 +24,10 @@ from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
-from .multimodal_settings import clear_selections, is_generation_plugin, model_ids, provider_models, repair_correction_selection
+from .multimodal_settings import (
+    clear_selections, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
+    repair_edited_voice, update_speech_voices,
+)
 from .storage import protect
 from .bundled_providers import BundledProviders
 
@@ -90,6 +93,24 @@ class ProviderPlugins(QObject):
         self.c.changed.connect(self._drain_pending_refresh)
         self.bundled = BundledProviders(self)
         self.bundle_errors = self.bundled.sync()
+        self._recover_speech_catalogs()
+        preserve_legacy_speech_voice(self.c.store.data)
+
+    def _recover_speech_catalogs(self):
+        """Fill catalogs for accounts imported before speechVoices was stored."""
+        catalogs = {}
+        for record in self.c.store.data['providers']:
+            if record.get('api') != 'plugin' or 'speech' not in record.get('generationCapabilities', []) or record.get('speechVoices'):
+                continue
+            key = record.get('pluginId'), record.get('pluginVersion')
+            if key not in catalogs:
+                try:
+                    _, (manifest, _, _) = self._package(record)
+                    catalogs[key] = manifest.get('speechVoices')
+                except (ValueError, OSError, RuntimeError):
+                    catalogs[key] = None
+            if catalogs[key]:
+                record['speechVoices'] = copy.deepcopy(catalogs[key])
 
     @Property("QVariantList", notify=changed)
     def availableBundles(self):
@@ -850,7 +871,9 @@ class ProviderPlugins(QObject):
     @Slot(str, str, str, result=bool)
     def saveGenerationModels(self, provider_id, kind, raw):
         try:
-            models = model_ids(json.loads(raw))
+            value = json.loads(raw)
+            models = model_ids(value.get('models') if isinstance(value, dict) else value)
+            edits = value.get('speechVoiceLists', {}) if kind == 'speech' and isinstance(value, dict) else {}
             with self.lock:
                 self._idle(provider_id)
                 record = self._record(provider_id)
@@ -861,9 +884,13 @@ class ProviderPlugins(QObject):
                 previous_settings = data['multimodal']
                 overrides = {**record.get('generationModelLists', {}), kind: models}
                 replacement = {**record, 'generationModelLists': overrides}
+                if kind == 'speech':
+                    replacement['speechVoiceLists'] = update_speech_voices(record, edits, models)
                 row = previous_settings[kind]
                 if row['providerId'] == provider_id and row['model'] not in models:
                     data['multimodal'] = {**previous_settings, kind: {**row, 'providerId': '', 'model': ''}}
+                elif edits:
+                    data['multimodal'] = {**previous_settings, kind: repair_edited_voice(row, replacement, edits)}
                 data['providers'] = [replacement if p['id'] == provider_id else p for p in previous]
                 try:
                     self.c.store.save()
