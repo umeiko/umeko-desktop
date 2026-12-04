@@ -84,7 +84,10 @@ class _NativeFilter(QAbstractNativeEventFilter):
         if sys.platform != "win32" or bytes(eventType) not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             return False, 0
         try:
-            msg = _MSG.from_address(int(message))
+            address = int(message)
+            if not address:
+                return False, 0
+            msg = _MSG.from_address(address)
         except (ValueError, TypeError, OSError):
             return False, 0
         self._dispatch(msg.message, int(msg.wParam), int(msg.lParam))

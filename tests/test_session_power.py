@@ -7,6 +7,8 @@ from PySide6.QtCore import QCoreApplication
 
 from app.session_power import (
     SessionPowerHandler,
+    _NativeFilter,
+    _MSG,
     WM_POWERBROADCAST,
     WM_WTSSESSION_CHANGE,
     PBT_APMSUSPEND,
@@ -77,6 +79,32 @@ class SessionPowerTests(unittest.TestCase):
         app = Mock()
         app.topLevelWindows.return_value = windows
         return SessionPowerHandler(app)
+
+    def test_native_filter_parses_msg_and_dispatches(self):
+        dispatch = Mock()
+        native = _NativeFilter(dispatch)
+
+        msg = _MSG()
+        msg.message = WM_WTSSESSION_CHANGE
+        msg.wParam = WTS_SESSION_LOCK
+        msg.lParam = 0
+        address = ctypes.addressof(msg)
+
+        result = native.nativeEventFilter(b"windows_generic_MSG", address)
+        dispatch.assert_called_once_with(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0)
+        self.assertEqual(result, (False, 0))
+
+        # Non-Windows event types are ignored entirely.
+        dispatch.reset_mock()
+        native.nativeEventFilter(b"xcb_generic_event_t", address)
+        dispatch.assert_not_called()
+
+    def test_native_filter_ignores_invalid_message_pointers(self):
+        dispatch = Mock()
+        native = _NativeFilter(dispatch)
+        result = native.nativeEventFilter(b"windows_generic_MSG", 0)
+        self.assertEqual(result, (False, 0))
+        dispatch.assert_not_called()
 
     def test_suspend_hides_only_visible_windows_and_resume_restores_them(self):
         visible = _FakeWindow(visible=True)
