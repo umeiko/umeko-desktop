@@ -2906,18 +2906,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return {'provider': provider_id, 'model': alias, 'enabled': enabled}
 
     @Slot(str, result=bool)
-    def saveMappings(self, raw, provider_id=""):
+    def saveMappings(self, raw, provider_ids=None):
         try:
-            if self._models_busy(provider_id or None):
+            if (any(self._models_busy(identifier) for identifier in provider_ids)
+                    if provider_ids is not None else self._models_busy()):
                 raise ValueError("会话正在使用模型映射，结束后可修改")
             rows = json.loads(raw)
             providers = self.store.data["providers"]
-            targets = [p for p in providers if not provider_id or p["id"] == provider_id]
+            targets = [p for p in providers if provider_ids is None or p["id"] in provider_ids]
             if not targets:
                 return False
             seen = set()
-            if provider_id:
-                seen.update(m["alias"] for p in providers if p["id"] != provider_id for m in p["models"])
+            if provider_ids is not None:
+                seen.update(m["alias"] for p in providers if p["id"] not in provider_ids for m in p["models"])
             updated = {}
             for p in targets:
                 if p["api"] == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
@@ -2948,9 +2949,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit(str(exc))
             return False
 
-    @Slot(str, str, result=bool)
-    def saveProviderMappings(self, provider_id, raw):
-        return bool(provider_id) and self.saveMappings(raw, provider_id)
+    @Slot(str, result=bool)
+    def saveMappingDrafts(self, raw):
+        try:
+            drafts = json.loads(raw)
+            if not isinstance(drafts, dict) or not drafts or not all(isinstance(rows, list) for rows in drafts.values()):
+                return False
+            rows = [{**row, "provider": identifier} for identifier, models in drafts.items() for row in models]
+            return self.saveMappings(json.dumps(rows), set(drafts))
+        except (ValueError, TypeError):
+            return False
 
     def _new_proxy_listener(self, settings):
         return LocalServer(self.gateway, settings["port"], host="0.0.0.0" if settings["lan"] else "127.0.0.1",

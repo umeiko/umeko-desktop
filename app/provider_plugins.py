@@ -339,10 +339,14 @@ class ProviderPlugins(QObject):
                 record["name"] = self._available_account_name(record.get("name") or record.get("pluginId", record["id"]), taken)
                 taken.add(record["name"].casefold())
 
-    def _new_account(self, manifest):
-        capabilities = list(manifest.get("generationCapabilities", []))
+    def _create_account(self, manifest):
         names = {p["name"].casefold() for p in self.c.store.data["providers"] if p.get("pluginId") == manifest["id"]}
-        return {"id": uuid.uuid4().hex, "api": "plugin", "name": self._available_account_name(manifest["name"], names),
+        return self._new_account(manifest, self._available_account_name(manifest["name"], names))
+
+    @staticmethod
+    def _new_account(manifest, name=None):
+        capabilities = list(manifest.get("generationCapabilities", []))
+        return {"id": uuid.uuid4().hex, "api": "plugin", "name": name or manifest["name"],
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
@@ -357,7 +361,7 @@ class ProviderPlugins(QObject):
                 self.require_package(plugin_id, version)
                 manifest = self._manifest({"pluginId": plugin_id, "pluginVersion": version})
                 previous = self.c.store.data["providers"]
-                self.c.store.data["providers"] = previous + [self._new_account(manifest)]
+                self.c.store.data["providers"] = previous + [self._create_account(manifest)]
                 try: self.c.store.save()
                 except Exception:
                     self.c.store.data["providers"] = previous
@@ -868,7 +872,7 @@ class ProviderPlugins(QObject):
                     if installed:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         staging.rename(destination)
-                    record = self._new_account(manifest)
+                    record = self._create_account(manifest)
                     self.c.store.data["providers"] = previous + [record]
                     self.c.store.save()
                 except Exception:

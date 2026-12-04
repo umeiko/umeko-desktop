@@ -117,6 +117,7 @@ class ReasoningDiscovery(QObject):
         self.c.reasoningDetectionChanged.emit()
         self.c.reasoningChanged.emit()
 
+    @Slot()
     def _persist(self):
         self._save_discovery.stop()
         self.c.store.save()

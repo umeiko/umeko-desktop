@@ -160,7 +160,7 @@ class BundledProviders:
                 providers = [dict(account, pluginVersion=row["version"]) if account in accounts else account
                              for account in previous_providers]
                 if not previous_version:
-                    account = manager._new_account(manifest)
+                    account = manager._create_account(manifest)
                     default_id = "bundled-" + plugin_id
                     if not any(existing.get("id") == default_id for existing in previous_providers):
                         account["id"] = default_id

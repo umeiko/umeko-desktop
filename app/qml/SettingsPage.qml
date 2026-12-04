@@ -18,6 +18,9 @@ Item {
     CommonProviderDialog { id: commonProviders }
     property string mappingSignature: ""
     property string mappingProviderId: ""
+    property string loadedMappingProviderId: ""
+    property bool mappingDirty: false
+    property var mappingDrafts: ({})
     readonly property var apiProviders: visible && tab === 0 ? backend.apiProviderSettings : []
     readonly property var mappingProviders: visible && tab === 1 ? backend.config.providers.filter(p =>
         (!p.generationOnly || p.embeddingOnly) && !["image", "speech", "video", "transcription"].includes(p.api)) : []
@@ -72,6 +75,8 @@ Item {
         } else editProvider(p)
     }
     function openMappingProvider(identifier) {
+        stashMappingDraft()
+        if (identifier && tab !== 1) tabSelected(1)
         mappingProviderId = identifier
         Qt.callLater(() => {
             const flick = settingsScroll.contentItem
@@ -79,14 +84,56 @@ Item {
             flick.contentY = Math.max(0, Math.min(top, flick.contentHeight - flick.height))
         })
     }
+    function mappingSnapshot() {
+        const rows = []
+        for (let i = 0; i < mappingRows.count; ++i) {
+            const row = mappingRows.get(i)
+            rows.push({provider:row.provider, upstream:row.upstream, alias:row.alias, api:row.api,
+                contextWindowText:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
+                providerContextWindow:row.providerContextWindow, visionValue:row.visionValue, visionAuto:row.visionAuto,
+                reasoningLevelsJson:row.reasoningLevelsJson, reasoningLevelsAuto:row.reasoningLevelsAuto,
+                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto})
+        }
+        return rows
+    }
+    function stashMappingDraft() {
+        if (mappingDirty && loadedMappingProviderId)
+            mappingDrafts[loadedMappingProviderId] = {signature:mappingSignature, rows:mappingSnapshot()}
+    }
+    function saveMappingDrafts() {
+        stashMappingDraft()
+        const drafts = {}
+        for (const p of mappingProviders) {
+            const draft = mappingDrafts[p.id]
+            if (!draft || draft.signature !== JSON.stringify([p.id, p.models])) continue
+            drafts[p.id] = draft.rows.map(row => ({upstream:row.upstream, alias:row.alias,
+                contextWindow:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
+                vision:row.visionValue, visionAuto:row.visionAuto, reasoningLevels:JSON.parse(row.reasoningLevelsJson),
+                reasoningLevelsAuto:row.reasoningLevelsAuto, reasoningFormat:row.reasoningFormat,
+                reasoningFormatAuto:row.reasoningFormatAuto}))
+        }
+        if (Object.keys(drafts).length && backend.saveMappingDrafts(JSON.stringify(drafts))) {
+            mappingDirty = false
+            mappingDrafts = ({})
+        }
+    }
     function reloadMappings() {
         if (!visible || tab !== 1) return
         const provider = mappingAccount
         const signature = provider ? JSON.stringify([provider.id, provider.models]) : ""
         if (signature === mappingSignature) return
         mappingSignature = signature
+        loadedMappingProviderId = provider ? provider.id : ""
+        mappingDirty = false
         mappingRows.clear()
         if (!provider) return
+        const draft = mappingDrafts[provider.id]
+        if (draft && draft.signature === signature) {
+            for (const row of draft.rows) mappingRows.append(row)
+            mappingDirty = true
+            return
+        }
+        delete mappingDrafts[provider.id]
         for (const model of provider.models) {
             mappingRows.append({provider:provider.id, upstream:model.upstream, alias:model.alias,
                 contextWindowText:String(model.contextWindow), contextWindowAuto:model.contextWindowAuto,
@@ -97,11 +144,18 @@ Item {
                 api:provider.api || ""})
         }
     }
+    function setMappingField(index, name, value) {
+        mappingRows.setProperty(index, name, value)
+        mappingDirty = true
+    }
     onMappingAccountChanged: Qt.callLater(reloadMappings)
     ListModel { id: mappingRows }
     ModelReasoningDialog {
         id: mappingReasoning; objectName: "mappingModelReasoning"
-        onConfirmed: (rowIndex, levelsJson, levelsAuto, format, formatAuto) => mappingRows.set(rowIndex, {reasoningLevelsJson:levelsJson, reasoningLevelsAuto:levelsAuto, reasoningFormat:format, reasoningFormatAuto:formatAuto})
+        onConfirmed: (rowIndex, levelsJson, levelsAuto, format, formatAuto) => {
+            mappingRows.set(rowIndex, {reasoningLevelsJson:levelsJson, reasoningLevelsAuto:levelsAuto, reasoningFormat:format, reasoningFormatAuto:formatAuto})
+            root.mappingDirty = true
+        }
     }
     ColumnLayout {
         anchors.fill: parent; anchors.leftMargin: 40; anchors.rightMargin: 40; anchors.topMargin: 19; anchors.bottomMargin: 24; spacing: 0
@@ -333,11 +387,11 @@ Item {
                                     width: parent ? parent.width : 0; spacing: 4
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 14
-                                        InputField { objectName: "mappingModelId_" + mappingDelegate.index; readOnly: mappingDelegate.pluginModel; text: mappingDelegate.upstream; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "upstream", text) }
+                                        InputField { objectName: "mappingModelId_" + mappingDelegate.index; readOnly: mappingDelegate.pluginModel; text: mappingDelegate.upstream; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: root.setMappingField(mappingDelegate.index, "upstream", text) }
                                         Glyph { name: "arrow-right"; width: Theme.icon(24); height: Theme.icon(17) }
-                                        InputField { objectName: "mappingAlias_" + mappingDelegate.index; text: mappingDelegate.alias; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "alias", text) }
+                                        InputField { objectName: "mappingAlias_" + mappingDelegate.index; text: mappingDelegate.alias; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: root.setMappingField(mappingDelegate.index, "alias", text) }
                                         ActionButton { objectName: "mappingModelSettings_" + mappingDelegate.index; visible: !root.mappingEmbeddingOnly; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: mappingReasoning.edit(mappingDelegate.index, mappingDelegate.alias || mappingDelegate.upstream, mappingDelegate.reasoningLevelsJson, mappingRows.get(mappingDelegate.index), mappingDelegate.provider, mappingRows.get(mappingDelegate.index).api) }
-                                        ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: mappingRows.remove(mappingDelegate.index) }
+                                        ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: { root.mappingDirty = true; mappingRows.remove(mappingDelegate.index) } }
                                     }
                                     RowLayout {
                                         visible: !root.mappingEmbeddingOnly; Layout.fillWidth: true; spacing: 8
@@ -348,13 +402,13 @@ Item {
                                             objectName: "mappingContext_" + mappingDelegate.index
                                             Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; customText: mappingDelegate.contextWindowText; automatic: mappingDelegate.contextWindowAuto; providerTokens: mappingDelegate.providerContextWindow
-                                            onEdited: (value, automatic) => { mappingRows.setProperty(mappingDelegate.index, "contextWindowText", value); mappingRows.setProperty(mappingDelegate.index, "contextWindowAuto", automatic) }
+                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "contextWindowText", value); root.setMappingField(mappingDelegate.index, "contextWindowAuto", automatic) }
                                         }
                                         VisionField {
                                             objectName: "mappingVision_" + mappingDelegate.index
                                             Layout.leftMargin: 12; Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; visionEnabled: mappingDelegate.visionValue; automatic: mappingDelegate.visionAuto
-                                            onEdited: (value, automatic) => { mappingRows.setProperty(mappingDelegate.index, "visionValue", value); mappingRows.setProperty(mappingDelegate.index, "visionAuto", automatic) }
+                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "visionValue", value); root.setMappingField(mappingDelegate.index, "visionAuto", automatic) }
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
@@ -362,10 +416,10 @@ Item {
                                 }
                             }
                             RowLayout { Layout.fillWidth: true; spacing: 10
-                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || ""}) } }
+                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || ""}) } } }
                                 ActionButton { objectName: "refreshProviderModelsButton"; text: I18n.t("刷新模型信息"); glyph: "refresh"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: backend.refreshProviderModels(root.mappingProviderId) }
                                 Item { Layout.fillWidth: true }
-                                ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: { let rows = []; for(let i=0;i<mappingRows.count;i++) { let m=mappingRows.get(i); rows.push({provider:m.provider,upstream:m.upstream,alias:m.alias,contextWindow:m.contextWindowText,contextWindowAuto:m.contextWindowAuto,vision:m.visionValue,visionAuto:m.visionAuto, reasoningLevels:JSON.parse(m.reasoningLevelsJson), reasoningLevelsAuto:m.reasoningLevelsAuto, reasoningFormat:m.reasoningFormat, reasoningFormatAuto:m.reasoningFormatAuto}) } backend.saveProviderMappings(root.mappingProviderId, JSON.stringify(rows)) } }
+                                ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: root.saveMappingDrafts() }
                             }
                             }
                         }
