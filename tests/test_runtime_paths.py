@@ -83,6 +83,7 @@ class RuntimePathTests(unittest.TestCase):
         for name in ("async-compaction.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
         (source_io / "session-capabilities.mjs").write_text("fixture")
+        (source_io / "desktop-output.mjs").write_text("spool helper")
         (source_io / "skills.mjs").write_text("fixture")
         (source_io / "coordinator-skills.mjs").write_text("fixture")
         (source_io / "generation.mjs").write_text("fixture")
@@ -103,6 +104,7 @@ class RuntimePathTests(unittest.TestCase):
         self.assertEqual((release_io / "async-compaction.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "tool-visibility.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "session-capabilities.mjs").read_text(), "fixture")
+        self.assertEqual((release_io / "desktop-output.mjs").read_text(), "spool helper")
         self.assertEqual((release_io / "coordinator-skills.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "markdown-preview.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "generation.mjs").read_text(), "fixture")
