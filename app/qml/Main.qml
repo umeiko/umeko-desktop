@@ -1060,6 +1060,7 @@ ApplicationWindow {
 
         Item {
             id: chatPage; objectName: "chatPage"; anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
+            readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
             visible: window.page === "chat"
             opacity: visible ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
@@ -1067,7 +1068,7 @@ ApplicationWindow {
                 objectName: "coworkEmptyState"
                 visible: window.coworkEmpty
                 x: composer.x; width: composer.width
-                anchors.bottom: composer.top; anchors.bottomMargin: Theme.control(19); spacing: 4
+                anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: Theme.control(19); spacing: 4
                 Text {
                     text: backend.language === "en" ? "What would you like to get done?" : "今天想完成什么？"
                     color: Theme.ink; font.family: Theme.fontFamily; font.weight: Font.DemiBold
@@ -1157,7 +1158,7 @@ ApplicationWindow {
                     when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
-                anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: composer.top; anchors.bottomMargin: 24
+                anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
                 property bool welcomeShown: true
                 function deactivate() {
                     pendingGeneration = -1
@@ -1318,7 +1319,7 @@ ApplicationWindow {
                 id: latestMessages; objectName: "latestMessagesButton"
                 readonly property real distanceFromBottom: Math.max(0, conversation.originY + conversation.contentHeight - conversation.height - conversation.contentY)
                 readonly property bool offered: conversation.visible && !conversation.followTail && !conversation.restoring && !chatCover.visible && distanceFromBottom > Math.max(Theme.control(160), conversation.height * 0.65)
-                anchors.horizontalCenter: composer.horizontalCenter; anchors.bottom: composer.top; anchors.bottomMargin: Theme.control(12)
+                anchors.horizontalCenter: composer.horizontalCenter; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: Theme.control(12)
                 z: 35; implicitHeight: Theme.control(31)
                 text: I18n.t("最新消息"); glyph: "arrow-down"
                 opacity: offered ? 1 : 0; visible: opacity > 0.01; enabled: offered
@@ -1329,7 +1330,8 @@ ApplicationWindow {
 
             Composer {
                 id: composer; objectName: "composer"
-                enabled: !chatCover.visible
+                visible: !backend.historyOnly
+                enabled: visible && !chatCover.visible
                 launchMode: window.coworkEmpty
                 onConfigureProvider: window.settings(0)
                 onChooseCapability: window.openConversationSearch()
@@ -1340,8 +1342,19 @@ ApplicationWindow {
                 onChooseFiles: attachmentDialog.open()
                 onMessageSent: if (!conversation.followTail) conversation.jumpToLatest()
             }
+            Text {
+                id: archiveNotice
+                objectName: "historyOnlyNotice"
+                visible: backend.historyOnly
+                x: composer.x; width: composer.width
+                anchors.bottom: composer.bottom
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                text: I18n.t("这段历史仅供查看。请新建会话继续聊天。")
+                color: Theme.muted
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
+            }
             ChatWidthControls { id: chatWidth; anchors.fill: parent; z: 25; enabled: !chatCover.visible && !imageViewer.visible }
-            ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible; chatWindow: window }
+            ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible && !backend.historyOnly; chatWindow: window }
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
                 contentHeld: conversationHost.revealPending
@@ -1349,7 +1362,7 @@ ApplicationWindow {
             }
             Row { id: footerActions; visible: !window.coworkEmpty; x: composer.x + (composer.width - width) / 2; anchors.bottom: parent.bottom; anchors.bottomMargin: 13; spacing: 8
                 ActionButton { height: Theme.control(28); quiet: true; text: "Agent"; glyph: "sliders"; onClicked: window.settings(3) }
-                ActionButton { objectName: "forkSessionButton"; visible: backend.messageCount > 0 && backend.sessionBackend !== "dsh"; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
+                ActionButton { objectName: "forkSessionButton"; visible: backend.messageCount > 0 && !backend.historyOnly; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
             }
             DesktopPluginMenu {
                 id: desktopPluginMenu

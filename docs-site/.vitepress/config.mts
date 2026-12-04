@@ -17,6 +17,7 @@ function sidebar(en = false): DefaultTheme.SidebarItem[] {
     { text: en ? 'Work with Umeko' : '和 Umeko 一起工作', items: [
       item('guide/conversations', '项目、聊天与任务状态', 'Projects & conversations'),
       item('guide/providers', '账号与模型供应商', 'Accounts & models'),
+      item('guide/cli-acp', 'CLI 与 ACP', 'CLI & ACP'),
       item('guide/subagents', '委派子智能体', 'Delegate to subagents'),
       item('guide/artifacts', '文件、网页与产物预览', 'Files & artifact previews'),
       item('guide/skills', 'Skills、扩展与 MCP', 'Skills, extensions & MCP'),

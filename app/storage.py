@@ -109,7 +109,7 @@ DEFAULTS = {
     "fontFamily": "",
     "employeeId": "", "password": "", "workspace": "", "dark": False, "theme": "white", "character": "yanami", "previousCharacter": "yanami",
     "selectedProvider": "", "selectedModel": "", "selectedModelGroup": False,
-    "modelGroup": {"enabled": False, "members": []},
+    "modelGroup": {"enabled": False, "members": [], "routing": "failover"},
     "providers": [],
     "multimodal": MULTIMODAL_DEFAULTS,
     "auxiliaryVision": VISION_DEFAULTS,

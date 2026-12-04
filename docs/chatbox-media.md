@@ -55,9 +55,9 @@ Markdown (`.md`, `.markdown`, `.mdown`), common source-code/configuration files,
 
 Markdown renders headings, emphasis, tables, lists and fenced code using Qt's document renderer. Embedded local/remote resources are not loaded, and links open in the system browser when clicked. Code uses the app's syntax highlighter for supported languages; text stays selectable and copyable. The preview toolbar copies the original document source or opens the file with its system association. A new `submit_to_chatbox` event in the active chat opens the preview; clicking a delivered document card reopens it.
 
-The Python edition reads Markdown separately, up to 32 MiB. Large documents are parsed by the bundled Marked runtime in a cancellable background process, then displayed as virtualized Qt blocks: only visible blocks and a small scroll buffer have text controls. Long tables repeat their header every 24 rows; fenced code is divided into bounded chunks with highlighting on visible chunks. Source view is virtualized too. Cross-block selection and copy include content outside the viewport, and heading links jump to the corresponding block. Unchanged documents reuse a three-entry cache with an estimated 32 MiB budget. Closing or replacing a preview cancels obsolete parsing. If parsing is unavailable or exceeds 30 seconds, the entire loaded source remains viewable; only files beyond the 32 MiB read budget receive a partial-preview notice. Markdown images remain placeholders.
+Umeko reads Markdown separately, up to 32 MiB. Large documents are parsed by the bundled Marked runtime in a cancellable background process, then displayed as virtualized Qt blocks: only visible blocks and a small scroll buffer have text controls. Long tables repeat their header every 24 rows; fenced code is divided into bounded chunks with highlighting on visible chunks. Source view is virtualized too. Cross-block selection and copy include content outside the viewport, and heading links jump to the corresponding block. Unchanged documents reuse a three-entry cache with an estimated 32 MiB budget. Closing or replacing a preview cancels obsolete parsing. If parsing is unavailable or exceeds 30 seconds, the entire loaded source remains viewable; only files beyond the 32 MiB read budget receive a partial-preview notice. Markdown images remain placeholders.
 
-Other text/code previews read up to 256 KiB, approximately 48,000 characters, 1,000 source lines and 2,000 characters per line. Syntax highlighting applies up to 24,000 characters/500 lines and 1,000 characters per line. Partial previews show a notice; the original file stays unchanged. Binary data and missing/unreadable files show an error. UTF-8 and BOM-marked UTF-16 are supported. The C++ edition uses its own document preview limits.
+Other text/code previews read up to 256 KiB, approximately 48,000 characters, 1,000 source lines and 2,000 characters per line. Syntax highlighting applies up to 24,000 characters/500 lines and 1,000 characters per line. Partial previews show a notice; the original file stays unchanged. Binary data and missing/unreadable files show an error. UTF-8 and BOM-marked UTF-16 are supported.
 
 One read and the latest pending request are kept. Switching files discards stale results; closing the pane or switching sessions cancels pending delivery and releases the displayed document. Pi tool results and session history store only file references.
 
@@ -65,7 +65,7 @@ The web address bar and document pane share a draggable left divider. The width 
 
 ## 当前工具定义原文
 
-以下为当前注册的工具定义，两个版本相同。产物展示建议位于 `promptGuidelines`。
+以下为当前注册的工具定义。产物展示建议位于 `promptGuidelines`。
 
 ```json
 {
@@ -146,15 +146,15 @@ The web address bar and document pane share a draggable left divider. The width 
 }
 ```
 
-## 缺少 Linux 组件时的返回原文
+## 缺少 Linux 组件时的返回示例
 
-在 Linux 上提交网页且缺少组件时，下列对象作为返回 JSON 的 `webview` 字段出现，只在这次工具返回中提供。示例中的 `/path/to/umeko/components` 会替换为用户的组件目录。组件链接指向固定版本的独立资源 Release。本地文档预览无需该组件。
+在 Linux 上提交网页且缺少组件时，下列对象作为返回 JSON 的 `webview` 字段出现，只在这次工具返回中提供。示例中的 `/path/to/umeko/components` 会替换为用户的组件目录。组件链接与校验信息来自 [WebEngine 组件清单](../runtime/webview-component.json)。本地文档预览无需该组件。
 
 ```json
 {
   "status": "component_required",
-  "releaseUrl": "https://github.com/umeiko/umeko-desktop-cpp/releases/tag/qt-webengine-6.10.2-linux-x64-v1",
-  "downloadUrl": "https://github.com/umeiko/umeko-desktop-cpp/releases/download/qt-webengine-6.10.2-linux-x64-v1/Umeko-qt-webengine-6.10.2-linux-x64-v1.zip",
+  "releaseUrl": "<组件清单中的 releaseUrl>",
+  "downloadUrl": "<组件清单中的 url>",
   "filename": "Umeko-qt-webengine-6.10.2-linux-x64-v1.zip",
   "bytes": 114536308,
   "sha256": "e892f306a5956a784100cabcd5ea25cf3c2b782f177842b22d115b4fa3029ffe",

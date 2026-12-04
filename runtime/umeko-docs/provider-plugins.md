@@ -19,7 +19,8 @@
 - `plugins.getConfig`：按账号 `id` 读取脱敏配置。
 - `plugins.config`：传账号 `id`、完整 `config` 对象，沿用 schema 验证。
 - `plugins.refreshModels`：按账号 `id` 从服务刷新模型。
-- `plugins.models`：保存账号可配置模型属性，传 `id`、`models` 数组。
+- `plugins.models` 保存聊天模型映射，传账号 `id` 和 `models` 数组。
+- `plugins.generationModels` 保存指定多模态类型的模型目录，传账号 `id`、`kind` 和 `config`。安装与刷新后如何选择模型及启用开关，见 [多模态和语音转写](generation-providers.md)。
 - `plugins.removeAccount`：只删除账号，传 `id`，保留插件包。
 - `plugins.uninstall`：卸载指定 `plugin` 和 `version`，对应账号也会移除；其他版本保留。
 

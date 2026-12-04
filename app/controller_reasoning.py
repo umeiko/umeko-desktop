@@ -3,7 +3,7 @@ import copy
 import queue
 import threading
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from .model_groups import GROUP_PROVIDER, configured_members
 from .model_capabilities import normalize_model
@@ -23,6 +23,10 @@ class ReasoningDiscovery(QObject):
         self.jobs, self.pending, self.sequence = {}, {}, 0
         self.busy_keys = set()
         self.tasks = queue.Queue()
+        self._save_discovery = QTimer(self)
+        self._save_discovery.setSingleShot(True)
+        self._save_discovery.setInterval(250)
+        self._save_discovery.timeout.connect(self._persist)
         self.finished.connect(self._finished)
         self.rejected.connect(self._rejected)
         self.c.gateway.reasoning_rejected = self.rejected.emit
@@ -107,11 +111,21 @@ class ReasoningDiscovery(QObject):
             if record.reasoning_effort != previous:
                 reconciled.append(record)
         if save:
-            self.c.store.save()
+            self._persist()
         for record in reconciled:
             self.send(record)
         self.c.reasoningDetectionChanged.emit()
         self.c.reasoningChanged.emit()
+
+    @Slot()
+    def _persist(self):
+        self._save_discovery.stop()
+        self.c.store.save()
+
+    def _discovery_updated(self):
+        if not self._save_discovery.isActive():
+            self._save_discovery.start()
+        self.notify()
 
     def _plugin_owned(self, record):
         return bool(self.c.store.data.get('sessionMeta', {}).get(record.id, {}).get('pluginSession'))
@@ -197,22 +211,24 @@ class ReasoningDiscovery(QObject):
         provider = self.c.gateway.provider(provider_id)
         if self.closed or not provider:
             return False
-        for row in provider['models']:
+        candidates = [row for row in provider['models'] if only is None or row['upstream'] == only]
+        for row in candidates:
             row.update(normalize_reasoning(row))
         catalog = provider['api'] in ('openai', 'anthropic')
-        rows = [row for row in provider['models'] if (only is None or row['upstream'] == only)
-                and ((force and catalog) or any(state != 'manual' and (force or state == 'unknown')
-                                               for state in self.states(row).values()))]
+        rows = [row for row in candidates if (force and catalog)
+                or any(state != 'manual' and (force or state == 'unknown') for state in self.states(row).values())]
         if not rows:
             return True
         if catalog and (force or any(self.state(row, 'levels') == 'unknown' for row in rows)):
-            self._submit('catalog', provider, targets=[row['upstream'] for row in rows])
+            submitted = self._submit('catalog', provider, targets=[row['upstream'] for row in rows])
             for row in rows:
                 self._mark_probing(row)
-            self.notify(save=True)
         else:
+            submitted = False
             for row in rows:
-                self.probe(provider, row)
+                submitted = self._enqueue_probe(provider, row) or submitted
+        if submitted:
+            self.notify(save=True)
         return True
 
     def _mark_probing(self, row):
@@ -220,9 +236,14 @@ class ReasoningDiscovery(QObject):
             if self.state(row, kind) != 'manual':
                 row[field] = {**row.get(field, {}), 'state': 'probing'}
 
-    def probe(self, provider, row):
+    def _enqueue_probe(self, provider, row):
         if self._submit('probe', provider, row['upstream'], row['alias']):
             self._mark_probing(row)
+            return True
+        return False
+
+    def probe(self, provider, row):
+        if self._enqueue_probe(provider, row):
             self.notify(save=True)
 
     @Slot(object)
@@ -241,8 +262,8 @@ class ReasoningDiscovery(QObject):
                 for field in ('reasoningDetection', 'reasoningFormatDetection'):
                     if row.get(field, {}).get('state') == 'probing':
                         row[field]['state'] = 'unknown'
-            self.notify(save=True)
-            self.refresh(provider['id'], force=False)
+            self._discovery_updated()
+            self.refresh(provider['id'], only=upstream if kind == 'probe' else None, force=False)
             return
         if kind == 'catalog':
             windows = result.get('windows', {})
@@ -266,11 +287,13 @@ class ReasoningDiscovery(QObject):
                     if row['reasoningLevelsAuto']:
                         row['reasoningLevels'] = list(found)
                 if row.get('reasoningFormatAuto', True) or (row['reasoningLevelsAuto'] and row['upstream'] not in levels):
-                    self.probe(provider, row)
-            self.notify(save=True)
+                    self._enqueue_probe(provider, row)
             if context_changed:
+                self.notify(save=True)
                 self.c._restart_pi()
                 self.c.changed.emit()
+            else:
+                self._discovery_updated()
             return
         for row in provider['models']:
             if row['upstream'] != upstream:
@@ -293,7 +316,7 @@ class ReasoningDiscovery(QObject):
             if record.provider == provider['id'] and not self._plugin_owned(record):
                 self.c._reconcile_reasoning(record)
                 self.send(record)
-        self.notify(save=True)
+        self._discovery_updated()
 
     @Slot(str, str, str, object)
     def _rejected(self, provider_id, upstream, effort, allowed):
@@ -307,7 +330,7 @@ class ReasoningDiscovery(QObject):
                     'state': 'unknown', 'offVerified': False, 'offSupported': None,
                     'offFormat': None, 'status': 'unknown'}
             if rows:
-                self.probe(provider, rows[0])
+                self._enqueue_probe(provider, rows[0])
             self.notify(save=True)
             return
         for row in rows:
@@ -318,7 +341,7 @@ class ReasoningDiscovery(QObject):
             row['reasoningDetection'] = {**old, 'state': 'unknown', 'source': 'error',
                 'levels': list(row['reasoningLevels']), 'rejected': rejected}
         if rows:
-            self.probe(provider, rows[0])
+            self._enqueue_probe(provider, rows[0])
         self.notify(save=True)
 
     def send(self, record):
@@ -365,6 +388,8 @@ class ReasoningDiscovery(QObject):
         return True
 
     def close(self):
+        if self._save_discovery.isActive():
+            self._persist()
         self.closed = True
         self.c.gateway.reasoning_rejected = None
         self.c.gateway.reasoning_activity.close()

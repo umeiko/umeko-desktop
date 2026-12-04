@@ -1,3 +1,4 @@
+import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
@@ -28,7 +29,7 @@ import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisio
 import { createWidgetMessages, createLoopReview } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
-import { blockedToolNames, toolInventory } from "./tool-visibility.mjs";
+import { blockedToolNames, toolInventory, withMediaToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
@@ -131,7 +132,11 @@ const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?
 globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: id => streamMaxRetriesFor(id || selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
 const sideWorker = workerData?.umekoSideChat === true;
-const emit = sideWorker ? event => parentPort.postMessage(event) : event => process.stdout.write(JSON.stringify(event) + "\n");
+const writeEvent = sideWorker ? (event, flushed) => {
+  parentPort.postMessage(event);
+  flushed?.();
+} : desktopEventWriter();
+const emit = event => writeEvent(event);
 const sideContextRequests = new Map();
 const sideChat = createSideChat({ emit, startWorker: (settings, history) => new Worker(new URL(import.meta.url), {
   workerData: {umekoSideChat: true, settings, history},
@@ -1180,7 +1185,7 @@ async function init(input) {
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
-          { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
+          { name: "tool-search", builtin: true, replaceable: true, factory: withMediaToolSearch(Pi.createToolSearchExtension()) },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
@@ -1468,7 +1473,7 @@ function stopRun() {
     if (!idle) {
       // Keep the cancelled session sealed. A fresh bridge can resume the saved
       // transcript when the user submits a new prompt.
-      process.stdout.write(JSON.stringify(payload) + "\n", () => process.exit(2));
+      writeEvent(payload, () => process.exit(2));
     } else emit(payload);
   });
   return stopWork;
@@ -1538,6 +1543,10 @@ async function execute(input) {
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
+  if (input.type === "system_subagent_counts") {
+    emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
+    return;
+  }
   if (input.type === "im-steer") {
     const report = accepted => emit({type: "im_steered", turn: input.turn, messageId: input.messageId, accepted});
     if (!executing || !input.turn || input.turn !== currentRun?.imTurn || currentRun.cancelled) report(false);

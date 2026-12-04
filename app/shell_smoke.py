@@ -24,7 +24,6 @@ def attach(app, controller, directory, window=None):
     controller.setWorkspace(workspace_url)
     timer = QTimer(app)
     app._shell_smoke_timer = timer
-    dsh_smoke = os.environ.get("UMEKO_DSH_SMOKE") == "1"
     remote_settings_smoke = os.environ.get("UMEKO_REMOTE_SETTINGS_SMOKE") == "1"
 
     def click(name):
@@ -32,27 +31,6 @@ def attach(app, controller, directory, window=None):
         if item is None or not item.property("visible") or not item.property("enabled"):
             return False
         item.clicked.emit()
-        return True
-
-    def dsh_action(action, request):
-        if action == "agent_settings":
-            window.setProperty("settingsTab", 3)
-            window.setProperty("page", "settings")
-        elif action == "chat":
-            window.setProperty("page", "chat")
-        elif action == "backend":
-            return controller.setSessionBackend(request["backend"])
-        elif action == "open":
-            controller.openSession(request["session"])
-        elif action == "click":
-            name = request["name"]
-            return name in {"openDshSettingsButton", "checkDshRuntimeButton", "downloadDshRuntimeButton",
-                            "allowToolButton", "denyToolButton"} and click(name)
-        elif action == "snapshot":
-            name = request["name"]
-            return name in {"settings", "chat"} and window.grabWindow().save(str(directory / (name + ".png")))
-        else:
-            return False
         return True
 
     def remote_settings_action(action, request):
@@ -142,17 +120,12 @@ def attach(app, controller, directory, window=None):
             else:
                 accepted = window.grabWindow().save(str(directory / (name + ".png")))
         elif action not in {"status", "quit"}:
-            accepted = (remote_settings_smoke and remote_settings_action(action, request)) or (dsh_smoke and dsh_action(action, request))
+            accepted = remote_settings_smoke and remote_settings_action(action, request)
         view = controller._view
         result = {"accepted": accepted, "busy": controller.busy, "phase": view.phase,
                   "session": view.id, "messages": view.messages, "evidence": evidence,
                   "piProcesses": [int(record.process.processId()) for record in controller._pool.records.values() if record.process],
                   **extra}
-        if dsh_smoke:
-            runtime = controller.dshRuntime
-            result.update(backend=controller.sessionBackend, acpSession=getattr(view, "acp_session_id", ""),
-                          approval=controller.pendingApproval, runtime={"busy": runtime.busy, "ready": runtime.ready,
-                              "version": runtime.version, "status": runtime.status, "hint": runtime.hint})
         if remote_settings_smoke:
             result["remoteEnvironments"] = controller.remoteEnvironments
         temporary = response_path.with_suffix(".tmp")
@@ -163,5 +136,5 @@ def attach(app, controller, directory, window=None):
 
     timer.timeout.connect(receive)
     timer.start(50)
-    timeout = 900_000 if remote_settings_smoke else 720_000 if dsh_smoke else 120_000
+    timeout = 900_000 if remote_settings_smoke else 120_000
     QTimer.singleShot(timeout, lambda: app.exit(2))
