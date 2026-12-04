@@ -54,7 +54,13 @@ def rejected_parameters(status, raw, automatic):
     explicit = set()
     if isinstance(detail, dict):
         param = detail.get('param') or detail.get('parameter')
-        if isinstance(param, str): explicit.add(re.sub(r'\[(\d+)\]', r'.\1', param))
+        message = detail.get('message')
+        if not isinstance(param, str) and isinstance(message, str):
+            field = re.search(r"""\bparameter\s+[`'"]?([\w.\[\]]+)[`'"]?\s+is invalid\b""", message, re.I)
+            if field:
+                param = field.group(1)
+        if isinstance(param, str):
+            explicit.add(re.sub(r'\[(\d+)\]', r'.\1', param))
         detail = detail.get('detail')
     for item in detail if isinstance(detail, list) else []:
         if isinstance(item, dict):

@@ -20,7 +20,7 @@ OPENAI_USAGE = {"prompt_tokens": 40, "completion_tokens": 9, "total_tokens": 49,
 
 class AnthropicCacheTests(unittest.TestCase):
     def setUp(self):
-        self.reject_marker = False
+        self.marker_rejection = None
         service = Service(self.reply)
         self.upstream = service.requests
         self.addCleanup(service.close)
@@ -34,8 +34,8 @@ class AnthropicCacheTests(unittest.TestCase):
         self.addCleanup(self.server.close)
 
     def reply(self, body, _):
-        if self.reject_marker and "cache_control" in body:
-            return 400, {"detail": [{"loc": ["body", "cache_control"], "type": "extra_forbidden"}]}, {}
+        if self.marker_rejection and "cache_control" in body:
+            return 400, self.marker_rejection, {}
         if not body["stream"]:
             return 200, {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": FINAL}, {}
         events = [
@@ -88,7 +88,15 @@ class AnthropicCacheTests(unittest.TestCase):
         self.assertEqual(self.upstream[-1]["messages"], messages)
 
     def test_rejected_automatic_marker_is_removed_once_and_remembered(self):
-        self.reject_marker = True
+        self.marker_rejection = {"detail": [{"loc": ["body", "cache_control"], "type": "extra_forbidden"}]}
+        self.assertEqual(self.request()["usage"], OPENAI_USAGE)
+        self.assertEqual(self.request()["usage"], OPENAI_USAGE)
+        self.assertEqual([body.get("cache_control") for body in self.upstream], [CACHE, None, None])
+
+    def test_invalid_automatic_parameter_named_in_message(self):
+        self.marker_rejection = {"error": {
+            "code": "1214", "message": 'Parameter "cache_control" is invalid. Please check the documentation.',
+        }}
         self.assertEqual(self.request()["usage"], OPENAI_USAGE)
         self.assertEqual(self.request()["usage"], OPENAI_USAGE)
         self.assertEqual([body.get("cache_control") for body in self.upstream], [CACHE, None, None])
