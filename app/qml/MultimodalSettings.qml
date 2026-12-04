@@ -115,7 +115,6 @@ Column {
             ProviderPluginsSection {
                 width: parent.width
                 generationKind: defaults.kind
-                visible: displayedPackages.length > 0
             }
         }
     }

@@ -43,14 +43,15 @@ Item {
     RowMenu {
         id: sessionMenu; objectName: "sessionContextMenu"
         readonly property bool savedSession: root.target.kind === "session"
+        readonly property bool editableSession: savedSession && !root.target.historyOnly
         readonly property bool instance: !!root.target.instanceId
-        ContextAction { objectName: "contextFork"; visible: sessionMenu.savedSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
+        ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
         ContextAction { objectName: "contextPinSession"; visible: sessionMenu.savedSession; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("session", root.target.id) }
         ContextAction { objectName: "contextArchiveSession"; visible: sessionMenu.savedSession; text: root.target.archived ? I18n.t("取消归档") : I18n.t("归档"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveSession(root.target.id, !root.target.archived) }
-        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !root.target.busy; onTriggered: root.rename() }
+        ContextAction { objectName: "contextRenameSession"; visible: sessionMenu.editableSession; text: sessionMenu.instance ? I18n.t("重命名会话") : I18n.t("重命名"); glyph: "edit"; enabled: !root.target.busy; onTriggered: root.rename() }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextCopyId"; visible: sessionMenu.savedSession; text: I18n.t("复制 Session ID"); glyph: "copy"; onTriggered: backend.copy(root.target.id) }
-        ContextAction { objectName: "contextExportSession"; visible: sessionMenu.savedSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
+        ContextAction { objectName: "contextExportSession"; visible: sessionMenu.editableSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: deletePopup.open() }
         MenuSeparator { visible: sessionMenu.savedSession && sessionMenu.instance; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }

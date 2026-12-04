@@ -330,7 +330,8 @@ class PiControllerMixin:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
-        self._pool.start(record, node_executable(), bridge, payload)
+        self._pool.start(record, node_executable(), bridge, payload,
+                         spool_events=bridge.with_name("desktop-output.mjs").is_file())
 
     def _write_first_warm_command(self, record, payload):
         action = payload['type']
@@ -339,10 +340,12 @@ class PiControllerMixin:
         self._pool.write(record, payload)
 
     def _command_pi(self, action, record=None, **values):
-        if (record or self._view).id in self._session_files.pending:
+        record = record or self._view
+        if getattr(record, "history_only", False):
+            return False
+        if record.id in self._session_files.pending:
             self.toast.emit('会话数据正在删除，请稍后再试')
             return False
-        record = record or self._view
         if not record.global_agent:
             self._repair_model_group_selection(record)
         from .plugin_sessions import apply_session_policy
@@ -412,6 +415,10 @@ class PiControllerMixin:
         text = text.strip()
         attachments = record.attachments if terminal_record is None else []
         self._last_send_error = ""
+        if getattr(record, "history_only", False):
+            self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
+            self.toast.emit(self._last_send_error)
+            return False
         if self._kernel_busy:
             self._last_send_error = "Pi 内核检查或更新正在进行；完成后即可再次发送消息。"
             self.toast.emit(self._last_send_error)
@@ -496,7 +503,7 @@ class PiControllerMixin:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
-            self._save_session(record)
+            self._save_session()
             self.transcriptChanged.emit()
             return True
         if record.task_attempt:

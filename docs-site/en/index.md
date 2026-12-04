@@ -34,5 +34,5 @@ features:
 ---
 
 <div class="home-note">
-This guide covers the Python / Qt and C++ / Qt editions, with differences noted on each page. It follows main, so some newer features need the latest build. Switch to 简体中文 or use search at the top.
+This guide follows Umeko Desktop’s `main` branch. Some newer features require the latest build. Switch to 简体中文 or use search at the top.
 </div>

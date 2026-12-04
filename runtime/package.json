@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.4.0",
     "@alexlikevibe/pi-bg": "2.3.0",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@gotgenes/pi-subagents": "25.0.5",

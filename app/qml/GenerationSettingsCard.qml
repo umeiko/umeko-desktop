@@ -15,6 +15,8 @@ SectionCard {
         ? [{providerId: "", model: "", label: I18n.t("不纠错")}].concat(backend.transcriptionCorrectionModels)
         : []
     readonly property string modelLabel: kind === "transcription" ? I18n.t("语音转文字") : I18n.t("默认模型")
+    readonly property string toolName: ({image: "image_gen", speech: "voice_gen", video: "video_gen",
+                                         transcription: "audio_recognition"})[kind] || ""
     readonly property var offeredVoices: {
         const voices = kind === "speech" ? account?.speechVoices?.[modelId] : null
         return voices && typeof voices.length === "number" ? voices : []
@@ -102,18 +104,29 @@ SectionCard {
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
             }
         }
-        Switch {
-            objectName: root.kind + "ToolEnabled"
-            text: root.kind === "image" ? I18n.t("启用图像生成工具")
-                : root.kind === "speech" ? I18n.t("启用语音生成工具")
-                : root.kind === "video" ? I18n.t("启用视频生成工具") : I18n.t("启用音频识别工具")
-            enabled: root.toolReady
-            checked: root.toolReady && root.saved.toolEnabled === true
-            onClicked: {
-                const value = checked
-                checked = Qt.binding(() => root.toolReady && root.saved.toolEnabled === true)
-                root.save({toolEnabled: value})
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Switch {
+                objectName: root.kind + "ToolEnabled"
+                text: root.kind === "image" ? I18n.t("启用图像生成工具")
+                    : root.kind === "speech" ? I18n.t("启用语音生成工具")
+                    : root.kind === "video" ? I18n.t("启用视频生成工具") : I18n.t("启用音频识别工具")
+                enabled: root.toolReady
+                checked: root.toolReady && root.saved.toolEnabled === true
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(() => root.toolReady && root.saved.toolEnabled === true)
+                    root.save({toolEnabled: value})
+                }
             }
+            Text {
+                objectName: root.kind + "ToolName"
+                text: root.toolName
+                color: Theme.muted
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            }
+            Item { Layout.fillWidth: true }
         }
         Picker {
             id: modelPicker

@@ -22,6 +22,7 @@ runtime_files = (
     'widget-market.mjs',
     'async-compaction.mjs',
     'bridge.mjs',
+    'desktop-output.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',
     'background-jobs.mjs',
@@ -70,6 +71,7 @@ datas += [(str(root / "runtime" / name), "runtime") for name in runtime_files]
 binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
+    (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
 ]
 hidden_imports = ["zoneinfo"]
 for package in ("pypinyin", "tzdata"):

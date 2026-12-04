@@ -646,5 +646,14 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     const owner = [...sessions].find(([_id,value]) => value.session.sessionManager.getSessionId() === sessionId);
     if (owner && watching === owner[0]) emit({type:'subagent_event',id:owner[0],event});
   }
-  return { extension, dispose, command, hydrate, automaticTool };
+  function loadedSessionCounts() {
+    const counts = { running: 0, queued: 0, completed: 0, error: 0, stopped: 0 };
+    for (const id of sessions.keys()) {
+      const status = rows.get(id)?.tool.subagent.status;
+      const key = status === "aborted" ? "stopped" : status;
+      if (Object.hasOwn(counts, key)) counts[key]++;
+    }
+    return counts;
+  }
+  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts };
 }
