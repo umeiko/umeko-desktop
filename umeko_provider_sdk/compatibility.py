@@ -23,7 +23,7 @@ import urllib.request
 
 from . import current_request_cancelled
 from .errors import format_http_error
-from .network import TracedResponse
+from .network import TracedResponse, check_cancelled
 from .streaming import upstream_error
 
 
@@ -222,8 +222,7 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
     body, remembered = memory.apply_with_details(scope, original, automatic) if memory and isinstance(original, dict) else (copy.deepcopy(original), [])
     rejected_once, retries = False, 0
     while True:
-        if cancelled.is_set():
-            raise InterruptedError('供应商请求已取消')
+        check_cancelled(cancelled)
         data = json.dumps(body, ensure_ascii=False).encode() if isinstance(body, dict) else request.data
         outgoing = urllib.request.Request(request.full_url, data=data, headers=dict(request.header_items()), method=request.get_method())
         record = {'request': {'url': request.full_url, 'method': request.get_method(),
@@ -246,7 +245,11 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
                 headers_mono=headers_mono, headers_at=headers_at,
             ) if records is not None else response
         except urllib.error.HTTPError as error:
-            raw = error.read()
+            try:
+                raw = error.read()
+            finally:
+                error.close()
+            check_cancelled(cancelled)
             now_mono = time.monotonic()
             now_iso = datetime.now(timezone.utc).isoformat()
             elapsed_ms = max(0, round((now_mono - started_mono) * 1000))
@@ -271,7 +274,6 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
                 changed = {name for name in names if _adapt(body, name)}
                 if changed:
                     record['parameterRetry'] = sorted(changed)
-                    error.close()
                     if memory:
                         memory.remember(scope, changed)
                     rejected_once = True
@@ -279,15 +281,14 @@ def compatible_open(opener, request, *, timeout=20, memory=None, scope=(), autom
             if error.code in (429, 503) and retries < http_retries:
                 delay = retry_delay(error.headers, retries)
                 if delay is not None:
-                    error.close()
                     retries += 1
-                    if cancelled.wait(delay):
-                        raise InterruptedError('供应商请求已取消') from None
+                    cancelled.wait(delay)
+                    check_cancelled(cancelled)
                     continue
             record['httpRetryManaged'] = bool(http_retries) and error.code in (429, 503)
-            error.close()
             raise urllib.error.HTTPError(error.url, error.code, error.msg, error.headers, io.BytesIO(raw)) from None
         except OSError as error:
+            check_cancelled(cancelled)
             elapsed_ms = max(0, round((time.monotonic() - started_mono) * 1000))
             record['exception'] = str(error)
             record['timing'] = {
