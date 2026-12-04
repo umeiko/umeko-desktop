@@ -334,7 +334,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     }
     for (const entry of branch) if (entry.type === "custom" && entry.customType === "subagents:record" && entry.data?.id && rows.has(entry.data.id)) {
       const child = rows.get(entry.data.id).tool.subagent;
-      if (entry.data.outputFile) child.outputFile = entry.data.outputFile;
+      if (!child.outputFile && entry.data.outputFile) child.outputFile = entry.data.outputFile;
     }
     for (const [id,row] of rows) if (active.has(row.tool.subagent.status) && !getService?.()?.getRecord(id)) {
       row.tool.state = "interrupted"; row.tool.subagent.status = "stopped";
@@ -457,7 +457,22 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     } catch (error) { reply(false,error.message); }
   }
 
-  function dispose() {
+  function saveSnapshot({ tool, toolCallId, ownerEntryId }) {
+    api?.appendEntry("umeko-subagent", { version: 1, tool, toolCallId, ownerEntryId });
+  }
+
+  function dispose({ persistInterrupted = false } = {}) {
+    if (persistInterrupted) {
+      for (const [id, row] of rows) {
+        const { subagent } = row.tool;
+        if (!active.has(subagent.status)) continue;
+        const record = restoring.has(id) ? subagent : getService?.()?.getRecord(id) ?? subagent;
+        const status = record.status || subagent.status;
+        const tool = subagentTool(row.tool, "progress", { id }, { ...record, status: active.has(status) ? "stopped" : status });
+        try { saveSnapshot({ ...row, tool }); }
+        catch (error) { emit({ type: "notice", message: error.message }); }
+      }
+    }
     generation++;
     admissionLife?.abort();
     if (globalThis[admissionKey] === admissionHook) delete globalThis[admissionKey];
@@ -499,16 +514,18 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     const owner = previous?.toolCallId || scope?.toolCallId;
     if (JSON.stringify(previous?.tool) === JSON.stringify(tool)) return;
     const ownerEntryId = previous?.ownerEntryId || scope?.ownerEntryId;
-    rows.set(event.id, { tool, toolCallId: owner, ownerEntryId });
-    for (const attach of [...pendingSessions]) attach();
+    const row = { tool, toolCallId: owner, ownerEntryId };
+    rows.set(event.id, row);
+    const before = previous?.tool.subagent;
+    const after = tool.subagent;
+    if (!before || before.status !== after.status || before.isBackground !== after.isBackground ||
+        before.outputFile !== after.outputFile || before.result !== after.result || before.error !== after.error ||
+        before.completedAt !== after.completedAt) {
+      saveSnapshot(row);
+    }
     emit({ type: "tool", id: tool.id, name: tool.name, args: tool.arguments,
       state: tool.state, result: tool.result, subagent: tool.subagent });
-    // Keep durable state/tool-use transitions; spinner/text changes are transient.
-    const before = previous?.tool.subagent;
-    if (!before || channel !== "progress" || before.toolUses !== tool.subagent.toolUses ||
-        before.status !== tool.subagent.status || before.isBackground !== tool.subagent.isBackground) {
-      api?.appendEntry("umeko-subagent", { version: 1, tool, toolCallId: owner, ownerEntryId });
-    }
+    for (const attach of [...pendingSessions]) attach();
     if (tool.state === "running" && !timer) {
       // Public background snapshots expose counters, deliberately not partial text.
       // Match the package widget's self-driven observation without a terminal UI.

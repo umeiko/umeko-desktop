@@ -255,3 +255,61 @@ test("terminal failure channel preserves a native queued or running stop", () =>
   assert.equal(genuine.state, "error");
   assert.equal(genuine.result, "Provider failed");
 });
+
+test("subagent progress stays live and the parent stores only restorable state", async () => {
+  const events = [], entries = [], handlers = new Map();
+  const child = { id: "child", status: "running", isBackground: false, toolUses: 0 };
+  const service = { getRecord: () => child, listAgents: () => linked ? [{ ...child, outputFile: "first.jsonl" }] : [] };
+  let linked = false;
+  const adapter = createSubagentExtension({ emit: event => events.push(event),
+    loadPackage: async () => ({ getService: () => service, factory() {} }) });
+  const send = (channel, data = {}) => handlers.get(`subagents:${channel}`)({ id: child.id, ...data });
+  const snapshots = () => entries.filter(entry => entry.customType === "umeko-subagent")
+    .map(entry => entry.data.tool.subagent);
+  try {
+    await adapter.extension({ events: { on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); } },
+      on() {}, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
+    globalThis[Symbol.for("umeko:subagent-session")]({ prompt() {}, subscribe: () => () => {}, getActiveToolNames: () => [],
+      clearQueue: () => ({ steering: [], followUp: [] }),
+      sessionManager: { getSessionFile: () => "first.jsonl", getCwd: () => "." } });
+    linked = true;
+    send("started");
+    assert.deepEqual(snapshots().map(row => row.outputFile), ["", "first.jsonl"]);
+    assert.equal(events.at(-1).subagent.outputFile, "first.jsonl");
+
+    for (const [index, channel] of ["update", "steered", "compacted"].entries()) {
+      child.toolUses = index + 1;
+      send(channel, { activity: channel });
+      assert.equal(events.at(-1).subagent.toolUses, index + 1);
+    }
+    assert.equal(snapshots().length, 2);
+
+    child.isBackground = true;
+    send("update");
+    child.outputFile = "continued.jsonl";
+    send("update");
+    assert.deepEqual(snapshots().slice(-2).map(row => [row.isBackground, row.outputFile]),
+      [[true, "first.jsonl"], [true, "continued.jsonl"]]);
+
+    Object.assign(child, { status: "completed", toolUses: 4, result: "Compared" });
+    send("completed");
+    assert.equal(snapshots().at(-1).result, "Compared");
+    assert.equal(snapshots().at(-1).toolUses, 4);
+    assert.equal(snapshots().length, 5);
+
+    Object.assign(child, { status: "running", toolUses: 4 });
+    send("resuming");
+    child.toolUses = 9;
+    send("update");
+    assert.equal(snapshots().length, 6);
+    adapter.dispose({ persistInterrupted: true });
+    assert.equal(snapshots().length, 7);
+    const last = entries.at(-1).data.tool;
+    assert.equal(last.state, "interrupted");
+    assert.deepEqual([last.subagent.status, last.subagent.toolUses, last.subagent.outputFile],
+      ["stopped", 9, "continued.jsonl"]);
+    adapter.hydrate([{ type: "custom", customType: "subagents:record",
+      data: { id: child.id, outputFile: "first.jsonl" } }, ...entries]);
+    assert.deepEqual(events.at(-1).agents, [last.subagent]);
+  } finally { adapter.dispose(); }
+});
