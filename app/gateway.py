@@ -32,7 +32,7 @@ from .network_retry import upstream_failure
 from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
-from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor
+from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor, routing
 from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
@@ -205,6 +205,7 @@ class Gateway:
         self.reasoning_rejected = reasoning_rejected
         self._group_lock = threading.Lock()
         self._group_cooldown = {}
+        self._group_next = {False: 0, True: 0}
         self.reasoning_activity = ReasoningActivity()
         self.diagnostics = RequestDiagnostics(store.directory)
         self.context_images = ContextImageRecovery(store.directory)
@@ -293,6 +294,7 @@ class Gateway:
     def reset_model_group(self):
         with self._group_lock:
             self._group_cooldown.clear()
+            self._group_next = {False: 0, True: 0}
 
     def group_events(self, messages, tools=None, max_tokens=None, parameters=None):
         if not self.store.data.get("modelGroup", {}).get("enabled"):
@@ -307,6 +309,10 @@ class Gateway:
             raise ValueError("模型组没有可用的兼容模型")
         now = time.monotonic()
         with self._group_lock:
+            if routing(self.store.data) == "round-robin":
+                start = self._group_next[images] % len(candidates)
+                self._group_next[images] = (start + 1) % len(candidates)
+                candidates = candidates[start:] + candidates[:start]
             candidates.sort(key=lambda row: self._group_cooldown.get((row[1]["id"], row[2]["alias"]), 0) > now)
         cancelled = current_request_cancelled()
         inputs = {key: value for key, value in (parameters or {}).items()
@@ -679,6 +685,10 @@ class Gateway:
             content.append({"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": json.loads(arguments) if isinstance(arguments, str) else arguments})
         return {"role": m["role"], "content": content or [{"type": "text", "text": " "}]}
 
+class GatewayHttpServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+
 class LocalServer:
     def __init__(self, gateway, port, token="", private=False, protocols=None, host="127.0.0.1", authenticator=None):
         if host not in ("127.0.0.1", "0.0.0.0") or (private and host != "127.0.0.1"):
@@ -988,7 +998,7 @@ class LocalServer:
                     iterator.close() if hasattr(iterator, "close") else None
                     self.close_connection = True
 
-        self.httpd = ThreadingHTTPServer((host, port), Handler)
+        self.httpd = GatewayHttpServer((host, port), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
