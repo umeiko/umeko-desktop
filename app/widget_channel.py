@@ -215,14 +215,15 @@ class WidgetChannel(QObject):
         updates = [row for row in state['messages'] if row['requestId'] == request and row['widgetId'] == item['id']]
         return copy.deepcopy({**fields, 'requestId': request, 'updates': updates})
 
-    def finish_call_reply(self, request, *, completed=False):
+    def finish_call_reply(self, request, *, arrived=None):
         pending = self.call_replies.pop(request, None)
         if pending is None:
             return
         reply, accepted, state, timer, deadline = pending
         timer.stop()
         timer.deleteLater()
-        reply(self.call_result(request, state) if completed and not deadline.hasExpired() else accepted)
+        in_time = arrived is not None and arrived.deadlineNSecs() < deadline.deadlineNSecs()
+        reply(self.call_result(request, state) if in_time else accepted)
 
     def release_call_replies(self, session_key):
         for request in list(self.call_replies):
@@ -232,10 +233,11 @@ class WidgetChannel(QObject):
     def response(self,request,value):
         item=self.calls.get(request)
         if not item or item['status']!='running':return
+        arrived = QDeadlineTimer.current(Qt.TimerType.PreciseTimer) if request in self.call_replies else None
         if len(json.dumps(value,ensure_ascii=False).encode('utf-8'))>524288:value={'ok':False,'error':'Widget 返回超过 512 KiB，请通过工作区文件提供大型结果'}
         item.update(status='completed' if value.get('ok') else 'failed',result=copy.deepcopy(value))
         item['control']._finish(item['jobId'],copy.deepcopy(value))
-        self.finish_call_reply(request, completed=True)
+        self.finish_call_reply(request, arrived=arrived)
 
     def managed(self,token,value):
         pending=self.management.pop(token,None)

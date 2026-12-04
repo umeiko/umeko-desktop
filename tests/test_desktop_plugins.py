@@ -455,6 +455,27 @@ def create_plugin(context):return Fixture(context)
             self.assertEqual(channel.call_replies, {})
             self.assertEqual(replies, [])
 
+    def test_widget_call_uses_response_arrival_before_finishing_the_job(self):
+        control = self.desktop_control()
+        replies = []
+        call = {'operation': 'widgets.call', 'arguments': {
+            'id': 'file-tree', 'method': 'list', 'arguments': {'path': '.'}}}
+        clock = [99]
+        finish = control._finish
+
+        def finish_at_deadline(job, result):
+            clock[0] = 100
+            finish(job, result)
+
+        with patch.object(self.manager, 'call_for', return_value='widget-request'), \
+                patch('app.widget_channel.QDeadlineTimer') as deadline, \
+                patch.object(control, '_finish', side_effect=finish_at_deadline):
+            deadline.return_value.deadlineNSecs.return_value = 100
+            deadline.current.side_effect = lambda *_: SimpleNamespace(deadlineNSecs=lambda stamp=clock[0]: stamp)
+            self.assertIsNone(control.execute(call, self.host._view, reply=replies.append))
+            self.manager.response.emit('widget-request', {'ok': True, 'result': {'entries': []}})
+        self.assertEqual([reply['status'] for reply in replies], ['completed'])
+
     def test_widget_call_releases_original_session_once(self):
         control = self.desktop_control()
         channel = self.manager.bridge
