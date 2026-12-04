@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -53,7 +53,10 @@ test("Windows PowerShell 5.1 transports Pi scripts through the native command ho
   const root = fileURLToPath(new URL("../", import.meta.url));
   const release = process.env.UMEKO_TEST_PI_RELEASE || join(root, "runtime", "releases", "coding-1.5.2");
   const nativeHost = process.env.UMEKO_TEST_COMMAND_HOST || join(root, "build", "command-host", "umeko-command-host.exe");
+  const nativeSandbox = process.env.UMEKO_TEST_SANDBOX_LAUNCHER;
   const cwd = mkdtempSync(join(tmpdir(), "powershell-script-host-"));
+  const workspace = join(cwd, "workspace");
+  mkdirSync(workspace);
   const keys = ["PATH", "ProgramFiles", "PI_CODING_AGENT_DIR"];
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const hostKey = Symbol.for("umeko:bash-job");
@@ -83,15 +86,19 @@ test("Windows PowerShell 5.1 transports Pi scripts through the native command ho
   ({ closeCommandHost } = await import(pathToFileURL(join(release, "command-process.mjs"))));
   const tools = join(release, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "tools");
   const { createPowerShellToolDefinition } = await import(pathToFileURL(join(tools, "powershell.js")));
-  const tool = createPowerShellToolDefinition(cwd);
-  let finished;
-  adapter = createBackgroundJobsExtension({ cwd, nativeHost, onCleanup: (_session, job) => { finished = job; } });
+  const tool = createPowerShellToolDefinition(workspace);
+  let finished, policy;
+  adapter = createBackgroundJobsExtension({
+    cwd: workspace, nativeHost, onCleanup: (_session, job) => { finished = job; },
+    waitForSandbox: async () => policy && { policy },
+  });
   manager = await adapter.getManager("powershell-script");
   let sent;
   globalThis[hostKey] = request => {
     assert.equal(request.shellConfig.shell.toLowerCase(), powershell.toLowerCase());
     sent = request.command;
-    return adapter.foreground({ ...request, sessionId: "powershell-script", waitForExit: true });
+    const script = policy ? "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" + sent : sent;
+    return adapter.foreground({ ...request, command: script, sessionId: "powershell-script", waitForExit: true });
   };
   const command = [
     '$name = "中文"',
@@ -120,6 +127,26 @@ test("Windows PowerShell 5.1 transports Pi scripts through the native command ho
     const prefix = readFileSync(textSetup, "utf8").replace(/\r\n/g, "\n");
     assert.ok(sent.includes(prefix + command), "运行时先应用文件和标准输入设置");
     assert.match(sent.slice(sent.indexOf(command) + command.length), /Write-Error .* -ErrorAction Ignore/);
+  }
+  if (nativeSandbox) {
+    const home = join(cwd, "sandbox");
+    const temp = join(cwd, "sandbox-temp");
+    mkdirSync(home);
+    mkdirSync(temp);
+    policy = { enabled: true, allowNetwork: true, launcher: nativeSandbox, home, temp };
+    const result = await tool.execute("sandbox-host", {
+      command: "Write-Output $PID\nWrite-Output $ExecutionContext.SessionState.LanguageMode\n" + command, timeout: 15,
+    });
+    assert.equal(result.structuredContent.exit_code, 1, JSON.stringify(result.content));
+    const sandboxJob = manager.list().at(-1);
+    const from936 = path => new TextDecoder("gbk").decode(readFileSync(path));
+    const [pid, ...lines] = from936(sandboxJob.stdoutPath).trim().split(/\r?\n/);
+    assert.match(pid, /^\d+$/);
+    assert.notEqual(Number(pid), finished.pid, "沙箱启动器和 PowerShell 是不同的进程");
+    assert.deepEqual(lines, ["ConstrainedLanguage", "普通 中文", '外层 "内层 中文"', "3"]);
+    const error = from936(sandboxJob.stderrPath);
+    assert.match(error, /测试错误/);
+    assert.doesNotMatch(error, /#< CLIXML|PropertySetterNotSupportedInConstrainedLanguage/);
   }
 });
 
