@@ -63,8 +63,11 @@ class PiControllerMixin:
         if record.busy and record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') and record.prompt_started is not None:
             elapsed = max(0, time.monotonic() - record.prompt_started)
             state = getattr(record, 'stop_state', '')
-            return {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
+            status = {'state': 'stopping' if record.cancelled else 'running', 'stopStage': state, 'elapsed': elapsed,
                 'startedAt': (time.time() - elapsed) * 1000}
+            if not record.cancelled and getattr(record, 'preparing_tools', ()):
+                status['toolArgsPreparing'] = True
+            return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
             return dict(saved)
@@ -327,7 +330,8 @@ class PiControllerMixin:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
-        self._pool.start(record, node_executable(), bridge, payload)
+        self._pool.start(record, node_executable(), bridge, payload,
+                         spool_events=bridge.with_name("desktop-output.mjs").is_file())
 
     def _write_first_warm_command(self, record, payload):
         action = payload['type']
@@ -367,6 +371,7 @@ class PiControllerMixin:
             self._pool.retire(record)
         self._reconcile_reasoning(record)
         record.action, record.failed, record.cancelled = action, False, False
+        record.preparing_tools = []
         record.stop_token = record.stop_state = record.stop_detail = ''
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
@@ -578,6 +583,18 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "tool_args_preparing":
+            preparing = event.get('tools', [])
+            if record.phase != "running" or record.cancelled:
+                preparing = []
+            if preparing != record.preparing_tools:
+                record.preparing_tools = preparing
+                if visible:
+                    self._publish_stream()
+            return
+        if kind in ("assistant_start", "error", "done", "exit") or (
+                kind == "network_retry" and event.get("active") is True):
+            record.preparing_tools = []
         if kind == 'windows_sandbox_prepare':
             self.windowsSandbox.prepare_for_command()
             return
@@ -849,6 +866,8 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            if record.preparing_tools:
+                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
             if isinstance(event.get("subagent"), dict):
                 self._subagents.merge(record, event["subagent"])
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
@@ -1082,6 +1101,10 @@ class PiControllerMixin:
                 self._pool._clear_body(record)
             elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
                 self._pool.retire(record)
+                if record.mcp_reload_pending:
+                    record.mcp_reload_pending = False
+                    if visible and record.model and not self._closing:
+                        QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
             self._pool.trim()
         else:
             return
@@ -1102,6 +1125,7 @@ class PiControllerMixin:
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
+            record.preparing_tools = []
             token = uuid.uuid4().hex
             record.stop_token, record.stop_state = token, 'stop_requested'
             record.network_retry = {}

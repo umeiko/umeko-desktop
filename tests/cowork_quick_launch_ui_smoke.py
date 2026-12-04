@@ -110,6 +110,7 @@ def run(output):
         store.data['selectedProvider'], store.data['selectedModel'] = 'fixture','fixture-model'
         store.save()
         app, engine, backend = create_application()
+        assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
         engine.warnings.connect(lambda ws: warnings.extend(x.toString() for x in ws))

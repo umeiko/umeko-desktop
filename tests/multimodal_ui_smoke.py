@@ -165,6 +165,7 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
@@ -212,6 +213,15 @@ def run():
                 category(kind)
                 if kind != 'vision':
                     assert find(window, kind + 'GenerationModel').property('count') == 1
+                    switch = find(window, kind + 'ToolEnabled')
+                    assert not switch.isEnabled() and not switch.property('checked')
+                    names = {'image': 'image_gen', 'speech': 'voice_gen', 'video': 'video_gen',
+                             'transcription': 'audio_recognition'}
+                    assert find(window, kind + 'ToolName').property('text') == names[kind]
+                else:
+                    assert find(window, 'auxiliaryVisionToolName').property('text') == 'analyze_image'
+                if kind == 'transcription':
+                    assert not find(window, 'transcriptionVoiceInputToggle').isEnabled()
                 click('backMultimodalSettings')
 
             fixture = Path(profile) / 'provider-fixture'
@@ -268,7 +278,18 @@ def run():
             assert not manager.importGenerationZip(url, 'speech')
             plugin_id = manager.importGenerationZip(url, 'transcription')
             assert plugin_id and visible('editGenerationProvider_' + plugin_id)
-            assert manager.saveGenerationModels(plugin_id, 'transcription', '["asr-zip-model"]')
+            control = backend._umeko_control
+            catalog_update = control.execute({
+                'operation': 'plugins.generationModels',
+                'arguments': {'id': plugin_id, 'kind': 'transcription', 'config': {'models': ['asr-zip-model']}},
+            })
+            assert catalog_update['ok'], catalog_update
+            catalog = control.execute({'operation': 'generation.get'})
+            account = next(row for row in catalog['providers'] if row['id'] == plugin_id)
+            assert account['models']['transcription'] == ['asr-zip-model'], catalog
+            assert catalog['toolSelections']['transcription'] is None
+            assert not catalog['voiceInput']['enabled']
+            assert 'fixture-asr-key' not in json.dumps(catalog)
 
             model = find(window, 'transcriptionGenerationModel')
             correction = find(window, 'transcriptionCorrectionModel')
@@ -276,20 +297,49 @@ def run():
                   lambda: str(warnings))
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
             assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
-            click('saveMultimodalSettings')
+            mic_toggle = find(window, 'transcriptionVoiceInputToggle')
+            assert mic_toggle.isEnabled()
+            mic_toggle.setProperty('checked', True)
+            click('transcriptionVoiceInputToggle')
+            assert Store(Path(profile)).data['multimodal']['transcription']['voiceInputEnabled']
+            mic_toggle.setProperty('checked', False)
+            click('transcriptionVoiceInputToggle')
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
                           'correctionProviderId': backend.store.data['providers'][0]['id'],
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
-                          'voiceInputEnabled': False}
+                          'voiceInputEnabled': False, 'microphoneId': ''}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            assert not backend.voiceInput.enabled
+            configured_enabled = {**configured, 'voiceInputEnabled': True}
+            enabled = control.execute({
+                'operation': 'generation.configure',
+                'arguments': {'config': {'transcription': {'providerId': plugin_id, 'model': 'asr-zip-model',
+                                                          'toolEnabled': True, 'voiceInputEnabled': True}}},
+            })
+            assert enabled['ok'], enabled
+            state = control.execute({'operation': 'generation.get'})
+            assert state['config']['transcription'] == {**configured_enabled, 'toolEnabled': True}, state
+            assert state['toolSelections']['transcription']['model'] == 'asr-zip-model', state
+            assert state['voiceInput']['enabled'], state
+            assert any(row['id'] == '' for row in state['voiceInput']['microphones'])
+            disabled_tool = control.execute({
+                'operation': 'generation.configure',
+                'arguments': {'config': {'transcription': {'toolEnabled': False}}},
+            })
+            assert disabled_tool['ok'], disabled_tool
+            until(lambda: Store(Path(profile)).data['multimodal']['transcription'] == configured_enabled,
+                  lambda: str(warnings))
+            assert backend.voiceInput.enabled
             click('backMultimodalSettings')
             category('transcription')
             assert find(window, 'transcriptionCorrectionModel').property('displayText') == 'Chat LLM / test-image-model'
+            assert find(window, 'transcriptionVoiceInputToggle').property('checked') is True
             if os.environ.get('UMEKO_TRANSCRIPTION_SCREENSHOT'):
                 screenshot(window, Path(os.environ['UMEKO_TRANSCRIPTION_SCREENSHOT']))
             assert manager.uninstall('fixture-transcription', manifest['version'])
             assert backend.multimodalPreferences['transcription'] == {
-                **configured, 'providerId': '', 'model': ''}
+                **configured_enabled, 'providerId': '', 'model': '', 'voiceInputEnabled': False}
+            assert not backend.voiceInput.enabled
             assert backend.removeMultimodalProvider(native_id)
             assert backend.saveMultimodalSettings(json.dumps({'transcription': {'correctionProviderId': ''}}))
 
@@ -321,13 +371,26 @@ def run():
             category('image')
             picker = find(window, 'imageGenerationModel')
             assert picker.property('count') == 2
+            assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 0))
+            assert Store(Path(profile)).data['multimodal']['image']['model'] == ''
+            assert not find(window, 'imageToolEnabled').isEnabled()
             assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
+            assert Store(Path(profile)).data['multimodal']['image']['model'] == 'test-image-model'
+            tool_switch = find(window, 'imageToolEnabled')
+            tool_switch.setProperty('checked', False)
+            click('imageToolEnabled')
+            assert not Store(Path(profile)).data['multimodal']['image']['toolEnabled']
+            tool_switch.setProperty('checked', True)
+            click('imageToolEnabled')
+            assert Store(Path(profile)).data['multimodal']['image']['toolEnabled']
             size = find(window, 'imageGenerationSize')
             size.setProperty('text', '640x240')
             assert backend.saveAuxiliaryVision('{"autoAnalyze":false}')
             assert size.property('text') == '640x240', 'Vision changes must preserve the image draft'
+            assert QMetaObject.invokeMethod(size, 'editingFinished')
+            assert Store(Path(profile)).data['multimodal']['image']['size'] == '640x240'
             size.setProperty('text', '')
-            click('saveMultimodalSettings')
+            assert QMetaObject.invokeMethod(size, 'editingFinished')
             assert backend.store.data['multimodal']['image']['model'] == 'test-image-model'
             click('backMultimodalSettings')
 
@@ -335,52 +398,71 @@ def run():
             picker = find(window, 'speechGenerationModel')
             assert picker.property('count') == 2
             assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
-            click('saveMultimodalSettings')
             assert backend.store.data['multimodal']['speech']['voice'] == ''
-            find(window, 'speechGenerationVoice').setProperty('text', 'test-voice')
-            click('saveMultimodalSettings')
+            assert not find(window, 'speechToolEnabled').isEnabled()
+            assert not find(window, 'speechGenerationVoicePicker').isEnabled()
+            click('editGenerationProvider_' + providers_by_kind['speech']['id'])
+            find(window, 'newSpeechVoiceId').setProperty('text', 'test-voice')
+            find(window, 'newSpeechVoiceName').setProperty('text', 'Studio voice')
+            click('addSpeechVoice')
+            click('saveImageProvider')
             assert backend.store.data['multimodal']['speech']['voice'] == 'test-voice'
+            voice_picker = find(window, 'speechGenerationVoicePicker')
+            until(lambda: voice_picker.property('displayText') == 'Studio voice',
+                  lambda: str((voice_picker.property('displayText'), backend.multimodalProviders, warnings)))
+            assert find(window, 'speechToolEnabled').isEnabled()
             assert Store(Path(profile)).data['multimodal'] == backend.store.data['multimodal']
-            # A provider catalog exposes the original asset IDs even when friendly names exist.
             speech = dict(backend.store.data['multimodal']['speech'])
-            fixture = {'id': 'test-voice-catalog', 'name': 'Voice catalog', 'api': 'plugin',
-                       'key': '', 'baseUrl': '', 'models': [], 'generationCapabilities': ['speech'],
-                       'generationOnly': True, 'generationModels': ['local-voice'],
-                       'speechVoices': {'local-voice': [
-                           {'id': 'female', 'name': 'Female narrator', 'nameZh': '女声旁白'},
-                           {'id': 'male', 'name': 'Male narrator', 'nameZh': '男声旁白'}]}}
-            backend.store.data['providers'].append(fixture)
+            # CI uses the published manifest shape. Local acceptance can import the actual release.
+            released = os.environ.get('UMEKO_LOCAL_TTS_PROVIDER_ZIP')
+            if not released:
+                manifest.update(id='umeko-tts-provider', generationCapabilities=['speech'],
+                                speechVoices={'umeko-local-tts': [
+                                    {'id': 'narrator_female', 'name': 'Female narrator', 'nameZh': '女声旁白'},
+                                    {'id': 'narrator_male', 'name': 'Male narrator', 'nameZh': '男声旁白'}]})
+                manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+                pack_package(fixture, archive)
+                released = str(archive)
+            voice_provider = manager.importGenerationZip(QUrl.fromLocalFile(str(Path(released).resolve())).toString(), 'speech')
+            assert voice_provider
             backend.setLanguage('zh')
-            backend.changed.emit()
             until(lambda: picker.property('count') == 3, lambda: str(warnings))
             assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 2))
-            assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 1))
-            assert find(window, 'speechGenerationVoice').property('text') == 'test-voice', (
-                'Returning to the saved provider must restore its saved manual voice')
-            click('saveMultimodalSettings')
-            assert Store(Path(profile)).data['multimodal']['speech'] == speech
-            assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, 2))
             voice_picker = find(window, 'speechGenerationVoicePicker')
-            until(lambda: voice_picker.isVisible() and voice_picker.property('count') == 3, lambda: str(warnings))
-            assert not find(window, 'speechGenerationVoice').isVisible()
+            until(lambda: voice_picker.isVisible() and voice_picker.property('count') == (6 if os.environ.get('UMEKO_LOCAL_TTS_PROVIDER_ZIP') else 3),
+                  lambda: str(warnings))
+            assert not visible('speechGenerationVoice')
+            assert Store(Path(profile)).data['multimodal']['speech']['format'] == 'wav'
+            assert not find(window, 'speechGenerationFormat').isEnabled()
             assert QMetaObject.invokeMethod(voice_picker, 'activated', Q_ARG(int, 2))
-            until(lambda: voice_picker.property('displayText') == 'male', lambda: str(warnings))
-            click('saveMultimodalSettings')
-            assert Store(Path(profile)).data['multimodal']['speech']['voice'] == 'male'
+            until(lambda: voice_picker.property('displayText') == '男声旁白', lambda: str(warnings))
+            assert Store(Path(profile)).data['multimodal']['speech']['voice'] == 'narrator_male'
+            click('editGenerationProvider_' + voice_provider)
+            find(window, 'newSpeechVoiceId').setProperty('text', 'custom_local')
+            find(window, 'newSpeechVoiceName').setProperty('text', 'Custom local voice')
+            click('addSpeechVoice')
+            click('saveGenerationPluginModels')
+            click('closeGenerationPluginEditor')
+            until(lambda: voice_picker.property('count') == (7 if os.environ.get('UMEKO_LOCAL_TTS_PROVIDER_ZIP') else 4),
+                  lambda: str(warnings))
+            custom_index = voice_picker.property('count') - 1
+            assert QMetaObject.invokeMethod(voice_picker, 'activated', Q_ARG(int, custom_index))
+            until(lambda: voice_picker.property('displayText') == 'Custom local voice', lambda: str(warnings))
+            assert Store(Path(profile)).data['multimodal']['speech']['voice'] == 'custom_local'
+            assert QMetaObject.invokeMethod(voice_picker, 'activated', Q_ARG(int, 2))
             backend.setLanguage('en')
-            until(lambda: voice_picker.property('displayText') == 'male', lambda: str(warnings))
+            until(lambda: voice_picker.property('displayText') == 'Male narrator', lambda: str(warnings))
             if '--voice-picker-screenshot' in sys.argv:
                 screenshot(window, Path(profile).parent / 'tts-voice-picker.png')
             assert backend.saveMultimodalSettings(json.dumps({'speech': speech}))
-            backend.store.data['providers'].remove(fixture)
-            backend.store.save()
-            backend.changed.emit()
+            manager.remove(voice_provider)
             click('backMultimodalSettings')
             click('backMultimodalSettings')
             assert find(window, 'apiProvidersSection').isVisible()
             screenshot_dir = ROOT / 'docs/images'
-            screenshot_dir.mkdir(exist_ok=True)
             capture = '--screenshots' in sys.argv
+            if capture:
+                screenshot_dir.mkdir(parents=True, exist_ok=True)
             for language, permission in (('zh', 'auto'), ('en', 'ask')):
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)
@@ -397,7 +479,7 @@ def run():
                     assert card.property('modelId') == backend.store.data['multimodal'][kind]['model']
                     assert picker.property('displayText').endswith(' · Test provider')
                     if kind == 'speech':
-                        assert find(window, 'speechGenerationVoice').property('text') == 'test-voice'
+                        assert find(window, 'speechGenerationVoicePicker').property('displayText') == 'Studio voice'
                     click('backMultimodalSettings')
                 if capture:
                     window.resize(1320, 1700)

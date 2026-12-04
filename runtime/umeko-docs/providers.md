@@ -57,13 +57,13 @@ Python 版在“图片生成 → 供应商”中提供火山方舟、阿里云�
 自定义服务可添加多个独立账号，填写供应商名称、Base URL、API Key 和模型 ID。Base URL 填到服务的 API 根路径（例如 `https://example.com/v1`），应用追加 `/images/generations`，使用 Bearer 认证和 OpenAI Images 请求体，支持 URL 或 `b64_json` 返回结果。添加后可在同一弹窗中编辑、换 Key 或移除；不会进入聊天模型列表。API Key、代理和下载逻辑继续由桌面后台管理。
 
 同一个二级页中的图片理解设置见 [辅助视觉与 analyze_image](auxiliary-vision.md)。
-`settings.get` 返回当前 `config.multimodal`；用 `generation.configure` 的 `config` 参数保存生成配置，字段为 `image`、`speech` 和 `video`，结构与返回值一致。图片理解使用同页独立配置，详见辅助视觉文档。
+`generation.get` 返回选择、账号模型和工具状态。用 `generation.configure` 的 `config` 参数为 `image`、`speech`、`video` 和 `transcription` 局部保存模型及开关。完整字段和启用流程见 [多模态和语音转写](generation-providers.md)。
 
-图片默认生成 `1` 张，可选默认尺寸、质量和格式。语音必须填写供应商支持的 voice ID，默认格式为 `mp3`、速度为 `1`。模型、参数和 voice ID 是否可用取决于上游服务。
+图片默认生成 `1` 张，可选默认尺寸、质量和格式。语音音色使用供应商支持的 voice ID，插件可提供默认音色。通用语音生成默认格式为 `mp3`、速度为 `1`。具体参数由上游服务决定。
 
 `image_gen` 必填 `prompt`，可选 `size`、`count`、`format`、`output_filename`；`voice_gen` 必填 `text`，可选 `voice`、`format`、`speed`、`output_filename`。自动模式下直接生成，询问模式下发送提示词或文本前会请求确认。文件写入当前聊天工作目录，只接受安全文件名，始终创建新文件，重名时追加后缀。聊天展示图片缩略图或音频文件卡片，用户点击后打开或播放。Agent 收到文件路径和文本；需要看图时另行读取，受最近图片数量限制（默认 `3`）。
 
-`video_gen` 必填 `prompt`，可选字符串 `seconds`（正整数秒）、`size`（如 `1280x720`）、`output_filename`（MP4 文件名）。时长与分辨率不传时沿用视频设置，设置留空则由供应商决定。每次发送前确认一次；配置了视频账号及模型后才注册此工具。创建任务、轮询状态和下载都在同一次工具调用中完成，工具栏显示状态与百分比。停止会结束轮询、丢弃之后到达的结果，并尝试 `DELETE /videos/{id}`；无论删除是否成功，取消都会完成。文件保存为当前工作目录中的新 MP4，点击文件卡片后由系统程序打开，会话历史保留卡片。运行中的任务在应用重启后不会恢复。
+`video_gen` 必填 `prompt`，可选字符串 `seconds`（正整数秒）、`size`（如 `1280x720`）、`output_filename`（MP4 文件名）。时长与分辨率不传时沿用视频设置，设置留空则由供应商决定。每次发送前确认一次。配置视频账号和模型并启用开关后注册此工具。创建任务、轮询状态和下载都在同一次工具调用中完成，工具栏显示状态与百分比。停止会结束轮询、丢弃之后到达的结果，并尝试 `DELETE /videos/{id}`；无论删除是否成功，取消都会完成。文件保存为当前工作目录中的新 MP4，点击文件卡片后由系统程序打开，会话历史保留卡片。运行中的任务在应用重启后不会恢复。
 
 OpenAI 兼容接入使用 `/images/generations`，接受 `b64_json` 或 URL 图片结果；`/audio/speech` 接受二进制音频结果。视频使用 [Videos 协议](https://developers.openai.com/api/reference/resources/videos/methods/create)：`POST /videos`，`GET /videos/{id}`，`GET /videos/{id}/content`。OpenAI 自身已关闭该 API，所选供应商需要提供此兼容协议。其他视频任务协议通过插件接入：声明 `generationCapabilities: ["video"]` 并实现 `generate_video(model, prompt, parameters, on_progress=None)`，通过回调上报 `{id,status,progress}` 并遵守请求取消状态，返回 MP4 媒体列表。
 

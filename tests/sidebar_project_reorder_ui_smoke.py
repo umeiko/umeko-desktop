@@ -1,0 +1,239 @@
+"""Drag project folders in the sidebar to reorder them and keep the order on restart."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+RESTORE = "--check-restore" in sys.argv
+if not RESTORE:
+    os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-project-reorder-")
+os.environ.setdefault("UMEKO_LANGUAGE", "zh")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+from app.storage import Store
+from main import create_application
+
+NAMES = ("合成甲项目", "合成乙项目", "合成丙项目")
+PROFILE = Path(os.environ["UMEKO_DATA_DIR"])
+FIXTURES = PROFILE / "fixture-projects"
+SESSIONS = (
+    ("fixture-a1", NAMES[0], "整理季度报表"),
+    ("fixture-a2", NAMES[0], "补充数据来源"),
+    ("fixture-b1", NAMES[1], "重构导入脚本"),
+)
+
+
+def seed():
+    store = Store()
+    for name in NAMES:
+        folder = FIXTURES / name
+        folder.mkdir(parents=True, exist_ok=True)
+        path = str(folder.resolve())
+        store.data["projects"].append({
+            "id": hashlib.sha256(os.path.normcase(path).encode()).hexdigest()[:16],
+            "name": name, "path": path})
+    store.save()
+    session_dir = store.directory / "pi" / "sessions"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    sessions = []
+    for identifier, project, title in SESSIONS:
+        history = session_dir / (identifier + ".jsonl")
+        history.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in [
+            {"type": "session", "id": identifier, "cwd": str((FIXTURES / project).resolve())},
+            {"type": "message", "id": identifier + "-u", "message": {"role": "user", "content": [{"type": "text", "text": title}]}},
+            {"type": "message", "id": identifier + "-a", "parentId": identifier + "-u", "message": {"role": "assistant", "content": [{"type": "text", "text": "已完成。"}]}},
+        ]) + "\n", encoding="utf-8")
+        sessions.append({"id": identifier, "title": title, "file": str(history),
+                         "workspace": str((FIXTURES / project).resolve()), "backend": "pi"})
+    (store.directory / "sessions.json").write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+
+
+if not RESTORE:
+    seed()
+
+app, engine, backend = create_application()
+window = engine.rootObjects()[0]
+warnings = []
+engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
+
+
+def find(name):
+    stack = [window.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name and item.isVisible(): return item
+        stack.extend(item.childItems())
+    return None
+
+
+def wait(predicate, label):
+    for _ in range(400):
+        value = predicate()
+        if value: return value
+        QTest.qWait(10)
+    raise AssertionError(label + "\n" + "\n".join(warnings))
+
+
+def rows():
+    return [row for row in backend.projectRows if row["kind"] == "project"]
+
+
+def names():
+    return [row["name"] for row in rows()]
+
+
+def stored_names():
+    return [row["name"] for row in Store(backend.store.directory).data["projects"]]
+
+
+def row_item(name):
+    row = next(item for item in rows() if item["name"] == name)
+    return wait(lambda: find("sidebarRow_" + row["id"]), "missing sidebar row " + name)
+
+
+def row_point(name, height=None):
+    item = row_item(name)
+    y = item.height() / 2 if height is None else height
+    return item.mapToScene(QPointF(item.width() / 2, y)).toPoint()
+
+
+def drag(source, destination, before_release=None, steps=6):
+    start = row_point(source)
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.qWait(30)
+    for step in range(1, steps + 1):
+        QTest.mouseMove(window, QPoint(round(start.x() + (destination.x() - start.x()) * step / steps),
+                                       round(start.y() + (destination.y() - start.y()) * step / steps)))
+        QTest.qWait(20)
+    if before_release: before_release()
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, destination)
+    QTest.qWait(120)
+
+
+def capture(name):
+    path = ROOT / "artifacts/screenshots" / (name + ".png")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert window.grabWindow().save(str(path))
+
+
+def settle(expected):
+    wait(lambda: names() == list(expected), "sidebar order did not settle: %r" % (names(),))
+
+
+try:
+    QTest.qWait(200)
+    window.resize(1360, 860)
+    QTest.qWait(300)
+
+    if RESTORE:
+        expected = json.loads((PROFILE / "reorder.json").read_text(encoding="utf-8"))
+        settle(expected)
+        assert stored_names() == expected, stored_names()
+        assert not warnings, "\n".join(warnings)
+        print("PROJECT_REORDER_RESTORE_OK")
+    else:
+        settle(NAMES)
+        capture("sidebar-project-order-before")
+        # Dragging a folder above the first folder inserts it at the top.
+        def first_drag_state():
+            source = next(row["id"] for row in rows() if row["name"] == NAMES[2])
+            assert window.property("draggingProjectId") == source, window.property("draggingProjectId")
+            line = window.property("projectDropLine")
+            target = row_item(NAMES[0])
+            assert abs(line - target.y()) < 1, (line, target.y())
+            assert find("projectDropIndicator") is not None, "Drop indicator did not show"
+            assert names() == list(NAMES), "Dragging reordered folders before release"
+            assert stored_names() == list(NAMES), "Dragging persisted before release"
+            capture("sidebar-project-order-dragging")
+        drag(NAMES[2], row_point(NAMES[0], 3), first_drag_state)
+        settle((NAMES[2], NAMES[0], NAMES[1]))
+        assert stored_names() == [NAMES[2], NAMES[0], NAMES[1]], stored_names()
+        assert find("projectDropIndicator") is None, "Drop indicator stayed after release"
+        capture("sidebar-project-order-after")
+
+        # Dropping between two folders inserts at the pointer position.
+        drag(NAMES[1], row_point(NAMES[0], 3))
+        settle((NAMES[2], NAMES[1], NAMES[0]))
+        assert stored_names() == [NAMES[2], NAMES[1], NAMES[0]], stored_names()
+
+        # Dragging below the last folder moves it to the end of the list.
+        drag(NAMES[1], row_point(NAMES[0], 35))
+        settle((NAMES[2], NAMES[0], NAMES[1]))
+        assert stored_names() == [NAMES[2], NAMES[0], NAMES[1]], stored_names()
+
+        # QTest's drag starts after a 10px move, so every real gesture reorders
+        # at most once; a plain click still selects without writing.
+        before = stored_names()
+        click = row_point(NAMES[1])
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, click)
+        QTest.qWait(120)
+        assert stored_names() == before, "Clicking a folder reordered it"
+        assert backend._view.workspace == str((FIXTURES / NAMES[1]).resolve()), backend._view.workspace
+
+        # Pinned folders stay in their own group: dragging above the block
+        # clamps to the head of the unpinned group instead of reordering across.
+        pinned = next(row["id"] for row in rows() if row["name"] == NAMES[1])
+        backend.togglePinned("project", pinned)
+        wait(lambda: names() == [NAMES[1], NAMES[2], NAMES[0]], "pin did not float the folder")
+        drag(NAMES[0], row_point(NAMES[1], 3))
+        settle((NAMES[1], NAMES[0], NAMES[2]))
+        assert names()[0] == NAMES[1], "Pinned folder did not stay above the unpinned group"
+        assert stored_names() == [NAMES[0], NAMES[2], NAMES[1]], stored_names()
+        QTest.mouseMove(window, QPoint(900, 700))
+        QTest.qWait(120)
+        capture("sidebar-project-order-pinned")
+        backend.togglePinned("project", pinned)
+        wait(lambda: names()[0] != NAMES[1], "unpin did not restore the manual order")
+
+        # A long list keeps scrolling while the pointer rests on an edge, so
+        # folders below the viewport stay reachable in one gesture.
+        extras = []
+        for index in range(24):
+            name = "附加项目%02d" % (index + 1)
+            folder = FIXTURES / "extra" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            path = str(folder.resolve())
+            extras.append({"id": hashlib.sha256(os.path.normcase(path).encode()).hexdigest()[:16],
+                           "name": name, "path": path})
+        backend.store.data["projects"].extend(extras)
+        backend.chatChanged.emit()
+        wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
+        listing = find("projectList")
+        bottom = listing.property("contentHeight") - listing.property("height")
+        assert bottom > 100, "long-list fixture did not overflow the sidebar"
+        listing.setProperty("contentY", bottom)
+        QTest.qWait(150)
+        edge = listing.mapToScene(QPointF(listing.width() / 2, 6)).toPoint()
+        start = row_point(extras[-1]["name"])
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.qWait(30)
+        QTest.mouseMove(window, QPoint(start.x(), start.y() - 22))
+        QTest.qWait(40)
+        QTest.mouseMove(window, edge)
+        wait(lambda: listing.property("contentY") < bottom - 40, "edge drag did not scroll the list")
+        wait(lambda: listing.property("contentY") <= 0.5, "auto-scroll stopped before the top")
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, edge)
+        QTest.qWait(200)
+        assert names()[0] == extras[-1]["name"], names()[:3]
+        capture("sidebar-project-order-long-list")
+
+        expected = names()
+        (PROFILE / "reorder.json").write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")
+        assert not warnings, "\n".join(warnings)
+        backend.close()
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--check-restore"],
+                                capture_output=True, text=True, timeout=60, cwd=ROOT)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "PROJECT_REORDER_RESTORE_OK" in result.stdout
+        print("PROJECT_REORDER_OK: pointer drag, no write before drop, click-only selection, pinned grouping, edge scroll and restart")
+finally:
+    backend.close()
+    import shiboken6
+    shiboken6.delete(engine)

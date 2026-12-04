@@ -1,6 +1,8 @@
-# 外观、运行与上下文设置
+# Umeko Desktop、外观与运行设置
 
-先 `settings.get` 读取当前状态，再通过下面的操作修改。外观通过专用操作即时刷新：
+Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取本页。先用 `settings.get` 读取当前状态，再通过下面的操作修改。图像生成、语音生成、视频生成、语音转写和麦克风输入详见 [多模态和语音转写](generation-providers.md)。
+
+外观通过专用操作即时刷新：
 
 - `appearance.language`：`language` 为 `zh` 或 `en`。首次启动按系统语言选择。
 - `appearance.fontScale`：`scale` 为 0.3–2，字体和图标一起缩放。
@@ -11,7 +13,27 @@
 - `sessions.reasoning`：`value` 为 `off` 或目标模型实际支持的思考强度；`sessionId` 可指定会话，省略时使用当前调用会话。
 - `agent.defaultReasoning`：`value` 设置新桌面会话的默认思考强度，已有会话继续使用各自设置。模型映射中的自动思考能力设置仍通过 `models.mappings` 配置。
 
-Python 桌面版的“设置 → Agent → Umeko Desktop”使用 `desktop.configure`。`config` 为局部对象：`autoOpenSubmissions`（布尔，默认 true）控制 submit 后是否自动打开网页/文档；关闭后内容保留在聊天，手动点击仍可打开。`webDisplay` 为 `embedded`（默认，内置预览）或 `external`（系统默认浏览器）；网页链接和本地 HTML 文件均遵循此项。配置立即保存，向当前 Agent 进程热更新，任务继续运行。外部模式下启动时跳过内置 WebView 的加载；从该模式切回内置预览后，由用户在方便时重启应用生效。
+## 设置 → Agent → Umeko Desktop
+
+用 `settings.get` 读取 `config.desktop`，用 `desktop.configure` 的 `arguments.config` 局部更新。布尔开关传 JSON 的 `true` 或 `false`。
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `coworkEnabled` | `false` | 在侧栏显示 Cowork，按角色管理不同目录的任务。 |
+| `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
+| `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
+| `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
+| `chatWidthHints` | `true` | 显示聊天区域两侧的展开和收起提示。 |
+| `composerSuggestions` | `true` | 输入框空白且已有聊天内容时，用当前模型生成一条灰色后续提问。Tab 填入继续编辑，回车直接发送。 |
+| `autoOpenSubmissions` | `true` | 提交网页或文档后自动打开预览。关闭后可点击聊天中的提交项打开。 |
+| `webDisplay` | `"embedded"` | 网页和本地 HTML 在内置预览打开，或传 `"external"` 使用系统浏览器。以外部模式启动后切回内置预览时，重启应用生效。 |
+| `powerShellEnabled` | `true` | Windows 上提供 PowerShell 工具。修改后重新加载 Pi 工具。 |
+| `preferGitBash` | `false` | Windows 上让普通 Bash 工具使用 Git for Windows。开启时需要找到可用的 Git Bash。 |
+| `gitBashPath` | `""` | Windows Git for Windows 的 `bash.exe` 完整路径。留空搜索 PATH 和常见安装位置。 |
+
+输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
+
+Windows 图形兼容模式对应 `config.desktop.disableDxgiVblankThread`，默认关闭。请在设置中修改并从托盘退出后重开应用。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
 
 “设置 → Agent → Umeko Desktop”还提供“开机启动 Umeko”和“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
 
@@ -19,11 +41,11 @@ Windows 使用当前用户的 Run 项，macOS 使用 `~/Library/LaunchAgents`，
 
 Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个开关；`desktop.configure` 继续管理网页和聊天展示。开关只影响下次登录，当前代理的运行状态保持原样。页面显示系统启动项中的实际设置。
 
-`chatWidthHints`（布尔，默认 true）控制“聊天区域左右展开提示”。设为 false 后，两侧的悬浮展开/收起提示立即隐藏，当前聊天宽度保持不变。可随时在设置中重新开启。
-
 ```json
-{"operation":"desktop.configure","arguments":{"config":{"autoOpenSubmissions":false,"webDisplay":"external"}}}
+{"operation":"desktop.configure","arguments":{"config":{"composerSuggestions":false,"subagentConcurrency":3}}}
 ```
+
+## Agent 内核运行设置
 
 运行设置用 `agent.save` 的 `config` **局部对象**，未提及字段保留。例如：
 

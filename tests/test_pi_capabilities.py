@@ -44,4 +44,17 @@ class PiCapabilitiesTests(unittest.TestCase):
         self.assertEqual(merged['tools'],['read'])
         self.assertIn('grep',{t['name'] for t in catalog({'allTools':[]})})
 
+    def test_server_group_change_respects_the_legacy_total_switch(self):
+        name = 'mcp__long_tool_05de53ee'
+        owner = 'mcp:long-server-name'
+        resources = {'mcp': [{'name': 'long-server-name', 'tools': [{'name': name}]}],
+                     'toolCatalog': [{'name': name, 'owner': 'builtin:mcp'}]}
+        tool = next(tool for tool in catalog(resources) if tool['name'] == name)
+        self.assertEqual(tool['owner'], owner)
+        legacy = {'preset': 'custom', 'custom': {'base': 'full', 'plugins': {'builtin:mcp': False}}}
+        value = change(legacy, 'pi.plugin', {'id': owner, 'enabled': True}, [{'id': owner, 'path': owner}], resources)
+        self.assertFalse(tool_enabled(value, tool))
+        self.assertFalse(tool_enabled(change({}, 'pi.plugin', {'id': owner, 'enabled': False},
+                                             [{'id': owner, 'path': owner}], resources), tool))
+
 if __name__=='__main__':unittest.main()

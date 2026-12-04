@@ -317,6 +317,35 @@ class Snapshot:
         index += self.question_offset
         return {'row':rows[index] - self.row_offset, 'title':titles[index]} if 0 <= index < len(rows) else {}
 
+    def composer_messages(self, limit, *, users_only=False):
+        """Return recent text in chronological order without loading the display cache."""
+        start, end = self.row_offset, self.row_offset + self.count
+        with connect(self.database) as db:
+            db.execute('BEGIN')
+            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
+                raise StaleIndex('Transcript index has been refreshed')
+            if users_only:
+                rows = db.execute('''WITH recent AS (
+                        SELECT d.logical FROM questions q JOIN display d ON d.seq=q.row
+                        WHERE q.row>=? AND q.row<? ORDER BY q.row DESC LIMIT ?
+                    )
+                    SELECT d.logical,d.body FROM recent JOIN display d ON d.logical=recent.logical
+                    WHERE d.seq>=? AND d.seq<? ORDER BY d.seq''', (start, end, limit, start, end))
+            else:
+                rows = list(db.execute('''SELECT logical,body FROM display
+                    WHERE seq>=? AND seq<? AND role IN ('user','assistant')
+                    ORDER BY seq DESC LIMIT ?''', (start, end, limit)))[::-1]
+            messages = []
+            previous = None
+            for row in rows:
+                body = json.loads(zlib.decompress(row['body']))
+                if users_only and row['logical'] == previous:
+                    messages[-1]['text'] += body.get('text', '')
+                else:
+                    messages.append({key: body[key] for key in ('role', 'text', 'error', 'customType') if key in body})
+                previous = row['logical']
+        return messages
+
     def question_index(self, row):
         rows, _ = self.repository.questions(self.database, self.revision)
         position = bisect.bisect_right(rows, row + self.row_offset) - 1

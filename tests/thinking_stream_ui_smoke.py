@@ -69,6 +69,7 @@ def run_gui(args, server):
         sent, requests = server.sent, server.requests
         os.environ['UMEKO_DATA_DIR'] = str(Path(sandbox) / 'profile')
         seed = Store()
+        seed.data['desktop']['composerSuggestions'] = False
         seed.data['agent']['agentDir'] = str(Path(sandbox) / 'agent')
         seed.data['agent']['safeMode'] = True
         seed.data['providers'] = [{'id': 'test-provider', 'name': 'Test provider', 'api': 'openai',
