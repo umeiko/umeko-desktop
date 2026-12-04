@@ -46,7 +46,7 @@ def rejected_parameters(status, raw, automatic):
     if not 400 <= status < 500 or status in (401, 403, 408, 425, 429):
         return set()
     payload = _payload(raw)
-    detail = payload.get('error', payload) if isinstance(payload, dict) else {}
+    detail = payload.get('error', payload) if isinstance(payload, dict) else payload
     text = json.dumps(payload, ensure_ascii=False) if payload is not None else str(raw)
     # Authentication, routing, quota and context errors are handled by the user.
     if re.search(r'authentication|unauthorized|invalid.?api.?key|insufficient_quota|context_length|context window', text, re.I):
@@ -55,15 +55,16 @@ def rejected_parameters(status, raw, automatic):
     if isinstance(detail, dict):
         param = detail.get('param') or detail.get('parameter')
         if isinstance(param, str): explicit.add(re.sub(r'\[(\d+)\]', r'.\1', param))
-        for item in detail.get('detail', []) if isinstance(detail.get('detail'), list) else []:
-            if isinstance(item, dict):
-                loc = item.get('loc', [])
-                if isinstance(loc, (list, tuple)):
-                    explicit.add('.'.join(str(part) for part in loc if part not in ('body', 'request')))
+        detail = detail.get('detail')
+    for item in detail if isinstance(detail, list) else []:
+        if isinstance(item, dict):
+            loc = item.get('loc')
+            if isinstance(loc, (list, tuple)) and loc:
+                explicit.add('.'.join(str(part) for part in loc if part not in ('body', 'request')))
     clear = bool(explicit) or bool(re.search(
         r'unsupported|not supported|unrecognized|unknown (?:parameter|argument|field)|'
         r'invalid (?:parameter|value|argument)|extra_forbidden|literal_error|validation_error|'
-        r'not permitted|not allowed|does not support', text, re.I))
+        r'not permitted|not allowed|does not support|extraneous key', text, re.I))
     if not clear:
         return set()
     return {name for name in automatic if name in explicit or any(
