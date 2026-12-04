@@ -180,6 +180,7 @@ Item {
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
+                pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
                 placeholderText: root.suggestedQuestion ? root.suggestedQuestion
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
@@ -265,10 +266,14 @@ Item {
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
-                    onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    onClicked: {
+                        if (permissionMenu.visible) permissionMenu.close()
+                        else permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    }
                     FloatingMenu {
                         id: permissionMenu; objectName: "composerPermissionMenu"
                         parent: permissionButton
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                         onHeightChanged: if (visible) {
                             requestedPosition = Qt.point(0, -height - 8)
                             y = requestedPosition.y
