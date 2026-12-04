@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, QPoint, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QSystemTrayIcon
 from shiboken6 import delete
@@ -72,6 +72,23 @@ with tempfile.TemporaryDirectory(prefix='umeko-composer-195-') as folder:
 
         if phase == 'after':
             window.setProperty('page', 'chat')
+            permission = find('composerPermissionStatus')
+            menu = permission.findChild(QObject, 'composerPermissionMenu')
+            lock_position = permission.mapToScene(permission.boundingRect().center()).toPoint()
+            for dismiss in ('lock', 'escape', 'outside'):
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, lock_position)
+                QTest.qWait(100)
+                assert menu.property('opened'), dismiss
+                if dismiss == 'lock':
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, lock_position)
+                elif dismiss == 'escape':
+                    QTest.keyClick(window, Qt.Key_Escape)
+                else:
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(window.width() - 50, 150))
+                QTest.qWait(100)
+                assert not menu.property('visible'), f'permission menu did not close via {dismiss}'
+            print('COMPOSER_PERMISSION_MENU_OK: lock toggle, Escape and outside click')
+
             backend._view.provider, backend._view.model = 'fixture', 'fixture'
             questions = ['第一个问题', '第二个问题']
             backend._view.messages = [{'role': 'user', 'text': question} for question in questions]
