@@ -38,10 +38,19 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
   child.stdout.on('data',data=>{buffer+=data;let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);if(line)events.push(JSON.parse(line));}});
   const send=input=>child.stdin.write(JSON.stringify(input)+'\n');
   async function command(input) {const n=events.filter(e=>e.type==='done').length;send(input);const end=Date.now()+40000;while(events.filter(e=>e.type==='done').length===n){if(Date.now()>end||child.exitCode!==null)throw new Error(stderr+' '+JSON.stringify(events.slice(-4)));await new Promise(done=>setTimeout(done,15));}assert.equal(events.filter(e=>e.type==='error').length,0,JSON.stringify(events.slice(-5)));return events.filter(e=>e.type==='state').at(-1);}
-  return {child,events,command,load:()=>command({type:'load',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir,sessionFile,blockedTools,model:'fixture',models:[{id:'fixture'}],agent:{},gateway:`http://127.0.0.1:${server.address().port}/`,token:'local'})};
+  return {child,events,command,load:()=>command({type:'load',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir,sessionFile,blockedTools,model:'fixture',models:[{id:'fixture'}],
+   generation:{transcription:{provider:'Fixture ASR',model:'transcriber'},speech:{provider:'Fixture TTS',model:'speaker'}},
+   agent:{},gateway:`http://127.0.0.1:${server.address().port}/`,token:'local'})};
+ }
+ async function search(session, query, limit=8) {
+  nextCall={name:'tool_search',args:{query,limit}};
+  await session.command({type:'prompt',text:'search'});
+  const result=session.events.filter(event=>event.type==='tool'&&event.name==='tool_search'&&event.state==='done').at(-1);
+  assert.ok(result, query);
+  return result.result;
  }
  try {
-  const denied=['write','umeko_desktop','fixture_secret'];const a=start(denied);let state=await a.load();
+  const denied=['write','umeko_desktop','fixture_secret','audio_recognition'];const a=start(denied);let state=await a.load();
   for(const name of denied){assert.equal(state.resources.allTools.find(t=>t.name===name)?.visible,false,name);assert.ok(!state.resources.tools.includes(name));}
   assert.ok(state.resources.allTools.find(t=>t.name==='fixture_public').visible);
   nextCall={name:'tool_search',args:{query:'Uniquely hidden visibility fixture',limit:20}};
@@ -61,10 +70,22 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
    const serialized=JSON.stringify(request.tools || []);
    for(const name of denied)assert.ok(!serialized.includes('"name":"'+name+'"'),name);
   }
+  assert.doesNotMatch(await search(a,'语音转写'),/audio_recognition/);
   // Same workspace and package, independent policy. No global settings edited.
   const b=start([]);const normal=await b.load();
   for(const name of denied) assert.equal(normal.resources.allTools.find(t=>t.name===name)?.visible,true,name);
   assert.ok(normal.resources.tools.includes('write'));
+  const voice=await search(b,'voice');
+  assert.match(voice,/audio_recognition \(already available\)/);
+  assert.match(voice,/voice_gen \(already available\)/);
+  assert.match(await search(b,'语音'),/audio_recognition/);
+  assert.match(await search(b,'语音转写',1),/audio_recognition/);
+  assert.match(await search(b,'TTS',1),/voice_gen/);
+  assert.doesNotMatch(await search(b,'video generation'),/video_gen/);
+  const mixed=await search(b,'voice fixture_secret');
+  assert.match(mixed,/fixture_secret \(loaded for the next call\)/);
+  assert.match(mixed,/audio_recognition \(already available\)/);
+  assert.ok(requests.at(-1).tools.some(tool=>tool.function?.name==='fixture_secret'));
   // Loading the original transcript still excludes the tools, including /reload.
   const resumed=start(denied,state.session.file);const reopened=await resumed.load();
   assert.equal(reopened.session.id,state.session.id);

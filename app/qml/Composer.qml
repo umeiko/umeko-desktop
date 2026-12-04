@@ -68,6 +68,21 @@ Item {
     function focusInput() { prompt.forceActiveFocus() }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
+    function draftVoiceSetup() {
+        const repository = "https://github.com/Haidass/Haidass_rs"
+        const download = repository + "/releases/download/umeko-all-in-one-packages/umeko-asr.zip"
+        resetHistory()
+        setText([
+            I18n.t("请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。"),
+            I18n.t("All-in-One 下载：%1").arg(download),
+            I18n.t("SHA-256 校验文件：%1").arg(download + ".sha256"),
+            I18n.t("引擎仓库：%1").arg(repository),
+            I18n.t("桌面端仓库：%1").arg("https://github.com/umeiko/umeko-desktop"),
+            "",
+            I18n.t("先用 umeko_desktop 的 help（topic 为 generation）查看部署说明。下载并校验完整包，解压到本机长期保留的目录。用 plugins.list 检查现有账号，需要时通过 plugins.import 导入包内 Provider ZIP。"),
+            I18n.t("用 plugins.login 配置 model_directory 和 engine_path，分别指向解压后的权重目录和当前平台的引擎文件。用 generation.configure 选择账号和 haidass-asr-zh-en，开启 transcription.voiceInputEnabled，再用 generation.get 核对。")
+        ].join("\n"))
+    }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
         if (launchMode) {
@@ -126,7 +141,12 @@ Item {
             root.voiceCommittedText = ""
         }
     }
-    onVisibleChanged: if (!visible && !launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
+    onVisibleChanged: {
+        if (!visible) {
+            voiceSetupPopup.close()
+            if (!launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
+        }
+    }
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -316,12 +336,21 @@ Item {
                 }
                 Rectangle {
                     id: voiceButton; objectName: "voiceInputButton"
-                    visible: !root.launchMode && !!backend && !!backend.voiceInput && backend.voiceInput.enabled
-                    readonly property bool listening: visible && backend.voiceInput.listening
-                    readonly property bool processing: visible && backend.voiceInput.processing
+                    visible: !root.launchMode && !!backend && !!backend.voiceInput
+                    readonly property bool available: visible && backend.voiceInput.enabled
+                    readonly property bool listening: available && backend.voiceInput.listening
+                    readonly property bool processing: available && backend.voiceInput.processing
+                    function activate() {
+                        if (processing) return
+                        if (available) backend.voiceInput.toggleClick()
+                        else if (voiceSetupPopup.opened) voiceSetupPopup.close()
+                        else voiceSetupPopup.open()
+                    }
+                    onAvailableChanged: if (available) voiceSetupPopup.close()
                     Accessible.role: Accessible.Button
-                    Accessible.name: listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
-                    Accessible.onPressAction: { if (!processing) backend.voiceInput.toggleClick() }
+                    Accessible.name: !available ? I18n.t("语音输入引擎当前不可用")
+                        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
+                    Accessible.onPressAction: activate()
                     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
                     color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
                     border.width: listening ? 0 : 1
@@ -334,17 +363,53 @@ Item {
                         objectName: "voiceGlyph"
                         anchors.centerIn: parent
                         name: voiceButton.listening ? "stop" : "mic"
-                        color: voiceButton.listening ? "#ffffff" : Theme.ink
+                        color: voiceButton.listening ? "#ffffff" : voiceButton.available ? Theme.ink : Theme.muted
                         width: Theme.icon(17); height: Theme.icon(17)
+                    }
+                    Rectangle {
+                        objectName: "voiceUnavailableBadge"
+                        visible: !voiceButton.available
+                        anchors.right: parent.right; anchors.bottom: parent.bottom
+                        anchors.margins: Theme.control(3)
+                        width: Theme.icon(11); height: width; radius: width / 2
+                        color: Theme.surface; border.color: Theme.muted
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.width - 3; height: 1
+                            rotation: -45; color: Theme.muted
+                        }
                     }
                     MouseArea {
                         id: voiceArea; objectName: "voiceInputArea"
                         anchors.fill: parent; enabled: !voiceButton.processing
                         hoverEnabled: true
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: backend.voiceInput.toggleClick()
+                        onClicked: voiceButton.activate()
                     }
-                    HoverTip { active: voiceArea.containsMouse; text: voiceButton.Accessible.name }
+                    HoverTip { active: voiceArea.containsMouse && voiceButton.available; text: voiceButton.Accessible.name }
+                    Popup {
+                        id: voiceSetupPopup; objectName: "voiceSetupPopup"
+                        x: voiceButton.width - width; y: -height - 8
+                        margins: 12; padding: 12; focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        background: Rectangle { radius: 10; color: Theme.surface; border.color: Theme.line }
+                        contentItem: ColumnLayout {
+                            spacing: 10
+                            Text {
+                                text: I18n.t("语音输入引擎当前不可用")
+                                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                            }
+                            ActionButton {
+                                objectName: "draftVoiceSetup"
+                                text: I18n.t("让 Umeko 帮你部署")
+                                primary: true
+                                onClicked: {
+                                    voiceSetupPopup.close()
+                                    root.draftVoiceSetup()
+                                }
+                            }
+                        }
+                    }
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
