@@ -162,7 +162,7 @@ def create_plugin(context):
 - `session.read` 提供最近 8 条、每条最多 2000 字符的文本，不含供应商凭据。
 - 聊天发送和附加文件接口是单向的；双向调用使用 `widgets.call`，主动推送使用 `notify_agent`。Provider 插件由 `umeko_desktop` 的 `plugins.*` 操作管理。
 
-Agent 通过现有的 `umeko_desktop` 使用 Widget：`widgets.list` 发现激活状态和文档；`widgets.docs` 返回完整文档与参数；`widgets.call` 返回 `requestId`、`jobId`，`widgets.result` 返回实际结果和该请求的 `updates`。`widgets.messages` 的 `after`/`nextCursor` 提供本会话消息历史；安装、启用、配置、打开、卸载和 SDK 导出也由 `widgets.*` 提供。
+Agent 通过现有的 `umeko_desktop` 使用 Widget：`widgets.list` 发现激活状态和文档；`widgets.docs` 返回完整文档与参数。`widgets.call` 返回 `completed` 或 `failed` 时可直接读取 `result` 和 `updates`，返回 `accepted` 时用 `requestId` 调用 `widgets.result`。`widgets.messages` 的 `after`/`nextCursor` 提供本会话消息历史；安装、启用、配置、打开、卸载和 SDK 导出也由 `widgets.*` 提供。
 
 Python 的 `context.notify_agent(message, data={}, request_id=None, wake=True, session=None)` 要求 `session.write`，主动向主 Agent 推送文字和结构化数据，返回消息 ID。默认关联当前 `context.request_id`；后台线程应保存该 ID 并显式传入。应用级后台通知必须指定已捕获的 `session`，或通过原请求 ID 关联目标。每条最多 8000 字，整个事件最多 32 KiB，每个 Widget 每分钟最多 60 条。`wake=True` 在 Agent 忙碌时走 Pi 原生 steer，在安全处理节点送达；空闲时触发新回合。`wake=False` 只注入上下文，留待当前或下次回合读取。聊天输入框的草稿和附件保持不变。
 

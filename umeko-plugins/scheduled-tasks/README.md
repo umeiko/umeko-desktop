@@ -36,9 +36,9 @@ No separate session profile or provider key is required. Main-chat timer deliver
 
 ## Agent 自主管理 / Agent API
 
-使用现有 `umeko_desktop` 工具，不添加第二条工具或直接编辑数据库。用下方带 `id: "scheduled-tasks"` 的调用直接读取**本 Widget 的文档**；返回 `accepted` 后，用 `widgets.result` 查询真实结果。
+使用现有 `umeko_desktop` 工具，不添加第二条工具或直接编辑数据库。用下方带 `id: "scheduled-tasks"` 的调用直接读取**本 Widget 的文档**。创建计时器时，收到 `completed` 或 `failed` 就直接读取 `result`，收到 `accepted` 时用 `requestId` 调用 `widgets.result`。
 
-Use `umeko_desktop` with the exact `widgets.docs` call below to read **this Widget’s own documentation**. After an accepted call, inspect `widgets.result`; accepted is not success. Do not edit the database directly.
+Use `umeko_desktop` with the exact `widgets.docs` call below to read **this Widget’s own documentation**. After creating a timer, read `result` directly on `completed` or `failed`. On `accepted`, look up the `requestId` with `widgets.result`. Do not edit the database directly.
 
 启用后，此 Widget 通过 `agent.prompt` 注入简短英文指引，提醒 Agent 按需读取本文档并使用现有 Widget API 设置定时唤醒；停用后不再注入。
 
@@ -58,9 +58,9 @@ Pass this complete example to `umeko_desktop`. The countdown starts immediately 
 {"operation":"widgets.call","arguments":{"id":"scheduled-tasks","method":"create","arguments":{"name":"Wake up in 5 minutes","message":"Resume the current task and report progress.","enabled":true,"schedule":{"frequency":"once","delay_value":5,"delay_unit":"minutes"}}}}
 ```
 
-用返回的 `requestId` 查询 `{"operation":"widgets.result","arguments":{"requestId":"<returned requestId>"}}`。成功结果中的 `task_id` 可用于启停、删除和历史查询。倒计时也支持小数 `days`、`hours`、`minutes`，最短 15 秒；不要混用倒计时字段与日期、时间、时区字段。
+如果回复为 `accepted`，用返回的 `requestId` 查询 `{"operation":"widgets.result","arguments":{"requestId":"<returned requestId>"}}`。成功结果中的 `task_id` 可用于启停、删除和历史查询。倒计时也支持小数 `days`、`hours`、`minutes`，最短 15 秒；不要混用倒计时字段与日期、时间、时区字段。
 
-Poll `widgets.result` with the returned `requestId`. A successful result provides the `task_id` for timer management. Countdowns accept decimal `days`, `hours` or `minutes`, with a 15-second minimum. Do not mix countdown and calendar fields.
+On `accepted`, query `widgets.result` with the returned `requestId`. A successful result provides the `task_id` for timer management. Countdowns accept decimal `days`, `hours` or `minutes`, with a 15-second minimum. Do not mix countdown and calendar fields.
 
 ### 模型单次计时槽 / Reusable Agent one-shot slot
 

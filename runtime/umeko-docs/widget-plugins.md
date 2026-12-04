@@ -75,7 +75,9 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 {"operation":"widgets.call","arguments":{"id":"git-viewer","method":"status","arguments":{}}}
 ```
 
-调用立即返回 `accepted`、`requestId`、`jobId`。用 `widgets.result` 的 `requestId` 查询到 `completed` 或 `failed`，其中 `result` 包含 `{ok,result}` 或 `{ok:false,error}`，`updates` 包含该 Widget 在此请求期间推送的消息。也可用 `jobs.get` 观察最终状态。默认调用超时 20 秒，可通过 `timeoutMs` 调整为 1–120 秒；超时会停止该插件进程。最多保留 64 项请求；应用退出后未完成的调用不会恢复。
+单独调用 `widgets.call` 时，桌面工具最多等 10 秒，较短的 `timeoutMs` 会缩短等待。收到 `completed` 或 `failed` 时，直接读取回复里的 `result` 和 `updates`。收到 `accepted` 时，用其中的 `requestId` 调用 `widgets.result`。通过 `batch` 调用时立即返回 `accepted`。
+
+两种方式返回的完成结果结构相同。`result` 包含 `{ok,result}` 或 `{ok:false,error}`，`updates` 包含该 Widget 在此请求期间已推送的消息。也可用 `jobs.get` 观察最终状态。默认调用超时 20 秒，可通过 `timeoutMs` 调整为 1–120 秒；超时会停止该插件进程。最多保留 64 项请求；应用退出后未完成的调用不会恢复。
 
 会话级 Widget 调用绑定当前显示的主会话。应用级插件也接受后台运行的其他聊天发起的调用，每次调用的参数、工作区、结果和更新都绑定发起它的聊天，只有该聊天能查询其结果。已激活的 Widget 会在调用时按需启动；`widgets.open` 用于有页面的插件。
 
