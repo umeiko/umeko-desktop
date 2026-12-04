@@ -438,6 +438,46 @@ def patch_subagent_admission(release: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
+def patch_child_mcp(release: Path):
+    modules = release / 'node_modules'
+    extension = modules / '@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js'
+    builtins = modules / '@gotgenes/pi-subagents/src/session/builtin-extensions.ts'
+    for path, replacements in (
+        (extension, {
+            'const connection = new runtime.McpServerConnection({': 'const connectionOptions = {',
+            '});\n            server.connection = connection;': '''};
+            const create = values => new runtime.McpServerConnection(values);
+            const connection = options.acquireConnection?.(connectionOptions, create) ?? create(connectionOptions);
+            server.connection = connection;''',
+        }),
+        (builtins, {
+            '    factory,\n    builtin: true,': '''    factory: name === "mcp" ? selectMcpFactory(toolNames) ?? factory : factory,
+    builtin: true,''',
+            '/** MCP\'s resource tools,': '''function selectMcpFactory(toolNames: readonly string[]): ExtensionFactory | undefined {
+  type FactorySelector = (tools: readonly string[]) => ExtensionFactory;
+  const hooks = globalThis as typeof globalThis & Record<symbol, FactorySelector | undefined>;
+  return hooks[Symbol.for("umeko:child-mcp-factory")]?.(toolNames);
+}
+
+/** MCP's resource tools,''',
+        }),
+    ):
+        text = path.read_text(encoding='utf-8')
+        if all(new in text for new in replacements.values()):
+            continue
+        for original, replacement in replacements.items():
+            if text.count(original) != 1:
+                raise RuntimeError('Pi MCP 接口已变化，请更新子智能体连接适配')
+            text = text.replace(original, replacement)
+        descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+                output.write(text)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+
 def patch_read_tool(release: Path, bridge_source: Path):
     path = release / 'node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js'
     if not path.is_file():
@@ -528,6 +568,10 @@ def verify_runtime(release: Path, bridge_source: Path):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    mcp_pool = bridge_source.parent / 'mcp-connection-pool.mjs'
+    if mcp_pool.is_file():
+        patch_child_mcp(release)
+        copy_runtime_file(mcp_pool, release / mcp_pool.name)
     # Older bridge sources have no sandbox adapter. The runtime self-test below
     # rejects a newer bridge whose import cannot be resolved.
     for name in ('windows-sandbox.mjs', 'windows-sandbox-mcp.mjs'):

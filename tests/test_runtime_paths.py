@@ -21,6 +21,13 @@ class RuntimeReaderTests(unittest.TestCase):
             retry.write_text('const errorMessage = message.errorMessage;',encoding='utf-8')
             (release/'manifest.json').write_text(json.dumps({'package':PACKAGE,'projection':2}),encoding='utf-8')
             bridge=Path(__file__).resolve().parents[1]/'runtime/bridge.mjs'
+            for relative in (
+                'node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js',
+                'node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts',
+            ):
+                adapter = release / relative
+                adapter.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(bridge.parent / relative, adapter)
             success=subprocess.CompletedProcess([],0,'{"ok":true}','')
             with patch('app.pi_runtime.patch_subagent_admission'), patch('app.pi_runtime.node_executable',return_value='node'),patch('app.pi_runtime.node_environment',return_value={}),patch('app.windows_job.run_managed',return_value=success) as run:
                 verify_runtime(release,bridge)

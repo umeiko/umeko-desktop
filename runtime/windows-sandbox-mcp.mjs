@@ -2,7 +2,7 @@ import { StdioTransport } from '@earendil-works/pi-mcp';
 
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
 // and its prohibition on retrying tool calls which may already have run.
-export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig, platform = process.platform }) {
+export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig, acquireConnection, platform = process.platform }) {
   const transports = new Set();
   const localServers = new Set();
   let context, command, reconnecting = Promise.resolve(), revision = 0;
@@ -70,9 +70,11 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
     return wrapper;
   }
 
-  const extension = pi => {
-    pi.on('session_start', (_event, ctx) => { context = ctx; });
-    pi.on('session_shutdown', () => { context = undefined; revision++; localServers.clear(); });
+  const extensionFor = (config, primary = false) => pi => {
+    if (primary) {
+      pi.on('session_start', (_event, ctx) => { context = ctx; });
+      pi.on('session_shutdown', () => { context = undefined; revision++; localServers.clear(); });
+    }
     pi.on('tool_call', async event => {
       if (event.toolName.startsWith('mcp__') || ['codemode', 'tool_search',
         'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(event.toolName)) {
@@ -81,10 +83,10 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
         do { waiting = reconnecting; await waiting; } while (waiting !== reconnecting);
       }
     });
-    createExtension({ createTransport: deferredTransport, loadConfig })({
+    createExtension({ createTransport: deferredTransport, loadConfig: config, acquireConnection })({
       ...pi,
       registerCommand(name, definition) {
-        if (name === 'mcp') command = definition.handler;
+        if (primary && name === 'mcp') command = definition.handler;
         return pi.registerCommand(name, definition);
       },
     });
@@ -104,5 +106,5 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
     return reconnecting;
   }
 
-  return { extension, invalidate, createTransport: deferredTransport };
+  return { extension: extensionFor(loadConfig, true), extensionFor, invalidate, createTransport: deferredTransport };
 }

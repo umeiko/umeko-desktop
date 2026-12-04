@@ -824,6 +824,46 @@ class PiTests(unittest.TestCase):
         forked = next(e for e in self.command({"type":"fork"}) if e["type"] == "state")
         self.assertEqual(forked["messages"], state["messages"])
 
+    def test_cowork_children_share_server_without_parent_mcp_tools(self):
+        tool = "mcp__fixture__identify"
+        profile = {"id": "mcp-probe", "name": "MCP probe", "prompt": "Use the requested tool.",
+                   "context": "empty", "skillPaths": [], "tools": [tool], "toolOwners": {tool: "builtin:mcp"}}
+        config = {"allowedTools": ["read"], "toolOwners": {}, "skillPaths": [], "subagents": [profile]}
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        }}}), encoding="utf-8")
+        children = {"Identify worker one", "Identify worker two"}
+        responses, advertised = {}, {}
+
+        def respond(_model, messages, tools, _tokens):
+            message = next((item["content"] for item in reversed(messages) if item["role"] == "user"), "")
+            if isinstance(message, list):
+                message = "".join(part.get("text", "") for part in message)
+            advertised[message] = {item["name"] for item in tools if item["name"].startswith("mcp__")}
+            result = messages[-1]
+            if message in children:
+                if result["role"] == "tool":
+                    responses[message] = result["content"]
+                    return Completion("Identified")
+                return Completion(tool_calls=[{"id": "identify", "name": tool, "arguments": {}}])
+            if message == "Run children" and result["role"] != "tool":
+                return Completion(tool_calls=[
+                    {"id": f"child-{index}", "name": "subagent", "arguments": {
+                        "prompt": child, "description": child, "subagent_type": profile["id"],
+                        "run_in_background": False,
+                    }}
+                    for index, child in enumerate(sorted(children))
+                ])
+            return Completion("Probes finished")
+
+        self.response_fn = respond
+        self.command({**self.payload, "type": "prompt", "text": "Run children", "cowork": config})
+        self.assertEqual(advertised["Run children"], set())
+        self.assertEqual(responses.keys(), children)
+        self.assertTrue(all(advertised[child] == {tool} for child in children), advertised)
+        self.assertEqual(len({json.loads(result)["pid"] for result in responses.values()}), 1)
+
     def test_chatbox_tool_rejects_unsupported_urls_or_missing_paths_without_media(self):
         self.command(self.payload)
         self.response_fn = lambda _model,messages,*_: Completion("Invalid files were not delivered") if messages[-1]["role"] == "tool" else Completion(tool_calls=[{"id":"invalid-delivery", "name":"submit_to_chatbox", "arguments":{"items":[{"path":"javascript:alert(1)"}, {"path":"missing.png"}]}}])

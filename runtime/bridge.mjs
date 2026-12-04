@@ -21,6 +21,7 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
+import { McpConnectionPool, mcpEntriesForTools } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -216,10 +217,14 @@ function preparedMcpServer(server) {
   }
   return server;
 }
+const mcpConnections = new McpConnectionPool();
+let parentMcpConfig;
+
 function createBridgeSandboxMcp(loadConfig, prepare = preparedMcpServer) {
   return createWindowsSandboxMcp({
     createExtension: Pi.createMcpExtension,
     createTransport: (server, work, auth) => createDefaultTransport(prepare(server), work, auth),
+    acquireConnection: (options, create) => mcpConnections.acquire(options, create),
     async prepareTransport(server, work, auth, signal) {
       server = prepare(server);
       const { policy } = await waitForWindowsSandbox(signal, { file: server.config.command });
@@ -237,12 +242,13 @@ function createBridgeSandboxMcp(loadConfig, prepare = preparedMcpServer) {
   });
 }
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
-  const loaded = loadMcpConfig({ agentDir: config.agentDir, cwd: ctx.cwd, projectTrusted: !config?.agent?.safeMode && ctx.isProjectTrusted() });
+  const options = { agentDir: config.agentDir, cwd: ctx.cwd, projectTrusted: !config?.agent?.safeMode && ctx.isProjectTrusted() };
+  parentMcpConfig = () => ({ ordinary: loadMcpConfig(options) });
+  const loaded = parentMcpConfig().ordinary;
   mcpEntries = loaded.servers;
   setMcpNetwork(mcpEntries);
   return loaded;
 });
-const sandboxMcpAdapters = new Set([sandboxMcp]);
 
 // Pi registers the original server name as a namespace alias even when the
 // exported tool name is shortened or disambiguated.
@@ -826,8 +832,8 @@ function privateMcpEntries(agentDir, cwd) {
   })) };
 }
 
-function coworkMcpFactory(input, tools, owners, onLoad) {
-  const selected = new Set(tools.filter(name => name.startsWith("mcp__")));
+function scopedMcpFactory(tools, loadConfig, primary = false) {
+  const selected = new Set(tools);
   return pi => {
     const filtered = new Proxy(pi, { get(target, key) {
       if (key === "getMcpServers") return () => [];
@@ -836,27 +842,24 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
       };
       return target[key];
     } });
-    const loadConfig = ctx => {
-      const ordinary = loadMcpConfig({ agentDir: input.agentDir, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
-      const scoped = privateMcpEntries(input.cowork.mcpDir, ctx.cwd);
-      const servers = [
-        ...ordinary.servers.filter(entry => [...selected].some(name => {
-          const owner = owners?.[name];
-          if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
-          // Older Cowork profiles did not store ordinary server ownership.
-          return !owner?.startsWith("cowork:mcp:") && name.startsWith(mcpNamespace(entry.name) + "__");
-        })),
-        ...scoped.servers.filter(entry => [...selected].some(name => owners?.[name] === "cowork:mcp:" + entry.displayName)),
-      ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
-      onLoad?.(servers);
-      return { servers, errors: [...ordinary.errors, ...scoped.errors], autoEnableCodemode: false };
-    };
-    if (process.platform !== "win32") return Pi.createMcpExtension({ loadConfig })(filtered);
-    const adapter = createBridgeSandboxMcp(loadConfig);
-    sandboxMcpAdapters.add(adapter);
-    pi.on("session_shutdown", () => sandboxMcpAdapters.delete(adapter));
-    return adapter.extension(filtered);
+    return sandboxMcp.extensionFor(loadConfig, primary)(filtered);
   };
+}
+
+function coworkMcpFactory(tools, owners, onLoad) {
+  return scopedMcpFactory(tools, () => {
+    const { ordinary, scoped } = parentMcpConfig();
+    const servers = [
+      ...ordinary.servers.filter(entry => tools.some(name => {
+        const owner = owners?.[name];
+        if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
+        return !owner?.startsWith("cowork:mcp:") && name.startsWith(mcpNamespace(entry.name) + "__");
+      })),
+      ...scoped.servers.filter(entry => tools.some(name => owners?.[name] === "cowork:mcp:" + entry.displayName)),
+    ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
+    onLoad?.(servers);
+    return { servers, errors: [...ordinary.errors, ...scoped.errors], autoEnableCodemode: false };
+  }, Boolean(onLoad));
 }
 
 function enableGroupChatTool(session) {
@@ -998,6 +1001,11 @@ async function init(input) {
   config = input;
   mcpEntries = [];
   mcpTools.clear();
+  parentMcpConfig = undefined;
+  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => scopedMcpFactory(tools, () => {
+    const ordinary = input.agent?.safeMode || input.terminalOwned ? undefined : parentMcpConfig?.()?.ordinary;
+    return { servers: mcpEntriesForTools(ordinary, tools), errors: [], autoEnableCodemode: false };
+  });
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};
@@ -1007,7 +1015,7 @@ async function init(input) {
   }));
   configureCoworkSubagents(input.cowork ? coworkProfiles || [] : undefined, profile => [
     ...(!input.agent?.safeMode && !input.terminalOwned && profile.tools.some(name => name.startsWith("mcp__")) ? [{
-      name: "cowork-child-mcp", hidden: true, replaceable: false, factory: coworkMcpFactory(input, profile.tools, profile.toolOwners),
+      name: "cowork-child-mcp", hidden: true, replaceable: false, factory: coworkMcpFactory(profile.tools, profile.toolOwners),
     }] : []),
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
       factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) }] : []),
@@ -1075,6 +1083,10 @@ async function init(input) {
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
     }, { projectTrusted: !input.agent?.safeMode });
+    parentMcpConfig = () => ({
+      ordinary: loadMcpConfig({ agentDir, cwd, projectTrusted: settings.isProjectTrusted() }),
+      ...(input.cowork ? { scoped: privateMcpEntries(input.cowork.mcpDir, cwd) } : {}),
+    });
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
     const desktopControlPrompt = input.cowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
@@ -1182,7 +1194,7 @@ async function init(input) {
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
-            ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
+            ? trackMcpTools(coworkMcpFactory(input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
               setMcpNetwork(mcpEntries);
             }), true)
@@ -1599,9 +1611,7 @@ async function execute(input) {
       shellSnapshots.invalidate();
     }
     if (["enabled", "allowNetwork", "elevated"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
-      for (const adapter of sandboxMcpAdapters) {
-        void adapter.invalidate().catch(error => emit({ type: "notice", message: error.message }));
-      }
+      void sandboxMcp.invalidate().catch(error => emit({ type: "notice", message: error.message }));
     }
     return;
   }

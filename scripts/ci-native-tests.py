@@ -42,6 +42,7 @@ WINDOWS = [
         'tests.test_desktop_plugins.DesktopPluginTests.test_application_close_releases_default_scheduler_lock_before_returning',
     'tests.test_desktop_plugins.GitDemoTests.test_git_status_diff_stage_unstage_and_history_on_disposable_repository',
     'tests.test_pi.PiTests.test_all_native_tools_and_optional_extensions_reach_model_after_reload_and_resume',
+    'tests.test_pi.PiTests.test_cowork_children_share_server_without_parent_mcp_tools',
     'tests.test_pi.PiTests.test_desktop_steering_interrupts_shell_and_preserves_followup',
     'tests.test_change_review.ReviewTests.test_empty_unchanged_long_lines_literal_names_and_symlinks',
 ]
@@ -51,6 +52,10 @@ UNIX = [
 ]
 
 NODE_HOST = [
+    ('mcp-connection-pool', 'MCP children share a real stdio process and outlive the parent lease'),
+    ('mcp-connection-pool', 'MCP shared clients cancel only the initiating child request'),
+    ('mcp-connection-pool', 'MCP cwd and private config partition connections and roots'),
+    ('mcp-connection-pool', 'MCP child resource tools only reach allowlisted servers'),
     ('background-jobs', 'real background lifecycle: deadline, exit status, distinct files and byte cursors'),
     ('background-jobs', 'kill by job ID stops only its owned tree; session disposal leaves another manager alone'),
     ('package-install', 'cancellation terminates only the owned installer and its descendant'),
