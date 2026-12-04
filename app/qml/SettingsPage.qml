@@ -18,8 +18,12 @@ Item {
     CommonProviderDialog { id: commonProviders }
     property string mappingSignature: ""
     property string mappingProviderId: ""
-    readonly property var mappingProviders: backend.config.providers.filter(p =>
-        (!p.generationOnly || p.embeddingOnly) && !["image", "speech", "video", "transcription"].includes(p.api))
+    property string loadedMappingProviderId: ""
+    property bool mappingDirty: false
+    property var mappingDrafts: ({})
+    readonly property var apiProviders: visible && tab === 0 ? backend.apiProviderSettings : []
+    readonly property var mappingProviders: visible && tab === 1 ? backend.config.providers.filter(p =>
+        (!p.generationOnly || p.embeddingOnly) && !["image", "speech", "video", "transcription"].includes(p.api)) : []
     readonly property var mappingAccount: mappingProviders.find(p => p.id === mappingProviderId) || null
     readonly property bool mappingEmbeddingOnly: !!(mappingAccount && mappingAccount.embeddingOnly)
     property bool modelGroupOpen: false
@@ -71,6 +75,8 @@ Item {
         } else editProvider(p)
     }
     function openMappingProvider(identifier) {
+        stashMappingDraft()
+        if (identifier && tab !== 1) tabSelected(1)
         mappingProviderId = identifier
         Qt.callLater(() => {
             const flick = settingsScroll.contentItem
@@ -78,20 +84,78 @@ Item {
             flick.contentY = Math.max(0, Math.min(top, flick.contentHeight - flick.height))
         })
     }
+    function mappingSnapshot() {
+        const rows = []
+        for (let i = 0; i < mappingRows.count; ++i) {
+            const row = mappingRows.get(i)
+            rows.push({provider:row.provider, upstream:row.upstream, alias:row.alias, api:row.api,
+                contextWindowText:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
+                providerContextWindow:row.providerContextWindow, visionValue:row.visionValue, visionAuto:row.visionAuto,
+                reasoningLevelsJson:row.reasoningLevelsJson, reasoningLevelsAuto:row.reasoningLevelsAuto,
+                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto})
+        }
+        return rows
+    }
+    function stashMappingDraft() {
+        if (mappingDirty && loadedMappingProviderId)
+            mappingDrafts[loadedMappingProviderId] = {signature:mappingSignature, rows:mappingSnapshot()}
+    }
+    function saveMappingDrafts() {
+        stashMappingDraft()
+        const drafts = {}
+        for (const p of mappingProviders) {
+            const draft = mappingDrafts[p.id]
+            if (!draft || draft.signature !== JSON.stringify([p.id, p.models])) continue
+            drafts[p.id] = draft.rows.map(row => ({upstream:row.upstream, alias:row.alias,
+                contextWindow:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
+                vision:row.visionValue, visionAuto:row.visionAuto, reasoningLevels:JSON.parse(row.reasoningLevelsJson),
+                reasoningLevelsAuto:row.reasoningLevelsAuto, reasoningFormat:row.reasoningFormat,
+                reasoningFormatAuto:row.reasoningFormatAuto}))
+        }
+        if (Object.keys(drafts).length && backend.saveMappingDrafts(JSON.stringify(drafts))) {
+            mappingDirty = false
+            mappingDrafts = ({})
+        }
+    }
     function reloadMappings() {
-        const signature = JSON.stringify(mappingProviders.map(p => ({id:p.id, name:p.name, models:p.models})))
+        if (!visible || tab !== 1) return
+        const provider = mappingAccount
+        const signature = provider ? JSON.stringify([provider.id, provider.models]) : ""
         if (signature === mappingSignature) return
         mappingSignature = signature
-        if (mappingProviderId && !mappingProviders.some(p => p.id === mappingProviderId)) mappingProviderId = ""
+        loadedMappingProviderId = provider ? provider.id : ""
+        mappingDirty = false
         mappingRows.clear()
-        mappingProviders.forEach(p => p.models.forEach(m => mappingRows.append({provider:p.id, providerName:p.name, upstream:m.upstream, alias:m.alias, contextWindowText:String(m.contextWindow), contextWindowAuto:m.contextWindowAuto, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision, visionAuto:m.visionAuto, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", api:p.api || ""})))
+        if (!provider) return
+        const draft = mappingDrafts[provider.id]
+        if (draft && draft.signature === signature) {
+            for (const row of draft.rows) mappingRows.append(row)
+            mappingDirty = true
+            return
+        }
+        delete mappingDrafts[provider.id]
+        for (const model of provider.models) {
+            mappingRows.append({provider:provider.id, upstream:model.upstream, alias:model.alias,
+                contextWindowText:String(model.contextWindow), contextWindowAuto:model.contextWindowAuto,
+                providerContextWindow:Number(model.providerContextWindow || 0), visionValue:model.vision,
+                visionAuto:model.visionAuto, reasoningLevelsJson:JSON.stringify(model.reasoningLevels || Reasoning.defaults),
+                reasoningLevelsAuto:model.reasoningLevelsAuto === true || model.reasoningLevels === undefined,
+                reasoningFormat:model.reasoningFormat || "openai", reasoningFormatAuto:model.reasoningFormatAuto !== false,
+                api:provider.api || ""})
+        }
     }
-    Component.onCompleted: reloadMappings()
-    onMappingProvidersChanged: Qt.callLater(reloadMappings)
+    function setMappingField(index, name, value) {
+        mappingRows.setProperty(index, name, value)
+        mappingDirty = true
+    }
+    onMappingAccountChanged: Qt.callLater(reloadMappings)
     ListModel { id: mappingRows }
     ModelReasoningDialog {
         id: mappingReasoning; objectName: "mappingModelReasoning"
-        onConfirmed: (rowIndex, levelsJson, levelsAuto, format, formatAuto) => mappingRows.set(rowIndex, {reasoningLevelsJson:levelsJson, reasoningLevelsAuto:levelsAuto, reasoningFormat:format, reasoningFormatAuto:formatAuto})
+        onConfirmed: (rowIndex, levelsJson, levelsAuto, format, formatAuto) => {
+            mappingRows.set(rowIndex, {reasoningLevelsJson:levelsJson, reasoningLevelsAuto:levelsAuto, reasoningFormat:format, reasoningFormatAuto:formatAuto})
+            root.mappingDirty = true
+        }
     }
     ColumnLayout {
         anchors.fill: parent; anchors.leftMargin: 40; anchors.rightMargin: 40; anchors.topMargin: 19; anchors.bottomMargin: 24; spacing: 0
@@ -197,7 +261,17 @@ Item {
                         }
                         onClicked: root.openModelGroup(true)
                     }
-                    ProviderPluginsSection { visible: !root.multimodalOpen; width: parent.width }
+                    ProviderPluginsSection {
+                        visible: !root.multimodalOpen; width: parent.width
+                        onAccountOpened: card => {
+                            const flick = settingsScroll.contentItem
+                            const position = card.mapToItem(flick, 0, 0).y
+                            if (position + Math.min(card.height, 150) <= flick.height) return
+                            flick.cancelFlick()
+                            flick.contentY = Math.min(flick.contentY + position - 14,
+                                Math.max(0, flick.contentHeight - flick.height))
+                        }
+                    }
                     SectionCard {
                         objectName: "commonProvidersSection"
                         visible: !root.multimodalOpen
@@ -216,7 +290,7 @@ Item {
                             }
                             ProviderAccountList {
                                 objectName: "commonProviderAccounts"; Layout.fillWidth: true
-                                accounts: backend.config.providers.filter(p => (p.api === "openai" || p.api === "anthropic") && !!p.presetId)
+                                accounts: root.apiProviders.filter(p => !!p.presetId)
                                 editing: root.editingProvider; editingId: root.editId
                                 onEditProvider: provider => root.toggleProvider(provider)
                             }
@@ -233,10 +307,11 @@ Item {
                                 Item { Layout.fillWidth: true }
                                 ActionButton { objectName: "addProviderButton"; text: I18n.t("添加供应商"); glyph: "plus"; onClicked: root.editProvider(null) }
                             }
-                            Text { font.family: Theme.fontFamily; visible: backend.config.providers.filter(p => (p.api === "openai" || p.api === "anthropic") && !p.presetId).length === 0 && (!root.editingProvider || root.editingCommon); text: I18n.t("暂无 API 供应商"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.topMargin: 8; Layout.bottomMargin: 8 }
+                            Text { font.family: Theme.fontFamily; visible: root.visible && root.tab === 0 && !ordinaryProviders.accounts.length && (!root.editingProvider || root.editingCommon); text: I18n.t("暂无 API 供应商"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.topMargin: 8; Layout.bottomMargin: 8 }
                             ProviderAccountList {
                                 objectName: "apiProviderAccounts"; Layout.fillWidth: true
-                                accounts: backend.config.providers.filter(p => (p.api === "openai" || p.api === "anthropic") && !p.presetId)
+                                id: ordinaryProviders
+                                accounts: root.apiProviders.filter(p => !p.presetId)
                                 editing: root.editingProvider; editingId: root.editId
                                 onEditProvider: provider => root.toggleProvider(provider)
                             }
@@ -296,8 +371,8 @@ Item {
                                     id: mappingDelegate
                                     required property int index
                                     required property string provider
-                                    readonly property bool pluginModel: { const p = backend.config.providers.find(p => p.id === provider); return p ? p.api === "plugin" : false }
-                                    required property string providerName
+                                    required property string api
+                                    readonly property bool pluginModel: api === "plugin"
                                     required property string upstream
                                     required property string alias
                                     required property string contextWindowText
@@ -312,11 +387,11 @@ Item {
                                     width: parent ? parent.width : 0; spacing: 4
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 14
-                                        InputField { objectName: "mappingModelId_" + mappingDelegate.index; readOnly: mappingDelegate.pluginModel; text: mappingDelegate.upstream; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "upstream", text) }
+                                        InputField { objectName: "mappingModelId_" + mappingDelegate.index; readOnly: mappingDelegate.pluginModel; text: mappingDelegate.upstream; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: root.setMappingField(mappingDelegate.index, "upstream", text) }
                                         Glyph { name: "arrow-right"; width: Theme.icon(24); height: Theme.icon(17) }
-                                        InputField { objectName: "mappingAlias_" + mappingDelegate.index; text: mappingDelegate.alias; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "alias", text) }
+                                        InputField { objectName: "mappingAlias_" + mappingDelegate.index; text: mappingDelegate.alias; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: root.setMappingField(mappingDelegate.index, "alias", text) }
                                         ActionButton { objectName: "mappingModelSettings_" + mappingDelegate.index; visible: !root.mappingEmbeddingOnly; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: mappingReasoning.edit(mappingDelegate.index, mappingDelegate.alias || mappingDelegate.upstream, mappingDelegate.reasoningLevelsJson, mappingRows.get(mappingDelegate.index), mappingDelegate.provider, mappingRows.get(mappingDelegate.index).api) }
-                                        ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: mappingRows.remove(mappingDelegate.index) }
+                                        ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: { root.mappingDirty = true; mappingRows.remove(mappingDelegate.index) } }
                                     }
                                     RowLayout {
                                         visible: !root.mappingEmbeddingOnly; Layout.fillWidth: true; spacing: 8
@@ -327,13 +402,13 @@ Item {
                                             objectName: "mappingContext_" + mappingDelegate.index
                                             Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; customText: mappingDelegate.contextWindowText; automatic: mappingDelegate.contextWindowAuto; providerTokens: mappingDelegate.providerContextWindow
-                                            onEdited: (value, automatic) => { mappingRows.setProperty(mappingDelegate.index, "contextWindowText", value); mappingRows.setProperty(mappingDelegate.index, "contextWindowAuto", automatic) }
+                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "contextWindowText", value); root.setMappingField(mappingDelegate.index, "contextWindowAuto", automatic) }
                                         }
                                         VisionField {
                                             objectName: "mappingVision_" + mappingDelegate.index
                                             Layout.leftMargin: 12; Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; visionEnabled: mappingDelegate.visionValue; automatic: mappingDelegate.visionAuto
-                                            onEdited: (value, automatic) => { mappingRows.setProperty(mappingDelegate.index, "visionValue", value); mappingRows.setProperty(mappingDelegate.index, "visionAuto", automatic) }
+                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "visionValue", value); root.setMappingField(mappingDelegate.index, "visionAuto", automatic) }
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
@@ -341,10 +416,10 @@ Item {
                                 }
                             }
                             RowLayout { Layout.fillWidth: true; spacing: 10
-                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) mappingRows.append({provider:p.id, providerName:p.name, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, savedAlias:"", api:p.api || ""}) } }
+                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || ""}) } } }
                                 ActionButton { objectName: "refreshProviderModelsButton"; text: I18n.t("刷新模型信息"); glyph: "refresh"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: backend.refreshProviderModels(root.mappingProviderId) }
                                 Item { Layout.fillWidth: true }
-                                ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: { let rows = []; for(let i=0;i<mappingRows.count;i++) { let m=mappingRows.get(i); rows.push({provider:m.provider,upstream:m.upstream,alias:m.alias,contextWindow:m.contextWindowText,contextWindowAuto:m.contextWindowAuto,vision:m.visionValue,visionAuto:m.visionAuto, reasoningLevels:JSON.parse(m.reasoningLevelsJson), reasoningLevelsAuto:m.reasoningLevelsAuto, reasoningFormat:m.reasoningFormat, reasoningFormatAuto:m.reasoningFormatAuto}) } backend.saveMappings(JSON.stringify(rows)) } }
+                                ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: root.saveMappingDrafts() }
                             }
                             }
                         }
