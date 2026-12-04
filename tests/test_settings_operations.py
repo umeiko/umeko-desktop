@@ -128,6 +128,14 @@ class SettingsOperationTests(unittest.TestCase):
         self.assertEqual(Path(guide['entry']).name, 'generation-providers.md')
         self.assertIn('plugins.import', guide['document'])
         self.assertIn('generation.configure', guide['document'])
+        self.assertIn('voiceInputEnabled', guide['document'])
+        settings_guide = self.execute('help', {'topic': 'settings'})
+        self.assertTrue(settings_guide['ok'], settings_guide)
+        self.assertIn('desktop.configure', settings_guide['document'])
+        self.assertIn('subagentConcurrency', settings_guide['document'])
+        catalog = self.execute('operations.list', {'prefix': 'generation.'})
+        self.assertIn('generation.get', catalog['reads'])
+        self.assertIn('generation.configure', catalog['operations'])
 
         caller = self.b._view
         caller.busy = True
