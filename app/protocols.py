@@ -55,8 +55,10 @@ def anthropic_usage_to_openai(usage):
     write = usage.get("cache_creation_input_tokens") or 0
     prompt = (usage.get("input_tokens") or 0) + read + write
     output = usage.get("output_tokens") or 0
-    return {"prompt_tokens": prompt, "completion_tokens": output, "total_tokens": prompt + output,
-            "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": write}}
+    result = {"prompt_tokens": prompt, "completion_tokens": output, "total_tokens": prompt + output}
+    if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
+        result["prompt_tokens_details"] = {"cached_tokens": read, "cache_write_tokens": write}
+    return result
 
 
 def openai_usage_to_anthropic(usage):
