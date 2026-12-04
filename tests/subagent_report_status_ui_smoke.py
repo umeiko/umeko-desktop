@@ -211,13 +211,17 @@ def main():
         mocks.enter_context(patch('app.desktop_plugins.DesktopPlugins.start', lambda *_: None))
         # Observe native Pi run boundaries of every session, tagged by session id.
         observer = sandbox / 'observe-pi.mjs'
-        native_module = ROOT / 'runtime/releases' / pi_runtime.RELEASE_NAME / 'node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js'
+        release = ROOT / 'runtime/releases' / pi_runtime.RELEASE_NAME
+        native_module = release / 'node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js'
+        writer_module = release / 'desktop-output.mjs'
         observer.write_text('''const {AgentSession} = await import(''' + json.dumps(native_module.as_uri()) + ''');
+const {desktopEventWriter} = await import(''' + json.dumps(writer_module.as_uri()) + ''');
+const emit = desktopEventWriter();
 const original = AgentSession.prototype._emit;
 AgentSession.prototype._emit = function(event) {
   if (['agent_start','agent_end','agent_settled'].includes(event.type))
-    process.stdout.write(JSON.stringify({type:'pi_event', event:event.type,
-      session:this.sessionManager?.getSessionId?.() || ''})+'\\n');
+    emit({type:'pi_event', event:event.type,
+      session:this.sessionManager?.getSessionId?.() || ''});
   return original.call(this, event);
 };
 ''', encoding='utf-8')
