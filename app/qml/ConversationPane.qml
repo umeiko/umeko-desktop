@@ -1264,6 +1264,8 @@ Item {
                                 activity: modelData.activity || []
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                liveReply: pane.current && pane.running && modelData.role === "assistant"
+                                    && messageRow.index === conversation.count - 1
                             }
                             Text {
                                 objectName: "partialIncompleteNotice_" + messageRow.index
