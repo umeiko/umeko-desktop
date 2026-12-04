@@ -38,11 +38,11 @@ Extensions can be enabled globally, enabled for this conversation or temporarily
 
 ## Connect MCP {#connect-mcp}
 
-Configure MCP under **Settings → Agent → Pi**. Paste a `pi mcp add …` command or named `mcpServers` JSON and select global or current-project scope. Enable the MCP extension first. Remote services may require their own credentials.
+1. Open the widget menu at the bottom right of the chat and choose **Plugin management**.
+2. Click **Add MCP** at the top of **Pi capabilities**. Paste the provider's `mcpServers` JSON, a single-server configuration, or a `pi mcp add …` command.
+3. Select **Global · all projects** or **Current project**. Click **Test** if needed, then select **Add** to save.
 
-[![MCP configuration inside Pi settings](/images/mcp-en.png)](/images/mcp-en.png)
-
-*Search for MCP in Pi settings to find server configuration and the add action.*
+The same panel shows the connection status of configured servers. Remote servers may require sign-in. Open a local project to use project scope.
 
 ## Ask the agent to manage it {#ask-the-agent-to-manage-it}
 

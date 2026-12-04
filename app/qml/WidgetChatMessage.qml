@@ -40,7 +40,12 @@ Column {
             id: body; x: root.user || root.message.error ? 14 : 0
             y: root.user ? 11 : root.message.error ? 14 : 0
             width: parent.width-x*2; spacing: 10
-            ActivityHistory { width: parent.width; activity: root.user ? [] : root.message.activity || []; messageIndex: root.messageIndex }
+            ActivityHistory {
+                width: parent.width
+                activity: root.user ? [] : root.message.activity || []
+                messageIndex: root.messageIndex
+                liveReply: root.last && root.busy && root.message.role === "assistant"
+            }
             UserMessageBody { id: userBody; width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""; attachments: root.message.attachments || []; messageIndex: root.messageIndex }
             MessageBody {
                 width: parent.width; messageIndex: root.messageIndex

@@ -155,13 +155,18 @@ test('duplicate native IDs never discard the failed catalog entry', async t => {
   assert.equal(result.errors[0].id, good.id); assert.equal(await fs.readFile(f.source, 'utf8'), encode([header, entry()]));
 });
 
-test('DSH deletion drains the owned transcript and isolated home without needing a catalog file path', async t => {
+test('deleting retired history only removes its owned display snapshot', async t => {
   const f = await fixture(t), home = join(f.profile, 'dsh/profiles/dsh-a');
   const file = join(f.profile, 'dsh/transcripts/dsh-a.json');
   await fs.mkdir(home, { recursive: true }); await fs.mkdir(join(f.profile, 'dsh/transcripts'));
   await fs.writeFile(join(home, 'private.json'), '{}'); await fs.writeFile(file, '{}');
-  await deleteSession({ ...f, session: { id: 'dsh-a', backend: 'dsh', dshHome: home } });
-  await assert.rejects(fs.stat(file)); await assert.rejects(fs.stat(home));
+  const session = { id: 'dsh-a', backend: 'dsh', dshHome: home, file: f.source };
+  const source = await fs.readFile(f.source);
+  await deleteSession({ ...f, session });
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(join(home, 'private.json'), 'utf8'), '{}');
+  assert.deepEqual(await fs.readFile(f.source), source);
+  await assert.rejects(deleteSession({ ...f, session: { ...session, id: '../outside' } }), /会话编号无效/);
 });
 
 test('context edits must contain valid replacement content', async t => {

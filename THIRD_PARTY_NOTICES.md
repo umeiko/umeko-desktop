@@ -143,14 +143,6 @@ Public OpenAI Skills (Apache-2.0), Hermes Skills (MIT), and Archify (Apache-2.0 
 Composer pinyin matching uses pypinyin 0.55.0 (MIT); see `licenses/pypinyin-MIT.txt`.
 Scheduled Tasks bundles tzdata 2026.6 (Apache-2.0) for IANA time zones when system data is unavailable. See `licenses/tzdata-NOTICE.txt` and `licenses/tzdata-APACHE.txt`.
 
-## DeepSeek Harness backend mark
-
-`app/icons/dsh.svg` is the unmodified official whale favicon from `@deepseek-ai/dsh-web-frontend` 0.2.2-rc.1 (`dist/favicon.svg`), published from https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.1/apps/web . Copyright (c) 2026 DeepSeek, MIT; the original license is retained at `licenses/dsh-logo-LICENSE`.
-
-## Agent Client Protocol SDK
-
-The optional DeepSeek Harness backend uses the official `@agentclientprotocol/sdk` 2.4.0, licensed under Apache-2.0. The original license is included in `licenses/acp-sdk-LICENSE`. Source: https://github.com/agentclientprotocol/typescript-sdk.
-
 ## CLI activity animation
 
 The CLI uses the Braille and moon activity frames and frame scheduling from [Kimi Code at 1c684ee](https://github.com/MoonshotAI/kimi-code/tree/1c684ee2b34c316cc6f67080ceca46d804da934c/apps/kimi-code/src/tui), copyright 2026 Moonshot AI (MIT). See `licenses/kimi-code-MIT.txt`.
