@@ -2,15 +2,45 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackgroundJobsExtension, createJobManager } from "../runtime/background-jobs.mjs";
 import { blockedProcessCommand } from "../runtime/process-guard.mjs";
+import { createSubagentExtension } from "../runtime/subagents.mjs";
 
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
+
+test("child disposal releases jobs without an observed status change", async () => {
+  const jobs = createBackgroundJobsExtension({ removeDirectoryOnShutdown: true });
+  const handlers = new Map();
+  const adapter = createSubagentExtension({
+    emit() {},
+    loadPackage: async () => ({ factory() {} }),
+    childSessionFinished: id => jobs.dispose(id),
+  });
+  try {
+    const child = await jobs.getManager("child");
+    const sibling = await jobs.getManager("sibling");
+    await adapter.extension({
+      on() {},
+      events: {
+        on(name, handler) {
+          handlers.set(name, handler);
+          return () => handlers.delete(name);
+        },
+      },
+    });
+    await handlers.get("subagents:child:disposed")({ sessionId: "child" });
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal((await stat(sibling.directory)).isDirectory(), true);
+  } finally {
+    adapter.dispose();
+    await jobs.disposeAll();
+  }
+});
 
 test("process guard blocks image-name and bulk kills, permits explicit positive PIDs", () => {
   const blocked = [
@@ -182,6 +212,27 @@ console.log(child.pid);setInterval(()=>{},1000);`);
     await rm(directory, { recursive: true, force: true });
     await rm(jobs.directory, { recursive: true, force: true });
     await rm(other.directory, { recursive: true, force: true });
+  }
+});
+
+test("a finished child releases its jobs and logs without affecting another session", async () => {
+  const extension = createBackgroundJobsExtension();
+  const child = await extension.getManager("child");
+  const parent = await extension.getManager("parent");
+  try {
+    const job = await child.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const survivor = await parent.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const stopped = extension.dispose("child", { removeDirectory: true });
+    const resumed = extension.getManager("child");
+    await stopped;
+    assert.equal(child.status(job.id).status, "killed");
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal(parent.status(survivor.id).status, "running");
+    assert.ok((await stat(parent.directory)).isDirectory());
+    assert.notEqual((await resumed).directory, child.directory);
+  } finally {
+    await Promise.allSettled([extension.dispose("child", { removeDirectory: true }),
+      extension.dispose("parent", { removeDirectory: true })]);
   }
 });
 

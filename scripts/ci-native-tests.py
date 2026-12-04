@@ -51,6 +51,8 @@ UNIX = [
 ]
 
 NODE_HOST = [
+    ('background-jobs', 'a finished child releases its jobs and logs without affecting another session'),
+    ('background-jobs', 'child disposal releases jobs without an observed status change'),
     ('background-jobs', 'real background lifecycle: deadline, exit status, distinct files and byte cursors'),
     ('background-jobs', 'kill by job ID stops only its owned tree; session disposal leaves another manager alone'),
     ('package-install', 'cancellation terminates only the owned installer and its descendant'),
