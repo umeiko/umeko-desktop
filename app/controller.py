@@ -58,7 +58,7 @@ from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin
-from .multimodal_settings import MULTIMODAL_APIS
+from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin
 
 
 GREETINGS = (
@@ -813,6 +813,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         data["server"].pop("keys", None)
         for provider in data["providers"]:
             provider["hasKey"] = bool(provider.pop("key", ""))
+            provider["embeddingOnly"] = is_embedding_plugin(provider)
             provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], data.get('language', 'zh')))
             for model in provider["models"]:
                 model.update(normalize_model(model))
@@ -2916,7 +2917,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.changed.emit()
             self.toast.emit("模型映射已保存")
             for provider in providers:
-                self._reasoning_discovery.refresh(provider['id'], force=False)
+                if not is_embedding_plugin(provider):
+                    self._reasoning_discovery.refresh(provider['id'], force=False)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
