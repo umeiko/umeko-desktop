@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
 from app.integration import Completion
 from app.voice_input import CHUNK_SAMPLES, TARGET_SAMPLE_RATE
 
@@ -131,6 +132,26 @@ def main():
         window = engine.rootObjects()[0]
         try:
             window.resize(1320, 900)
+            window.setProperty("page", "chat")
+            until(lambda: find(window, "voiceInputButton").isVisible())
+            prompt = find(window, "promptInput")
+            prompt.setProperty("text", "原有草稿")
+            assert find(window, "voiceUnavailableBadge").isVisible()
+            microphone = find(window, "voiceInputArea")
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             microphone.mapToScene(microphone.boundingRect().center()).toPoint())
+            deploy = find(window, "draftVoiceSetup")
+            until(deploy.isVisible)
+            snap(window, ART_DIR / "umeko_voice_setup_popup.png")
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             deploy.mapToScene(deploy.boundingRect().center()).toPoint())
+            draft = prompt.property("text")
+            assert "原有草稿" not in draft
+            assert "https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip" in draft
+            assert "umeko-asr.zip.sha256" in draft and "https://github.com/umeiko/umeko-desktop" in draft
+            assert "generation.configure" in draft and "transcription.voiceInputEnabled" in draft
+            assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
+            prompt.setProperty("text", "")
             # Configure a chat LLM for optional correction + a plugin transcription model
             assert backend.saveProvider("", "Chat LLM", "openai", "http://127.0.0.1:9/v1", "sk-test", "gpt-test")
             llm = backend.transcriptionCorrectionModels[0]
@@ -183,6 +204,7 @@ def main():
             # 2. Switch to chat page and verify mic button is visible
             window.setProperty("page", "chat")
             until(lambda: find(window, "voiceInputButton").isVisible())
+            assert not find(window, "voiceUnavailableBadge").isVisible()
             snap(window, ART_DIR / "umeko_chat_voice_idle.png")
 
             # 3. Route 1: Click mic -> stream partials -> capture recording UI -> click stop -> verify final + correction

@@ -45,13 +45,16 @@ with tempfile.TemporaryDirectory(prefix='umeko-composer-195-') as folder:
             field.setProperty('text', '验证主聊天输入栏布局')
             field.forceActiveFocus()
             send = find('sendButton')
+            microphone = find('voiceInputButton')
             status = find('composerStatus')
             row = find('composerSendControls')
             QTest.qWait(180)
             assert send.isVisible()
             if phase == 'after':
                 assert not status.isVisible()
-                assert abs(row.width() - send.width()) <= 0.5, (row.width(), send.width())
+                assert microphone.isVisible() and not microphone.property('available')
+                expected_width = send.width() + microphone.width() + row.property('spacing')
+                assert abs(row.width() - expected_width) <= 0.5, (row.width(), expected_width)
             elif size == 'wide':
                 assert status.isVisible() and 'Alt+Enter' in status.property('text')
                 assert row.width() > send.width()

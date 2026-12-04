@@ -15,6 +15,7 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `generation.get` | 无 | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
@@ -85,6 +86,7 @@
 | `plugins.refreshModels` | `id: string` | provider | 是 |
 | `plugins.config` | `id: string`, `config: json` | provider | 否 |
 | `plugins.models` | `id: string`, `models: json` | provider | 否 |
+| `plugins.generationModels` | `id: string`, `kind: string`, `config: json` | provider | 否 |
 | `plugins.resource` | `kind: string` | 无 | 否 |
 | `plugins.exportResource` | `kind: string`, `path: string` | 无 | 否 |
 | `widgets.list`（仅 python） | `activeOnly: boolean=false` | 无 | 否 |
@@ -164,4 +166,6 @@ reasoningEffort 省略或空字符串时保留当前配置；inherit 删除配�
 
 Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。
 
-`plugins.*` 管理 Provider 插件；`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`widget`、`agents` 或 `command_rules`。
+`generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。
+
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`widget`、`agents` 或 `command_rules`。
