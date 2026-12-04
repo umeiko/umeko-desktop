@@ -37,7 +37,8 @@ from .chat_model import ChatModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
-from .model_groups import GROUP_MODEL, GROUP_PROVIDER, GROUP_SELECTION, MAX_MEMBERS, configured_members, member_key, settings as group_settings
+from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SELECTION, MAX_MEMBERS,
+                           configured_members, member_key, settings as group_settings)
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
 from .thinking_formats import FORMAT_OPTIONS
@@ -812,12 +813,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 data.update(selectedProvider="", selectedModel="")
         data["server"].pop("keys", None)
         for provider in data["providers"]:
-            provider["hasKey"] = bool(provider.pop("key", ""))
-            provider["embeddingOnly"] = is_embedding_plugin(provider)
-            provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], data.get('language', 'zh')))
-            for model in provider["models"]:
-                model.update(normalize_model(model))
+            self._public_provider_settings(provider)
         return data
+
+    def _public_provider_settings(self, provider):
+        provider["hasKey"] = bool(provider.pop("key", ""))
+        provider["embeddingOnly"] = is_embedding_plugin(provider)
+        provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
+        for model in provider["models"]:
+            model.update(normalize_model(model))
+        return provider
+
+    @Property("QVariantList", notify=changed)
+    def apiProviderSettings(self):
+        return [self._public_provider_settings(copy.deepcopy(provider)) for provider in self.store.data["providers"]
+                if provider["api"] in ("openai", "anthropic")]
 
     @Property(int, notify=layoutChanged)
     def sidebarWidth(self):
@@ -2672,7 +2682,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self.modelGroupSelected
 
     @Slot(bool, str, result=bool)
-    def saveModelGroup(self, enabled, raw):
+    @Slot(bool, str, str, result=bool)
+    def saveModelGroup(self, enabled, raw, routing=None):
         if any(record.provider == GROUP_PROVIDER
                and (record.busy or record.subagents_active)
                for record in self._pool.records.values()):
@@ -2683,6 +2694,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if not isinstance(requested, list) or len(requested) > MAX_MEMBERS:
                 return False
             settings = self.modelGroup
+            routing = settings["routing"] if routing is None else routing
+            if routing not in GROUP_ROUTING:
+                return False
             allowed = {member_key(row): {"off", *row["levels"]} for row in settings["choices"]}
             allowed.update((member_key(row), {row["effort"]}) for row in settings["members"] if not row["available"])
             seen, members = set(), []
@@ -2697,7 +2711,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return False
         previous = self.store.data["modelGroup"]
-        updated = {"enabled": enabled, "members": members}
+        updated = {"enabled": enabled, "members": members, "routing": routing}
         if previous == updated:
             return True
         descriptor = self.gateway.model_group_descriptor()
@@ -2892,14 +2906,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return {'provider': provider_id, 'model': alias, 'enabled': enabled}
 
     @Slot(str, result=bool)
-    def saveMappings(self, raw):
+    def saveMappings(self, raw, provider_id=""):
         try:
-            if self._models_busy():
+            if self._models_busy(provider_id or None):
                 raise ValueError("会话正在使用模型映射，结束后可修改")
             rows = json.loads(raw)
-            providers = copy.deepcopy(self.store.data["providers"])
+            providers = self.store.data["providers"]
+            targets = [p for p in providers if not provider_id or p["id"] == provider_id]
+            if not targets:
+                return False
             seen = set()
-            for p in providers:
+            if provider_id:
+                seen.update(m["alias"] for p in providers if p["id"] != provider_id for m in p["models"])
+            updated = {}
+            for p in targets:
                 if p["api"] == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
                     continue
                 if p["api"] == "plugin":
@@ -2910,24 +2930,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     raise ValueError("已有模型的供应商至少需要一个模型映射")
                 if p["api"] == "plugin" and {m["upstream"] for m in models} != {m["upstream"] for m in p["models"]}:
                     raise ValueError("插件的模型 ID 请在账号页通过刷新获取")
-                p["models"] = models
-            changed_providers = [p['id'] for p in providers
-                                 if p['models'] != self.gateway.provider(p['id'])['models']]
-            self.store.data["providers"] = providers
+                if models != p["models"]:
+                    updated[p["id"]] = {**p, "models": models}
+            self.store.data["providers"] = [updated.get(p["id"], p) for p in providers]
             self._provider_plugins.repair_selection()
             self.store.save()
-            for provider_id in changed_providers:
-                self.gateway.compatibility.clear_provider(provider_id)
+            for identifier in updated:
+                self.gateway.compatibility.clear_provider(identifier)
             self._restart_pi()
             self.changed.emit()
             self.toast.emit("模型映射已保存")
-            for provider in providers:
+            for provider in updated.values():
                 if not is_embedding_plugin(provider):
                     self._reasoning_discovery.refresh(provider['id'], force=False)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
             return False
+
+    @Slot(str, str, result=bool)
+    def saveProviderMappings(self, provider_id, raw):
+        return bool(provider_id) and self.saveMappings(raw, provider_id)
 
     def _new_proxy_listener(self, settings):
         return LocalServer(self.gateway, settings["port"], host="0.0.0.0" if settings["lan"] else "127.0.0.1",
