@@ -190,6 +190,8 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
             } catch (error) {
               result = {ok: false, error: error.message};
             }
+          } else if (params.operation === 'system.get') {
+            result = await this.request(params.operation, args, signal);
           } else result = await (remoteOperation?.(params.operation, args, signal, onUpdate) ?? this.request(params.operation, args, signal));
           return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.ok === false };
         },

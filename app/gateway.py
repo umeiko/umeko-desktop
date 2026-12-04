@@ -69,7 +69,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("供应商返回重定向；请直接填写最终 API 地址")
 
 
-# Align default idle timeout and retry ceilings with Codex CLI / DSH / Pi.
+# Align default idle timeout and retry ceilings with Codex CLI and Pi.
 DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
 MIN_STREAM_IDLE_TIMEOUT_MS = 10_000
 MAX_STREAM_IDLE_TIMEOUT_MS = 1_800_000

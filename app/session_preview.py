@@ -5,7 +5,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
-from .transcripts import preview
+from .legacy_history import is_history_only, read_history
 from .pi_sessions import clean_extension_modes, clean_skill_modes, clean_blocked_tools
 
 
@@ -54,7 +54,7 @@ class SessionPreview(QObject):
         if now - self.last_prefetch.get(session_id, -PREFETCH_SECONDS) < PREFETCH_SECONDS:
             return
         saved = next((row for row in self.controller._sessions if row['id'] == session_id), None)
-        if not saved or not saved.get('file') or saved.get('backend') == 'dsh':
+        if not saved or not saved.get('file') or is_history_only(saved):
             return
         record = self.controller._pool.find(session_id)
         if record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source()):
@@ -136,7 +136,9 @@ class SessionPreview(QObject):
             try:
                 saved = job['saved']
                 file = saved.get('file')
-                if file:
+                if is_history_only(saved):
+                    result['messages'] = read_history(self.controller.store.directory, saved['id'])
+                elif file:
                     repository = self.controller.transcripts
                     def cancelled():
                         return (self.epoch != job['epoch'] or self.controller._closing
@@ -146,7 +148,7 @@ class SessionPreview(QObject):
                         snapshot = repository.open_recent(file, cancelled=cancelled, messages=RECENT_MESSAGES)
                     result['snapshot'] = snapshot or repository.open(file, cancelled=cancelled)
                 else:
-                    result['messages'], result['tree'] = preview(file) if file else (copy.deepcopy(saved.get('messages', [])), [])
+                    result['messages'], result['tree'] = copy.deepcopy(saved.get('messages', [])), []
             except Exception:
                 result['error'] = True
             try:
@@ -199,7 +201,9 @@ class SessionPreview(QObject):
             fresh = record is None
             record = record or self.controller._new_view(saved.get('workspace', ''))
             record.cowork = saved.get('cowork', '')
-            record.id, record.file, record.title = saved['id'], saved.get('file', ''), saved['title']
+            record.history_only = is_history_only(saved)
+            record.id, record.title = saved['id'], saved['title']
+            record.file = '' if record.history_only else saved.get('file', '')
             record.extension_modes = clean_extension_modes(self.controller.store.data['sessionMeta'].get(saved['id'],{}).get('extensionModes'))
             record.skill_modes = clean_skill_modes(self.controller.store.data['sessionMeta'].get(saved['id'],{}).get('skillModes'))
             record.blocked_tools = clean_blocked_tools(self.controller.store.data['sessionMeta'].get(saved['id'],{}).get('blockedTools'))
@@ -217,7 +221,7 @@ class SessionPreview(QObject):
             self.controller._pool.records[record.key] = record
             record.history_pending, record.history_wanted = None, False
         self.cancel()
-        if read_only:
+        if read_only or record.history_only:
             self.controller._activate(record)
         else:
             self.controller.openSession(saved['id'])

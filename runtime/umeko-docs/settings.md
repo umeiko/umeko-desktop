@@ -66,11 +66,7 @@ Umeko 还提供以下设置操作。先用 `operations.list` 查询当前应用�
 | 操作 | 参数与应用方式 |
 | --- | --- |
 | `sessions.cache` | `size` 为 0–2147483647 的整数，立即保存并调整空闲会话缓存。默认 3；设为 0 时仍保留当前空闲会话，运行中和等待审批的会话继续保留。 |
-| `network.requestHeaders` | `headers` 是由 `id`、`name`、`value`、`enabled` 组成的数组，最多 32 项。保存后用于后续内置模型请求。`{{apiKey}}` 在发送时替换为当前供应商密钥。插件和 dsh 使用各自的请求头配置。 |
-| `dsh.path` | `path` 为本机运行时路径；空字符串恢复自动查找。保存后按页面提示检查运行时。 |
-| `dsh.useOwnConfig` | `enabled` 为布尔值；开启后使用 dsh 自身 ACP 配置中的模型与凭据，关闭后使用 Umeko 配置。模型来源在新 dsh 会话开始后固定。 |
-| `sessions.backend` | `value` 为 `pi` 或 `dsh`，只可修改尚无会话 ID、消息且空闲的当前草稿。 |
-| `sessions.dshModel` | `value` 为 dsh ACP 返回的模型选项值；用于已就绪、空闲且采用 dsh 自身配置的会话。 |
+| `network.requestHeaders` | `headers` 是由 `id`、`name`、`value`、`enabled` 组成的数组，最多 32 项。保存后用于后续内置模型请求。`{{apiKey}}` 在发送时替换为当前供应商密钥。插件管理自己的请求头。 |
 | `documents.previewMode` | `fileType` 为 `markdown` 或 `html`，`mode` 为 `source` 或 `rendered`，保存该类文档的预览偏好并应用到预览。 |
 
 预览版安装、更新、正式版与预览版切换，以及通道重启继续由用户在“关于”页面确认。用户可以在页面查看运行前提、下载和重启的具体影响。

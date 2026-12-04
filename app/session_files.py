@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Sl
 import shiboken6
 
 from .pi_runtime import node_executable, CREATE_NO_WINDOW
+from .legacy_history import is_history_only
 
 
 class SessionFiles(QObject):
@@ -224,7 +225,6 @@ class SessionFiles(QObject):
         b._subagents.forget(records)
         b._side_chat.forget(records)
         for record in records: b._pool.retire(record)
-        writers = tuple(b._dsh_history.pending)
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
         if cowork_id:
             payload['cowork'] = cowork_id
@@ -239,13 +239,11 @@ class SessionFiles(QObject):
                 payload['excludedSessionIds'] = sorted(excluded)
         self._job = (payload, {'project': project_id, 'cowork': cowork_id, 'records': records})
         def work():
-            # A pending large-history index must finish before its database
-            # is removed, otherwise it could recreate the deleted cache.
-            for future in writers: future.result(timeout=15)
             from .side_chat import side_chat_file
             for session in sessions:
-                if session.get('file'): b.transcripts.discard(session['file'])
-                if session.get('file'): side_chat_file(session['file']).unlink(missing_ok=True)
+                if session.get('file') and not is_history_only(session):
+                    b.transcripts.discard(session['file'])
+                    side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore

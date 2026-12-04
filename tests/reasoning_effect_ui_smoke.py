@@ -18,19 +18,12 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
-from PySide6.QtCore import QObject, Property, Q_ARG, Q_RETURN_ARG, QEventLoop, QMetaObject, QTimer, QUrl
+from PySide6.QtCore import QObject, Q_ARG, Q_RETURN_ARG, QEventLoop, QMetaObject, QTimer, QUrl
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWidgets import QApplication
 
-from reasoning_detection_ui_smoke import Backend as BaseBackend, PROVIDER
-
-
-class Backend(BaseBackend):
-    sessionBackend = Property(str, lambda self: "pi", constant=True)
-    canChooseBackend = Property(bool, lambda self: True, constant=True)
-    dshOwnConfig = Property(bool, lambda self: False, constant=True)
-    dshRuntime = Property("QVariantMap", lambda self: {}, constant=True)
+from reasoning_detection_ui_smoke import Backend, PROVIDER
 
 
 def run(results, shots):

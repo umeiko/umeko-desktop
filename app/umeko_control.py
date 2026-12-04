@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
+from .system_snapshot import request_snapshot
 from .themes import BASES
 
 
@@ -78,7 +79,6 @@ class UmekoControl(QObject):
         if mode == 'target':
             record = self.b._pool.find(args['sessionId']) if args.get('sessionId') else caller or self.b._view
             return bool(record and record.busy)
-        if spec.get('target') == 'dsh' and self.b.dshRuntime.busy: return True
         if spec.get('target') == 'management' and (self.b.piManagement.busy or self.b.kernelBusy): return True
         if spec.get('method') == 'checkKernel' and (self.b._view.busy or self.b.kernelBusy): return True
         if mode == 'all' and (any(r.busy for r in records) or self.b.piManagement.busy or self.b.kernelBusy): return True
@@ -237,6 +237,14 @@ class UmekoControl(QObject):
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
                 if result is None:
                     return None
+            elif operation == 'system.get':
+                if reply is None or not caller or not caller.process:
+                    raise ValueError('system.get 必须在会话中单独调用')
+                if args:
+                    raise ValueError('system.get 无需参数')
+                result = request_snapshot(self.b, caller, lambda value: reply({'operation': operation, **value}), self)
+                if result is None:
+                    return None
             else:
                 widget_reply = None
                 if operation == 'widgets.call' and reply is not None:
@@ -318,7 +326,7 @@ class UmekoControl(QObject):
         if operation == 'operations.list':
             prefix = args.get('prefix', '')
             return {'operations': {name: spec for name, spec in self.operations.items() if name.startswith(prefix)},
-                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
+                    'reads': ['settings.get', 'providers.list', 'models.list', 'characters.list', 'characters.get', 'characters.config', 'plugins.list', 'plugins.getConfig', 'themes.list', 'projects.list', 'sessions.list', 'sessions.get', 'mcp.get', 'status.get', 'jobs.get', 'system.get', *[name for name,spec in self.operations.items() if spec.get('read')]]}
         if operation == 'batch':
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
@@ -445,7 +453,6 @@ class UmekoControl(QObject):
         if operation == 'appearance.fontScale' and not .3 <= args['scale'] <= 2: raise ValueError('scale must be 0.3-2')
         if operation == 'appearance.lineSpacing' and args['spacing'] not in ('compact', 'standard', 'relaxed'): raise ValueError('Invalid line spacing')
         if operation == 'sessions.cache' and not 0 <= args['size'] <= 2147483647: raise ValueError('size must be an integer from 0 to 2147483647')
-        if operation == 'sessions.backend' and args['value'] not in ('pi', 'dsh'): raise ValueError('value must be pi or dsh')
         if operation == 'desktop.startup' and not b.loginStartup.state.get('available'): raise ValueError(b.loginStartup.state.get('reason') or 'Login startup settings are unavailable')
         if operation == 'documents.previewMode' and (args['fileType'] not in ('markdown', 'html') or args['mode'] not in ('source', 'rendered')): raise ValueError('Invalid document preview mode')
         if operation == 'desktop.configure':
@@ -483,11 +490,11 @@ class UmekoControl(QObject):
         if operation == 'projects.add':
             values[0] = [QUrl.fromLocalFile(str(Path(path).expanduser().resolve())).toString() for path in values[0]]
         for index, field in enumerate(fields):
-            if field[0] == 'path' and spec['target'] != 'dsh': values[index] = QUrl.fromLocalFile(str(Path(values[index]).expanduser().resolve())).toString()
+            if field[0] == 'path': values[index] = QUrl.fromLocalFile(str(Path(values[index]).expanduser().resolve())).toString()
             if field[1] == 'json': values[index] = json.dumps(values[index], ensure_ascii=False)
         target = b if spec['target'] == 'backend' else getattr(b, {
             'plugins': 'providerPlugins', 'management': 'piManagement', 'about': 'appAbout',
-            'dsh': 'dshRuntime', 'startup': 'loginStartup', 'documents': 'documentPreview'}[spec['target']])
+            'startup': 'loginStartup', 'documents': 'documentPreview'}[spec['target']])
         messages = []
         capture = lambda message: messages.append(message)
         before = {p['id'] for p in b.config['providers']}
