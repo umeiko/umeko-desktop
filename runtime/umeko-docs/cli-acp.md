@@ -98,7 +98,7 @@ Windows 在仓库目录运行 `./setup.ps1`。使用虚拟环境中的 `python.e
 | 提问与停止 | `session/prompt` 接收文本并通过 `session/update` 流式发送回复、思考和工具状态。每个会话同一时间处理一次提问。用 `session/cancel` 停止本轮，再关闭会话。图片和文件附件可在桌面会话里发送。 |
 | 选模与审批 | `session/set_config_option` 提供 `model` 和 `effort`。客户端可通过 `session/request_permission` 处理确认或选项选择。 |
 
-编辑器调用的是 Umeko 当前用户配置中的 Pi 会话，模型凭据由 Umeko 管理。DeepSeek Harness 的入口在桌面「设置 → Agent → DeepSeek Harness」，此时 Umeko 通过 ACP 连接 dsh。向其他应用提供模型接口时，使用独立的 [API 代理服务](server-updates.md)。[ACP v1 协议总览](https://agentclientprotocol.com/protocol/v1/overview)
+编辑器调用的是 Umeko 当前用户配置中的 Pi 会话，模型凭据由 Umeko 管理。向其他应用提供模型接口时，使用独立的 [API 代理服务](server-updates.md)。[ACP v1 协议总览](https://agentclientprotocol.com/protocol/v1/overview)
 
 ## 常见排查
 
