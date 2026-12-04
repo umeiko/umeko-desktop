@@ -142,6 +142,10 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         raise RuntimeError("QML 界面加载失败")
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
+    from app.session_power import SessionPowerHandler
+    controller._session_power = SessionPowerHandler(app)
+    controller._session_power.attach(engine.rootObjects()[0])
+    app.aboutToQuit.connect(controller._session_power.close)
     app.aboutToQuit.connect(controller.close)
     from app.tray import TrayController
     controller._system_tray = TrayController(engine.rootObjects()[0], QIcon(str(root / "app/icons/app.png")), controller)
