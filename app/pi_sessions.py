@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 import time
 import uuid
 from collections import OrderedDict
@@ -12,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from .npm_config import npm_overrides
 from .subagent_admission import SubagentAdmission
 
@@ -41,6 +42,12 @@ def saved_viewport(meta):
         return -1, -1, True
     if index == -1: return -1, -1, True
     return index, float(offset), follow
+
+
+def _spool_file():
+    descriptor, name = tempfile.mkstemp(prefix="umeko-pi-", suffix=".log")
+    os.close(descriptor)
+    return name
 
 
 @dataclass(eq=False)
@@ -91,6 +98,8 @@ class SessionState:
     pet_activity: str = "thinking"
     process: QProcess | None = None
     buffer: bytes = b""
+    spool_path: str = ""
+    spool_offset: int = 0
     ready: bool = False
     prewarming: bool = False
     speculative: bool = False
@@ -167,6 +176,11 @@ class PiSessionPool(QObject):
         self._command_host_directory = None
         self._command_host_auth = secrets.token_hex(32)
         self._command_log_profile = Path(command_log_profile).resolve() if command_log_profile else None
+        self._spool_timer = QTimer(self)
+        self._spool_timer.setInterval(50)
+        self._spool_timer.setTimerType(Qt.CoarseTimer)
+        self._spool_timer.timeout.connect(self._pump_spools)
+        self._spools = {}
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -318,18 +332,27 @@ class PiSessionPool(QObject):
         process.setArguments([str(bridge)])
         if payload.get("agent", {}).get("automaticWorktrees"):
             process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
+        spool_name = _spool_file()
+        process.setStandardOutputFile(spool_name)
+        record.spool_path, record.spool_offset = spool_name, 0
+        self._spools[process] = spool_name
         process.started.connect(lambda: self.write(record, payload) if record.process is process else None)
-        process.readyReadStandardOutput.connect(lambda: self._read(record, process))
         process.readyReadStandardError.connect(lambda: process.readAllStandardError())
         process.finished.connect(lambda *_: self._finished(record, process))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
         process.start()
+        self._spool_timer.start()
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
         if record.process is not process or self.closing:
             return
-        record.buffer += bytes(process.readAllStandardOutput())
+        self._consume(record, process, bytes(process.readAllStandardOutput()))
+
+    def _consume(self, record, process, data):
+        if not data:
+            return
+        record.buffer += data
         while b"\n" in record.buffer:
             line, record.buffer = record.buffer.split(b"\n", 1)
             try:
@@ -344,6 +367,40 @@ class PiSessionPool(QObject):
             else:
                 self.event.emit(record, event)
 
+    def _pump_spools(self):
+        if self.closing:
+            self._spool_timer.stop()
+            return
+        active = False
+        for record in list(self.records.values()):
+            if record.process is not None and record.spool_path:
+                active = True
+                self._read_spool(record)
+        if not active:
+            self._spool_timer.stop()
+
+    def _read_spool(self, record):
+        if self.closing or record.process is None or not record.spool_path:
+            return
+        try:
+            with open(record.spool_path, "rb") as handle:
+                handle.seek(record.spool_offset)
+                data = handle.read()
+                record.spool_offset += len(data)
+        except OSError:
+            return
+        if data:
+            self._consume(record, record.process, data)
+
+    def _cleanup_spool(self, record, process):
+        spool = self._spools.pop(process, None) or record.spool_path
+        record.spool_path, record.spool_offset = "", 0
+        if spool:
+            try:
+                os.unlink(spool)
+            except OSError:
+                pass
+
     def _error(self, record, process, error):
         if error == QProcess.WriteError:
             self._break_admission(process)
@@ -352,12 +409,13 @@ class PiSessionPool(QObject):
             self._admission_broken.discard(process)
             record.process = None
             record.crashed = True
+            self._cleanup_spool(record, process)
             self.event.emit(record, {"type": "exit", "message": "Pi 内核启动失败，请检查 Node.js 和内核设置"})
             process.deleteLater()
 
     def _finished(self, record, process):
         if record.process is process:
-            self._read(record, process)
+            self._read_spool(record)
             self._cancel_catalogs(record)
             record.process = None
             if not self.closing:
@@ -366,6 +424,7 @@ class PiSessionPool(QObject):
         self.subagent_admission.owner_exited(process)
         self._admission_broken.discard(process)
         self.retiring.discard(process)
+        self._cleanup_spool(record, process)
         process.deleteLater()
 
     def retire(self, record):
