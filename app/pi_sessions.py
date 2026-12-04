@@ -51,6 +51,8 @@ class SessionState:
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
+    history_only: bool = False
+    history_only: bool = False
     cowork: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""
@@ -486,7 +488,7 @@ class PiSessionPool(QObject):
     def _clear_body(self, record):
         """Release a replayable body for its byte budget or explicit removal."""
         self._evict(record)
-        if not record.file:
+        if not (record.file or record.history_only):
             return  # Unsaved messages are authoritative, not a replayable cache.
         self.bodyDiscarded.emit(record.key)
         record.messages, record.history, record.tree = [], [], []
@@ -517,7 +519,8 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             if total <= self.body_limit:
                 break
-            if record is self.current or record.terminal_clients or self.protected(record) or not record.file or not record.loaded:
+            if (record is self.current or record.terminal_clients or self.protected(record)
+                    or not (record.file or record.history_only) or not record.loaded):
                 continue
             released = record.body_bytes
             self._clear_body(record)

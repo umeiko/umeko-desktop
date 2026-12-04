@@ -1,23 +1,22 @@
 # 安装与更新 {#install-update}
 
-## 选择版本 {#choose-an-edition}
+## 下载安装包 {#choose-an-edition}
 
-| 版本 | 下载入口 | 说明 |
-| --- | --- | --- |
-| Python / Qt | [稳定版 Release](https://github.com/umeiko/umeko-desktop/releases/latest) | 本文档所在仓库，完整 Qt 桌面应用 |
-| C++ / Qt | [稳定版 Release](https://github.com/umeiko/umeko-desktop-cpp/releases/latest) | 原生 C++ 宿主，界面与大部分功能共用 |
-
-按自己的系统和 CPU 选择资源。两个版本的数据与凭据格式各自独立，请分别安装在不同目录。
+在 [Umeko Desktop Release](https://github.com/umeiko/umeko-desktop/releases/latest) 中选择与你的系统和 CPU 架构匹配的安装包。
 
 ## 各平台安装 {#install-on-your-platform}
 
 | 平台 | 操作 |
 | --- | --- |
-| Windows x64 | 把完整 ZIP 解压到可写目录，运行其中的 `Umeko.exe` 或 `UmekoCpp.exe`。程序需要同目录的其他文件。 |
+| Windows x64 | 把完整 ZIP 解压到可写目录，运行其中的 `Umeko.exe`。程序需要同目录的其他文件。 |
 | macOS Apple Silicon / Intel | 选择匹配架构的 DMG，打开后拖入「应用程序」；也可使用完整 ZIP。安装包未经公证，首次打开时可能需要在系统的「隐私与安全性」中确认。 |
-| Linux x64 | 解压完整 `tar.gz`，在图形桌面中运行 `Umeko` 或 `UmekoCpp`。保留同目录的库、插件与运行时。 |
+| Linux x64 | 解压完整 `tar.gz`，在图形桌面中运行 `Umeko`。保留同目录的库、插件与运行时。 |
 
 Linux 需要桌面的 Qt 平台依赖与可用的密钥环。中文输入问题见[故障排查](../troubleshooting#linux-input-methods)。安装包已携带 Pi、Node.js/npm、搜索程序和对应运行时。
+
+## 安装命令行入口 {#install-cli}
+
+打开 **设置 → Agent → Umeko Desktop**，在 **命令行与 ACP** 卡片点击 **配置 CLI 到 PATH**，然后重新打开终端。Windows 安装包内的启动器是 `Umeko-cli.exe`，macOS 和 Linux 使用 `umeko`。见[一键配置截图与各平台命令](../guide/cli-acp#add-cli-to-path)。
 
 ## 在应用中更新 {#update-inside-the-app}
 
@@ -29,7 +28,7 @@ Linux 需要桌面的 Qt 平台依赖与可用的密钥环。中文输入问题�
 
 ## Release 与 Preview 通道 {#release-and-preview-channels}
 
-Python 版在 **设置 → 关于 → 更新通道** 中可选择 **正式版** 或 **预览版**。Windows、macOS、Linux 安装包和由此功能管理的源码目录都可以切换；普通源码目录请自行用 Git 更新，界面会给出提示。
+在 **设置 → 关于 → 更新通道** 中可选择 **正式版** 或 **预览版**。Windows、macOS、Linux 安装包和由此功能管理的源码目录都可以切换；普通源码目录请自行用 Git 更新，界面会给出提示。
 
 Release 使用已发布的稳定包。Preview 使用官方仓库最新的 `main`，包含尚未发布的改动，稳定性较低。首次切换前，等任务结束、退出应用，备份下文所述的用户目录和项目文件。两个通道共用同一份配置；Preview 写入的新设置可能是旧 Release 读不懂的，需要回到旧配置时用这份备份恢复。
 
@@ -47,11 +46,8 @@ Preview 的 **检查更新** 会获取官方提交，展示当前提交 → 目�
 
 ## 数据与备份 {#data-and-backups}
 
-| 版本 | 默认用户目录 |
-| --- | --- |
-| Python / Qt | `~/.umeko/desktop` |
-| C++ / Qt | `~/.umeko/desktop-cpp` |
+默认用户目录为 `~/.umeko/desktop`。
 
 `~` 表示用户主目录。**设置 → 外观 → 用户数据目录** 可打开实际位置；自定义启动参数或环境变量可以改变该位置。备份前等待任务结束并退出应用，再备份该目录和项目文件。
 
-账号密钥保存在系统安全存储中。把数据目录复制到其他机器后，请重新登录或填写 Key。两个版本各自保持独立配置。
+账号密钥保存在系统安全存储中。把数据目录复制到其他机器后，请重新登录或填写 Key。

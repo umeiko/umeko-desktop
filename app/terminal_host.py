@@ -9,6 +9,7 @@ import uuid
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QLocalServer
 
+from .legacy_history import is_history_only
 from .model_groups import GROUP_PROVIDER
 from .terminal_ipc import MAX_FRAME, encode, endpoint, frames
 from .terminal_transcript import TranscriptFeed
@@ -189,7 +190,7 @@ class TerminalHost(QObject):
             saved = next((row for row in c._sessions if row["id"] == identifier), None)
             meta = c.store.data["sessionMeta"].get(identifier, {})
             record = c._pool.find(identifier)
-            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and saved.get("backend") == "dsh"):
+            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and is_history_only(saved)):
                 raise ValueError("No matching Umeko Pi session")
             if identifier in c._session_files.pending or identifier in c._session_files.deleted:
                 raise ValueError("The session is being removed")
@@ -491,7 +492,7 @@ class TerminalHost(QObject):
             return self._attach(socket, request.get("cwd", ""), request.get("session", ""), request.get("protocol"))
         if operation == "sessions":
             return [{key: row.get(key, "") for key in ("id", "title", "workspace", "model")}
-                    for row in c._sessions if row.get("backend") != "dsh"
+                    for row in c._sessions if not is_history_only(row)
                     and not c.store.data["sessionMeta"].get(row["id"], {}).get("pluginSession")]
         if operation == "models":
             return self._models()
