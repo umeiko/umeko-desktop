@@ -11,6 +11,7 @@ Item {
     property bool editingProvider: false
     property bool editingCommon: false
     property bool multimodalOpen: false
+    readonly property bool widgetSettingsOpen: tab === 3 && agentPage.pluginsOpen
     property string editId: ""
     function openPluginManagement(identifier) { agentPage.openPlugins(identifier) }
     function openPluginImport() { agentPage.openPlugins("", true) }
@@ -18,8 +19,9 @@ Item {
     property string mappingSignature: ""
     property string mappingProviderId: ""
     readonly property var mappingProviders: backend.config.providers.filter(p =>
-        !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
+        (!p.generationOnly || p.embeddingOnly) && !["image", "speech", "video", "transcription"].includes(p.api))
     readonly property var mappingAccount: mappingProviders.find(p => p.id === mappingProviderId) || null
+    readonly property bool mappingEmbeddingOnly: !!(mappingAccount && mappingAccount.embeddingOnly)
     property bool modelGroupOpen: false
     property real providersScrollPosition: 0
     function openModelGroup(value) {
@@ -147,6 +149,23 @@ Item {
             Connections { target: root; function onTabChanged() { settingsScroll.contentItem.contentY = 0 } }
             contentWidth: availableWidth; clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: root.widgetSettingsOpen ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
+            // The Widget manager owns its scrolling. Make the outer viewport
+            // inert on this route, including at the ends of the Widget list.
+            Binding {
+                target: settingsScroll.contentItem
+                property: "interactive"
+                value: false
+                when: root.widgetSettingsOpen
+            }
+            Connections {
+                target: root
+                function onWidgetSettingsOpenChanged() {
+                    if (!root.widgetSettingsOpen) return
+                    settingsScroll.contentItem.cancelFlick()
+                    settingsScroll.contentItem.contentY = 0
+                }
+            }
             Column {
                 id: settingsContent
                 width: settingsScroll.availableWidth; spacing: 18
@@ -269,7 +288,7 @@ Item {
                                 Text { font.family: Theme.fontFamily; text: I18n.t("原始模型名称"); color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; Layout.preferredWidth: 1 }
                                 Item { Layout.preferredWidth: 24 }
                                 Text { font.family: Theme.fontFamily; text: I18n.t("对外模型别名"); color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; Layout.preferredWidth: 1 }
-                                Item { Layout.preferredWidth: 82 }
+                                Item { visible: !root.mappingEmbeddingOnly; Layout.preferredWidth: 82 }
                             }
                             Repeater {
                                 model: mappingRows
@@ -296,11 +315,11 @@ Item {
                                         InputField { objectName: "mappingModelId_" + mappingDelegate.index; readOnly: mappingDelegate.pluginModel; text: mappingDelegate.upstream; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "upstream", text) }
                                         Glyph { name: "arrow-right"; width: Theme.icon(24); height: Theme.icon(17) }
                                         InputField { objectName: "mappingAlias_" + mappingDelegate.index; text: mappingDelegate.alias; Layout.fillWidth: true; Layout.preferredWidth: 1; onTextEdited: mappingRows.setProperty(mappingDelegate.index, "alias", text) }
-                                        ActionButton { objectName: "mappingModelSettings_" + mappingDelegate.index; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: mappingReasoning.edit(mappingDelegate.index, mappingDelegate.alias || mappingDelegate.upstream, mappingDelegate.reasoningLevelsJson, mappingRows.get(mappingDelegate.index), mappingDelegate.provider, mappingRows.get(mappingDelegate.index).api) }
-                                        ActionButton { enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: mappingRows.remove(mappingDelegate.index) }
+                                        ActionButton { objectName: "mappingModelSettings_" + mappingDelegate.index; visible: !root.mappingEmbeddingOnly; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: mappingReasoning.edit(mappingDelegate.index, mappingDelegate.alias || mappingDelegate.upstream, mappingDelegate.reasoningLevelsJson, mappingRows.get(mappingDelegate.index), mappingDelegate.provider, mappingRows.get(mappingDelegate.index).api) }
+                                        ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: mappingRows.remove(mappingDelegate.index) }
                                     }
                                     RowLayout {
-                                        Layout.fillWidth: true; spacing: 8
+                                        visible: !root.mappingEmbeddingOnly; Layout.fillWidth: true; spacing: 8
                                         Text { font.family: Theme.fontFamily; text: I18n.t("上下文长度"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
                                         HelpButton { help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
                                         ContextWindowField {
@@ -336,7 +355,7 @@ Item {
 
                 AppearanceSettings { visible: root.tab === 5; width: parent.width }
                 AboutPage { visible: root.tab === 6; width: parent.width }
-                Item { width: 1; height: 12 }
+                Item { visible: !root.widgetSettingsOpen; width: 1; height: 12 }
             }
         }
     }

@@ -95,14 +95,14 @@ try:
         click('addGenerationProvider')
         wait(lambda: find('imageProvider_qwen-image').isVisible(), 'Provider picker did not open')
 
-    def select_default(provider):
+    def select_default(provider, model=None):
         card = find('imageGenerationSettings')
         choices = card.property('choices').toVariant()
-        index = next(i for i, row in enumerate(choices) if row['providerId'] == provider['id'])
+        index = next(i for i, row in enumerate(choices)
+                     if row['providerId'] == provider['id'] and (model is None or row['model'] == model))
         picker = find('imageGenerationModel')
         assert QMetaObject.invokeMethod(picker, 'activated', Q_ARG(int, index))
         QTest.qWait(60)
-        click('saveMultimodalSettings')
 
     open_providers()
     for preset_id, name in [('volcengine-image', '火山方舟'), ('qwen-image', '阿里云百炼')]:
@@ -142,10 +142,10 @@ try:
             assert len(models) == (4 if preset_id == 'qwen-image' else 6), models
             if preset_id == 'volcengine-image':
                 card = find('imageGenerationSettings')
-                card.setProperty('modelId', 'doubao-seedream-4-5-251128'); QTest.qWait(80)
+                select_default(provider, 'doubao-seedream-4-5-251128')
                 assert not find('imageGenerationCount').property('readOnly')
                 assert card.property('formats').toVariant() == ['', 'jpeg']
-                card.setProperty('modelId', selection['model']); QTest.qWait(80)
+                select_default(provider, selection['model'])
                 assert find('imageGenerationCount').property('readOnly')
             click('imageGenerationModel')
             window.grabWindow().save(str(output/(preset_id+'-models.png')))

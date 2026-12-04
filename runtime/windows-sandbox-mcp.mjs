@@ -104,5 +104,5 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
     return reconnecting;
   }
 
-  return { extension, invalidate };
+  return { extension, invalidate, createTransport: deferredTransport };
 }

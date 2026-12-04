@@ -330,7 +330,8 @@ class PiControllerMixin:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
-        self._pool.start(record, node_executable(), bridge, payload)
+        self._pool.start(record, node_executable(), bridge, payload,
+                         spool_events=bridge.with_name("desktop-output.mjs").is_file())
 
     def _write_first_warm_command(self, record, payload):
         action = payload['type']
@@ -1100,6 +1101,10 @@ class PiControllerMixin:
                 self._pool._clear_body(record)
             elif (record.stale or (kind == "done" and not record.ready)) and not self._pool.protected(record):
                 self._pool.retire(record)
+                if record.mcp_reload_pending:
+                    record.mcp_reload_pending = False
+                    if visible and record.model and not self._closing:
+                        QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
             self._pool.trim()
         else:
             return

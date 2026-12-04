@@ -58,7 +58,7 @@ from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin
-from .multimodal_settings import MULTIMODAL_APIS
+from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin
 
 
 GREETINGS = (
@@ -109,7 +109,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property('QVariantMap', notify=changed)
     def multimodalPreferences(self):
-        return copy.deepcopy(self.store.data['multimodal'])
+        from .multimodal_settings import speech_options
+        settings = copy.deepcopy(self.store.data['multimodal'])
+        speech = settings['speech']
+        provider = self.gateway.provider(speech['providerId']) if speech['providerId'] else None
+        if provider:
+            settings['speech'] = speech_options(provider, speech)
+        return settings
 
     @Property('QVariantList', notify=changed)
     def transcriptionCorrectionModels(self):
@@ -354,8 +360,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.subagent_admission.set_limit(self.desktopSettings['subagentConcurrency'])
         self._background_job_output = None
         self._view = self._new_view()
-        from .voice_input import VoiceInput
-        self._voice_input = VoiceInput(self)
+        from .voice_input import VoiceInputController
+        self._voice_input = VoiceInputController(self)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -454,6 +460,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery = ReasoningDiscovery(self)
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .composer_assist import ComposerAssist
+        self._composer_assist = ComposerAssist(self)
+
+    @Property(QObject, constant=True)
+    def composerAssist(self):
+        return self._composer_assist
 
     @Property(QObject, constant=True)
     def loginStartup(self):
@@ -801,6 +813,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         data["server"].pop("keys", None)
         for provider in data["providers"]:
             provider["hasKey"] = bool(provider.pop("key", ""))
+            provider["embeddingOnly"] = is_embedding_plugin(provider)
             provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], data.get('language', 'zh')))
             for model in provider["models"]:
                 model.update(normalize_model(model))
@@ -1460,6 +1473,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         buffer.open(QIODevice.WriteOnly)
         image.save(buffer, "PNG")
         return base64.b64encode(bytes(buffer.data())).decode()
+
+    @Slot(result=bool)
+    def hasClipboardAttachments(self):
+        mime = QGuiApplication.clipboard().mimeData()
+        return mime is not None and (mime.hasImage() or any(url.isLocalFile() for url in mime.urls()))
 
     @Slot(result=bool)
     def pasteAttachments(self):
@@ -2137,6 +2155,32 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             except (ValueError, OSError):
                 pass
         return {name: os.environ[name] for name in names if name in os.environ}
+
+    def _reload_mcp_scope(self, scope, workspace, loading=(), *, removed=''):
+        record = self._view
+        records = list(self._pool.records.values())
+        if all(current is not record for current in records):
+            records.append(record)
+        for record in records:
+            if scope != 'global' and record.workspace != workspace:
+                continue
+            if self._pool.protected(record):
+                record.stale = record.mcp_reload_pending = True
+            else:
+                self._pool.retire(record)
+            if removed and not record.cowork:
+                record.resources['mcp'] = [server for server in record.resources.get('mcp', [])
+                                           if server['name'] != removed or server.get('scope') != scope]
+            if loading and not record.cowork:
+                servers = {server['name']: server for server in record.resources.get('mcp', [])}
+                for server in loading:
+                    if scope != 'global' or servers.get(server['name'], {}).get('scope') != 'project':
+                        servers[server['name']] = server
+                record.resources['mcp'] = list(servers.values())
+        record = self._view
+        if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
+            self._command_pi('inspect', record=record)
+        self.chatChanged.emit()
 
     @Slot()
     def pollCapabilities(self):
@@ -2878,7 +2922,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.changed.emit()
             self.toast.emit("模型映射已保存")
             for provider in providers:
-                self._reasoning_discovery.refresh(provider['id'], force=False)
+                if not is_embedding_plugin(provider):
+                    self._reasoning_discovery.refresh(provider['id'], force=False)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
@@ -3113,6 +3158,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
+        if name.startswith(('composer-history:', 'composer-suggestion:')):
+            return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
             self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
@@ -3185,14 +3232,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record, scope, workspace = self._mcp_jobs.pop(name)
             record.operation = False
             if result["ok"]:
-                for cached in self._pool.records.values():
-                    if scope == "global" or cached.workspace == workspace:
-                        if cached.busy:
-                            cached.stale = True
-                        else:
-                            self._pool.retire(cached)
-                if record is self._view and not record.busy:
-                    self._command_pi("inspect", record=record)
+                self._reload_mcp_scope(scope, workspace)
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
@@ -3309,10 +3349,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._app_about._preview.cancel()
         self._chat_search.close()
         self.piManagement.cancelInstall()
+        self.piManagement.cancel_mcp_test()
         if self._closing:
             return
         self._closing = True
-        self._voice_input.cancel()
+        self._voice_input.close()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()

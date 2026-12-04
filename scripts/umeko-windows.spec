@@ -22,6 +22,7 @@ runtime_files = (
     'widget-market.mjs',
     'async-compaction.mjs',
     'bridge.mjs',
+    'desktop-output.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',
     'background-jobs.mjs',

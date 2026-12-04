@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NAME = "Umeko"
-VERSION = "0.7.19"
+VERSION = "0.7.20"
 AUTHOR = "umeiko"
 PROJECT_URL = "https://github.com/umeiko/umeko-desktop"
 AUTHOR_URL = "https://github.com/umeiko"

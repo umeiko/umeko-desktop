@@ -1,0 +1,263 @@
+"""End-to-end QML UI smoke test for Voice Input (settings toggle, composer mic click-toggle, Right-Alt hold)."""
+from __future__ import annotations
+
+import array
+from contextlib import contextmanager
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QTimer, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from app.integration import Completion
+from app.voice_input import CHUNK_SAMPLES, TARGET_SAMPLE_RATE
+
+ART_DIR = Path(os.environ.get("UMEKO_VOICE_ARTIFACT_DIR", ROOT / "build" / "voice-input-ui"))
+ART_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def find(window, name):
+    stack = [window.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name:
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError("Missing QML item: " + name)
+
+
+def until(predicate, timeout_ms=10000):
+    if predicate():
+        return
+    loop = QEventLoop()
+    tick = QTimer()
+    tick.setInterval(10)
+    tick.timeout.connect(lambda: loop.quit() if predicate() else None)
+    deadline = QTimer()
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop.quit)
+    tick.start()
+    deadline.start(timeout_ms)
+    loop.exec()
+    tick.stop()
+    deadline.stop()
+    assert predicate(), "Condition timed out"
+
+
+def snap(window, path: Path):
+    loop = QEventLoop()
+    QTimer.singleShot(250, loop.quit)
+    window.requestUpdate()
+    loop.exec()
+    assert window.grabWindow().save(str(path)), f"Failed to save {path}"
+
+
+def tone_pcm16(seconds=0.24):
+    n = int(TARGET_SAMPLE_RATE * seconds)
+    samples = array.array("h", (int(8000 * math.sin(2.0 * math.pi * 440.0 * i / TARGET_SAMPLE_RATE)) for i in range(n)))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def right_alt_event(event_type):
+    if sys.platform == "win32":
+        scancode, virtual_key = 0x138, 0xA5
+    elif sys.platform == "darwin":
+        scancode, virtual_key = 0, 0x3D
+    else:
+        scancode, virtual_key = 108, 0xFFEA
+    return QKeyEvent(event_type, Qt.Key.Key_Alt, Qt.KeyboardModifier.NoModifier,
+                     scancode, virtual_key, 0)
+
+
+class FakeMic:
+    def __init__(self, on_chunk, on_err):
+        self.on_chunk = on_chunk
+        self.stopped = False
+
+    def start(self):
+        pass
+
+    def feed(self, pcm16: bytes):
+        step = CHUNK_SAMPLES * 2
+        for off in range(0, len(pcm16), step):
+            self.on_chunk(pcm16[off : off + step])
+
+    def stop(self):
+        self.stopped = True
+
+
+class FakeStream:
+    def __init__(self, partials, final_text):
+        self.partials = list(partials)
+        self.final_text = final_text
+        self.idx = 0
+
+    def start(self, sample_rate=16000):
+        pass
+
+    def push(self, pcm16: bytes):
+        i = self.idx
+        self.idx += 1
+        if i < len(self.partials):
+            return {"text": self.partials[i], "revision": i + 1}
+        return None
+
+    def finish(self):
+        return self.final_text
+
+    def cancel(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def main():
+    with tempfile.TemporaryDirectory() as profile, patch.dict(os.environ, {"UMEKO_DATA_DIR": profile}), \
+            patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+        from main import create_application
+        app, engine, backend = create_application()
+        window = engine.rootObjects()[0]
+        try:
+            window.resize(1320, 900)
+            window.setProperty("page", "chat")
+            until(lambda: find(window, "voiceInputButton").isVisible())
+            prompt = find(window, "promptInput")
+            prompt.setProperty("text", "原有草稿")
+            assert find(window, "voiceUnavailableBadge").isVisible()
+            microphone = find(window, "voiceInputArea")
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             microphone.mapToScene(microphone.boundingRect().center()).toPoint())
+            deploy = find(window, "draftVoiceSetup")
+            until(deploy.isVisible)
+            snap(window, ART_DIR / "umeko_voice_setup_popup.png")
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             deploy.mapToScene(deploy.boundingRect().center()).toPoint())
+            draft = prompt.property("text")
+            assert "原有草稿" not in draft
+            assert "https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip" in draft
+            assert "umeko-asr.zip.sha256" in draft and "https://github.com/umeiko/umeko-desktop" in draft
+            assert "generation.configure" in draft and "transcription.voiceInputEnabled" in draft
+            assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
+            prompt.setProperty("text", "")
+            # Configure a chat LLM for optional correction + a plugin transcription model
+            assert backend.saveProvider("", "Chat LLM", "openai", "http://127.0.0.1:9/v1", "sk-test", "gpt-test")
+            llm = backend.transcriptionCorrectionModels[0]
+            backend.store.data["providers"].append({
+                "id": "haidass-asr-local", "api": "plugin", "name": "HAIDASS ASR (Local)",
+                "pluginId": "haidass-asr", "pluginVersion": "0.1.0",
+                "key": "", "baseUrl": "", "models": [],
+                "generationCapabilities": ["transcription"],
+                "generationOnly": True, "generationModels": ["x-asr-zh-en-480ms"],
+            })
+            backend.store.save()
+            backend.changed.emit()
+
+            # 1. Open Multimodal -> Transcription settings, select model & toggle voice input ON
+            window.setProperty("page", "settings")
+            window.setProperty("settingsTab", 0)
+            until(lambda: find(window, "multimodalSettingsEntry").isVisible())
+            assert QMetaObject.invokeMethod(find(window, "multimodalSettingsEntry"), "clicked")
+            until(lambda: find(window, "multimodalCategory_transcription").isVisible())
+            assert QMetaObject.invokeMethod(find(window, "multimodalCategory_transcription"), "clicked")
+            until(lambda: find(window, "transcriptionVoiceInputToggle").isVisible())
+
+            assert backend.saveMultimodalSettings(json.dumps({
+                "transcription": {
+                    "providerId": "haidass-asr-local",
+                    "model": "x-asr-zh-en-480ms",
+                    "correctionProviderId": llm["providerId"],
+                    "correctionModel": llm["model"],
+                    "voiceInputEnabled": True,
+                }
+            }))
+            until(lambda: find(window, "transcriptionVoiceInputToggle").property("checked") is True)
+            until(lambda: find(window, "transcriptionMicrophonePicker").isVisible())
+            until(lambda: find(window, "transcriptionMicTestButton").isVisible())
+            until(lambda: find(window, "transcriptionMicLevelBar").isVisible())
+
+            # Exercise live mic test in settings UI so the level bar & status render cleanly in the screenshot
+            test_mics = []
+            backend.voiceInput._device_lister = lambda: [{"id": "dXNiLW1pYw==", "label": "USB Studio Microphone"}]
+            backend.voiceInput.refreshAudioDevices()
+            backend.voiceInput._capture_factory = lambda c, e: test_mics.append(FakeMic(c, e)) or test_mics[-1]
+            backend.voiceInput.toggleMicTest("dXNiLW1pYw==")
+            until(lambda: backend.voiceInput.testingMic)
+            test_mics[-1].feed(tone_pcm16(0.12))
+            until(lambda: backend.voiceInput.testLevel > 0.2)
+            snap(window, ART_DIR / "umeko_transcription_settings.png")
+            backend.voiceInput.stopMicTest()
+            until(lambda: not backend.voiceInput.testingMic)
+
+            # 2. Switch to chat page and verify mic button is visible
+            window.setProperty("page", "chat")
+            until(lambda: find(window, "voiceInputButton").isVisible())
+            assert not find(window, "voiceUnavailableBadge").isVisible()
+            snap(window, ART_DIR / "umeko_chat_voice_idle.png")
+
+            # 3. Route 1: Click mic -> stream partials -> capture recording UI -> click stop -> verify final + correction
+            mics = []
+            backend.voiceInput._capture_factory = lambda c, e: mics.append(FakeMic(c, e)) or mics[-1]
+            stream1 = FakeStream(["今天下午三点", "今天下午三点开会"], "今天下午三点开会")
+
+            @contextmanager
+            def fake_stream1(provider_id, model, params):
+                yield stream1
+
+            prompt = find(window, "promptInput")
+            prompt.setProperty("text", "请帮我记录：")
+            prompt.setProperty("cursorPosition", len("请帮我记录："))
+
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend.gateway, "complete", return_value=Completion(text="今天下午三点开会。")):
+                backend.voiceInput.toggleClick()
+                until(lambda: backend.voiceInput.listening)
+                mics[-1].feed(tone_pcm16(0.24))
+                until(lambda: prompt.property("text") == "请帮我记录：今天下午三点开会")
+                snap(window, ART_DIR / "umeko_chat_voice_recording.png")
+
+                backend.voiceInput.toggleClick()
+                until(lambda: not backend.voiceInput.active and prompt.property("text") == "请帮我记录：今天下午三点开会。")
+
+            # 4. Route 2: Foreground hold Right-Alt -> stream partial -> release Right-Alt -> stop & commit
+            stream2 = FakeStream(["右Alt语音测试"], "右Alt语音测试完成")
+
+            @contextmanager
+            def fake_stream2(provider_id, model, params):
+                yield stream2
+
+            prompt.setProperty("text", "")
+            hk = backend._voice_hotkey
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream2), \
+                    patch.object(hk, "_is_foreground_chat", return_value=True), \
+                    patch("app.voice_input._windows_right_alt_down", return_value=True):
+                press = right_alt_event(QEvent.Type.KeyPress)
+                assert hk.eventFilter(app, press) is True
+                until(lambda: backend.voiceInput.listening and backend.voiceInput.mode == "hold")
+                mics[-1].feed(tone_pcm16(0.18))
+                until(lambda: prompt.property("text") == "右Alt语音测试")
+
+                release = right_alt_event(QEvent.Type.KeyRelease)
+                assert hk.eventFilter(app, release) is True
+                until(lambda: not backend.voiceInput.active and prompt.property("text") == "右Alt语音测试完成")
+
+            print("VOICE_INPUT_UI_SMOKE_OK")
+        finally:
+            backend.close()
+            app.quit()
+
+
+if __name__ == "__main__":
+    main()

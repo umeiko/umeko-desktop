@@ -1,124 +1,628 @@
-"""Capture the composer microphone and convert an utterance off the UI thread."""
+"""Continuous microphone voice input with click-toggle and foreground Right-Alt hold."""
 from __future__ import annotations
 
-import copy
+import array
+import base64
+import ctypes
 import io
 import math
+from pathlib import Path
 import queue
 import sys
 import threading
+import time
+import uuid
 import wave
-from array import array
-from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QMicrophonePermission, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices, QtAudio
+from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWidgets import QApplication
+
 from umeko_provider_sdk import request_scope
-
 from . import haidass_assets
-from .generation import selection
-from .transcription import correct, recognize
+from .generation import GenerationCancelled
+from .multimodal_settings import normalize as normalize_multimodal
+from .transcription import transcribe, transcription_selection
 
-MAX_SECONDS = 120
+TARGET_SAMPLE_RATE = 16_000
+CHUNK_SAMPLES = 960  # 60 ms at 16 kHz
+CHUNK_BYTES = CHUNK_SAMPLES * 2
+VAD_SPEECH_RMS = 0.012
+VAD_PAUSE_SECONDS = 0.90
+HTTP_PARTIAL_INTERVAL = 1.50
+HTTP_MAX_SEGMENT_SECONDS = 20.0
+CORRECTION_TIMEOUT_SECONDS = 12.0
+CORRECTION_SYSTEM_PROMPT = (
+    "你是语音转写文本纠错助手。只修正语音识别产生的同音错别字、漏标点和中英文混排空格，"
+    "严格保留说话人原意与语气，不要扩写、回答或解释，直接输出修正后的纯文本。"
+)
 
 
-def pcm16_mono(data, sample_format, channels):
-    formats = {
-        QAudioFormat.SampleFormat.UInt8: ('B', lambda n: (n - 128) * 256),
-        QAudioFormat.SampleFormat.Int16: ('h', int),
-        QAudioFormat.SampleFormat.Int32: ('i', lambda n: n >> 16),
-        QAudioFormat.SampleFormat.Float: ('f', lambda n: int(max(-1, min(1, n)) * 32767) if math.isfinite(n) else 0),
-    }
-    code, convert = formats[sample_format]
-    if code == 'h' and channels == 1 and sys.byteorder == 'little':
-        pcm = data[:len(data) - len(data) % 2]
+def wav_bytes_from_pcm16(pcm16: bytes, sample_rate: int = TARGET_SAMPLE_RATE) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm16)
+    return buf.getvalue()
+
+
+def pcm16_rms(pcm16: bytes) -> float:
+    if len(pcm16) < 2:
+        return 0.0
+    samples = array.array("h")
+    samples.frombytes(pcm16[: len(pcm16) - (len(pcm16) % 2)])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if not samples:
+        return 0.0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return min(1.0, math.sqrt(mean_sq) / 32768.0)
+
+
+def convert_audio_to_pcm16_16k(raw: bytes, sample_rate: int, channels: int, sample_format: str) -> bytes:
+    """Convert raw PCM bytes from any common device format into 16 kHz mono signed 16-bit LE."""
+    if not raw or sample_rate <= 0 or channels <= 0:
+        return b""
+    if sample_rate == TARGET_SAMPLE_RATE and channels == 1 and sample_format == "int16":
+        usable = len(raw) - (len(raw) % 2)
+        return bytes(raw[:usable])
+
+    if sample_format == "int16":
+        width = 2
+        usable = len(raw) - (len(raw) % (width * channels))
+        if usable <= 0:
+            return b""
+        arr = array.array("h")
+        arr.frombytes(raw[:usable])
+        if sys.byteorder == "big":
+            arr.byteswap()
+        floats = [v / 32768.0 for v in arr]
+    elif sample_format == "float32":
+        width = 4
+        usable = len(raw) - (len(raw) % (width * channels))
+        if usable <= 0:
+            return b""
+        arr = array.array("f")
+        arr.frombytes(raw[:usable])
+        if sys.byteorder == "big":
+            arr.byteswap()
+        floats = [max(-1.0, min(1.0, v)) if math.isfinite(v) else 0.0 for v in arr]
+    elif sample_format == "int32":
+        width = 4
+        usable = len(raw) - (len(raw) % (width * channels))
+        if usable <= 0:
+            return b""
+        arr = array.array("i")
+        arr.frombytes(raw[:usable])
+        if sys.byteorder == "big":
+            arr.byteswap()
+        floats = [v / 2147483648.0 for v in arr]
+    elif sample_format == "uint8":
+        usable = len(raw) - (len(raw) % channels)
+        if usable <= 0:
+            return b""
+        floats = [(b - 128) / 128.0 for b in raw[:usable]]
     else:
-        samples = array(code)
-        frame_size = samples.itemsize * channels
-        samples.frombytes(data[:len(data) - len(data) % frame_size])
-        converted = array('h', (sum(convert(n) for n in samples[i:i + channels]) // channels
-                                for i in range(0, len(samples), channels)))
-        if sys.byteorder != 'little':
-            converted.byteswap()
-        pcm = converted.tobytes()
-    return pcm
+        return b""
+
+    if channels > 1:
+        frames = len(floats) // channels
+        mono = [
+            sum(floats[i * channels + c] for c in range(channels)) / channels
+            for i in range(frames)
+        ]
+    else:
+        mono = floats
+
+    if not mono:
+        return b""
+
+    if sample_rate != TARGET_SAMPLE_RATE:
+        out_len = max(1, int(round(len(mono) * TARGET_SAMPLE_RATE / sample_rate)))
+        ratio = sample_rate / TARGET_SAMPLE_RATE
+        last = len(mono) - 1
+        resampled = []
+        for idx in range(out_len):
+            pos = idx * ratio
+            i0 = int(pos)
+            if i0 >= last:
+                resampled.append(mono[last])
+            else:
+                frac = pos - i0
+                resampled.append(mono[i0] * (1.0 - frac) + mono[i0 + 1] * frac)
+        mono = resampled
+
+    out = array.array("h", (max(-32768, min(32767, int(round(v * 32767.0)))) for v in mono))
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
 
 
-def wav_bytes(data, sample_format, channels, rate):
-    pcm = pcm16_mono(data, sample_format, channels)
-    if not pcm:
-        return b''
-    with io.BytesIO() as output:
-        with wave.open(output, 'wb') as stream:
-            stream.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
-            stream.writeframes(pcm)
-        return output.getvalue()
+def join_segments(committed: list[str], tail: str = "") -> str:
+    parts = [p.strip() for p in committed if p and p.strip()]
+    if tail and tail.strip():
+        parts.append(tail.strip())
+    if not parts:
+        return ""
+    result = parts[0]
+    for seg in parts[1:]:
+        if result[-1].isascii() and result[-1].isalnum() and seg[0].isascii() and seg[0].isalnum():
+            result += " " + seg
+        else:
+            result += seg
+    return result
 
 
-class VoiceInput(QObject):
-    changed = Signal()
-    liveTextChanged = Signal()
-    recognized = Signal(str)
-    _completed = Signal(object, str, str)
-    _partial = Signal(object, str)
-    _stream_completed = Signal(object, object)
+def _encode_device_id(raw_id) -> str:
+    data = bytes(raw_id)
+    if not data:
+        return ""
+    return base64.urlsafe_b64encode(data).decode("ascii")
 
-    def __init__(self, controller):
+
+def list_audio_input_devices() -> list[dict[str, str]]:
+    """Return available audio input devices with stable ASCII IDs."""
+    try:
+        from PySide6.QtMultimedia import QMediaDevices
+    except (ImportError, OSError):
+        return []
+    try:
+        devices = list(QMediaDevices.audioInputs())
+    except Exception:
+        return []
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for dev in devices:
+        if dev.isNull():
+            continue
+        encoded = _encode_device_id(dev.id())
+        if not encoded or encoded in seen:
+            continue
+        seen.add(encoded)
+        rows.append({"id": encoded, "label": (dev.description() or "Microphone").strip()})
+    return rows
+
+
+class _QtMicCapture(QObject):
+    """Lazy QtMultimedia microphone capture emitting 16 kHz mono Int16 PCM chunks."""
+
+    def __init__(self, on_chunk, on_error, parent=None, device_id: str = ""):
+        super().__init__(parent)
+        self._on_chunk = on_chunk
+        self._on_error = on_error
+        self._device_id = device_id or ""
+        self._source = None
+        self._io = None
+        self._state_connection = None
+        self._stopping = False
+        self._sample_rate = TARGET_SAMPLE_RATE
+        self._channels = 1
+        self._sample_format = "int16"
+        self._pending = bytearray()
+        self.device_label = ""
+
+    def start(self, device_id: str | None = None):
+        if device_id is not None:
+            self._device_id = device_id
+        try:
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices, QtAudio
+        except (ImportError, OSError) as exc:
+            raise RuntimeError("当前环境缺少 QtMultimedia 音频采集组件") from exc
+
+        device = None
+        if self._device_id:
+            for cand in QMediaDevices.audioInputs():
+                if not cand.isNull() and _encode_device_id(cand.id()) == self._device_id:
+                    device = cand
+                    break
+        if device is None or device.isNull():
+            device = QMediaDevices.defaultAudioInput()
+        if device.isNull():
+            raise RuntimeError("未检测到可用麦克风，请检查系统音频输入设备")
+        self.device_label = (device.description() or "").strip()
+
+        fmt = QAudioFormat()
+        fmt.setSampleRate(TARGET_SAMPLE_RATE)
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(fmt):
+            fmt = device.preferredFormat()
+
+        fmt_map = {
+            QAudioFormat.SampleFormat.Int16: "int16",
+            QAudioFormat.SampleFormat.Int32: "int32",
+            QAudioFormat.SampleFormat.Float: "float32",
+            QAudioFormat.SampleFormat.UInt8: "uint8",
+        }
+        mapped = fmt_map.get(fmt.sampleFormat())
+        if mapped is None:
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            mapped = "int16"
+
+        self._sample_rate = max(8000, fmt.sampleRate())
+        self._channels = max(1, fmt.channelCount())
+        self._sample_format = mapped
+        self._pending.clear()
+        self._stopping = False
+
+        self._source = QAudioSource(device, fmt, self)
+        self._io = self._source.start()
+        if self._io is None or self._source.error() != QtAudio.Error.NoError:
+            self._source.deleteLater()
+            self._source = None
+            self._io = None
+            raise RuntimeError("无法打开麦克风，请检查系统麦克风权限")
+        self._state_connection = self._source.stateChanged.connect(self._on_source_state)
+        self._io.readyRead.connect(self._read_ready)
+
+    @Slot()
+    def _on_source_state(self):
+        # Query state() without taking the signal arg to avoid Qt 6.10 PySide QAudio::State conversion issues.
+        if self._stopping or self._source is None:
+            return
+        try:
+            from PySide6.QtMultimedia import QtAudio
+            if self._source.state() == QtAudio.State.StoppedState:
+                self._on_error("无法从麦克风录音")
+        except Exception:
+            pass
+
+    def _read_ready(self):
+        if self._io is None or self._stopping:
+            return
+        raw = bytes(self._io.readAll().data())
+        if not raw:
+            return
+        pcm16 = convert_audio_to_pcm16_16k(raw, self._sample_rate, self._channels, self._sample_format)
+        if not pcm16:
+            return
+        self._pending.extend(pcm16)
+        while len(self._pending) >= CHUNK_BYTES:
+            chunk = bytes(self._pending[:CHUNK_BYTES])
+            del self._pending[:CHUNK_BYTES]
+            self._on_chunk(chunk)
+
+    def stop(self):
+        self._stopping = True
+        if self._state_connection is not None:
+            try:
+                QObject.disconnect(self._state_connection)
+            except (RuntimeError, TypeError):
+                pass
+            self._state_connection = None
+        if self._io is not None:
+            try:
+                self._io.readyRead.disconnect(self._read_ready)
+            except (RuntimeError, TypeError):
+                pass
+            if self._pending:
+                chunk = bytes(self._pending)
+                self._pending.clear()
+                self._on_chunk(chunk)
+            self._io = None
+        if self._source is not None:
+            source, self._source = self._source, None
+            try:
+                source.stop()
+            except (RuntimeError, TypeError):
+                pass
+            finally:
+                source.deleteLater()
+
+
+def is_right_alt_key(key: int, native_vk: int, native_scancode: int, platform_name: str | None = None) -> bool:
+    """Platform-accurate detection of the Right Alt / Right Option key."""
+    plat = platform_name or sys.platform
+    if plat == "win32":
+        if native_vk == 0xA5:  # VK_RMENU
+            return True
+        if key == int(Qt.Key.Key_AltGr):
+            return True
+        if native_vk == 0x12 or key == int(Qt.Key.Key_Alt):  # VK_MENU with extended bit
+            if native_scancode in (0x138, 0xE038) or (native_scancode & 0x100) != 0:
+                return True
+        return False
+    if plat == "darwin":
+        return native_vk == 0x3D  # kVK_RightOption
+    # Linux / X11 / Wayland
+    if native_vk in (0xFFEA, 0xFE03):  # XK_Alt_R / XK_ISO_Level3_Shift
+        return True
+    if key == int(Qt.Key.Key_AltGr):
+        return True
+    if (key == int(Qt.Key.Key_Alt) or native_vk == 0) and native_scancode == 108:
+        return True
+    return False
+
+
+def _windows_right_alt_down() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0xA5) & 0x8000)
+    except Exception:
+        return False
+
+
+class VoiceInputController(QObject):
+    """Manages continuous microphone capture, ASR streaming/chunked transcription, and optional LLM correction."""
+
+    stateChanged = Signal()
+    levelChanged = Signal()
+    textChanged = Signal()
+    devicesChanged = Signal()
+    micTestChanged = Signal()
+    sessionStarted = Signal()
+    liveTextUpdated = Signal(str)
+    finalTextReady = Signal(str, str)
+    correctedTextReady = Signal(str, str)
+    sessionCancelled = Signal()
+
+    # Internal thread-to-GUI marshaling signals
+    _workerPartial = Signal(str, str)
+    _workerFinal = Signal(str, str)
+    _workerCorrected = Signal(str, str)
+    _workerError = Signal(str, str)
+    _workerStatus = Signal(str, str)
+    _workerNotice = Signal(str, str)
+
+    def __init__(self, controller, *, capture_factory=None, device_lister=None):
         super().__init__(controller)
-        self.controller = controller
-        self._phase = 'idle'
-        self._source = self._device = self._stop = self._selected = None
-        self._permission_stop = self._stream = None
-        self._record = None
-        self._data = bytearray()
-        self._audio_connections = []
-        self._live_text = ''
+        self.c = controller
+        self._capture_factory = capture_factory or (lambda on_chunk, on_err: _QtMicCapture(on_chunk, on_err, self))
+        self._device_lister = device_lister or list_audio_input_devices
+        self._listening = False
+        self._processing = False
+        self._mode = ""
+        self._status = ""
+        self._draft = ""
+        self._error = ""
+        self._level = 0.0
+        self._capture = None
+        self._session_id = ""
+        self._audio_queue: queue.Queue[bytes | None] | None = None
+        self._cancel_event: threading.Event | None = None
+        self._worker_thread: threading.Thread | None = None
+        self._closed = False
         self._importing = False
-        self._recording_limit = QTimer(self, singleShot=True, interval=MAX_SECONDS * 1000)
-        self._recording_limit.timeout.connect(self._transcribe)
-        self._completed.connect(self._finish)
-        self._partial.connect(self._show_partial)
-        self._stream_completed.connect(self._stream_finished)
-        controller.viewAboutToChange.connect(self.cancel)
-        controller.changed.connect(self._settings_changed)
-        controller.jobDone.connect(self._asset_imported)
+        self._permission_token = None
+        self._permission_callback = None
+        self._devices_cache: list[dict[str, str]] | None = None
+        self._testing_mic = False
+        self._test_capture = None
+        self._test_level = 0.0
+        self._test_status = ""
+        self._test_detected_voice = False
+        self._test_decay = QTimer(self)
+        self._test_decay.setInterval(80)
+        self._test_decay.timeout.connect(self._decay_test_level)
 
-    @Property(str, notify=changed)
-    def phase(self):
-        return self._phase
+        self._workerPartial.connect(self._on_worker_partial)
+        self._workerFinal.connect(self._on_worker_final)
+        self._workerCorrected.connect(self._on_worker_corrected)
+        self._workerError.connect(self._on_worker_error)
+        self._workerStatus.connect(self._on_worker_status)
+        self._workerNotice.connect(self._on_worker_notice)
+        self.c.changed.connect(self.settings_changed)
+        self.c.viewAboutToChange.connect(self.cancel)
+        self.c.jobDone.connect(self._asset_imported)
 
-    @Property(str, notify=liveTextChanged)
-    def liveText(self):
-        return self._live_text
+    def _transcription_settings(self):
+        return normalize_multimodal(self.c.store.data.get("multimodal"))["transcription"]
 
-    def _set_live_text(self, text):
-        if self._live_text != text:
-            self._live_text = text
-            self.liveTextChanged.emit()
+    def _is_configured(self) -> bool:
+        try:
+            transcription_selection(self.c.store.data)
+            return True
+        except ValueError:
+            return False
 
-    @Slot(object, str)
-    def _show_partial(self, stop, text):
-        if self._stop is stop and self._phase in ('recording', 'transcribing'):
-            self._set_live_text(text)
+    @Property(bool, notify=stateChanged)
+    def configured(self):
+        return self._is_configured()
 
-    @Property('QVariantMap', notify=changed)
-    def assets(self):
-        profile = self.controller.store.directory
-        return {kind: haidass_assets.installed(profile, kind) for kind in ('engine', 'weights')} | {
-            'importing': self._importing}
+    @Property(bool, notify=stateChanged)
+    def enabled(self):
+        return bool(self._transcription_settings().get("voiceInputEnabled")) and self._is_configured()
 
-    def _say(self, zh, en):
-        self.controller.toast.emit(zh if self.controller.language == 'zh' else en)
+    @Property(bool, notify=stateChanged)
+    def listening(self):
+        return self._listening
 
-    def _set_phase(self, phase):
-        if self._phase != phase:
-            self._phase = phase
-            self.changed.emit()
+    @Property(bool, notify=stateChanged)
+    def processing(self):
+        return self._processing
 
-    def _settings_changed(self):
-        if not self.controller.store.data['multimodal']['transcription']['voiceInputEnabled']:
+    @Property(bool, notify=stateChanged)
+    def active(self):
+        return self._listening or self._processing
+
+    @Property(str, notify=stateChanged)
+    def mode(self):
+        return self._mode
+
+    @Property(str, notify=stateChanged)
+    def statusText(self):
+        return self._status
+
+    @Property(str, notify=textChanged)
+    def draftText(self):
+        return self._draft
+
+    @Property(str, notify=stateChanged)
+    def errorMessage(self):
+        return self._error
+
+    @Property(float, notify=levelChanged)
+    def audioLevel(self):
+        return self._level
+
+    @Property("QVariantList", notify=devicesChanged)
+    def audioInputDevices(self):
+        if self._devices_cache is None:
+            self._devices_cache = list(self._device_lister())
+        default_label = "System default microphone" if getattr(self.c, "language", "zh") == "en" else "系统默认麦克风"
+        return [{"id": "", "label": default_label}, *self._devices_cache]
+
+    @Property(bool, notify=micTestChanged)
+    def testingMic(self):
+        return self._testing_mic
+
+    @Property(float, notify=micTestChanged)
+    def testLevel(self):
+        return self._test_level
+
+    @Property(str, notify=micTestChanged)
+    def testStatus(self):
+        return self._test_status
+
+    @Slot()
+    def refreshAudioDevices(self):
+        self._devices_cache = list(self._device_lister())
+        self.devicesChanged.emit()
+
+    def _say(self, zh: str, en: str):
+        self.c.toast.emit(en if getattr(self.c, "language", "zh") == "en" else zh)
+
+    def _start_capture(self, capture, device_id: str):
+        if hasattr(capture, "start"):
+            try:
+                capture.start(device_id)
+                return
+            except TypeError:
+                capture.start()
+
+    def _ensure_mic_permission(self, on_granted):
+        app = QApplication.instance()
+        if app is None or not hasattr(app, "checkPermission") or not hasattr(app, "requestPermission"):
+            on_granted()
+            return
+        try:
+            from PySide6.QtCore import QMicrophonePermission
+        except (ImportError, OSError):
+            on_granted()
+            return
+        permission = QMicrophonePermission()
+        status = app.checkPermission(permission)
+        if status == Qt.PermissionStatus.Granted:
+            on_granted()
+            return
+        if status == Qt.PermissionStatus.Undetermined:
+            token = object()
+            self._permission_token = token
+            self._permission_callback = on_granted
+            try:
+                # PySide's overload with a QObject context requires a bound method.
+                app.requestPermission(permission, self, self._on_permission_result)
+                return
+            except (AttributeError, RuntimeError, TypeError):
+                self._permission_token = None
+                self._permission_callback = None
+        self._say("请在系统设置中允许 Umeko 使用麦克风", "Allow Umeko to use the microphone in system settings")
+
+    def _on_permission_result(self, result):
+        token, callback = self._permission_token, self._permission_callback
+        self._permission_token = None
+        self._permission_callback = None
+        if token is None or self._closed:
+            return
+        if result.status() == Qt.PermissionStatus.Granted:
+            if callback is not None:
+                callback()
+        else:
+            self._say("请在系统设置中允许 Umeko 使用麦克风", "Allow Umeko to use the microphone in system settings")
+
+    def _decay_test_level(self):
+        if not self._testing_mic:
+            self._test_decay.stop()
+            return
+        if self._test_level > 0.01:
+            self._test_level = max(0.0, self._test_level * 0.72 - 0.01)
+            self.micTestChanged.emit()
+
+    @Slot(str)
+    def toggleMicTest(self, device_id: str = ""):
+        if self._closed:
+            return
+        if self._testing_mic:
+            self.stopMicTest()
+            return
+        if self._listening or self._processing:
             self.cancel()
+        chosen = device_id if device_id is not None else ""
+        if not chosen:
+            chosen = str(self._transcription_settings().get("microphoneId") or "")
+        self._ensure_mic_permission(lambda: self._begin_mic_test(chosen))
+
+    def _begin_mic_test(self, device_id: str):
+        if self._closed or self._testing_mic:
+            return
+        self._test_detected_voice = False
+
+        def on_chunk(chunk: bytes):
+            if not self._testing_mic:
+                return
+            rms = pcm16_rms(chunk)
+            level = min(1.0, max(0.0, rms * 6.5))
+            self._test_level = max(level, self._test_level * 0.45)
+            if rms >= VAD_SPEECH_RMS and not self._test_detected_voice:
+                self._test_detected_voice = True
+                self._test_status = "已检测到声音输入"
+            self.micTestChanged.emit()
+
+        def on_err(msg: str):
+            self.stopMicTest()
+            self.c.toast.emit(msg)
+
+        capture = self._capture_factory(on_chunk, on_err)
+        try:
+            self._start_capture(capture, device_id)
+        except Exception as exc:
+            self._test_status = str(exc)
+            self.micTestChanged.emit()
+            self.c.toast.emit(str(exc))
+            return
+
+        self._test_capture = capture
+        self._testing_mic = True
+        self._test_level = 0.0
+        self._test_status = "正在测试麦克风，请说话…"
+        self._test_decay.start()
+        self.micTestChanged.emit()
+
+    @Slot()
+    def stopMicTest(self):
+        self._test_decay.stop()
+        capture, self._test_capture = self._test_capture, None
+        if capture is not None:
+            try:
+                capture.stop()
+            except Exception:
+                pass
+        if self._testing_mic or self._test_level != 0.0 or self._test_status:
+            self._testing_mic = False
+            self._test_level = 0.0
+            self._test_status = ""
+            self._test_detected_voice = False
+            self.micTestChanged.emit()
+
+    @Property('QVariantMap', notify=stateChanged)
+    def assets(self):
+        profile = self.c.store.directory
+        result = {kind: haidass_assets.installed(profile, kind) for kind in ('engine', 'weights')} | {
+            'importing': self._importing}
+        try:
+            provider, _, _ = transcription_selection(self.c.store.data)
+            if provider.get('pluginId') == 'haidass-asr':
+                client = self.c.gateway.plugins.clients.get(provider['id'])
+                provider_assets = getattr(client, 'assets', None)
+                if provider_assets is not None:
+                    engine, weights = provider_assets.quick_status()
+                    result['engine'] = result['engine'] or engine
+                    result['weights'] = result['weights'] or weights
+        except (AttributeError, OSError, RuntimeError, ValueError):
+            pass
+        return result
 
     @Slot(str, str)
     def importAssets(self, kind, url):
@@ -126,263 +630,529 @@ class VoiceInput(QObject):
         if self._importing or kind not in ('engine', 'weights') or not file:
             return
         self._importing = True
-        self.changed.emit()
-        profile = self.controller.store.directory
-        self.controller._job('haidass-asr-assets', lambda: haidass_assets.install(profile, kind, Path(file)))
+        self.stateChanged.emit()
+        profile = self.c.store.directory
+        self.c._job('haidass-asr-assets', lambda: haidass_assets.install(profile, kind, Path(file)))
 
     def _asset_imported(self, name, result):
         if name != 'haidass-asr-assets':
             return
         self._importing = False
-        self.changed.emit()
+        self.stateChanged.emit()
         if result['ok']:
-            self._say('Haidass 资产已导入', 'Haidass assets imported')
+            message = 'Haidass assets imported' if self.c.language == 'en' else 'Haidass 资产已导入'
+            self.c.toast.emit(message)
         else:
-            self.controller.toast.emit(str(result['value']))
+            self.c.toast.emit(str(result['value']))
+
+    def settings_changed(self):
+        if not self.enabled and (self._listening or self._processing):
+            self.cancel()
+        self.stateChanged.emit()
 
     @Slot()
-    def toggle(self):
-        if self._phase == 'recording':
-            self._transcribe()
+    def toggleClick(self):
+        if self._closed:
             return
-        if self._phase != 'idle':
+        if self._listening:
+            self._finish_capture()
             return
-        store = self.controller.store
-        if not store.data['multimodal']['transcription']['voiceInputEnabled']:
+        if self._processing:
             return
-        try:
-            selected = selection(store.data, 'transcription')
-        except ValueError:
-            self._say('请先在语音转写设置中配置供应商和模型', 'Choose a transcription provider and model in Settings')
-            return
-        if selected[0].get('pluginId') == 'haidass-asr' and not all(
-                haidass_assets.installed(store.directory, kind) for kind in ('engine', 'weights')):
-            self._say('请先导入 Haidass 引擎和权重', 'Import the Haidass engine and weights first')
-            return
-        permission = QMicrophonePermission()
-        app = QApplication.instance()
-        status = app.checkPermission(permission)
-        if status == Qt.PermissionStatus.Undetermined and self._permission_stop is not None:
-            return
-        self._selected = copy.deepcopy(selected)
-        self._stop = threading.Event()
-        self._record = self.controller._view
-        self._set_phase('permission')
-        if status == Qt.PermissionStatus.Undetermined:
-            self._permission_stop = self._stop
-            try:
-                # PySide's overload with a QObject context requires a bound method.
-                app.requestPermission(permission, self, self._permission_response)
-            except (AttributeError, RuntimeError, TypeError):
-                self._permission_stop = None
-                self._permission(self._stop, Qt.PermissionStatus.Denied)
-        else:
-            self._permission(self._stop, status)
-
-    def _permission_response(self, result):
-        stop, self._permission_stop = self._permission_stop, None
-        if stop is not None:
-            self._permission(stop, result.status())
-
-    def _permission(self, stop, status):
-        if self._stop is not stop:
-            return
-        if status != Qt.PermissionStatus.Granted:
-            self.cancel()
-            self._say('请在系统设置中允许 Umeko 使用麦克风', 'Allow Umeko to use the microphone in system settings')
-            return
-        microphone = QMediaDevices.defaultAudioInput()
-        if microphone.isNull():
-            self.cancel()
-            self._say('找不到可用麦克风', 'No microphone is available')
-            return
-        fmt = microphone.preferredFormat()
-        preferred = QAudioFormat()
-        for rate in (16000, fmt.sampleRate(), 48000, 44100):
-            preferred.setSampleRate(rate)
-            preferred.setChannelCount(1)
-            preferred.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-            if 8000 <= rate <= 48000 and microphone.isFormatSupported(preferred):
-                fmt = preferred
-                break
-        if not 8000 <= fmt.sampleRate() <= 48000 or not 1 <= fmt.channelCount() <= 8 or not fmt.bytesPerFrame():
-            self.cancel()
-            self._say('麦克风音频格式不受支持', 'The microphone format is unsupported')
-            return
-        self._format = fmt
-        self._limit = fmt.bytesForDuration(MAX_SECONDS * 1_000_000)
-        self._data.clear()
-        source = QAudioSource(microphone, fmt, self)
-        self._source = source
-        self._device = source.start()
-        if self._device is None or source.error() != QtAudio.Error.NoError:
-            self._capture_failed()
-            return
-        self._audio_connections = [
-            source.stateChanged.connect(self._capture_state),
-            self._device.readyRead.connect(self._drain),
-        ]
-        if self._selected[0].get('pluginId') == 'haidass-asr':
-            self._start_stream()
-        self._recording_limit.start()
-        self._set_phase('recording')
-        self._drain()
+        self._begin("toggle")
 
     @Slot()
-    def _capture_state(self):
-        # Qt 6.10's signal still names QAudio::State. Query the enum through
-        # state() so PySide does not need to convert the signal argument.
-        if self._source is not None and self._source.state() == QtAudio.State.StoppedState:
-            self._capture_failed()
-
-    def _capture_failed(self):
-        self.cancel()
-        self._say('无法从麦克风录音', 'Unable to record from the microphone')
-
-    def _collect_audio(self):
-        if self._device is not None:
-            chunk = bytes(self._device.readAll())[:self._limit - len(self._data)]
-            if chunk:
-                self._data.extend(chunk)
-                if self._stream is not None:
-                    self._stream.put(chunk)
+    def beginHold(self):
+        if self._closed or not self.enabled:
+            return
+        if self._listening or self._processing:
+            return
+        self._begin("hold")
 
     @Slot()
-    def _drain(self):
-        if self._phase == 'recording':
-            self._collect_audio()
-            if len(self._data) >= self._limit:
-                self._transcribe()
-
-    def _stop_audio(self):
-        source, self._source, self._device = self._source, None, None
-        self._recording_limit.stop()
-        for connection in self._audio_connections:
-            QObject.disconnect(connection)
-        self._audio_connections.clear()
-        if source is not None:
-            try:
-                source.stop()
-            finally:
-                source.deleteLater()
-
-    @Slot()
-    def _transcribe(self):
-        if self._phase != 'recording':
-            return
-        # Leave the red stop state before touching the native audio source.
-        self._set_phase('transcribing')
-        try:
-            self._collect_audio()
-            self._stop_audio()
-        except (RuntimeError, TypeError):
-            self._capture_failed()
-            return
-        if not self._data:
-            self.cancel()
-            self._say('没有录到音频', 'No audio was recorded')
-            return
-        if self._stream is not None:
-            self._stream.put(None)
-        else:
-            self._finish_transcription()
-
-    def _start_stream(self):
-        frames = queue.SimpleQueue()
-        self._stream = frames
-        fmt = self._format
-        sample_format, channels, rate = fmt.sampleFormat(), fmt.channelCount(), fmt.sampleRate()
-        frame_size = fmt.bytesPerFrame()
-        stop, selected = self._stop, self._selected
-        plugins = self.controller.gateway.plugins
-        finished = threading.Event()
-
-        def pcm_frames():
-            remainder = b''
-            while not stop.is_set() and not finished.is_set():
-                try:
-                    raw = frames.get(timeout=.1)
-                except queue.Empty:
-                    continue
-                if raw is None:
-                    return
-                raw = remainder + raw
-                boundary = len(raw) - len(raw) % frame_size
-                remainder = raw[boundary:]
-                if boundary:
-                    yield pcm16_mono(raw[:boundary], sample_format, channels)
-
-        def stream():
-            with request_scope(stop):
-                try:
-                    text = plugins.stream_transcription(
-                        selected[0]['id'], selected[1], rate, pcm_frames(),
-                        lambda text: self._partial.emit(stop, text),
-                    )
-                except (OSError, RuntimeError, ValueError):
-                    text = None
-                finally:
-                    finished.set()
-                if not stop.is_set():
-                    self._stream_completed.emit(stop, text)
-
-        threading.Thread(target=stream, daemon=True, name='umeko-live-transcription').start()
-
-    @Slot(object, object)
-    def _stream_finished(self, stop, text):
-        if self._stop is not stop:
-            return
-        self._stream = None
-        if self._phase == 'transcribing':
-            self._finish_transcription(text)
-
-    def _finish_transcription(self, live_result=None):
-        data, self._data = self._data, bytearray()
-        fmt = self._format
-        sample_format, channels, rate = fmt.sampleFormat(), fmt.channelCount(), fmt.sampleRate()
-        stop, selected = self._stop, self._selected
-        gateway = self.controller.gateway
-
-        def worker():
-            with request_scope(stop):
-                try:
-                    text = live_result
-                    if text is None:
-                        audio = wav_bytes(data, sample_format, channels, rate)
-                        text = recognize(gateway, audio, 'audio.wav', selected=selected) if audio and not stop.is_set() else ''
-                    text = correct(gateway, selected[2], text)
-                except (OSError, RuntimeError, ValueError) as error:
-                    if not stop.is_set():
-                        self._completed.emit(stop, '', str(error)[:250])
-                else:
-                    if not stop.is_set():
-                        self._completed.emit(stop, text, '')
-
-        threading.Thread(target=worker, daemon=True, name='umeko-voice-input').start()
-
-    @Slot(object, str, str)
-    def _finish(self, stop, text, error):
-        if self._stop is not stop or self.controller._view is not self._record:
-            return
-        self.cancel()
-        if error:
-            self.controller.toast.emit(error)
-        elif text:
-            self.recognized.emit(text)
-        else:
-            self._say('未识别到语音', 'No speech was recognized')
+    def endHold(self):
+        if self._listening and self._mode == "hold":
+            self._finish_capture()
 
     @Slot()
     def cancel(self):
-        if self._stop is not None:
-            self._stop.set()
-        self._record = self._selected = self._stop = None
-        self._stream = None
+        self._permission_token = None
+        self._permission_callback = None
+        if not self._listening and not self._processing:
+            return
+        had_session = bool(self._session_id)
+        self._session_id = ""
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        self._stop_capture_device()
+        if self._audio_queue is not None:
+            try:
+                self._audio_queue.put_nowait(None)
+            except Exception:
+                pass
+        self._listening = False
+        self._processing = False
+        self._mode = ""
+        self._status = ""
+        self._draft = ""
+        self._level = 0.0
+        self.levelChanged.emit()
+        self.textChanged.emit()
+        self.stateChanged.emit()
+        if had_session:
+            self.sessionCancelled.emit()
+
+    def _begin(self, mode: str):
+        if not self.enabled:
+            message = "请先在「多模态模型选项 → 语音转写」中选择模型并开启语音输入"
+            self._error = message
+            self.stateChanged.emit()
+            self.c.toast.emit(message)
+            return
         try:
-            self._stop_audio()
-        except (RuntimeError, TypeError):
-            pass
+            provider, model, settings = transcription_selection(self.c.store.data)
+        except ValueError as exc:
+            self._error = str(exc)
+            self.stateChanged.emit()
+            self.c.toast.emit(str(exc))
+            return
+        self.stopMicTest()
+        self._ensure_mic_permission(lambda: self._start_session(mode, provider, model, dict(settings)))
+
+    def _start_session(self, mode: str, provider: dict, model: str, settings: dict):
+        if self._closed or self._listening or self._processing:
+            return
+        session_id = uuid.uuid4().hex
+        audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=512)
+        cancel_event = threading.Event()
+
+        def on_chunk(chunk: bytes):
+            if self._session_id != session_id or not self._listening:
+                return
+            rms = pcm16_rms(chunk)
+            smoothed = min(1.0, max(0.0, self._level * 0.5 + min(1.0, rms * 6.0) * 0.5))
+            if abs(smoothed - self._level) >= 0.02:
+                self._level = smoothed
+                self.levelChanged.emit()
+            try:
+                audio_queue.put_nowait(chunk)
+            except queue.Full:
+                pass
+
+        def on_err(msg: str):
+            self._workerError.emit(session_id, msg)
+
+        capture = self._capture_factory(on_chunk, on_err)
+        try:
+            self._start_capture(capture, str(settings.get("microphoneId") or ""))
+        except Exception as exc:
+            self._error = str(exc)
+            self.stateChanged.emit()
+            self.c.toast.emit(str(exc))
+            return
+
+        self._capture = capture
+        self._session_id = session_id
+        self._audio_queue = audio_queue
+        self._cancel_event = cancel_event
+        self._listening = True
+        self._processing = False
+        self._mode = mode
+        self._error = ""
+        self._draft = ""
+        self._level = 0.0
+        self._status = "按住右 Alt 说话中…" if mode == "hold" else "正在聆听…"
+        self.levelChanged.emit()
+        self.textChanged.emit()
+        self.stateChanged.emit()
+        self.sessionStarted.emit()
+
+        worker = threading.Thread(
+            target=self._run_worker,
+            args=(session_id, provider, model, settings, audio_queue, cancel_event),
+            daemon=True,
+        )
+        self._worker_thread = worker
+        worker.start()
+
+    def _finish_capture(self):
+        if not self._listening:
+            return
+        self._stop_capture_device()
+        self._listening = False
+        self._processing = True
+        self._level = 0.0
+        self._status = "正在完成转写…"
+        self.levelChanged.emit()
+        self.stateChanged.emit()
+        if self._audio_queue is not None:
+            try:
+                self._audio_queue.put(None, timeout=1.0)
+            except Exception:
+                pass
+
+    def _stop_capture_device(self):
+        if self._capture is not None:
+            capture = self._capture
+            self._capture = None
+            try:
+                capture.stop()
+            except Exception:
+                pass
+
+    def _run_worker(self, session_id: str, provider: dict, model: str, settings: dict,
+                    audio_queue: queue.Queue, cancel_event: threading.Event):
+        try:
+            with request_scope(cancel_event):
+                if provider.get("api") == "plugin" and self.c.gateway.plugins is not None:
+                    with self.c.gateway.plugins.transcription_stream(provider["id"], model, {}) as stream:
+                        if stream is not None:
+                            final_text = self._run_streaming_session(session_id, stream, audio_queue, cancel_event)
+                        else:
+                            final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+                else:
+                    final_text = self._run_chunked_session(session_id, audio_queue, cancel_event)
+            if cancel_event.is_set() or self._closed:
+                return
+            final_text = (final_text or "").strip()
+            self._workerFinal.emit(session_id, final_text)
+            if final_text and settings.get("correctionProviderId") and settings.get("correctionModel"):
+                self._run_correction(session_id, final_text, settings["correctionProviderId"], settings["correctionModel"])
+        except GenerationCancelled:
+            return
+        except Exception as exc:
+            if not cancel_event.is_set() and not self._closed:
+                self._workerError.emit(session_id, str(exc) or "语音转写失败")
+
+    def _run_streaming_session(self, session_id: str, stream, audio_queue: queue.Queue, cancel_event: threading.Event) -> str:
+        stream.start(TARGET_SAMPLE_RATE)
+        last_text = ""
+        try:
+            while True:
+                chunk = audio_queue.get()
+                if cancel_event.is_set():
+                    if hasattr(stream, "cancel"):
+                        stream.cancel()
+                    raise GenerationCancelled("语音转写已取消")
+                if chunk is None:
+                    break
+                event = stream.push(chunk)
+                if isinstance(event, dict):
+                    text = str(event.get("text", "")).strip()
+                    if text and text != last_text:
+                        last_text = text
+                        self._workerPartial.emit(session_id, text)
+            if cancel_event.is_set():
+                if hasattr(stream, "cancel"):
+                    stream.cancel()
+                raise GenerationCancelled("语音转写已取消")
+            result = stream.finish()
+            if isinstance(result, dict):
+                return str(result.get("text", "")).strip()
+            return str(result or last_text).strip()
+        except Exception:
+            if cancel_event.is_set() and hasattr(stream, "cancel"):
+                try:
+                    stream.cancel()
+                except Exception:
+                    pass
+            raise
+
+    def _run_chunked_session(self, session_id: str, audio_queue: queue.Queue, cancel_event: threading.Event) -> str:
+        committed: list[str] = []
+        segment = bytearray()
+        voiced = False
+        silence_seconds = 0.0
+        last_partial_time = 0.0
+        partial_bytes = 0
+        partial_text = ""
+        partial_lock = threading.Lock()
+        partial_in_flight = False
+        partial_generation = 0
+
+        def launch_partial(wav_data: bytes, gen: int):
+            nonlocal partial_in_flight, partial_text
+            try:
+                with request_scope(cancel_event):
+                    res = transcribe(self.c.gateway, wav_data)
+                text = res.get("text", "").strip()
+                with partial_lock:
+                    if gen == partial_generation and text and not cancel_event.is_set():
+                        partial_text = text
+                        self._workerPartial.emit(session_id, join_segments(committed, partial_text))
+            except Exception:
+                pass
+            finally:
+                with partial_lock:
+                    partial_in_flight = False
+
+        def commit_segment():
+            nonlocal segment, voiced, silence_seconds, partial_text, partial_bytes, partial_generation
+            if not segment or not voiced:
+                segment.clear()
+                voiced = False
+                silence_seconds = 0.0
+                return
+            wav_data = wav_bytes_from_pcm16(bytes(segment), TARGET_SAMPLE_RATE)
+            segment.clear()
+            voiced = False
+            silence_seconds = 0.0
+            partial_bytes = 0
+            with partial_lock:
+                partial_generation += 1
+                partial_text = ""
+            res = transcribe(self.c.gateway, wav_data)
+            text = res.get("text", "").strip()
+            if text:
+                committed.append(text)
+                self._workerPartial.emit(session_id, join_segments(committed))
+
+        while True:
+            chunk = audio_queue.get()
+            if cancel_event.is_set():
+                raise GenerationCancelled("语音转写已取消")
+            if chunk is None:
+                break
+            segment.extend(chunk)
+            chunk_secs = len(chunk) / (2.0 * TARGET_SAMPLE_RATE)
+            rms = pcm16_rms(chunk)
+            if rms >= VAD_SPEECH_RMS:
+                voiced = True
+                silence_seconds = 0.0
+            elif voiced:
+                silence_seconds += chunk_secs
+
+            seg_secs = len(segment) / (2.0 * TARGET_SAMPLE_RATE)
+            if voiced and (silence_seconds >= VAD_PAUSE_SECONDS or seg_secs >= HTTP_MAX_SEGMENT_SECONDS):
+                commit_segment()
+                last_partial_time = time.monotonic()
+            elif voiced:
+                now = time.monotonic()
+                if (now - last_partial_time >= HTTP_PARTIAL_INTERVAL
+                        and len(segment) - partial_bytes >= TARGET_SAMPLE_RATE):
+                    with partial_lock:
+                        can_run = not partial_in_flight
+                        if can_run:
+                            partial_in_flight = True
+                            gen = partial_generation
+                    if can_run:
+                        last_partial_time = now
+                        partial_bytes = len(segment)
+                        wav_data = wav_bytes_from_pcm16(bytes(segment), TARGET_SAMPLE_RATE)
+                        threading.Thread(target=launch_partial, args=(wav_data, gen), daemon=True).start()
+
+        # Flush remaining audio tail (even if quiet, as long as >150 ms captured)
+        if len(segment) >= int(TARGET_SAMPLE_RATE * 0.15) * 2 and (voiced or not committed):
+            wav_data = wav_bytes_from_pcm16(bytes(segment), TARGET_SAMPLE_RATE)
+            res = transcribe(self.c.gateway, wav_data)
+            tail = res.get("text", "").strip()
+            if tail:
+                committed.append(tail)
+        return join_segments(committed)
+
+    def _run_correction(self, session_id: str, raw_text: str, provider_id: str, model: str):
+        self._workerStatus.emit(session_id, "正在文本纠错…")
+        corr_cancel = threading.Event()
+        # Reasoning models spend hundreds of tokens thinking before the answer.
+        timer = threading.Timer(CORRECTION_TIMEOUT_SECONDS, corr_cancel.set)
+        timer.daemon = True
+        timer.start()
+        try:
+            with request_scope(corr_cancel):
+                messages = [
+                    {"role": "system", "content": CORRECTION_SYSTEM_PROMPT},
+                    {"role": "user", "content": raw_text},
+                ]
+                completion = self.c.gateway.complete(
+                    model, messages, max_tokens=max(2048, min(4096, len(raw_text) * 4 + 1536)),
+                    provider_id=provider_id,
+                    parameters={"_umeko_reasoning_effort": "off"},
+                )
+            finish_reason = getattr(completion, "finish_reason", "stop")
+            corrected = (completion.text or "").strip()
+            if (finish_reason in ("", "stop", None)
+                    and corrected and corrected != raw_text
+                    and len(corrected) <= len(raw_text) * 3 + 60
+                    and not self._closed):
+                self._workerCorrected.emit(session_id, corrected)
+        except Exception:
+            if not self._closed:
+                en = getattr(self.c, "language", "zh") == "en"
+                if corr_cancel.is_set():
+                    msg = "Transcript correction timed out; kept original text" if en else "文本纠错超时，已保留原转写"
+                else:
+                    msg = "Transcript correction unavailable; kept original text" if en else "文本纠错不可用，已保留原转写"
+                self._workerNotice.emit(session_id, msg)
         finally:
-            self._data.clear()
-            self._set_live_text('')
-            self._set_phase('idle')
+            timer.cancel()
+            self._workerStatus.emit(session_id, "")
+
+    @Slot(str, str)
+    def _on_worker_partial(self, session_id: str, text: str):
+        if session_id != self._session_id:
+            return
+        self._draft = text
+        self.textChanged.emit()
+        self.liveTextUpdated.emit(text)
+
+    @Slot(str, str)
+    def _on_worker_final(self, session_id: str, text: str):
+        if session_id != self._session_id:
+            return
+        self._listening = False
+        self._processing = False
+        self._mode = ""
+        self._status = ""
+        self._draft = text
+        self._level = 0.0
+        self.levelChanged.emit()
+        self.textChanged.emit()
+        self.stateChanged.emit()
+        self.finalTextReady.emit(text, session_id)
+        if not text:
+            self._say("未识别到语音", "No speech was recognized")
+
+    @Slot(str, str)
+    def _on_worker_corrected(self, session_id: str, text: str):
+        if self._closed:
+            return
+        self.correctedTextReady.emit(text, session_id)
+
+    @Slot(str, str)
+    def _on_worker_status(self, session_id: str, status: str):
+        if session_id != self._session_id:
+            return
+        self._status = status
+        self.stateChanged.emit()
+
+    @Slot(str, str)
+    def _on_worker_notice(self, session_id: str, message: str):
+        if self._closed or session_id != self._session_id or not message:
+            return
+        self.c.toast.emit(message)
+
+    @Slot(str, str)
+    def _on_worker_error(self, session_id: str, message: str):
+        if session_id != self._session_id:
+            return
+        self._session_id = ""
+        self._stop_capture_device()
+        self._listening = False
+        self._processing = False
+        self._mode = ""
+        self._status = ""
+        self._error = message
+        self._level = 0.0
+        self.levelChanged.emit()
+        self.stateChanged.emit()
+        self.sessionCancelled.emit()
+        self.c.toast.emit(message)
+
+    def close(self):
+        self._closed = True
+        self.stopMicTest()
+        self.cancel()
+
+
+class VoiceHotkeyFilter(QObject):
+    """Application-level foreground Right-Alt push-to-talk filter."""
+
+    def __init__(self, app, window, voice_input: VoiceInputController):
+        super().__init__(app)
+        self._app = app
+        self._window = window
+        self._voice = voice_input
+        self._holding = False
+        self._watchdog = QTimer(self)
+        self._watchdog.setInterval(120)
+        self._watchdog.timeout.connect(self._check_windows_release)
+        app.installEventFilter(self)
+        if hasattr(app, "applicationStateChanged"):
+            app.applicationStateChanged.connect(self._on_app_state)
+        if hasattr(app, "focusWindowChanged"):
+            app.focusWindowChanged.connect(self._on_focus_window)
+
+    def _is_foreground_chat(self) -> bool:
+        if not self._voice.enabled:
+            return False
+        if hasattr(self._app, "applicationState") and self._app.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return False
+        if hasattr(self._app, "focusWindow") and self._app.focusWindow() is None:
+            return False
+        if self._window is not None:
+            try:
+                if self._window.property("page") != "chat":
+                    return False
+            except RuntimeError:
+                return False
+        return True
+
+    def _release_hold(self):
+        self._watchdog.stop()
+        if self._holding:
+            self._holding = False
+            self._voice.endHold()
+
+    def _on_app_state(self, state):
+        if state != Qt.ApplicationState.ApplicationActive:
+            self._release_hold()
+
+    def _on_focus_window(self, window):
+        if window is None:
+            self._release_hold()
+
+    def _check_windows_release(self):
+        if self._holding and sys.platform == "win32" and not _windows_right_alt_down():
+            self._release_hold()
+
+    def eventFilter(self, receiver, event):
+        etype = event.type()
+        if etype == QEvent.Type.ApplicationDeactivate:
+            self._release_hold()
+            return False
+
+        if etype not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return False
+
+        key = int(event.key())
+        native_vk = int(event.nativeVirtualKey())
+        native_sc = int(event.nativeScanCode())
+        is_right_alt = is_right_alt_key(key, native_vk, native_sc)
+        if not is_right_alt and sys.platform == "win32" and etype == QEvent.Type.KeyPress:
+            if key == int(Qt.Key.Key_Alt) and native_vk in (0, 0x12) and _windows_right_alt_down():
+                is_right_alt = True
+
+        if not is_right_alt:
+            if etype == QEvent.Type.KeyPress and key == int(Qt.Key.Key_Escape) and self._voice.active:
+                self._holding = False
+                self._watchdog.stop()
+                self._voice.cancel()
+                return True
+            return False
+
+        if etype == QEvent.Type.KeyPress:
+            if event.isAutoRepeat():
+                return self._holding
+            other_mods = event.modifiers() & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.ShiftModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+            if other_mods:
+                return False
+            if not self._is_foreground_chat():
+                return False
+            if not self._holding and not self._voice.active:
+                self._holding = True
+                self._voice.beginHold()
+                if sys.platform == "win32":
+                    self._watchdog.start()
+            return True
+
+        # KeyRelease
+        if self._holding:
+            if event.isAutoRepeat():
+                return True
+            self._release_hold()
+            return True
+        return False

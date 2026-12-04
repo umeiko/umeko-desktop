@@ -58,6 +58,7 @@ def test():
             os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(agent))
             seed=Store(); seed.default_workspace.mkdir()
             seed.data['desktop']['coworkEnabled']=True
+            seed.data['desktop']['composerSuggestions']=False
             seed.data['agent'].update(agentDir=str(agent),safeMode=True)
             seed.data['providers']=[{'id':'local','name':'Loopback','api':'openai','key':'fixture-key',
                 'baseUrl':f'http://127.0.0.1:{server.server_port}/v1','proxy':{'mode':'direct'},

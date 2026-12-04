@@ -178,13 +178,18 @@ Column {
     Column {
         width: parent.width; visible: root.pluginsOpen; spacing: 14
         RowLayout {
+            id: widgetBreadcrumb
             width: parent.width; spacing: 8
             ActionButton { objectName: "backFromDesktopPluginsButton"; text: "Agent"; glyph: "arrow-left"; quiet: true; onClicked: root.pluginsOpen = false }
             Glyph { name: "chevron-right"; width: Theme.icon(13); height: Theme.icon(13) }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.Medium }
             Item { Layout.fillWidth: true }
         }
-        DesktopPluginsPage { id:pluginManager; width: parent.width; height: Math.max(360, root.availableHeight - 64) }
+        DesktopPluginsPage {
+            id: pluginManager
+            width: parent.width
+            height: Math.max(0, root.availableHeight - widgetBreadcrumb.height - parent.spacing)
+        }
     }
     Column {
         id: piSettingsBody

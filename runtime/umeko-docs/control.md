@@ -6,6 +6,7 @@
 
 ```json
 {"operation":"settings.get"}
+{"operation":"generation.get"}
 {"operation":"providers.list"}
 {"operation":"plugins.list"}
 {"operation":"themes.list"}
@@ -19,6 +20,8 @@
 ```
 
 `operations.list` 按需提供实际可用的写操作、参数类型和默认值，需要时再查，无需一次读入所有文档。会话列表每次最多 200 条，只返回元数据。已保存的密码、令牌和认证头在配置查询中显示为脱敏值。
+
+用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取如何选择已安装 Provider 的模型并开启多模态工具或语音输入。用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取桌面开关和对应字段。
 
 ### 本机系统信息
 

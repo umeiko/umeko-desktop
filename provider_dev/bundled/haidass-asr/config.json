@@ -1,1 +1,4 @@
-{}
+{
+  "threads": 2,
+  "hotwords_file": ""
+}

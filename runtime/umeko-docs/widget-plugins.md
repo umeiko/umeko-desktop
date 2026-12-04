@@ -54,6 +54,8 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 
 `scope: "channel"` 的方法只在该 Widget 发起的外部群聊回合内可用。宿主把当前回合 ID 放入 `request_session.channelTurn`，Widget 据此定位自己的来源群。授予或撤销绑定后，宿主在下一回合更新工具列表，并在执行和交付结果时检查权限。此能力要求应用级生命周期和 `sessions.manage`。
 
+用 `im.startShared` 发起的回合会进入绑定智能体的私聊历史。同一智能体在不同群的回合会排队，`im.steer` 继续通过回合 ID 定位追加消息。`scope: "private"` 的工具仅在全局智能体的私聊回合可用，需单独调用 `widgetTools.bind` 并传入 `{"scope":"private","agents":[...]}`。
+
 先调用 `help`，参数 `{"topic":"widget"}`，获取本指南和已激活的 Widget；或调用 `widgets.list`，参数 `{"activeOnly":true}`。列表包含简介、激活/打开状态、文档路径和公开方法名。再调用 `widgets.docs`，参数 `{"id":"目标 ID"}`，获取完整文档与参数 schema。
 
 | 操作 | 参数与含义 |
