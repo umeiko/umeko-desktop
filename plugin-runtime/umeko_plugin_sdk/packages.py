@@ -111,7 +111,7 @@ def validate(folder):
         if (len(name)>64 or not re.fullmatch(r'(?:widget_|send_to_)[a-z0-9_]+',name) or name=='send_to_user'
                 or not isinstance(declaration,dict) or set(declaration)!={'method','scope'}
                 or not isinstance(declaration['method'],str) or declaration['method'] not in methods
-                or declaration['scope'] not in ('binding','channel')):
+                or declaration['scope'] not in ('binding','channel','private')):
             raise PluginError('Widget 工具需要引用公开方法并声明作用范围')
     if declared_tools and (m.get('lifecycle')!='application' or 'sessions.manage' not in m.get('permissions',[])):
         raise PluginError('绑定工具需要支持会话管理的应用级 Widget')

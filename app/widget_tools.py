@@ -29,7 +29,7 @@ class WidgetTools:
             if not TOOL_NAME.fullmatch(name) or len(name) > 64 or name in RESERVED_TOOLS or not isinstance(declaration, dict):
                 continue
             method, scope = declaration.get('method'), declaration.get('scope')
-            if not isinstance(method, str) or method not in methods or scope not in ('binding', 'channel'):
+            if not isinstance(method, str) or method not in methods or scope not in ('binding', 'channel', 'private'):
                 continue
             spec = methods[method]
             tools.append({'name': name, 'widget': widget, 'method': method, 'scope': scope,
@@ -44,16 +44,17 @@ class WidgetTools:
             counts[name] = counts.get(name, 0) + 1
         return [tool for tool in declarations if counts[tool['name']] == 1]
 
-    def set_bindings(self, widget, agents):
+    def set_bindings(self, widget, agents, scope='binding'):
         bus = self.manager.global_agents
-        previous = self.bindings.get(widget, set())
+        key = (widget, scope)
+        previous = self.bindings.get(key, set())
         changed = previous ^ agents
         if not changed:
             return
         if agents:
-            self.bindings[widget] = agents
+            self.bindings[key] = agents
         else:
-            self.bindings.pop(widget, None)
+            self.bindings.pop(key, None)
         for record in self.manager.b._pool.records.values():
             if getattr(record, 'global_agent', '') in changed and record.process:
                 record.stale = True
@@ -62,12 +63,14 @@ class WidgetTools:
 
     def bind(self, widget, args):
         agents = args.get('agents')
-        if (set(args) != {'agents'} or not isinstance(agents, list) or len(agents) > 16
+        scope = args.get('scope', 'binding')
+        if (set(args) - {'agents', 'scope'} or scope not in ('binding', 'private')
+                or not isinstance(agents, list) or len(agents) > 16
                 or any(not isinstance(agent, str) or not re.fullmatch(r'[a-f0-9]{32}', agent) for agent in agents)
-                or not any(tool['scope'] == 'binding' for tool in self.declarations(widget))):
+                or not any(tool['scope'] == scope for tool in self.declarations(widget))):
             raise ValueError('Invalid Widget tool bindings')
         bus = self.manager.global_agents
-        self.set_bindings(widget, set(agents) & bus.agents.keys() - {bus.pet_assistant_id})
+        self.set_bindings(widget, set(agents) & bus.agents.keys() - {bus.pet_assistant_id}, scope)
         return {}
 
     def active(self, record=None, *, agent=''):
@@ -76,6 +79,9 @@ class WidgetTools:
         if not bus.active or identifier not in bus.agents:
             return []
         run = bus.im_channel.active.get(record.key) if record else None
+        group_runs = getattr(getattr(bus, 'group_chat', None), 'active', ())
+        private = not run and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
+                                              or getattr(record, 'bus_task', None)))
         sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         tools = []
         for tool in self.catalog():
@@ -84,9 +90,11 @@ class WidgetTools:
                 continue
             if sandbox is not None and sandbox.state['enabled'] and 'process.execute' in self.manager.entries[widget]['permissions']:
                 continue
-            if tool['scope'] == 'binding' and identifier in self.bindings.get(widget, ()):
+            scope = tool['scope']
+            if (scope in ('binding', 'private') and (scope == 'binding' or private)
+                    and identifier in self.bindings.get((widget, scope), ())):
                 tools.append(tool)
-            elif tool['scope'] == 'channel' and run and run.record is record and run.interactive and run.widget == widget:
+            elif scope == 'channel' and run and run.record is record and run.interactive and run.widget == widget:
                 tools.append(tool)
         return tools
 

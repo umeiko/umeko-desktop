@@ -61,3 +61,22 @@ class WidgetToolTests(unittest.TestCase):
         self.install(WIDGET_ID, 'widget_channel_reply', 'channel')
         upgraded = {**self.manager.entries[WIDGET_ID], 'version': '2.0.0'}
         self.assertEqual(self.tools.ready(WIDGET_ID, upgraded), '')
+
+    def test_private_tools_are_granted_separately_and_hidden_during_group_turns(self):
+        self.install('history-widget', 'widget_lookup', 'binding')
+        self.install('sender-widget', 'widget_send_group', 'private')
+        args = {'name': 'widget_send_group', 'arguments': {}}
+        self.tools.bind('sender-widget', {'agents': [self.agent], 'scope': 'private'})
+        self.assertEqual([row['name'] for row in self.tools.active(self.record)], ['widget_send_group'])
+        reply = Mock()
+        self.assertIsNone(self.tools.call(self.record, args, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['boundAgent'], self.agent)
+        bus = self.manager.global_agents
+        bus.im_channel.active[self.record.key] = SimpleNamespace(widget='other-widget', id='turn', interactive=True,
+                                                                  record=self.record)
+        self.assertFalse(self.tools.call(self.record, args, Mock())['ok'])
+        self.tools.complete('rpc', {'ok': True})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+        bus.im_channel.active.clear()
+        self.tools.bind('sender-widget', {'agents': [], 'scope': 'private'})
+        self.assertFalse(self.tools.active(self.record))

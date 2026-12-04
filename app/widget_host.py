@@ -222,6 +222,7 @@ class WidgetHost(QObject):
         if self._sessions: self._sessions.stop(identifier)
         if registry := getattr(self.m, 'widget_tools', None):
             registry.set_bindings(identifier, set())
+            registry.set_bindings(identifier, set(), 'private')
             self.m.global_agents.im_channel.stop_widget(identifier)
         for token in [token for token, lock in self.checkpoint_locks.items() if lock['widget'] == identifier]:
             self.release_checkpoint(identifier, token)
