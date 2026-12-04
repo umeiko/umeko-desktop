@@ -246,10 +246,14 @@ Item {
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
-                    onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    onClicked: {
+                        if (permissionMenu.visible) permissionMenu.close()
+                        else permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    }
                     FloatingMenu {
                         id: permissionMenu; objectName: "composerPermissionMenu"
                         parent: permissionButton
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                         onHeightChanged: if (visible) {
                             requestedPosition = Qt.point(0, -height - 8)
                             y = requestedPosition.y
