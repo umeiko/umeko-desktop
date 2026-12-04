@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -68,6 +69,43 @@ with tempfile.TemporaryDirectory(prefix='umeko-composer-195-') as folder:
         QTest.keyClick(window, Qt.Key_Return)
         assert submitted.count() == 1, 'Enter did not reach the main composer submit handler'
         print('PASS actual ChatInput: Enter submit signal, Ctrl/Alt/Shift Enter newline, synthetic Chinese preedit guard and commit')
+
+        if phase == 'after':
+            window.setProperty('page', 'chat')
+            backend._view.provider, backend._view.model = 'fixture', 'fixture'
+            questions = ['第一个问题', '第二个问题']
+            backend._view.messages = [{'role': 'user', 'text': question} for question in questions]
+            backend.chatChanged.emit()
+            field.setProperty('text', '')
+            with patch('app.composer_assist.follow_up', return_value='能给一个例子吗？'), \
+                    patch.object(backend, '_send', return_value=True) as send:
+                for _ in range(120):
+                    if composer.property('suggestedQuestion'):
+                        break
+                    QTest.qWait(25)
+                recommendation = composer.property('suggestedQuestion')
+                assert recommendation == '能给一个例子吗？'
+                assert field.property('text') == ''
+                field.forceActiveFocus()
+                QTest.keyClick(window, Qt.Key_Tab)
+                assert field.property('text') == recommendation
+                send.assert_not_called()
+                field.setProperty('text', '')
+                for _ in range(120):
+                    if composer.property('suggestedQuestion'):
+                        break
+                    QTest.qWait(25)
+                QTest.keyClick(window, Qt.Key_Return)
+                send.assert_called_once_with(recommendation)
+                field.setProperty('text', '当前草稿')
+                QTest.keyClick(window, Qt.Key_Up)
+                assert field.property('text') == questions[1]
+                QTest.keyClick(window, Qt.Key_Up)
+                assert field.property('text') == questions[0]
+                QTest.keyClick(window, Qt.Key_Down)
+                QTest.keyClick(window, Qt.Key_Down)
+                assert field.property('text') == '当前草稿'
+            print('COMPOSER_SUGGESTIONS_OK: placeholder, Tab, Enter and draft recovery')
     finally:
         backend.close()
         delete(engine)

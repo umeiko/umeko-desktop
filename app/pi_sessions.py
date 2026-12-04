@@ -102,6 +102,7 @@ class SessionState:
     stop_token: str = ""
     prompt_after_stop: tuple[str, bool] | None = None
     stale: bool = False
+    mcp_reload_pending: bool = False
     crashed: bool = False
     operation: bool = False
     queue: list = field(default_factory=list)

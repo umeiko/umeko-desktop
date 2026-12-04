@@ -69,9 +69,11 @@ def validate_folder(folder):
         raise ProviderError("Provider description must be a string")
     manifest["description"] = description.strip()
     capabilities = manifest.get('generationCapabilities', [])
-    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video', 'transcription') for item in capabilities)
+    if (not isinstance(capabilities, list) or any(item not in ('image', 'speech', 'video', 'transcription', 'embedding') for item in capabilities)
             or len(set(capabilities)) != len(capabilities)):
-        raise ProviderError('generationCapabilities must list image, speech, video and/or transcription without duplicates')
+        raise ProviderError('Unknown or repeated generationCapabilities entry')
+    if 'embedding' in capabilities and capabilities != ['embedding']:
+        raise ProviderError('An embedding Provider must declare embedding as its only generation capability')
     manifest['generationCapabilities'] = capabilities
     if 'speechVoices' in manifest:
         manifest['speechVoices'] = validate_speech_voices(manifest['speechVoices'], capabilities)

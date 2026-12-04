@@ -24,6 +24,10 @@ def is_generation_plugin(provider):
         provider.get('generationCapabilities') or provider.get('generationOnly'))
 
 
+def is_embedding_plugin(provider):
+    return provider.get('api') == 'plugin' and provider.get('generationCapabilities') == ['embedding']
+
+
 def migrate_generation_providers(data):
     """Move legacy generation IDs out of chat mappings, keeping account identity."""
     providers = data.get('providers')
@@ -36,13 +40,15 @@ def migrate_generation_providers(data):
             continue
         selected_generation = selected_generation or (bool(selected) and provider.get('id') == selected)
         provider['generationOnly'] = True
+        if is_embedding_plugin(provider):
+            continue
         if 'generationModels' not in provider:
             provider['generationModels'] = list(dict.fromkeys(
                 row['upstream'] for row in provider.get('models') or []
                 if isinstance(row, dict) and isinstance(row.get('upstream'), str) and row['upstream']))
         provider['models'] = []
     if selected_generation:
-        fallback = next((row for row in providers if row.get('models')
+        fallback = next((row for row in providers if row.get('models') and not is_generation_plugin(row)
                          and row.get('api') not in ('internal', *MULTIMODAL_APIS)), None)
         data.update(selectedProvider=fallback['id'] if fallback else '',
                     selectedModel=fallback['models'][0]['alias'] if fallback else '')

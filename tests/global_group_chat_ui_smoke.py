@@ -213,7 +213,7 @@ def run(directory):
         wait(lambda: find("groupChatMessages").property("count") == 3, "Visible replies did not render")
         wait(lambda: (image := find("groupChatSentImage")) and image.isVisible()
              and evaluate("groupChatSentImage", "status === 1"), "Sent attachment image did not render")
-        assert evaluate("groupChat", "selectedMention.id") == "all"
+        assert evaluate("groupChat", "selectedMention.id") == direct
         group_history = service.handle("groupChatHistory", {})["messages"]
         original = group_history[1]
         original_bubble = f'groupChatBubble_{original["id"]}'

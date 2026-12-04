@@ -165,6 +165,7 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
