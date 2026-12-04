@@ -165,6 +165,7 @@ var strings = {
     "\n此操作无法撤销。": "\nThis action cannot be undone.",
     "全部折叠": "Collapse all",
     "剪切": "Cut",
+    "粘贴": "Paste",
     "复制相对路径": "Copy relative path",
     "工作目录": "Working directory",
     "当前目录为空": "This directory is empty",

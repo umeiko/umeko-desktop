@@ -160,6 +160,7 @@ Item {
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
+                pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
                 placeholderText: root.suggestedQuestion ? root.suggestedQuestion
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")

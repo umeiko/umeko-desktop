@@ -1474,6 +1474,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return base64.b64encode(bytes(buffer.data())).decode()
 
     @Slot(result=bool)
+    def hasClipboardAttachments(self):
+        mime = QGuiApplication.clipboard().mimeData()
+        return mime is not None and (mime.hasImage() or any(url.isLocalFile() for url in mime.urls()))
+
+    @Slot(result=bool)
     def pasteAttachments(self):
         if self._view.busy and self._view.phase != "running":
             return False
