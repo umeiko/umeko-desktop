@@ -112,6 +112,24 @@ class ProviderPluginTests(unittest.TestCase):
                 self.assertEqual(package["description"], expected)
                 self.assertFalse(self.marker.exists(), "Reading metadata must not activate the plugin")
 
+    def test_renaming_updates_published_owner_and_preserves_existing_model_route(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        record = self.manager._record(provider_id)
+        self.assertTrue(self.manager.addAccount(record["pluginId"], record["pluginVersion"]))
+        second = self.manager.chatRows[-1]
+        self.assertNotEqual(second["name"], record["name"])
+        alias = record["models"][0]["alias"]
+        self.assertTrue(self.manager.renameAccount(provider_id, "Fixture Production"))
+        self.assertEqual(self.manager._record(provider_id)["models"][0]["alias"], alias)
+        self.assertEqual(self.controller.gateway.models()[0]["owned_by"], "Fixture Production")
+
+    def test_redaction_keeps_explicitly_public_auth_fields(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        text = self.manager._public_message(provider_id, "fixture-user fixture-password fixture-access-token")
+        self.assertEqual(text, "fixture-user *** ***")
+
     def test_history_with_removed_model_continues_through_imported_provider(self):
         provider_id = self.install()
         self.login(provider_id)

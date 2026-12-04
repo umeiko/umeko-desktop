@@ -40,6 +40,9 @@ class PluginReasoningEffectTests(unittest.TestCase):
         self.discovery._plugin_owned = lambda record: ReasoningDiscovery._plugin_owned(self.discovery, record)
         self.discovery.send = lambda record: ReasoningDiscovery.send(self.discovery, record)
         self.discovery.notify = lambda save=False: ReasoningDiscovery.notify(self.discovery, save)
+        self.discovery._save_discovery = Mock()
+        self.discovery._save_discovery.isActive.return_value = False
+        self.discovery._discovery_updated = lambda: ReasoningDiscovery._discovery_updated(self.discovery)
 
     def completed(self, levels=('low',), aliases=None):
         result = {'levels': {'state': 'known', 'source': 'effect', 'evidenceVersion': 1,
