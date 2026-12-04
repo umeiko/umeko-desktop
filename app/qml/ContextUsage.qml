@@ -103,12 +103,12 @@ Item {
                     color: Theme.muted; font.pixelSize: Theme.font(11, visible); lineHeight: 1.5; wrapMode: Text.Wrap
                 }
                 Rectangle {
-                    visible: root.controller === backend && backend.sessionBackend !== "dsh"
+                    visible: root.controller === backend && !backend.historyOnly
                     Layout.fillWidth: true; height: 1; color: Theme.line
                 }
                 ColumnLayout {
                     objectName: "asyncAutoCompactionSection"
-                    visible: root.controller === backend && backend.sessionBackend !== "dsh"
+                    visible: root.controller === backend && !backend.historyOnly
                     Layout.fillWidth: true
                     spacing: 4
                     RowLayout {

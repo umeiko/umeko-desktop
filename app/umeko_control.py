@@ -78,7 +78,6 @@ class UmekoControl(QObject):
         if mode == 'target':
             record = self.b._pool.find(args['sessionId']) if args.get('sessionId') else caller or self.b._view
             return bool(record and record.busy)
-        if spec.get('target') == 'dsh' and self.b.dshRuntime.busy: return True
         if spec.get('target') == 'management' and (self.b.piManagement.busy or self.b.kernelBusy): return True
         if spec.get('method') == 'checkKernel' and (self.b._view.busy or self.b.kernelBusy): return True
         if mode == 'all' and (any(r.busy for r in records) or self.b.piManagement.busy or self.b.kernelBusy): return True
@@ -439,7 +438,6 @@ class UmekoControl(QObject):
         if operation == 'appearance.fontScale' and not .3 <= args['scale'] <= 2: raise ValueError('scale must be 0.3-2')
         if operation == 'appearance.lineSpacing' and args['spacing'] not in ('compact', 'standard', 'relaxed'): raise ValueError('Invalid line spacing')
         if operation == 'sessions.cache' and not 0 <= args['size'] <= 2147483647: raise ValueError('size must be an integer from 0 to 2147483647')
-        if operation == 'sessions.backend' and args['value'] not in ('pi', 'dsh'): raise ValueError('value must be pi or dsh')
         if operation == 'desktop.startup' and not b.loginStartup.state.get('available'): raise ValueError(b.loginStartup.state.get('reason') or 'Login startup settings are unavailable')
         if operation == 'documents.previewMode' and (args['fileType'] not in ('markdown', 'html') or args['mode'] not in ('source', 'rendered')): raise ValueError('Invalid document preview mode')
         if operation == 'desktop.configure':
@@ -477,11 +475,11 @@ class UmekoControl(QObject):
         if operation == 'projects.add':
             values[0] = [QUrl.fromLocalFile(str(Path(path).expanduser().resolve())).toString() for path in values[0]]
         for index, field in enumerate(fields):
-            if field[0] == 'path' and spec['target'] != 'dsh': values[index] = QUrl.fromLocalFile(str(Path(values[index]).expanduser().resolve())).toString()
+            if field[0] == 'path': values[index] = QUrl.fromLocalFile(str(Path(values[index]).expanduser().resolve())).toString()
             if field[1] == 'json': values[index] = json.dumps(values[index], ensure_ascii=False)
         target = b if spec['target'] == 'backend' else getattr(b, {
             'plugins': 'providerPlugins', 'management': 'piManagement', 'about': 'appAbout',
-            'dsh': 'dshRuntime', 'startup': 'loginStartup', 'documents': 'documentPreview'}[spec['target']])
+            'startup': 'loginStartup', 'documents': 'documentPreview'}[spec['target']])
         messages = []
         capture = lambda message: messages.append(message)
         before = {p['id'] for p in b.config['providers']}

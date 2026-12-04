@@ -163,8 +163,7 @@ Item {
     QueuedMessages {
         id: queued
         width: parent.width
-        primaryActionVisible: backend.sessionBackend !== "dsh"
-        messageHoverHint: primaryActionVisible ? I18n.t("Ctrl+S直接插入") : ""
+        messageHoverHint: I18n.t("Ctrl+S直接插入")
     }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
@@ -261,7 +260,7 @@ Item {
                     visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
-                    readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
+                    readonly property string fullText: (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
@@ -279,9 +278,8 @@ Item {
                             y = requestedPosition.y
                             Qt.callLater(fitToWindow)
                         }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
-                        ContextAction { visible: backend.sessionBackend === "dsh"; text: I18n.t("仅支持本次允许或拒绝"); enabled: false }
+                        ContextAction { text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
+                        ContextAction { text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
                         MenuSeparator { visible: backend.dangerousAllowed; height: visible ? implicitHeight : 0 }
                         ContextAction {
                             objectName: "revokeDangerousApproval"

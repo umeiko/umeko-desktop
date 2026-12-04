@@ -41,10 +41,6 @@
 | `appearance.fontFamily`（仅 python） | `family: string` | 无 | 否 |
 | `appearance.lineSpacing`（仅 python） | `spacing: string` | 无 | 否 |
 | `sessions.cache`（仅 python） | `size: integer` | 无 | 否 |
-| `sessions.backend`（仅 python） | `value: string` | view | 否 |
-| `sessions.dshModel`（仅 python） | `value: string` | view | 否 |
-| `dsh.path`（仅 python） | `path: string` | 无 | 否 |
-| `dsh.useOwnConfig`（仅 python） | `enabled: boolean` | 无 | 否 |
 | `desktop.startup`（仅 python） | `umeko: boolean`, `proxy: boolean` | 无 | 否 |
 | `network.requestHeaders`（仅 python） | `headers: json` | 无 | 否 |
 | `network.remoteSharing`（仅 python） | `enabled: boolean` | 无 | 否 |
