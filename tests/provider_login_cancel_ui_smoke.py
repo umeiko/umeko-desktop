@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,13 +24,6 @@ from PySide6.QtTest import QTest
 
 from app.provider_plugins import ProviderPlugins
 from umeko_provider_sdk import Provider, ProviderContext, ProviderError
-
-
-class MemorySecrets:
-    def __init__(self): self.data = {}
-    def get(self, key, default=None): return self.data.get(key, default)
-    def set(self, key, value): self.data[key] = value
-    def _read(self): return self.data.copy()
 
 
 class WaitingProvider(Provider):
@@ -69,6 +63,7 @@ class Host(QObject):
 
     def __init__(self, directory):
         super().__init__()
+        self.root = directory
         accounts = [{"id": key, "api": "plugin", "name": "Fixture " + key,
                      "pluginId": "fixture", "pluginVersion": "1.0.0", "models": []}
                     for key in ("first", "second")]
@@ -83,22 +78,12 @@ class Host(QObject):
 class SyntheticManager(ProviderPlugins):
     """Keep package import and persisted profiles outside this worker/UI test."""
     def __init__(self, host):
-        QObject.__init__(self, host)
-        self.c, self.root = host, host.store.directory
-        self.lock = threading.RLock()
-        self.clients, self.leases, self.busy, self.status = {}, {}, set(), {}
-        self._client_tokens, self._pending_refresh, self._login_cancels = {}, {}, {}
-        self._import_error, self.closed = {}, False
+        with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+            super().__init__(host)
         self.bundled = SimpleNamespace(available=lambda: [])
-        self.vaults = {key: MemorySecrets() for key in ("first", "second")}
-        for key, vault in self.vaults.items():
-            self.clients[key] = WaitingProvider(ProviderContext({}, self.root, vault))
-        self.finished.connect(self._finished)
-        self.progress.connect(self._progress)
-        self.loginProgress.connect(self._login_progress)
-        self.refreshReady.connect(self._drain_refresh)
+        for key in ("first", "second"):
+            self.clients[key] = WaitingProvider(ProviderContext({}, self.root, self._secrets(key)))
 
-    def _secrets(self, provider_id): return self.vaults[provider_id]
     def _package(self, record):
         return self.root, ({"auth": {"fields": [{"key": "token", "label": "Token", "secret": True}]}}, {}, {})
 
@@ -109,6 +94,9 @@ class ProviderLoginCancellationTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="provider-sign-in-")
+        protection = patch("app.provider_plugins.protect", side_effect=lambda value, *args, **kwargs: value)
+        protection.start()
+        self.addCleanup(protection.stop)
         self.host = Host(Path(self.temp.name))
         self.manager = self.host.manager
         self.providers = dict(self.manager.clients)
@@ -145,7 +133,7 @@ class ProviderLoginCancellationTests(unittest.TestCase):
         self.assertIn("second", self.manager.busy)
         self.assertEqual(self.manager.status["first"], "登录已取消")
         self.assertEqual(first.model_calls, 0)
-        self.assertEqual(self.manager.vaults["first"].data, {})
+        self.assertIsNone(self.manager._secrets("first").get("credentials"))
         self.assertEqual(self.notices, [])
         second.release.set()
         self.wait_until(lambda: not self.manager.busy)
@@ -191,7 +179,15 @@ class ProviderLoginCancellationTests(unittest.TestCase):
         timer.timeout.connect(lambda: ticks.append(True))
         timer.start()
         try:
+            other = find("pluginAuth_second_token")
+            self.assertIsNotNone(other)
+            other.setProperty("text", "still-typing")
+            other.forceActiveFocus()
             self.login()
+            self.wait_until(lambda: self.manager.status["first"] == "Waiting for authorization: ***")
+            self.assertIs(find("pluginAuth_second_token"), other)
+            self.assertEqual(other.property("text"), "still-typing")
+            self.assertTrue(other.hasActiveFocus())
             ticks.clear()
             self.wait_until(lambda: len(ticks) >= 3)
             self.assertIn("first", self.manager.busy)

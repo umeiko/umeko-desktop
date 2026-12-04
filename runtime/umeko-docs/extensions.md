@@ -34,6 +34,8 @@ description: 整理笔记并保留原始资料的出处。
 
 ## MCP
 
+在桌面聊天界面右下角打开 Widget 菜单，选择「插件管理 → Pi 能力 → 添加 MCP」。选择全局或当前项目，可先测试连接，再添加服务器。
+
 `mcp.get` 的 `scope` 是 `global` 或 `project`，返回本实例文件路径和脱敏配置。`mcp.add` 的 `text` 接受 UI 支持的 `pi mcp add ...` 命令或具名 `mcpServers` JSON 字符串；`project` 为范围。也可 `mcp.save`，传 `scope` 和完整 `config` 对象。保存会替换整个配置：先读取，保留其他服务器。读取结果中的认证字段是脱敏占位值，不要把占位值写回，以免覆盖真实认证配置。
 
 `mcp.reconnect` 传 `name` 重新连接。需要登录或登出等原生 MCP 命令时用 `pi.run`。异步结果在 `status.get` 和配置查询中确认。项目范围需要当前聊天有工作目录。

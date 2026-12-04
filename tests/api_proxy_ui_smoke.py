@@ -95,16 +95,16 @@ try:
     assert item("mappingProvider_embedding-plugin"), "Embedding plugin is missing from model mappings"
     assert item("mappingProvider_image-plugin") is None
     click("mappingProvider_embedding-plugin")
-    assert item("mappingModelId_3").property("readOnly")
-    assert not item("mappingModelSettings_3").isVisible()
-    assert not item("mappingContext_3").isVisible()
-    alias = item("mappingAlias_3")
+    assert item("mappingModelId_0").property("readOnly")
+    assert not item("mappingModelSettings_0").isVisible()
+    assert not item("mappingContext_0").isVisible()
+    alias = item("mappingAlias_0")
     assert alias.property("text") == "embedding-model"
     alias.setProperty("text", "proxy-embedding")
     QMetaObject.invokeMethod(alias, "textEdited")
     click("backToMappingProviders")
     click("mappingProvider_chat-plugin")
-    assert item("mappingAlias_2").property("text") == "chat-model"
+    assert item("mappingAlias_0").property("text") == "chat-model"
     click("backToMappingProviders")
     reveal(item("mappingProvider_fixture"))
     capture("proxy-provider-groups")
@@ -116,8 +116,8 @@ try:
     QMetaObject.invokeMethod(mapping, "textEdited")
     assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
     click("backToMappingProviders"); click("mappingProvider_other")
-    assert item("mappingModelId_0") is None and item("mappingModelId_1").isVisible()
-    alias = item("mappingAlias_1"); alias.setProperty("text", "second-alias"); QMetaObject.invokeMethod(alias, "textEdited")
+    assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
+    alias = item("mappingAlias_0"); alias.setProperty("text", "second-alias"); QMetaObject.invokeMethod(alias, "textEdited")
     click("backToMappingProviders"); click("mappingProvider_fixture")
     mapping = item("mappingContext_0_input")
     assert mapping.property("text") == "256K", "Switching suppliers lost an unsaved mapping"

@@ -6,7 +6,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 - `appearance.language`：`language` 为 `zh` 或 `en`。首次启动按系统语言选择。
 - `appearance.fontScale`：`scale` 为 0.3–2，字体和图标一起缩放。
-- Python 版还可用 `appearance.fonts` 查询字体，再用 `appearance.fontFamily` 的 `family` 切换。先用 `operations.list` 判断当前版本是否提供此项。
+- 可以用 `appearance.fonts` 查询字体，再用 `appearance.fontFamily` 的 `family` 切换。先用 `operations.list` 判断当前版本是否提供此项。
 - `appearance.sidebar`：`width` 为 200–480，`collapsed` 为布尔值。
 - `appearance.lineSpacing`：`spacing` 为 `compact`、`standard` 或 `relaxed`，立即调整聊天正文、列表和思考内容的行距。
 - `themes.select`：选择内置或自定义主题，见 themes.md。
@@ -61,7 +61,7 @@ npm 网络配置属于 `network.npm`，`config` 字段以 `status.get` 返回的
 
 `agent.maxContextImages` 可通过 `agent.save` 设置。每次请求合计用户附件和工具结果中的图片；超出上限时按两张一批移除最旧图片（上限为 1 时逐张移除），因此默认保留最新 2–3 张。原始会话、聊天展示和模型之前的文字回复保持原样；移除位置的短提示提供已有附件/读取路径，原文件缺失时保存到会话文件旁的专属 `.images` 目录，可用 `read` 再看。
 
-Python 版还提供以下设置操作。先用 `operations.list` 查询当前应用提供的清单：
+Umeko 还提供以下设置操作。先用 `operations.list` 查询当前应用提供的清单：
 
 | 操作 | 参数与应用方式 |
 | --- | --- |

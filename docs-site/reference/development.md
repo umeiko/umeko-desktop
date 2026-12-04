@@ -1,11 +1,8 @@
 # 开发与 SDK {#development-sdks}
 
-文档站共用一套用户指南；代码仍在两个独立仓库中。
-
 | 资源 | 入口 |
 | --- | --- |
-| Python / Qt 源码 | [umeko-desktop](https://github.com/umeiko/umeko-desktop) |
-| C++ / Qt 源码与构建 | [umeko-desktop-cpp](https://github.com/umeiko/umeko-desktop-cpp) |
+| Umeko Desktop 源码 | [umeko-desktop](https://github.com/umeiko/umeko-desktop) |
 | Provider SDK | [API、认证、模型发现与推理](https://github.com/umeiko/umeko-desktop/blob/main/provider_dev/README.md) |
 | Widget SDK | [清单、权限、生命周期与宿主接口](https://github.com/umeiko/umeko-desktop/blob/main/plugin-runtime/README.md) |
 | Widget 示例 | [文件树、Git、终端等](https://github.com/umeiko/umeko-desktop/tree/main/umeko-plugins) |
@@ -14,7 +11,7 @@
 | submit 工具 | [参数、结果与预览边界](https://github.com/umeiko/umeko-desktop/blob/main/docs/chatbox-media.md) |
 | 内嵌 Pi 命令 | [pi.run 行为](https://github.com/umeiko/umeko-desktop/blob/main/docs/embedded-pi-commands.md) |
 
-## Python 版从源码启动 {#run-the-python-edition-from-source}
+## 从源码启动 {#run-the-python-edition-from-source}
 
 需要 Python 3.10+、Node.js 22.19+ 和 npm。虚拟环境与系统绑定，请在要运行的系统上执行安装脚本。
 
