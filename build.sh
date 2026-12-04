@@ -16,6 +16,7 @@ PY
 if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-method.py; fi
 .venv/bin/python scripts/bundle_node.py
 .venv/bin/python scripts/build-command-host.py
+.venv/bin/python scripts/build-system-snapshot.py
 .venv/bin/python prepare_runtime.py
 .venv/bin/python scripts/fetch-search-tools.py
 if [[ "$(uname -s)" == Linux ]]; then
@@ -41,6 +42,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     trap 'rm -rf -- "$bundle_output"' EXIT
 fi
 .venv/bin/python -m PyInstaller --clean --noconfirm --windowed --onedir --name Umeko \
+    --add-binary 'build/system-snapshot/umeko-system-snapshot:system-snapshot' \
     --distpath "$bundle_output" "${extra[@]}" --add-binary 'build/command-host/umeko-command-host:command-host' --collect-all keyring --collect-all pypinyin --collect-all tzdata --hidden-import zoneinfo --add-data 'bundled-skills:bundled-skills' --add-data 'cowork-skills:cowork-skills' \
     --add-data 'build/desktop-plugin-resources:desktop-plugin-resources' --add-data 'plugin-runtime:plugin-runtime' --add-data 'build/builtin-widgets:umeko-plugins' --add-data 'app/qml:app/qml' --add-data 'app/theme-prompt.txt:app' --add-data 'app/character-defaults.json:app' --add-data 'app/provider-presets.json:app' --add-data 'app/icons:app/icons' \
     --add-data 'runtime/coordinator-skills.mjs:runtime' --add-data 'runtime/cowork-tools.mjs:runtime' --add-data 'runtime/cowork-local.mjs:runtime' --add-data 'runtime/cowork-subagents.mjs:runtime' --add-data 'runtime/skills.mjs:runtime' --add-data 'runtime/markdown-preview.mjs:runtime' --add-data 'runtime/math-service.mjs:runtime' --add-data 'runtime/session-capabilities.mjs:runtime' --add-data 'runtime/tool-visibility.mjs:runtime' --add-data 'runtime/conversation-search.mjs:runtime' --add-data 'runtime/session-files.mjs:runtime' --add-data 'runtime/update-engine.mjs:runtime' --add-data 'runtime/update-cleanup.mjs:runtime' --add-data 'runtime/widget-market.mjs:runtime' --add-data 'runtime/async-compaction.mjs:runtime' --add-data 'runtime/bridge.mjs:runtime' --add-data 'runtime/desktop-output.mjs:runtime' --add-data 'runtime/input-queue.mjs:runtime' --add-data 'runtime/widget-messages.mjs:runtime' --add-data 'runtime/background-jobs.mjs:runtime' --add-data 'runtime/shell-snapshot.mjs:runtime' --add-data 'runtime/command-process.mjs:runtime' --add-data 'runtime/process-guard.mjs:runtime' --add-data 'runtime/tool-permissions.mjs:runtime' --add-data 'runtime/apply-patch.mjs:runtime' --add-data 'runtime/read-text.mjs:runtime' --add-data 'runtime/subagents.mjs:runtime' --add-data 'runtime/subagent-admission.mjs:runtime' --add-data 'runtime/subagent-sdk.mjs:runtime' --add-data 'runtime/subagent-settings.mjs:runtime' --add-data 'runtime/rpc-ui.mjs:runtime' --add-data 'runtime/provider-policy.mjs:runtime' \

@@ -239,6 +239,13 @@ jobs:
           python scripts/build-command-host.py
           node --test tests/native-command-host.test.mjs
 
+      - name: System snapshot collector
+        shell: bash
+        run: |
+          rustc --version
+          cargo test --locked --manifest-path native/system-snapshot/Cargo.toml --target-dir build/system-snapshot/target
+          python scripts/build-system-snapshot.py
+
       - name: Native platform regressions
         shell: bash
         run: |
