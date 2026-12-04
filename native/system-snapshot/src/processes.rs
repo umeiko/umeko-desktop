@@ -458,7 +458,12 @@ mod tests {
                 "umekoVersion"
             ]
         );
-        let row = &snapshot["processes"][0];
+        let row = snapshot["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["pid"].as_u64() == Some(u64::from(pid)))
+            .expect("the snapshot must contain the test process");
         assert_eq!(
             keys(row),
             [
