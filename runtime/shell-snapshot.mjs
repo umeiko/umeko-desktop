@@ -164,10 +164,13 @@ async function capture(shellName, config, env, cwd, prepareCapture) {
 
 export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bundledBin, bundledNodeDir, cwd = homedir(), prepareCapture }) {
   const sessions = new Map();
+  const parents = new Map();
+  const snapshotOwner = id => parents.get(id) ?? id;
   let previousPath = new Set();
   const config = get => { try { return get(); } catch { return null; } };
   function refresh(id, shellPath) {
-    shellPath ??= sessions.get(id)?.shellPath;
+    const owner = snapshotOwner(id);
+    shellPath = id === owner ? shellPath ?? sessions.get(owner)?.shellPath : sessions.get(owner)?.shellPath;
     const pending = (async () => {
       const bash = config(() => getShellConfig(shellPath));
       const powershell = windows ? config(getPowerShellConfig) : null;
@@ -185,15 +188,22 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
       ]);
       return { base: updated.environment, bash: bashEnv, powershell: powerShellEnv };
     })();
-    sessions.set(id, { shellPath, pending });
+    sessions.set(owner, { shellPath, pending });
     return pending;
   }
-  const current = (id, shellPath) => sessions.get(id)?.pending || refresh(id, shellPath);
+  const current = (id, shellPath) => sessions.get(snapshotOwner(id))?.pending || refresh(id, shellPath);
   return {
     invalidate() { for (const session of sessions.values()) session.pending = undefined; },
     begin(id, shellPath) { void current(id, shellPath); },
-    forget(id) { sessions.delete(id); },
-    shellPath(id) { return sessions.get(id)?.shellPath; },
+    linkChild(id, parentId) {
+      const owner = snapshotOwner(parentId);
+      if (owner !== id) parents.set(id, owner);
+    },
+    forget(id) {
+      parents.delete(id);
+      sessions.delete(id);
+    },
+    shellPath(id) { return sessions.get(snapshotOwner(id))?.shellPath; },
     async refresh(id, shellPath) {
       const data = await refresh(id, shellPath);
       return { bash: data.bash ? "captured" : "inherited",

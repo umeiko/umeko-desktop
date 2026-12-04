@@ -159,7 +159,8 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
-export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork, getAdmission, gatewayRecovery } = {}) {
+export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork,
+  getAdmission, gatewayRecovery, childSessionCreated } = {}) {
   const calls = new AsyncLocalStorage();
   const rows = new Map();
   const parentRuns = new Map();
@@ -573,6 +574,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
     for (const channel of channels) unbind.push(pi.events.on("subagents:" + channel, event => update(channel, event)));
+    if (childSessionCreated) unbind.push(pi.events.on("subagents:child:session-created", childSessionCreated));
     unbind.push(pi.events.on("subagents:child:disposed", event => {
       for (const [id,entry] of sessions) if (entry.session.sessionManager.getSessionId() === event.sessionId) {
         entry.unsubscribe(); observed.delete(entry.unsubscribe); sessions.delete(id); publishContext(id);
