@@ -1546,6 +1546,10 @@ async function execute(input) {
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
+  if (input.type === "system_subagent_counts") {
+    emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
+    return;
+  }
   if (input.type === "im-steer") {
     const report = accepted => emit({type: "im_steered", turn: input.turn, messageId: input.messageId, accepted});
     if (!executing || !input.turn || input.turn !== currentRun?.imTurn || currentRun.cancelled) report(false);

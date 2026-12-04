@@ -344,6 +344,12 @@ def main():
     (report_dir / "command-host.log").write_bytes(host_test.stdout + host_test.stderr)
     if host_test.returncode:
         raise RuntimeError("Packaged resident command host failed. See " + str(report_dir / "command-host.log"))
+    snapshot = resources / "system-snapshot" / ("umeko-system-snapshot.exe" if os.name == "nt" else "umeko-system-snapshot")
+    if not snapshot.is_file():
+        raise RuntimeError("打包产物缺少系统信息采集程序")
+    collector_version = subprocess.check_output([str(snapshot), "--version"], timeout=10, text=True)
+    if not collector_version.startswith("umeko-system-snapshot "):
+        raise RuntimeError("系统信息采集程序未返回版本")
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':

@@ -31,13 +31,14 @@ from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
-from .dsh_backend import DshControllerMixin, is_dsh
+from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
-from .model_groups import GROUP_MODEL, GROUP_PROVIDER, GROUP_SELECTION, MAX_MEMBERS, configured_members, member_key, settings as group_settings
+from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SELECTION, MAX_MEMBERS,
+                           configured_members, member_key, settings as group_settings)
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
 from .thinking_formats import FORMAT_OPTIONS
@@ -77,7 +78,7 @@ GREETINGS = (
 )
 
 
-class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, DshControllerMixin, PiControllerMixin, QObject):
+class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
@@ -318,7 +319,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # small views. A local switch only emits its own section's notification.
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
-        self._init_dsh()
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -483,52 +483,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def piManagement(self):
         return self._pi_management
 
-    @Property(QObject, constant=True)
-    def dshRuntime(self):
-        return self._dsh_runtime
-
     @Property(bool, notify=chatChanged)
-    def dshOwnConfig(self):
-        return is_dsh(self._view) and self._dsh_own(self._view)
-
-    @Property('QVariantList', notify=chatChanged)
-    def dshModelProviders(self):
-        return self._dsh_model_providers(self._view)
-
-    @Property(str, notify=chatChanged)
-    def dshCurrentModelValue(self):
-        return self._dsh_model_option(self._view).get('currentValue', '')
-
-    @Property(str, notify=chatChanged)
-    def dshModelName(self):
-        return self._dsh_current_model(self._view)[1]
-
-    @Property(str, notify=chatChanged)
-    def dshProviderName(self):
-        return self._dsh_current_model(self._view)[0]
-
-    @Slot(str, result=bool)
-    def selectDshModel(self, value):
-        return self._select_dsh_model(value)
-
-    @Property(str, notify=chatChanged)
-    def sessionBackend(self):
-        return getattr(self._view, 'backend', 'pi')
-
-    @Property(bool, notify=chatChanged)
-    def canChooseBackend(self):
-        return not (self._view.cowork or self._view.id or self._view.messages or self._view.busy)
-
-    @Slot(str, result=bool)
-    def setSessionBackend(self, value):
-        if self._view.cowork:
-            return value == "pi"
-        changed = self._choose_dsh_backend(value)
-        if changed and value == "dsh" and self._repair_model_group_selection(self._view):
-            self.store.save()
-            self.changed.emit()
-            self.reasoningChanged.emit()
-        return changed
+    def historyOnly(self):
+        return self._view.history_only
 
     @Property(QObject, constant=True)
     def sessionPreview(self):
@@ -609,7 +566,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
                      if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
                      for m in p["models"]]
-        if not is_dsh(record) and self.modelGroupReady:
+        if self.modelGroupReady:
             available.append(GROUP_SELECTION)
         historical = record.pending_selection or (record.provider, record.model)
         current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
@@ -649,7 +606,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Reopening a crashed cached kernel uses the existing recovery command.
         if record.crashed and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
-        elif record.file and not record.process and not is_dsh(record):
+        elif record.file and not record.process:
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
@@ -812,12 +769,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 data.update(selectedProvider="", selectedModel="")
         data["server"].pop("keys", None)
         for provider in data["providers"]:
-            provider["hasKey"] = bool(provider.pop("key", ""))
-            provider["embeddingOnly"] = is_embedding_plugin(provider)
-            provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], data.get('language', 'zh')))
-            for model in provider["models"]:
-                model.update(normalize_model(model))
+            self._public_provider_settings(provider)
         return data
+
+    def _public_provider_settings(self, provider):
+        provider["hasKey"] = bool(provider.pop("key", ""))
+        provider["embeddingOnly"] = is_embedding_plugin(provider)
+        provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
+        for model in provider["models"]:
+            model.update(normalize_model(model))
+        return provider
+
+    @Property("QVariantList", notify=changed)
+    def apiProviderSettings(self):
+        return [self._public_provider_settings(copy.deepcopy(provider)) for provider in self.store.data["providers"]
+                if provider["api"] in ("openai", "anthropic")]
 
     @Property(int, notify=layoutChanged)
     def sidebarWidth(self):
@@ -1193,11 +1159,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             for session in children:
                 grouped.add(session["id"])
                 if not collapsed:
-                    rows.append({"id": session["id"], "title": session["title"], "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+                    rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
+            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
         return rows
 
     @Property(bool, notify=chatChanged)
@@ -1320,7 +1286,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if source and source.busy:
             return self.toast.emit("此会话结束后可创建分支")
         session = next((s for s in self._sessions if s["id"] == session_id), None)
-        if session:
+        if session and not is_history_only(session):
             record = self._new_view(session.get("workspace") or self.store.data["workspace"])
             record.cowork = session.get("cowork", "")
             record.history = copy.deepcopy(session.get("history", []))
@@ -1331,7 +1297,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
-        if not session:
+        if not session or is_history_only(session):
             return
         payload = {"action": action, "sessionFile": session.get("file"), "history": session.get("history", []),
             "cwd": session.get("workspace") or self.store.data["workspace"] or str(self.store.directory),
@@ -1556,7 +1522,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=chatChanged)
     def compactionAvailable(self):
-        if is_dsh(self._view): return False
         return bool(self._view.id and self._view.file and self._view.model and not self._kernel_busy)
 
     @Property(bool, notify=chatChanged)
@@ -1570,8 +1535,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _reasoning_levels(self, record=None):
         if record and record.provider == GROUP_PROVIDER:
             return []
-        if record and is_dsh(record) and getattr(record, 'dsh_options', None):
-            return self._dsh_efforts(record)
         if record and record.provider and record.model:
             provider_id, alias = record.provider, record.model
         else:
@@ -1581,7 +1544,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return reasoning_levels(model)
 
     def _reconcile_reasoning(self, record):
-        if is_dsh(record) or record.provider == GROUP_PROVIDER: return
+        if record.provider == GROUP_PROVIDER: return
         value = reconcile_effort(record.reasoning_effort, self._reasoning_levels(record))
         if value != record.reasoning_effort:
             record.reasoning_effort = value
@@ -1690,16 +1653,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def setReasoningEffort(self, value):
         if self.modelGroupSelected:
             return False
-        if is_dsh(self._view):
-            if self._view.busy or (value != 'off' and value not in self._reasoning_levels(self._view)):
-                return False
-            self._view.reasoning_effort = value
-            if self._view.id:
-                self.store.data['sessionMeta'].setdefault(self._view.id, {})['reasoningEffort'] = value
-            self.store.save()
-            self._switch_dsh_config()
-            self.reasoningChanged.emit()
-            return True
         if value != "off" and value not in self.reasoningLevels: return False
         record = self._view
         record.reasoning_effort = value
@@ -1845,7 +1798,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._view.approval
 
     def _dangerous_allowed(self, record):
-        if is_dsh(record): return False
+        if record.history_only: return False
         meta = self.store.data["sessionMeta"].get(record.id, {})
         if not record.id or record.global_agent or record.cowork or meta.get("archived") or meta.get('pluginSession'):
             return False
@@ -1868,7 +1821,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=approvalChanged)
     def canGrantDangerousApproval(self):
-        if is_dsh(self._view): return False
         category = self._view.approval.get("dangerCategory")
         meta = self.store.data["sessionMeta"].get(self._view.id, {})
         return bool(self._view.id and not self._view.global_agent and not meta.get("archived") and not meta.get('pluginSession')
@@ -2654,7 +2606,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.data.update(selectedProvider=provider, selectedModel=model)
 
     def _repair_model_group_selection(self, record):
-        if record.provider != GROUP_PROVIDER or record.busy or (not is_dsh(record) and self.modelGroupReady):
+        if record.provider != GROUP_PROVIDER or record.busy or self.modelGroupReady:
             return False
         record.provider, record.model = self.store.data["selectedProvider"], self.store.data["selectedModel"]
         record.context_usage = {}
@@ -2666,13 +2618,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result=bool)
     def selectModelGroup(self):
-        if is_dsh(self._view) or not self.modelGroupReady:
+        if not self.modelGroupReady:
             return False
         self.selectModel(*GROUP_SELECTION)
         return self.modelGroupSelected
 
     @Slot(bool, str, result=bool)
-    def saveModelGroup(self, enabled, raw):
+    @Slot(bool, str, str, result=bool)
+    def saveModelGroup(self, enabled, raw, routing=None):
         if any(record.provider == GROUP_PROVIDER
                and (record.busy or record.subagents_active)
                for record in self._pool.records.values()):
@@ -2683,6 +2636,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if not isinstance(requested, list) or len(requested) > MAX_MEMBERS:
                 return False
             settings = self.modelGroup
+            routing = settings["routing"] if routing is None else routing
+            if routing not in GROUP_ROUTING:
+                return False
             allowed = {member_key(row): {"off", *row["levels"]} for row in settings["choices"]}
             allowed.update((member_key(row), {row["effort"]}) for row in settings["members"] if not row["available"])
             seen, members = set(), []
@@ -2697,7 +2653,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return False
         previous = self.store.data["modelGroup"]
-        updated = {"enabled": enabled, "members": members}
+        updated = {"enabled": enabled, "members": members, "routing": routing}
         if previous == updated:
             return True
         descriptor = self.gateway.model_group_descriptor()
@@ -2730,10 +2686,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._view
         group = provider == GROUP_PROVIDER
         changes_group = group != self.modelGroupSelected
-        if ((record.busy and is_dsh(record)) or (changes_group and (record.busy or record.subagents_active))):
+        if changes_group and (record.busy or record.subagents_active):
             return self.toast.emit("请等待当前任务结束后切换模型")
         if group:
-            if model != GROUP_MODEL or is_dsh(record) or not self.modelGroupReady:
+            if model != GROUP_MODEL or not self.modelGroupReady:
                 return
         else:
             self.gateway.resolve(model, provider)
@@ -2752,7 +2708,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self._index_record(record)
                 self.store.save_sessions(self._sessions)
             self._reconcile_reasoning(record)
-            if is_dsh(record): self._switch_dsh_config()
         self.store.save()
         self.reasoningDetectionChanged.emit()
         self.changed.emit()
@@ -2892,14 +2847,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return {'provider': provider_id, 'model': alias, 'enabled': enabled}
 
     @Slot(str, result=bool)
-    def saveMappings(self, raw):
+    def saveMappings(self, raw, provider_ids=None):
         try:
-            if self._models_busy():
+            if (any(self._models_busy(identifier) for identifier in provider_ids)
+                    if provider_ids is not None else self._models_busy()):
                 raise ValueError("会话正在使用模型映射，结束后可修改")
             rows = json.loads(raw)
-            providers = copy.deepcopy(self.store.data["providers"])
+            providers = self.store.data["providers"]
+            targets = [p for p in providers if provider_ids is None or p["id"] in provider_ids]
+            if not targets:
+                return False
             seen = set()
-            for p in providers:
+            if provider_ids is not None:
+                seen.update(m["alias"] for p in providers if p["id"] not in provider_ids for m in p["models"])
+            updated = {}
+            for p in targets:
                 if p["api"] == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
                     continue
                 if p["api"] == "plugin":
@@ -2910,23 +2872,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     raise ValueError("已有模型的供应商至少需要一个模型映射")
                 if p["api"] == "plugin" and {m["upstream"] for m in models} != {m["upstream"] for m in p["models"]}:
                     raise ValueError("插件的模型 ID 请在账号页通过刷新获取")
-                p["models"] = models
-            changed_providers = [p['id'] for p in providers
-                                 if p['models'] != self.gateway.provider(p['id'])['models']]
-            self.store.data["providers"] = providers
+                if models != p["models"]:
+                    updated[p["id"]] = {**p, "models": models}
+            self.store.data["providers"] = [updated.get(p["id"], p) for p in providers]
             self._provider_plugins.repair_selection()
             self.store.save()
-            for provider_id in changed_providers:
-                self.gateway.compatibility.clear_provider(provider_id)
+            for identifier in updated:
+                self.gateway.compatibility.clear_provider(identifier)
             self._restart_pi()
             self.changed.emit()
             self.toast.emit("模型映射已保存")
-            for provider in providers:
+            for provider in updated.values():
                 if not is_embedding_plugin(provider):
                     self._reasoning_discovery.refresh(provider['id'], force=False)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
+            return False
+
+    @Slot(str, result=bool)
+    def saveMappingDrafts(self, raw):
+        try:
+            drafts = json.loads(raw)
+            if not isinstance(drafts, dict) or not drafts or not all(isinstance(rows, list) for rows in drafts.values()):
+                return False
+            rows = [{**row, "provider": identifier} for identifier, models in drafts.items() for row in models]
+            return self.saveMappings(json.dumps(rows), set(drafts))
+        except (ValueError, TypeError):
             return False
 
     def _new_proxy_listener(self, settings):
@@ -3017,9 +2989,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session = next((s for s in self._sessions if s["id"] == session_id), None)
         if not session:
             return
-        if session.get('backend') == 'dsh':
-            return self._open_dsh(session)
         record = self._pool.find(session_id)
+        if is_history_only(session) and (record is None or not record.loaded):
+            self._session_preview.open_direct(session_id)
+            return
         stale = record and record.transcript and not record.busy and not record.transcript.matches_source()
         if (record and (not record.loaded or stale)) or (record is None and session.get('file') and
                 (session.get('cowork') or self.transcripts.large(session['file']))):
@@ -3033,6 +3006,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session_id = session["id"]
         record = self._new_view(session.get("workspace", ""))
         record.cowork = session.get("cowork", "")
+        record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
         record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
         record.skill_modes = clean_skill_modes(self.store.data["sessionMeta"].get(session_id, {}).get("skillModes"))
@@ -3068,11 +3042,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not self._view.busy:
             self._command_pi("navigate", entryId=entry_id)
 
-    def _save_session(self, record=None):
-        record = record or self._view
-        if is_dsh(record):
-            return self._save_dsh(record)
-        # UI index only. Native Pi JSONL is the sole transcript and tree store.
+    def _save_session(self):
+        # UI index only. Native Pi JSONL stores active transcripts and trees.
         self.store.save_sessions(self._sessions)
 
     def _schedule_transcript_warmup(self):
@@ -3110,7 +3081,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def steer(self, text):
-        if is_dsh(self._view): return self._send(text, steering=True)
         if not text.strip() and not self._view.attachments:
             if self._view.phase == "running" and self._view.queue:
                 self._write_pi({"type": "promote-queue"})
@@ -3140,7 +3110,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(result=bool)
     def continueInStages(self):
         record = self._view
-        if is_dsh(record) or record.busy or record.approval or self._kernel_busy:
+        if record.history_only or record.busy or record.approval or self._kernel_busy:
             return False
         if not record.messages and not record.file:
             return False
@@ -3170,8 +3140,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if name == 'session-files':
             self._session_files.complete(result)
             return
-        if name.startswith('dsh-open:'):
-            return self._dsh_opened(name.split(':', 1)[1], result)
         if name.startswith("task-details:"):
             self._desktop_plugins.hostServices.task_result(name.split(":", 1)[1], result)
             return
@@ -3344,7 +3312,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._job("update", update)
 
     def close(self):
-        self._dsh_runtime.cancel()
         if self._app_about._preview is not None:
             self._app_about._preview.cancel()
         self._chat_search.close()
@@ -3372,7 +3339,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._proxy_usage_timer.stop()
         self._pool.close()
         self._remote_service.close()
-        self._dsh_history.close()
         self._task_records.close()
         if self.public_server:
             self.public_server.close()
