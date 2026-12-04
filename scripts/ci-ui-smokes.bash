@@ -61,6 +61,7 @@ smokes=(
   tests/side_chat_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
+  tests/activity_fold_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py
   tests/video_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
