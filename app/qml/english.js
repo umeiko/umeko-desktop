@@ -1138,6 +1138,7 @@ var strings = {
   "前台": "Foreground",
   "继续执行中": "Continuing",
   "调用工具 %1 次": "%1 tool uses",
+  "处理过程": "Activity",
   "类型：": "Type: ",
   "任务：": "Task: ",
   "状态：": "State: ",
