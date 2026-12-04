@@ -8,6 +8,30 @@ const SEGMENT_LIMIT = 64;
 const EVENT_BYTES = 16 * 1024 * 1024;
 export const DESKTOP_OUTPUT_FAILURE = 74;
 
+let writeEvent;
+
+// The bridge and preloaded event observers share one writer and one event order.
+export function desktopEventWriter() {
+  if (writeEvent) return writeEvent;
+  const directory = process.env.UMEKO_PI_OUTPUT_DIR;
+  delete process.env.UMEKO_PI_OUTPUT_DIR;
+  const spool = directory ? createDesktopOutput(directory) : null;
+  writeEvent = (event, flushed) => {
+    const line = JSON.stringify(event) + "\n";
+    if (!spool) {
+      process.stdout.write(line, flushed);
+      return;
+    }
+    try {
+      spool(line);
+    } catch {
+      process.exit(DESKTOP_OUTPUT_FAILURE);
+    }
+    flushed?.();
+  };
+  return writeEvent;
+}
+
 export function createDesktopOutput(directory, segmentBytes = SEGMENT_BYTES, segments = SEGMENT_LIMIT) {
   let index = 0, size = 0, fd;
   return line => {

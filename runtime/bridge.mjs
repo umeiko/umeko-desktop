@@ -1,4 +1,4 @@
-import { createDesktopOutput, DESKTOP_OUTPUT_FAILURE } from "./desktop-output.mjs";
+import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
@@ -132,28 +132,11 @@ const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?
 globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: id => streamMaxRetriesFor(id || selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
 const sideWorker = workerData?.umekoSideChat === true;
-const desktopOutputDirectory = process.env.UMEKO_PI_OUTPUT_DIR;
-delete process.env.UMEKO_PI_OUTPUT_DIR;
-const desktopOutput = !sideWorker && desktopOutputDirectory && createDesktopOutput(desktopOutputDirectory);
-const emit = event => writeEvent(event);
-function writeEvent(event, flushed) {
-  if (sideWorker) {
-    parentPort.postMessage(event);
-    flushed?.();
-    return;
-  }
-  const line = JSON.stringify(event) + "\n";
-  if (!desktopOutput) {
-    process.stdout.write(line, flushed);
-    return;
-  }
-  try {
-    desktopOutput(line);
-  } catch {
-    process.exit(DESKTOP_OUTPUT_FAILURE);
-  }
+const writeEvent = sideWorker ? (event, flushed) => {
+  parentPort.postMessage(event);
   flushed?.();
-}
+} : desktopEventWriter();
+const emit = event => writeEvent(event);
 const sideContextRequests = new Map();
 const sideChat = createSideChat({ emit, startWorker: (settings, history) => new Worker(new URL(import.meta.url), {
   workerData: {umekoSideChat: true, settings, history},
