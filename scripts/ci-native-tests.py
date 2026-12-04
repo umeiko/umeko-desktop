@@ -85,6 +85,7 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
     ('windows-command-host', 'Windows command host is shared by nine managers and stopping one leaves the rest alive'),
     ('windows-command-host', 'Windows command host crash reaps all trees and the next launch recreates the host'),
     ('windows-command-host', 'Windows command host isolates environment and unicode cwd and supports independent stdin'),
