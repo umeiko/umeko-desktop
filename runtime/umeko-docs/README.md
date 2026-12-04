@@ -11,11 +11,10 @@ Agent 入口只有一个：`umeko_desktop`。第一次使用先调用 `{"operati
 - [添加供应商、模型和网络](providers.md)
 - [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)
-- [用 Provider ZIP 配置生图和语音](generation-providers.md)（`help` 的 `generation` 主题）
 - [Widget 插件：桌面面板与 Agent 交互](widget-plugins.md)
 - [制作、导入和切换主题](themes.md)
 - [动画形象、角色资源和第三方形象包](characters.md)
-- [外观、运行、上下文与资源设置](settings.md)
+- [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)
 - [项目、会话、归档、删除与分支](sessions.md)
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
@@ -23,6 +22,12 @@ Agent 入口只有一个：`umeko_desktop`。第一次使用先调用 `{"operati
 - [Pi 扩展、Skills 与 MCP](extensions.md)
 - [API 代理、访问密钥和更新](server-updates.md)
 - [全部操作及参数](operations.md)
+
+## Generation（多模态与语音输入）
+
+用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取 [Generation 配置指南](generation-providers.md)，查找 `image_gen`、`voice_gen`、`video_gen`、`audio_recognition` 的配置方法，以及 HAIDASS ASR 的本地语音输入部署流程。用 `generation.get` 核对当前选择。辅助图像理解使用 [`analyze_image`](auxiliary-vision.md)。
+
+## 使用约定
 
 先查询实际配置和 ID，再做用户要求的修改。密钥只使用用户提供的值；已保存的密钥无需读出，编辑供应商时留空即保留原值。删除、卸载、恢复出厂、安装更新等操作按用户的明确要求执行。任务正在使用的连接及会话会排队处理；返回 `queued` 或 `accepted` 时，告诉用户操作已排队，等 `done` 后再报告完成。
 

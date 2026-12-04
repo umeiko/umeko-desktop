@@ -29,7 +29,7 @@ import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisio
 import { createWidgetMessages, createLoopReview } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
-import { blockedToolNames, toolInventory } from "./tool-visibility.mjs";
+import { blockedToolNames, toolInventory, withMediaToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
@@ -1185,7 +1185,7 @@ async function init(input) {
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
-          { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
+          { name: "tool-search", builtin: true, replaceable: true, factory: withMediaToolSearch(Pi.createToolSearchExtension()) },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
