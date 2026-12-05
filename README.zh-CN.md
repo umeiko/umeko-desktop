@@ -21,9 +21,10 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-windows-x64-a3eb2dc.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-macos-arm64-a3eb2dc.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-linux-x64-a3eb2dc.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-windows-x64-a968129.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-arm64-a968129.dmg)
+[![macOS Intel DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-x64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-x64-a968129.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-linux-x64-a968129.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -111,7 +112,7 @@ Pi 的网络类扩展需要联网。在 **设置 → Agent → Pi** 中可设置
 ## 扩展你的工作方式
 
 - **桌面小宠物：** 官方 Widget 默认显示并保持置顶。可拖动、点击互动、用右键菜单调整大小，或在 **设置 → Agent → 插件管理 → 桌面小宠物** 中导入 WebP / GIF / PNG 或多动作形象 ZIP。Agent 通过 [Widget 接口](runtime/umeko-docs/widget-plugins.md) 管理它。
-- **配置 Agent。** 打开右下角的 Widget 菜单并选择 **插件管理**，可管理 Pi 扩展和工具，也可用 **添加 MCP** 连接服务器。内嵌 Pi 终端可在 **设置 → Agent → Pi** 中打开。[连接 MCP](docs-site/guide/skills.md#connect-mcp)
+- **配置 Agent。** 打开右下角的 Widget 菜单并选择 **工具与MCP**，可管理 Pi 扩展和工具，也可用 **添加 MCP** 连接服务器。内嵌 Pi 终端可在 **设置 → Agent → Pi** 中打开。[连接 MCP](docs-site/guide/skills.md#connect-mcp)
 - **接入账号服务：** 用 [umeko-provider-sdk](provider_dev/README.md) 开发供应商 ZIP，也可以把[开发 Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) 交给 AI。登录实现独立放在插件中。
 - **连接其他客户端：** 在 **API 代理服务** 中配置模型映射、创建 API Key 并启动服务。别名按[供应商二级菜单组织，Base URL 自动生成](docs/api-proxy-menus.md)。
 - **制作自己的主题：** 外观设置可导入、更新、切换和删除 JSON 配色主题，也能一键复制完整制作提示词；参见[主题格式与示例](docs/themes.md)。回复末尾的小八奈见支持点击、长按和连击彩蛋。

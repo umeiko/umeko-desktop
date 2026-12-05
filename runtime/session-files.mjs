@@ -7,7 +7,6 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 
 const hash = (text, size = 64) => createHash('sha256').update(text).digest('hex').slice(0, size);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -296,7 +295,7 @@ export async function execute(input) {
   }
   throw new Error('未知的会话文件操作');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     let raw = ''; for await (const chunk of process.stdin) raw += chunk;
     console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));

@@ -42,12 +42,13 @@ test("native child streams, repeated roles and more than four background agents,
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   let session, modelRuntime, cold, restored, reopen;
-  const adapter=createSubagentExtension({emit:event=>events.push(event),restoreSession:(...args)=>reopen(...args)});
+  const resolveModel = alias => modelRuntime.getModel("umeko", alias);
+  const adapter=createSubagentExtension({emit:event=>events.push(event),restoreSession:(...args)=>reopen(...args),resolveModel});
   try {
     modelRuntime=await Pi.ModelRuntime.create({credentials:AuthStorage.inMemory(),modelsPath:null,allowModelNetwork:false,refreshOnCreate:false});
     modelRuntime.registerProvider("umeko",{api:"openai-completions",baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:"local-test",
-      models:[{id:"test",name:"test",api:"openai-completions",reasoning:false,input:["text"],contextWindow:128000,maxTokens:128,
-        cost:{input:0,output:0,cacheRead:0,cacheWrite:0},compat:{supportsDeveloperRole:false,supportsStore:false}}]});
+      models:["test","alternate"].map(id=>({id,name:id,api:"openai-completions",reasoning:false,input:["text"],contextWindow:128000,maxTokens:128,
+        cost:{input:0,output:0,cacheRead:0,cacheWrite:0},compat:{supportsDeveloperRole:false,supportsStore:false}}))});
     await modelRuntime.refresh({allowNetwork:false});
     const model=modelRuntime.getModel("umeko","test");
     const settings=Pi.SettingsManager.inMemory({compaction:{enabled:false},cacheWarming:"off"});
@@ -57,7 +58,7 @@ test("native child streams, repeated roles and more than four background agents,
       const childLoader=new Pi.DefaultResourceLoader({cwd:directory,agentDir,settingsManager:settings,
         noExtensions:true,noSkills:true,noContextFiles:true,systemPrompt:context.systemPrompt});
       await childLoader.reload();
-      ({session:restored}=await Pi.createAgentSession({cwd:directory,agentDir,modelRuntime,model,
+      ({session:restored}=await Pi.createAgentSession({cwd:directory,agentDir,modelRuntime,model:resolveModel(context.model) || model,
         settingsManager:settings,resourceLoader:childLoader,sessionManager:Pi.SessionManager.open(child.outputFile),
         tools:context.tools,customTools}));
       await restored.bindExtensions({});
@@ -95,6 +96,9 @@ test("native child streams, repeated roles and more than four background agents,
     assert.ok(events.some(event=>event.type==="subagent_event" && event.id===ids[0] && event.event.type==="user_start"),"native SDK observer must forward child user events");
     assert.ok(session.sessionManager.getBranch().some(entry=>entry.customType==="umeko-subagent-context"),"resolved prompt and tool policy must be durable");
     assert.equal(service.listAgents().length,6);
+    await adapter.command({action:"set-model",id:ids[0],model:"alternate",effort:"high",requestId:"configure"});
+    assert.ok(events.some(event=>event.type==="subagent_command" && event.requestId==="configure" && event.ok));
+    assert.ok(requests.every(body=>body.model==="test"),"already-streaming requests keep their original model");
     await adapter.command({action:"send",id:ids[0],text:"steer-only-first",requestId:"steer"});
     assert.ok(events.some(event=>event.type==="subagent_command" && event.requestId==="steer" && event.ok));
     await adapter.command({action:"stop",id:ids[1]});
@@ -103,6 +107,9 @@ test("native child streams, repeated roles and more than four background agents,
     await waitFor(()=>pending.length>=7 || service.getRecord(ids[0]).status!=="running");
     assert.equal(pending.length,7,JSON.stringify({agents:service.listAgents().map(record=>({id:record.id,status:record.status,error:record.error,result:record.result})),requests:requests.map(body=>body.messages.slice(-2).map(message=>({role:message.role,content:JSON.stringify(message.content).slice(0,240)})))}));
     assert.match(JSON.stringify(pending[6].body.messages),/steer-only-first/);
+    assert.equal(pending[6].body.model,"alternate");
+    assert.equal(pending[6].body.reasoning_effort,"high");
+    assert.equal(session.model.id,"test","changing a child does not change its parent model");
     assert.equal(requests.slice(0,6).filter(body=>JSON.stringify(body.messages).includes("steer-only-first")).length,0);
     pending[6].respond("steered-answer");
     await service.waitForAll();
@@ -159,7 +166,7 @@ test("native child streams, repeated roles and more than four background agents,
     await session.extensionRunner.emit({type:"session_shutdown"});
     const coldEntries=[];
     let coldTool;
-    cold=createSubagentExtension({emit:event=>events.push(event),restoreSession:reopen,
+    cold=createSubagentExtension({emit:event=>events.push(event),restoreSession:reopen,resolveModel,
       loadPackage:async()=>({factory:pi=>pi.registerTool({name:"subagent",execute:()=>assert.fail("must restore from disk")})})});
     await cold.extension({events:{on:()=>()=>{}},on(){},registerTool:tool=>{coldTool=tool;},
       appendEntry:(customType,data)=>coldEntries.push({type:"custom",customType,data})});
@@ -169,6 +176,8 @@ test("native child streams, repeated roles and more than four background agents,
     await waitFor(()=>pending.length===11);
     assert.match(JSON.stringify(pending[10].body.messages),/background disk answer/);
     assert.match(JSON.stringify(pending[10].body.messages),/wake-after-restart/);
+    assert.equal(pending[10].body.model,"alternate");
+    assert.equal(pending[10].body.reasoning_effort,"high");
     assert.equal(JSON.stringify(pending[10].body.messages).split(SUBAGENT_COMPLETION_HINT).length-1,1);
     assert.equal(events.filter(e=>e.type==="subagent_event" && e.id===ids[0] && e.event.type==="user_start" && e.event.text==="wake-after-restart").length,1,"cold usage restoration and send must share one observer");
     pending[10].respond("cold-answer");

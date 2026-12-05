@@ -8,10 +8,11 @@ import copy, hashlib, json, secrets, time, uuid, re
 from itertools import islice
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
-from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices, select_route
+from .model_groups import GROUP_MODEL, GROUP_PROVIDER, composer_selection, model_choices, select_route
 from .pi_sessions import SessionState
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
+from .message_attachments import attachment_prompt
 from .agent_worktrees import (GitWorktrees, WorktreeConflict, WorktreeError,
                               paths_overlap, worktree_display)
 from .group_chat import GroupChat
@@ -147,7 +148,7 @@ class GlobalAgents(QObject):
         self._revision += 1
         if self.selected_conversation and not self.chat_refresh.isActive(): self.chat_refresh.start()
         if persist and not self.save_timer.isActive(): self.save_timer.start()
-    def save(self):
+    def save(self, *, strict=False):
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             for identifier, record in self.records.items():
@@ -156,7 +157,10 @@ class GlobalAgents(QObject):
                     if record.messages: self.agents[identifier]['messages'] = self.messages(record.messages)
             data = {'version':1,'agents':list(self.agents.values()),'bridges':self.bridges,'requests':list(self.requests.values()),'allowAutomaticCreation':self.allow_automatic_creation,'creationRequests':list(self.creation_requests.values())[-32:], 'petAssistantId':self.pet_assistant_id}
             temporary = self.registry.with_suffix('.tmp'); temporary.write_text(json.dumps(data, ensure_ascii=False),encoding='utf-8'); temporary.replace(self.registry)
-        except OSError as error: self.error = str(error)
+        except OSError as error:
+            self.error = str(error)
+            if strict:
+                raise
 
     def identifier(self, record): return 'agent:'+record.global_agent if record.global_agent else 'session:'+(record.id or record.key)
     def running_count(self):
@@ -310,6 +314,9 @@ class GlobalAgents(QObject):
         if identifier == self.selected_conversation:
             return self.presentation
         record = self.record('agent:'+identifier) if identifier else None
+        voice = getattr(self.b, 'voiceInput', None)
+        if voice is not None:
+            voice.cancelDestination('global')
         self.selected_conversation = identifier
         self.presentation.switch_to('global/' + identifier if identifier else '')
         if record:
@@ -327,6 +334,66 @@ class GlobalAgents(QObject):
     def _compact(self, record):
         if not record.busy and record.file and record.model:
             self.b._command_pi('compact', record=record)
+
+    def stage_attachments(self, urls):
+        if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls) or len(urls) > 20:
+            raise ValueError('一次最多添加 20 个附件')
+        items = {}
+        for url in urls:
+            item = self.b._file_attachment(url, encode_image=False, include_web=True)
+            if item:
+                items[item['path']] = {**item, 'url': url}
+        return list(items.values())
+
+    def clear_history(self, identifier):
+        record = self.records.get(identifier)
+        if self.activity(identifier)['busy'] or identifier in self.member_sessions or (record and record.busy):
+            raise ValueError('请先停止代理再清空聊天记录')
+        row = self.agents[identifier]
+        source = record.file if record and record.file else row.get('sessionFile', '')
+        if source:
+            directory = (self.root / 'sessions' / identifier).resolve()
+            path = Path(source)
+            if (not directory.is_relative_to(self.root.resolve()) or path.is_symlink()
+                    or path.resolve().parent != directory or path.suffix != '.jsonl'):
+                raise ValueError('全局子智能体上下文文件不属于此代理')
+        if record:
+            self.halt(identifier)
+            self.records.pop(identifier, None)
+        previous = {key: row.get(key, fallback) for key, fallback in (
+            ('sessionId', ''), ('sessionFile', ''), ('messages', []))}
+        row.update(sessionId='', sessionFile='', messages=[])
+        try:
+            self.save(strict=True)
+        except OSError:
+            row.update(previous)
+            if record:
+                self.records[identifier] = record
+            raise
+        if source:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                row.update(previous)
+                if record:
+                    self.records[identifier] = record
+                self.save(strict=True)
+                raise
+        if record:
+            self.b._pool.records.pop(record.key, None)
+        selected = self.selected_conversation == identifier
+        if selected:
+            self.select_conversation('')
+        view_key = 'global/' + identifier
+        self.presentation.views.discard(view_key)
+        self.presentation.viewports.pop(view_key, None)
+        for signature in list(self.presentation.file_cache):
+            if signature[0] == source:
+                self.presentation.file_cache.pop(signature, None)
+        if selected:
+            self.select_conversation(identifier)
+        self.changed(persist=False)
+        return {'status': 'cleared'}
 
     def self_info(self, record):
         row=self.agents.get(record.global_agent,{})
@@ -380,11 +447,15 @@ class GlobalAgents(QObject):
         agents=[]
         for identifier, row in self.agents.items():
             record=self.records.get(identifier)
-            agents.append({key:row.get(key,'') for key in ('id','name','character','model','instructions')} | {'skills':list(row.get('skills',[])),'tools':self.selected_tools(row.get('tools',[])),'autoName':bool(row.get('autoName')),'portrait':portraits.get(row['character'],portraits.get(fallback,'')),'replyPortrait':replies.get(row['character'],replies.get(fallback,'')),**self.activity(identifier),'status':record.tool_status if record else '','bridge':True})
+            agents.append({key:row.get(key,'') for key in ('id','name','character','model','instructions','reasoningEffort')} | {'skills':list(row.get('skills',[])),'tools':self.selected_tools(row.get('tools',[])),'autoName':bool(row.get('autoName')),'portrait':portraits.get(row['character'],portraits.get(fallback,'')),'replyPortrait':replies.get(row['character'],replies.get(fallback,'')),**self.activity(identifier),'status':record.tool_status if record else '','bridge':True})
+        models = model_choices(self.b.gateway)
+        config = self.agents.get(selected, {})
+        alias, _, effort = self.pending_models.get(selected, (config.get('model', ''), '', config.get('reasoningEffort', 'off')))
+        route = next((row for row in models if row['id'] == alias), {})
         selected_row = self.member_sessions.get(selected) or self.records.get(selected)
         messages = ChatModel.project(self.messages(selected_row.messages if selected_row and selected_row.messages else self.agents.get(selected,{}).get('messages',[]))) if include_messages else []
         draft=next((self.creation_result(row) | {'sourceTitle':row['sourceTitle']} for row in self.creation_requests.values() if row['status']=='awaiting_approval'),{})
-        return {'agents':agents,'appearances':appearances,'defaultCharacter':fallback,'models':model_choices(self.b.gateway),'defaultModel':self.b.store.data.get('selectedModel',''), 'targets':self.overview()['targets'],'projects':self.project_rows(),'hasPendingDispatch':bool(selected and any(row['source']=='agent:'+selected and row['status'] not in TERMINAL for row in self.requests.values())),'messages':messages,'revision':self._revision,'error':self.error,'approval':copy.deepcopy(selected_row.approval) if selected_row else {},'selectedId':selected,'currentTarget':self.identifier(self.b._view),'allowAutomaticCreation':self.allow_automatic_creation,'creationDraft':draft,'queue':[{key:row.get(key,'') for key in ('id','source','sourceTitle','text','created')} for row in self.pending_queue(selected)]}
+        return {'agents':agents,'appearances':appearances,'defaultCharacter':fallback,'models':models,'modelSelection':composer_selection(route, alias, effort),'defaultModel':self.b.store.data.get('selectedModel',''), 'targets':self.overview()['targets'],'projects':self.project_rows(),'hasPendingDispatch':bool(selected and any(row['source']=='agent:'+selected and row['status'] not in TERMINAL for row in self.requests.values())),'messages':messages,'revision':self._revision,'error':self.error,'approval':copy.deepcopy(selected_row.approval) if selected_row else {},'selectedId':selected,'currentTarget':self.identifier(self.b._view),'allowAutomaticCreation':self.allow_automatic_creation,'creationDraft':draft,'queue':[{key:row.get(key,'') for key in ('id','source','sourceTitle','text','created')} for row in self.pending_queue(selected)]}
 
     def automatic_tools(self, identifier):
         tools = ['umeko_desktop']
@@ -483,6 +554,7 @@ class GlobalAgents(QObject):
                 values={key:args.get(key,row[key]) for key in ('name','character','model','instructions')}
                 values['skills']=args.get('skills',[])
                 values['tools']=args.get('tools',[])
+                values['reasoningEffort']=args.get('reasoningEffort','off')
                 row['agentId']=self.handle('create',values)['id'];row['status']='created';self.connect_creation_source(row)
             self.changed();self.save();self.notify_creation(row)
             return self.creation_result(row)
@@ -503,20 +575,34 @@ class GlobalAgents(QObject):
             route=select_route(self.b.gateway, model)
             identifier=args.get('id') if method=='update' else uuid.uuid4().hex
             instructions=self.text(args,'instructions',8000,False)
+            requested_effort = self.text(args, 'reasoningEffort', 64, False)
+            if requested_effort and requested_effort not in ('off', *route.get('reasoningLevels', [])):
+                raise ValueError('请选择该模型支持的推理档位')
+            effort = composer_selection(route, model, requested_effort or
+                self.agents.get(identifier, {}).get('reasoningEffort', 'off'))['effort']
             skills=self.selected_skills(args.get('skills',self.agents.get(identifier,{}).get('skills',[])))
             tools=self.selected_tools(args.get('tools',self.agents.get(identifier,{}).get('tools',[])))
             if method=='update':
                 if identifier not in self.agents: raise ValueError('全局子智能体不存在')
-                if self.activity(identifier)['busy']: raise ValueError('请先停止代理再修改设置')
-                self.save()
-                self.halt(identifier)
-                old=self.records.pop(identifier,None)
-                if old: self.b._pool.records.pop(old.key,None)
+                record = self.records.get(identifier)
+                if self.activity(identifier)['busy'] or identifier in self.member_sessions or (record and record.busy):
+                    raise ValueError('请先停止代理再修改设置')
             automatic=not name;number=0
             if automatic:name,number=self.automatic_name(character,identifier)
             self.agents[identifier]={**self.agents.get(identifier,{}), **{'id':identifier,'name':name,'character':character,'model':model,'instructions':instructions,'skills':skills,'tools':tools,'autoName':automatic,'autoNameIndex':number}}
             self.agents[identifier]['modelProvider'] = route.get('providerID', 'umeko')
-            self.changed(); self.save(); return {'id':identifier}
+            self.agents[identifier]['reasoningEffort'] = effort
+            record = self.records.get(identifier)
+            if record:
+                reload = bool(record.process)
+                self.b._pool.retire(record)
+                record.title, record.model, record.reasoning_effort = name, model, effort
+                record.provider = GROUP_PROVIDER if model == GROUP_MODEL else route.get('providerID', 'umeko')
+            self.changed()
+            self.save()
+            if record and reload:
+                self.b._command_pi('inspect', record=record)
+            return {'id':identifier}
         identifier=self.text(args,'id',80)
         if method in ('cancelRequest','prioritizeRequest') and identifier.startswith('message:'):
             key=identifier[8:];item=self.outbox.get(key)
@@ -551,8 +637,10 @@ class GlobalAgents(QObject):
                 self.outbox={k:v for k,v in self.outbox.items() if {v['data']['source'],v['data']['target']}!={identifier,'agent:'+agent_id}}
             self.changed();self.save();return {'enabled':self.allowed(record,'agent:'+agent_id),'agentId':agent_id,'sessionId':identifier,'direction':'bidirectional'}
         if identifier not in self.agents: raise ValueError('全局子智能体不存在')
+        if method=='clearHistory':
+            return self.clear_history(identifier)
         if method=='setModel':
-            return self.switch_member_model(identifier, self.text(args,'model',200), self.text(args,'reasoningEffort',40,False))
+            return self.switch_member_model(identifier, self.text(args,'model',200), self.text(args,'reasoningEffort',64,False))
         if method=='respond':
             record=self.record('agent:'+identifier); approval=record.approval
             if not approval or args.get('requestId')!=approval.get('id'): raise ValueError('确认请求已失效')
@@ -566,14 +654,18 @@ class GlobalAgents(QObject):
                 raise ValueError('外部群聊回合正在运行，请等它完成后再发消息。')
             if self.agents[identifier].get('quotaPaused'):
                 raise ValueError('模型额度不足，请切换模型后继续')
-            text=self.text(args,'text',16000)
+            urls = args.get('attachments', [])
+            attachments = self.stage_attachments(urls)
+            text = self.text(args, 'text', 16000, required=not attachments)
+            text = attachment_prompt(text, attachments)
             record=self.record('agent:'+identifier)
             if input_from_pet:text='(input from pet)\n'+text
             if record.bus_task and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
             if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局子智能体')
             if record.busy:
                 if not record.ready: raise ValueError('代理正在加载，请稍后发送')
-                self.b._pool.write(record,{'type':'steer','text':text}); return {'status':'queued'}
+                mode = 'steer' if args.get('priority', True) else 'follow-up'
+                self.b._pool.write(record,{'type':mode,'text':text}); return {'status':'queued'}
             self.start_direct_turn(record, text)
             return {'status':'accepted'}
         if method=='stop':

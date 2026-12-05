@@ -43,6 +43,7 @@ WINDOWS = [
         'tests.test_desktop_plugins.DesktopPluginTests.test_application_close_releases_default_scheduler_lock_before_returning',
     'tests.test_desktop_plugins.GitDemoTests.test_git_status_diff_stage_unstage_and_history_on_disposable_repository',
     'tests.test_pi.PiTests.test_all_native_tools_and_optional_extensions_reach_model_after_reload_and_resume',
+    'tests.test_pi.PiTests.test_cowork_children_share_server_without_parent_mcp_tools',
     'tests.test_pi.PiTests.test_desktop_steering_interrupts_shell_and_preserves_followup',
     'tests.test_change_review.ReviewTests.test_empty_unchanged_long_lines_literal_names_and_symlinks',
 ]
@@ -52,6 +53,18 @@ UNIX = [
 ]
 
 NODE_HOST = [
+    ('mcp-connection-pool', 'MCP children share a real stdio process and outlive the parent lease'),
+    ('mcp-connection-pool', 'disposing a native Pi session releases only its MCP leases'),
+    ('mcp-connection-pool', 'MCP shared clients cancel only the initiating child request'),
+    ('mcp-connection-pool', 'MCP cwd and private config partition connections and roots'),
+    ('mcp-connection-pool', 'MCP child resource tools only reach allowlisted servers'),
+    ('mcp-connection-pool', 'MCP connections partition different project trust decisions'),
+    ('mcp-connection-pool', 'MCP connections partition different transport definitions'),
+    ('mcp-connection-pool', 'MCP children load only their own trusted project configuration'),
+    ('mcp-connection-pool', 'MCP lease reconnect and sign-out preserve a sibling connection'),
+    ('mcp-connection-pool', 'MCP getClient wait aborts when its lease ends'),
+    ('mcp-connection-pool', 'MCP heterogeneous child permissions hide and refuse sibling-only tools'),
+    ('windows-sandbox-mcp', 'Windows policy reconnects child-only servers after the primary closes'),
     ('background-jobs', 'a finished child releases its jobs and logs without affecting another session'),
     ('background-jobs', 'child disposal stops a running job and removes its populated log directory'),
     ('background-jobs', 'real background lifecycle: deadline, exit status, distinct files and byte cursors'),

@@ -1,0 +1,234 @@
+import { mcpNamespace } from '@earendil-works/pi-mcp';
+import { resolve } from 'node:path';
+
+const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
+
+export function mcpEntriesForTools(loaded, tools, registeredServers = new Map()) {
+  const entries = loaded?.servers || [];
+  const selected = new Set();
+  for (const name of tools) {
+    const registered = registeredServers.get(name);
+    if (registered) {
+      selected.add(registered);
+    } else if (name.startsWith('mcp__')) {
+      // Explicit tools can be configured before the parent discovers them.
+      const matches = entries.filter(entry => name.startsWith(mcpNamespace(entry.name) + '__'));
+      if (matches.length === 1) selected.add(matches[0].name);
+    }
+  }
+  return entries.filter(entry => selected.has(entry.name))
+    .map(entry => entry.config.exposure === 'hidden' ? entry : { ...entry, config: { ...entry.config, exposure: 'direct' } });
+}
+
+function projectMcpTrust(ctx, parentCwd, trustStore) {
+  if (!ctx.isProjectTrusted()) return false;
+  if (parentCwd === undefined) return true;
+  const decision = trustStore.get(ctx.cwd);
+  return decision ?? (resolve(ctx.cwd) === resolve(parentCwd));
+}
+
+export function loadMcpForContext(loadConfig, ctx, { agentDir, parentCwd, safeMode, trustStore }) {
+  const projectTrusted = !safeMode && projectMcpTrust(ctx, parentCwd, trustStore);
+  return { ...loadConfig({ agentDir, cwd: ctx.cwd, projectTrusted }), projectTrusted };
+}
+
+export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map()) {
+  return new Proxy(pi, { get(target, key) {
+    if (key === 'getMcpServers') return () => [];
+    if (key === 'registerTool') return tool => {
+      const server = registeredServers.get(tool.name);
+      if (allowed.has(tool.name) && (!server || tool.namespace?.aliases?.includes(server)))
+        target.registerTool(tool.exposure === 'hidden' ? tool : { ...tool, exposure: 'direct' });
+    };
+    return target[key];
+  } });
+}
+
+function connectionKey({ entry, transportEntry = entry, cwd, projectTrusted }) {
+  const config = transportEntry.config;
+  // 凭据和动态环境由各会话按原有规则解析。
+  if ('url' in config || config.auth ||
+      Object.values(config.env ?? {}).some(value => typeof value !== 'string' || value.startsWith('!') || value.includes('$'))) {
+    return Symbol();
+  }
+  const transport = Object.fromEntries(Object.entries(config).filter(([key]) => !policyFields.has(key)));
+  return JSON.stringify([entry.source, entry.name, resolve(cwd), projectTrusted === true, transport], (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+}
+
+async function waitForLease(signal, start) {
+  signal.throwIfAborted();
+  let onAbort;
+  const stopped = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([stopped, Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return start();
+    })]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export class McpConnectionPool {
+  #entries = new Map();
+  #closing = new Map();
+  #sessionLeases = new Map();
+
+  acquire(options, create) {
+    let key = connectionKey(options);
+    let entry = this.#entries.get(key);
+    if (entry?.changing) {
+      key = Symbol();
+      entry = undefined;
+    }
+    if (!entry) {
+      entry = { leases: new Map(), ready: this.#closing.get(key), local: 'command' in options.entry.config };
+      const notify = method => {
+        for (const [lease, callbacks] of entry.leases) {
+          if (method === 'onTools') lease.refreshTools();
+          else callbacks.onChange?.(lease);
+        }
+      };
+      entry.connection = create({
+        ...options,
+        onTools: () => notify('onTools'),
+        onChange: () => notify('onChange'),
+      });
+      this.#entries.set(key, entry);
+    }
+    const exclusive = method => {
+      if (entry.leases.size !== 1) throw new Error('The MCP connection is in use by other sessions.');
+      return this.#change(entry, method);
+    };
+    const { sessionId } = options;
+    const lease = new McpConnectionLease(options, entry.connection, entry.ready, exclusive, async () => {
+      const owned = this.#sessionLeases.get(sessionId);
+      if (owned?.delete(lease) && !owned.size) this.#sessionLeases.delete(sessionId);
+      entry.leases.delete(lease);
+      if (entry.leases.size === 0) {
+        this.#entries.delete(key);
+        const finished = Promise.all([entry.ready, entry.connection.close()]);
+        this.#closing.set(key, finished);
+        try { await finished; }
+        finally { if (this.#closing.get(key) === finished) this.#closing.delete(key); }
+      }
+    });
+    entry.leases.set(lease, { onChange: options.onChange });
+    if (sessionId) {
+      if (!this.#sessionLeases.has(sessionId)) this.#sessionLeases.set(sessionId, new Set());
+      this.#sessionLeases.get(sessionId).add(lease);
+    }
+    return lease;
+  }
+
+  async releaseSession(sessionId) {
+    const leases = this.#sessionLeases.get(sessionId);
+    if (leases) await Promise.all([...leases].map(lease => lease.close()));
+  }
+
+  #change(entry, method) {
+    const previous = entry.changing;
+    const next = Promise.resolve(previous).catch(() => {}).then(async () => {
+      await entry.ready;
+      if (entry.leases.size) return entry.connection[method]();
+    });
+    entry.changing = next;
+    const clear = () => { if (entry.changing === next) entry.changing = undefined; };
+    next.then(clear, clear);
+    return next;
+  }
+
+  async reconnectLocalEntries() {
+    const entries = [...this.#entries.values()].filter(entry => entry.local);
+    // 各连接的初始化和错误状态仍由原生运行时维护。
+    await Promise.allSettled(entries.map(entry => this.#change(entry, 'reconnect')));
+  }
+}
+
+class McpConnectionLease {
+  #scope = new AbortController();
+  #closing;
+  #connection;
+  #ready;
+  #exclusive;
+  #release;
+  #onTools;
+  #lastTools;
+
+  constructor({ entry, onTools }, connection, ready, exclusive, release) {
+    this.entry = entry;
+    this.#connection = connection;
+    this.#ready = ready;
+    this.#exclusive = exclusive;
+    this.#release = release;
+    this.#onTools = onTools;
+  }
+
+  get name() { return this.entry.name; }
+  get state() { return this.#scope.signal.aborted ? 'closed' : this.#connection.state; }
+  get error() { return this.#connection.error; }
+  get tools() { return this.#connection.tools; }
+  get hasResources() { return this.#connection.hasResources; }
+  get instructions() { return this.#connection.instructions; }
+  get timeoutMs() { return this.#connection.timeoutMs; }
+  get oauthUrl() { return this.#connection.oauthUrl; }
+  get challenge() { return this.#connection.challenge; }
+  set challenge(value) { this.#connection.challenge = value; }
+  oauthSettings() { return this.#connection.oauthSettings(); }
+
+  async getClient() {
+    const client = await waitForLease(this.#scope.signal, async () => {
+      await this.#ready;
+      this.#scope.signal.throwIfAborted();
+      return this.#connection.getClient();
+    });
+    this.refreshTools();
+    return client;
+  }
+
+  refreshTools() {
+    if (this.#lastTools === this.tools) return;
+    this.#lastTools = this.tools;
+    this.#onTools?.(this);
+  }
+
+  async #request(method, args, options) {
+    const scope = this.#scope.signal;
+    const signal = options?.signal ? AbortSignal.any([scope, options.signal]) : scope;
+    return waitForLease(signal, async () => {
+      await this.#ready;
+      signal.throwIfAborted();
+      return this.#connection[method](...args, { ...options, signal });
+    });
+  }
+
+  async callTool(name, args, options) { return this.#request('callTool', [name, args], options); }
+  async readResource(uri, options) { return this.#request('readResource', [uri], options); }
+  async resourcesPage(cursor, options) { return this.#request('resourcesPage', [cursor], options); }
+  async resourceTemplatesPage(cursor, options) { return this.#request('resourceTemplatesPage', [cursor], options); }
+  async allResources(options) { return this.#request('allResources', [], options); }
+  async allResourceTemplates(options) { return this.#request('allResourceTemplates', [], options); }
+  async reconnect() {
+    await this.#ready;
+    this.#scope.signal.throwIfAborted();
+    return this.#exclusive('reconnect');
+  }
+  async signOut() {
+    await this.#ready;
+    this.#scope.signal.throwIfAborted();
+    return this.#exclusive('signOut');
+  }
+
+  close() {
+    this.#scope.abort();
+    return this.#closing ??= this.#release();
+  }
+}

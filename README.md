@@ -21,9 +21,10 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-windows-x64-a3eb2dc.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-macos-arm64-a3eb2dc.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-linux-x64-a3eb2dc.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-windows-x64-a968129.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-arm64-a968129.dmg)
+[![macOS Intel DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-x64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-x64-a968129.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-linux-x64-a968129.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -111,7 +112,7 @@ In **Speech transcription**, choose a **Speech to text** model and optionally se
 ## Make it yours
 
 - **Keep a desktop companion:** the official desktop-pet Widget loads with its window hidden. Turn it on under **Settings → Agent → Plugin management → Desktop pet**. It follows task activity at a gentle pace, supports drag/click/right-click interactions, and accepts your own WebP/GIF/PNG or multi-action appearance ZIP. Agents manage it through the [Widget interface](runtime/umeko-docs/widget-plugins.md).
-- **Extend the agent.** Open the widget menu at the bottom right and select **Plugin management** to manage Pi extensions and tools. Use **Add MCP** there to connect a server. The embedded Pi terminal is available in **Settings → Agent → Pi**. [Connect MCP](docs-site/en/guide/skills.md#connect-mcp)
+- **Extend the agent.** Open the widget menu at the bottom right and select **Tools & MCP** to manage Pi extensions and tools. Use **Add MCP** there to connect a server. The embedded Pi terminal is available in **Settings → Agent → Pi**. [Connect MCP](docs-site/en/guide/skills.md#connect-mcp)
 - **Connect an account service:** build a provider ZIP with [umeko-provider-sdk](provider_dev/README.md). The [developer Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) guides an AI through the same public interface; login implementations live in plugins.
 - **Use Umeko as a gateway:** enable **Settings → API Proxy Service**, configure model aliases and create an API key for your other clients. Aliases are organized in [provider submenus with automatic Base URLs](docs/api-proxy-menus.md).
 - **Make your own theme:** custom color themes are portable JSON files. Import, update or delete them under **Settings → Appearance**, and copy a complete creation prompt from the same page. See the [theme format and example](docs/themes.md). Reply mascots react to taps, click combos and holds.

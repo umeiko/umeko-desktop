@@ -33,6 +33,13 @@ def select_route(gateway, alias):
     return route
 
 
+def composer_selection(route, alias, effort):
+    levels = route.get("reasoningLevels", [])
+    return {"alias": alias, "provider": route.get("providerID", ""), "group": route.get("group", False),
+            "levels": levels, "format": route.get("reasoningFormat", "openai"),
+            "effort": reconcile_effort(effort, levels)}
+
+
 def member_key(row):
     return row.get("provider"), row.get("model")
 
