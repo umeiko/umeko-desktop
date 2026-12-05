@@ -152,6 +152,14 @@ with tempfile.TemporaryDirectory(prefix="umeko-welcome-ui-") as directory, \
         assert find("dismissProviderWelcome").property("text") == "跳过"
 
         if route == "skip":
+            assert backend.desktopPlugins.openPage("file-tree")
+            wait_for(lambda: find("webPane").property("opened") and not find("webPane").property("moving")
+                     and find("fileTreePluginPage") is not None, "File Explorer did not open")
+            assert not find("providerWelcomeBackdrop").isVisible()
+            assert backend.providerSetupPending, "Opening a Widget ended provider setup"
+            click("closeWebPaneButton")
+            wait_for(lambda: stage("choose") and find("providerWelcomeBackdrop").isVisible(),
+                     "Provider setup did not return when the Widget closed")
             backend.setLanguage("en")
             backend.setFontScale(2.)
             window.resize(1060, 700)
