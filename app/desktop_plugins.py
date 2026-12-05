@@ -91,6 +91,17 @@ class DesktopPlugins(QObject):
         except (OSError, ValueError):
             return []
 
+    @Slot(str, result='QVariantList')
+    def globalAgentAttachments(self, raw):
+        if (self._page != 'global-agents' or not self.enabled('global-agents')
+                or not self.entries.get('global-agents', {}).get('builtin')):
+            return []
+        try:
+            return self.global_agents.stage_attachments(json.loads(raw))
+        except (TypeError, ValueError, OSError) as error:
+            self.b.toast.emit(str(error))
+            return []
+
     def _task_records_changed(self):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})
@@ -145,6 +156,15 @@ class DesktopPlugins(QObject):
         if self.application(identifier):return self.enabled(identifier)
         sessions=self.settings.get('sessions',{})
         return identifier in sessions[self.storage_key] if self.storage_key in sessions else self.entries[identifier].get('builtin',False)
+    def session_enabled_for(self, identifier, record):
+        if self.application(identifier):
+            return self.enabled(identifier)
+        sessions = self.settings.get('sessions', {})
+        for key in (record.id, 'draft:' + record.key):
+            if key and key in sessions:
+                return identifier in sessions[key]
+        return self.entries[identifier].get('builtin', False)
+
     def skills_enabled(self,record):
         """Resolve the caller's Widget preference, including background chats."""
         identifier='skill-manager'
@@ -288,6 +308,7 @@ class DesktopPlugins(QObject):
         if identifier not in self.entries:return
         if value and self.application(identifier) and sum(self.application(k) and self.enabled(k) for k in self.entries if k!=identifier)>=8:
             self.b.toast.emit('应用级后台服务最多同时启用 8 个');return
+        was_enabled = self.enabled(identifier)
         old=copy.deepcopy(self.settings);self.settings.setdefault('enabled',{})[identifier]=value
         if not self.save():self.settings=old;return
         if value:self._failed_services.discard(identifier)
@@ -298,6 +319,8 @@ class DesktopPlugins(QObject):
                 self._clear_prepared_tasks(self.b._pool.records.values())
         elif self.session_enabled(identifier) and (self.application(identifier) or not self.entries[identifier].get('page')):self.start(identifier)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
+        if was_enabled != value and self.has_session_tools(identifier):
+            self.widget_tools.session_tools_changed()
         self.changed.emit()
     @Slot(str,bool)
     def setSessionEnabled(self,identifier,value):
@@ -306,6 +329,7 @@ class DesktopPlugins(QObject):
         # Native Pi can promote the session identity before the 200 ms UI
         # notification catches up. Persist this action under the current ID.
         self.synchronize()
+        was_enabled = self.session_enabled(identifier)
         selected=[k for k in self.entries if not self.application(k) and self.session_enabled(k) and k!=identifier]
         if value:selected.append(identifier)
         if len(selected)>8:self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
@@ -318,7 +342,12 @@ class DesktopPlugins(QObject):
                 self._clear_prepared_tasks((self.b._view,))
         elif self.enabled(identifier) and not self.entries[identifier].get('page'):self.start(identifier)
         if identifier=='skill-manager':self.b._skills_widget_changed(self.b._view)
+        if was_enabled != value and self.has_session_tools(identifier):
+            self.widget_tools.session_tools_changed(self.b._view)
         self.changed.emit()
+    def has_session_tools(self, identifier):
+        return any(tool['scope'] == 'session' for tool in self.widget_tools.declarations(identifier))
+
     def _clear_prepared_tasks(self, records):
         ledger = getattr(self.b, '_task_records', None)
         if ledger:
@@ -349,6 +378,9 @@ class DesktopPlugins(QObject):
     def closePage(self):
         if not self._page:return
         old=self._page;self._page='';self._selection='';self._error=''
+        voice = getattr(self.b, 'voiceInput', None)
+        if old == 'global-agents' and voice is not None:
+            voice.cancelDestination('global')
         self.send(old,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':False}}})
         if not self.application(old):self.stop(old)
         self.sessionChanged.emit();self.pageChanged.emit();self.dismissed.emit()
@@ -627,12 +659,15 @@ class DesktopPlugins(QObject):
             if not result.get('ok'):return
             value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
             old_path=self.path(identifier) if identifier in self.entries else None
+            old_tools = self.has_session_tools(identifier)
             if self._page==identifier:self.closePage()
             self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
             if self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
             if not self.save():self.entries=old;self.settings=options;return False
             if old_path and old_path!=self.path(identifier):
                 import shutil;shutil.rmtree(old_path,ignore_errors=True)
+            if old_tools or self.has_session_tools(identifier):
+                self.widget_tools.session_tools_changed()
             self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
         return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},done)
     @Slot(str,str,result=str)
@@ -664,11 +699,14 @@ class DesktopPlugins(QObject):
     def uninstall(self,identifier):
         if identifier not in self.entries or self.entries[identifier].get('builtin') or self._busy:return False
         old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
+        old_tools = self.has_session_tools(identifier)
         if self._page==identifier:self.closePage()
         self.stop(identifier);del self.entries[identifier];self.settings.get('config',{}).pop(identifier,None)
         self.settings.get('enabled',{}).pop(identifier,None)
         for key,ids in self.settings.get('sessions',{}).items():self.settings['sessions'][key]=[item for item in ids if item!=identifier]
         if not self.save():self.entries=old;self.settings=options;return False
+        if old_tools:
+            self.widget_tools.session_tools_changed()
         import shutil;shutil.rmtree(self.root/'packages'/identifier,ignore_errors=True);self.changed.emit();return True
     @Slot(str,result=bool)
     def exportSdk(self,url):

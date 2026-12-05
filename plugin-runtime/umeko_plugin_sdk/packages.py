@@ -108,13 +108,15 @@ def validate(folder):
     if not isinstance(declared_tools,dict) or len(declared_tools)>16:
         raise PluginError('Widget 工具清单无效')
     for name, declaration in declared_tools.items():
-        if (len(name)>64 or not re.fullmatch(r'(?:widget_|send_to_)[a-z0-9_]+',name) or name=='send_to_user'
+        timer_tool = m['id'] == 'scheduled-tasks' and name == 'scheduled_task'
+        if (len(name)>64 or not (timer_tool or re.fullmatch(r'(?:widget_|send_to_)[a-z0-9_]+',name)) or name=='send_to_user'
                 or not isinstance(declaration,dict) or set(declaration)!={'method','scope'}
                 or not isinstance(declaration['method'],str) or declaration['method'] not in methods
-                or declaration['scope'] not in ('binding','channel')):
+                or declaration['scope'] not in ('session','binding','channel','private')
+                or timer_tool and declaration['scope'] != 'session'):
             raise PluginError('Widget 工具需要引用公开方法并声明作用范围')
-    if declared_tools and (m.get('lifecycle')!='application' or 'sessions.manage' not in m.get('permissions',[])):
-        raise PluginError('绑定工具需要支持会话管理的应用级 Widget')
+        if declaration['scope'] != 'session' and (lifecycle != 'application' or 'sessions.manage' not in perms):
+            raise PluginError('绑定工具需要支持会话管理的应用级 Widget')
     m['config']=m.get('config','config.json');m['configSchema']=m.get('configSchema','config.schema.json')
     if file(m['config']).stat().st_size>65536 or file(m['configSchema']).stat().st_size>65536:raise PluginError('插件配置或 schema 超过 64 KiB')
     defaults=json.loads(file(m['config']).read_text(encoding='utf-8-sig'))

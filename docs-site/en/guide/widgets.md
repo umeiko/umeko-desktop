@@ -10,9 +10,9 @@ Open enabled plugins through Widgets at the bottom-right of chat. **Settings →
 
 *Choose a Widget on the left, inspect its state and settings on the right, or use Import ZIP / Export SDK at the top. The current UI labels this entry Widgets.*
 
-Bundled Widgets include a file tree, Git viewer, terminal, Skill manager, Pi plugin manager and global agents. Check your build's plugin management page for the actual list.
+Bundled Widgets include a file tree, Git viewer, terminal, Skill manager, Tools & MCP and global agents. Check your build's plugin management page for the actual list.
 
-Closing a page and disabling a plugin have different effects, and each Widget defines its own background behavior: global agents keep working with their page closed and stop when disabled; closing Pi plugin manager cancels installations it started.
+Closing a page and disabling a plugin have different effects, and each Widget defines its own background behavior: global agents keep working with their page closed and stop when disabled; closing Tools & MCP cancels installations it started.
 
 ## Desktop pet {#desktop-pet}
 

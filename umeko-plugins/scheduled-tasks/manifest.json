@@ -68,15 +68,18 @@
                 },
                 "first_date": {
                   "type": "string",
-                  "maxLength": 10
+                  "maxLength": 10,
+                  "description": "YYYY-MM-DD, if the user names a specific date. Use local_time and optionally zone."
                 },
                 "local_time": {
                   "type": "string",
-                  "maxLength": 20
+                  "maxLength": 20,
+                  "description": "For a wall-clock time such as 21:00. Use day=today or tomorrow when stated. Otherwise use the next occurrence."
                 },
                 "zone": {
                   "type": "string",
-                  "maxLength": 80
+                  "maxLength": 80,
+                  "description": "Optional IANA time zone for local_time. Defaults to the computer time zone."
                 },
                 "interval_value": {
                   "type": "number",
@@ -101,8 +104,24 @@
                   "enum": [
                     "days",
                     "hours",
-                    "minutes"
-                  ]
+                    "minutes",
+                    "seconds"
+                  ],
+                  "description": "Use the unit the user requested. For 20 seconds, send delay_value=20 and delay_unit=seconds."
+                },
+                "at": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Absolute date and time with offset, e.g. 2026-12-05T21:00:00+08:00. With frequency once, use at alone."
+                },
+                "day": {
+                  "type": "string",
+                  "enum": [
+                    "today",
+                    "tomorrow",
+                    "next"
+                  ],
+                  "description": "For an undated local_time. Default next chooses the next occurrence in the computer time zone unless zone is provided."
                 }
               },
               "required": [
@@ -182,8 +201,131 @@
           ],
           "additionalProperties": false
         }
+      },
+      "manage": {
+        "description": "Set reminders, countdowns and recurring tasks requested by the user. The user's own plans are context only. Create with action, name, message and schedule. For 'in 20 seconds', use frequency=once, delay_value=20, delay_unit=seconds. For 'tomorrow at 8', use day=tomorrow, local_time=08:00. For a full timestamp with an offset, use at. Enable/disable/delete/history use task_id. Confirm the time from next_label.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "targets",
+                "list",
+                "create",
+                "enable",
+                "disable",
+                "delete",
+                "history"
+              ],
+              "description": "For create provide name, message, and schedule. For enable, disable, delete, and history provide task_id."
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 8000
+            },
+            "target": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "schedule": {
+              "type": "object",
+              "properties": {
+                "frequency": {
+                  "type": "string",
+                  "enum": [
+                    "once",
+                    "interval"
+                  ]
+                },
+                "first_date": {
+                  "type": "string",
+                  "maxLength": 10,
+                  "description": "YYYY-MM-DD, if the user names a specific date. Use local_time and optionally zone."
+                },
+                "local_time": {
+                  "type": "string",
+                  "maxLength": 20,
+                  "description": "For a wall-clock time such as 21:00. Use day=today or tomorrow when stated. Otherwise use the next occurrence."
+                },
+                "zone": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "description": "Optional IANA time zone for local_time. Defaults to the computer time zone."
+                },
+                "interval_value": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Decimal interval; converted duration must be at least 15 seconds"
+                },
+                "interval_unit": {
+                  "type": "string",
+                  "enum": [
+                    "days",
+                    "hours",
+                    "minutes"
+                  ]
+                },
+                "delay_value": {
+                  "type": "number",
+                  "description": "One-shot countdown from creation; converted duration must be at least 15 seconds. Do not combine with calendar fields.",
+                  "minimum": 0
+                },
+                "delay_unit": {
+                  "type": "string",
+                  "enum": [
+                    "days",
+                    "hours",
+                    "minutes",
+                    "seconds"
+                  ],
+                  "description": "Use the unit the user requested. For 20 seconds, send delay_value=20 and delay_unit=seconds."
+                },
+                "at": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Absolute date and time with offset, e.g. 2026-12-05T21:00:00+08:00. With frequency once, use at alone."
+                },
+                "day": {
+                  "type": "string",
+                  "enum": [
+                    "today",
+                    "tomorrow",
+                    "next"
+                  ],
+                  "description": "For an undated local_time. Default next chooses the next occurrence in the computer time zone unless zone is provided."
+                }
+              },
+              "required": [
+                "frequency"
+              ],
+              "additionalProperties": false
+            },
+            "task_id": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        }
       }
     },
-    "prompt": "For scheduled wake-up tasks, read this Widget’s own docs: umeko_desktop({\"operation\":\"widgets.docs\",\"arguments\":{\"id\":\"scheduled-tasks\"}}).\nExample: start a one-shot countdown now and wake this chat in 5 minutes:\numeko_desktop({\"operation\":\"widgets.call\",\"arguments\":{\"id\":\"scheduled-tasks\",\"method\":\"create\",\"arguments\":{\"name\":\"Wake up in 5 minutes\",\"message\":\"Resume the current task and report progress.\",\"enabled\":true,\"schedule\":{\"frequency\":\"once\",\"delay_value\":5,\"delay_unit\":\"minutes\"}}}})."
+    "tools": {
+      "scheduled_task": {
+        "method": "manage",
+        "scope": "session"
+      }
+    },
+    "prompt": "For reminders or work the user asks you to do later or repeatedly, use the registered scheduled_task tool with action=create before confirming. Its schema has the required parameters. A user's own plans are context: for '一分钟后我会自己回来，现在先润色这句话', only polish the sentence. Preserve the requested delay and unit. For '明天早上八点', pass schedule={frequency:once, day:tomorrow, local_time:08:00}; the scheduler resolves the date and local time zone. Pass at for a full timestamp with offset. Confirm the time from next_label. When a scheduled wake-up arrives, carry out its message."
   }
 }

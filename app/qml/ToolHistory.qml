@@ -6,6 +6,7 @@ Column {
     id: root
     property var tools: []
     property bool flat: false
+    property bool describeBatch: false
     property var expansionState: ({expanded:false, details:({})})
     signal foldChanged()
     property bool expanded: expansionState.expanded
@@ -23,7 +24,8 @@ Column {
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
     readonly property bool commandsOnly: actualTools.length > 0 && actualTools.every(tool => command(tool.name))
         && (!handingOff || pendingCalls.every(tool => command(tool.name)))
-    readonly property string summary: [executionSummary(), preparation].filter(Boolean).join(" · ")
+    readonly property string summary: [executionSummary(), preparation,
+        describeBatch && actualTools.length > 1 ? batchPreview() : ""].filter(Boolean).join(" · ")
     spacing: 2
     visible: tools.length > 0
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
@@ -43,6 +45,18 @@ Column {
         const count = actualTools.length + (handingOff ? pendingCalls.length : 0)
         return I18n.t(label) + count + I18n.t(commandsOnly ? " 条命令" : " 项操作")
             + (failures ? "（" + failures + I18n.t(" 失败）") : "") + (runningNames ? " · " + runningNames : "")
+    }
+    function batchPreview() {
+        const actions = new Map()
+        for (const tool of actualTools) {
+            const label = command(tool.name) ? I18n.t("运行命令") : action(tool.name)
+            if (!label || actions.has(label)) continue
+            const filename = (tool.path || "").split(/[\\/]/).pop()
+            actions.set(label, filename ? label + " " + filename : label)
+        }
+        const names = [...actions.values()]
+        const preview = names.slice(0, 3).join(I18n.language === "en" ? ", " : "、")
+        return names.length > 3 ? I18n.t("%1 等").arg(preview) : preview
     }
     function preparationSummary() {
         if (!pendingCalls.length) return ""

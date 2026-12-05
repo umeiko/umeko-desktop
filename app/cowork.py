@@ -267,7 +267,10 @@ class Cowork(QObject):
         try:
             folder = self.folderPath(self._launch_folder) if self._launch_folder else self.default_folder()
             if not folder:
-                raise ValueError(self._local(('工作目录不存在，请重新选择', 'Choose an existing working folder')))
+                raise ValueError(self._local(('默认工作目录不可用，请选择工作目录后重试',
+                                              'The default working folder is unavailable; choose a folder and try again'))
+                                 if not self._launch_folder else
+                                 self._local(('工作目录不存在，请重新选择', 'Choose an existing working folder')))
             identifier = 'custom-' + uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork:quick:' + type_id + '\n' + folder).hex
             if identifier not in self.profiles:
                 if len(self.profiles) >= MAX_INSTANCES:
@@ -552,13 +555,18 @@ class Cowork(QObject):
         self.createRequested.emit(type_id if type_id in self.categories else '', self.folderPath(folder))
 
     def default_folder(self):
+        """Resolve the configured default workspace, creating it when missing.
+
+        Returns '' when the directory cannot be created or resolved. Callers then
+        keep their state and ask for another folder instead of silently switching
+        to the user's home directory (issue #267).
+        """
         path = self.b.store.default_workspace
         try:
             path.mkdir(parents=True, exist_ok=True)
             return str(path.resolve())
         except OSError:
-            home = Path.home()
-            return str(home.resolve()) if home.is_dir() else ''
+            return ''
 
     @Slot(str, str, bool, result='QVariantMap')
     def instanceDefaults(self, type_id, identifier, clone):

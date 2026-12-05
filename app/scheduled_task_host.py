@@ -34,6 +34,8 @@ class ScheduledTaskHost:
         return record
 
     def targets(self, record):
+        if getattr(record, 'history_only', False):
+            return []
         if record.global_agent:
             return [{'id': 'agent:' + record.global_agent, 'name': '悬浮小助手'}]
         rows = [{'id': 'main', 'name': '主 Agent / Main Agent'}]
@@ -108,8 +110,6 @@ class ScheduledTaskHost:
             job = {'record': weakref.ref(caller), 'target_record': weakref.ref(caller), 'owner': self.identity(caller), 'target': target, 'text': text,
                    'state': 'queued', 'created': time.monotonic()}
             if target == 'main' or caller.global_agent:
-                from .dsh_backend import is_dsh
-                if is_dsh(caller):raise ValueError('定时触发暂仅支持 Pi 会话 / Timer delivery currently requires Pi')
                 if not caller.busy and (sum(record.busy for record in self.m.global_agents.records.values()) >= 4 if caller.global_agent else sum(record.busy and not record.global_agent for record in self.b._pool.records.values()) >= 8):
                     raise ValueError('原生会话并发已满 / Native session capacity is full')
                 notification = {'id': key, 'requestId': '', 'widgetId': 'scheduled-tasks', 'name': '定时任务 / Scheduled Tasks',
@@ -119,7 +119,8 @@ class ScheduledTaskHost:
                 elif not self.b._command_pi('widget-notify', caller, notification=notification):
                     raise ValueError('目标内核暂不可用 / Target kernel is unavailable')
             else:
-                accepted = self.m.global_agents.execute('agent_bus.dispatch', {'targetId': target, 'text': text}, caller)
+                accepted = self.m.global_agents.execute('agent_bus.dispatch', {'targetId': target, 'text': text}, caller,
+                                                        timer_run_id=key)
                 job['bus'] = accepted['requestId']
                 target_record = self.m.global_agents.records.get(target.removeprefix('agent:'))
                 if target_record:job['target_record'] = weakref.ref(target_record)

@@ -24,6 +24,36 @@ class WidgetToolTests(unittest.TestCase):
             }}
         self.manager.workers[widget] = {'ready': True}
 
+    def test_session_tool_routes_to_the_calling_conversation_and_checks_activation(self):
+        self.install('lookup', 'widget_lookup', 'session')
+        self.manager.entries['lookup'].update(lifecycle='session', permissions=[])
+        current = SimpleNamespace(global_agent='', key='chat-key', id='chat-id', workspace='/project')
+        self.manager.b._view = current
+        self.manager.b.store = SimpleNamespace(data={})
+        self.manager.application = lambda _: False
+        self.manager.session_enabled_for = Mock(return_value=True)
+        self.manager.bridge = SimpleNamespace(remember=Mock(), snapshot=lambda record: {
+            'token':record.key, 'id':record.id, 'workspace':record.workspace})
+        self.manager.workers.clear()
+        args = {'name':'widget_lookup', 'arguments':{}}
+        reply = Mock()
+        self.assertIsNone(self.tools.call(current, args, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['workspace'], '/project')
+        self.assertEqual([tool['name'] for tool in self.tools.active(current)], ['widget_lookup'])
+        current.pi_capabilities = {'preset': 'custom', 'custom': {'tools': {'widget_lookup': False}}}
+        self.assertFalse(self.tools.active(current))
+        self.assertFalse(self.tools.call(current, args, reply)['ok'])
+        self.assertEqual([tool['name'] for tool in self.tools.configurable(current)], ['widget_lookup'])
+        current.pi_capabilities = {}
+        self.manager.session_enabled_for.return_value = False
+        self.assertFalse(self.tools.configurable(current))
+        self.tools.complete('rpc', {'ok':True, 'result':{'value':1}})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+        self.manager.session_enabled_for.return_value = True
+        self.manager.b._view = object()
+        self.assertFalse(self.tools.call(current, args, reply)['ok'])
+        self.assertEqual(self.tools.active(self.record), [])
+
     def test_any_application_provider_can_declare_a_bound_tool_and_revocation_drops_in_flight_result(self):
         self.install('history-widget', 'widget_lookup', 'binding')
         lookup = {'name': 'widget_lookup', 'arguments': {}}
@@ -61,3 +91,22 @@ class WidgetToolTests(unittest.TestCase):
         self.install(WIDGET_ID, 'widget_channel_reply', 'channel')
         upgraded = {**self.manager.entries[WIDGET_ID], 'version': '2.0.0'}
         self.assertEqual(self.tools.ready(WIDGET_ID, upgraded), '')
+
+    def test_private_tools_are_granted_separately_and_hidden_during_group_turns(self):
+        self.install('history-widget', 'widget_lookup', 'binding')
+        self.install('sender-widget', 'widget_send_group', 'private')
+        args = {'name': 'widget_send_group', 'arguments': {}}
+        self.tools.bind('sender-widget', {'agents': [self.agent], 'scope': 'private'})
+        self.assertEqual([row['name'] for row in self.tools.active(self.record)], ['widget_send_group'])
+        reply = Mock()
+        self.assertIsNone(self.tools.call(self.record, args, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['boundAgent'], self.agent)
+        bus = self.manager.global_agents
+        bus.im_channel.active[self.record.key] = SimpleNamespace(widget='other-widget', id='turn', interactive=True,
+                                                                  record=self.record)
+        self.assertFalse(self.tools.call(self.record, args, Mock())['ok'])
+        self.tools.complete('rpc', {'ok': True})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+        bus.im_channel.active.clear()
+        self.tools.bind('sender-widget', {'agents': [], 'scope': 'private'})
+        self.assertFalse(self.tools.active(self.record))

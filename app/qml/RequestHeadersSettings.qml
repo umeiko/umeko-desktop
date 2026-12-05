@@ -48,7 +48,7 @@ SectionCard {
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("用于内置 OpenAI / Anthropic 的聊天、模型探测与媒体生成请求。插件和外部 dsh 自行管理请求头。")
+                text: I18n.t("用于内置 OpenAI / Anthropic 的聊天、模型探测与媒体生成请求。插件自行管理请求头。")
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
             }
             Text {

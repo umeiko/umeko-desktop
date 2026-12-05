@@ -5,7 +5,6 @@ import json
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
-from .dsh_backend import is_dsh
 from .message_attachments import split_attachments
 from .model_groups import GROUP_PROVIDER
 
@@ -114,7 +113,7 @@ class ComposerAssist(QObject):
         b = self.controller
         if (not self._want_suggestion or not b.desktopSettings['composerSuggestions'] or record.busy
                 or b.kernelBusy or not record.loaded or not record.provider or not record.model
-                or (is_dsh(record) and b._dsh_own(record))):
+                or getattr(record, 'history_only', False)):
             return None
         return record.key, record.provider, record.model, b.language
 

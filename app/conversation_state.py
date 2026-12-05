@@ -56,7 +56,6 @@ class ConversationState(QObject):
     compactionAvailable = Property(bool, lambda self: self.available, notify=chatChanged)
     asyncCompacting = Property(bool, lambda self: False, notify=chatChanged)
     activeSession = Property(bool, lambda self: bool(self.token), notify=chatChanged)
-    sessionBackend = Property(str, lambda self: 'pi', constant=True)
     loading = Property(bool, lambda self: self.loading_value, notify=chatChanged)
     error = Property(str, lambda self: self.error_value, notify=chatChanged)
 

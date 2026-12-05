@@ -21,8 +21,8 @@ warnings = []
 engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
 
 
-def find(name, required=True):
-    stack = [window.contentItem()]
+def find(name, required=True, parent=None):
+    stack = [window.contentItem() if parent is None else parent]
     while stack:
         item = stack.pop()
         if item.objectName() == name: return item
@@ -157,8 +157,10 @@ try:
     def check_toolbar():
         # Row positions update during polish. Sample that layout, even while
         # the enclosing sidebar PID is still changing the available width.
-        for name in ('composerUtilityIcons','composerUtilityControls','composerSendControls','composerModelLabels'):
-            assert QMetaObject.invokeMethod(find(name),'forceLayout',Qt.DirectConnection), name
+        selector = find('modelSelector')
+        for item in (find('composerUtilityIcons'), find('composerUtilityControls'), find('composerSendControls'),
+                     find('composerModelLabels',parent=selector)):
+            assert QMetaObject.invokeMethod(item,'forceLayout',Qt.DirectConnection), item.objectName()
         controls = [find(name) for name in ('composerUtilityControls','modelSelector','composerSendControls')]
         left, top, right, bottom = rect(find('composerToolbar'))
         for item in controls:
@@ -168,11 +170,10 @@ try:
             for second in controls[index+1:]:
                 a,b = rect(first),rect(second)
                 assert min(a[2],b[2])-max(a[0],b[0]) <= .5 or min(a[3],b[3])-max(a[1],b[1]) <= .5, (first.objectName(),a,second.objectName(),b)
-        selector = find('modelSelector')
         assert selector.width() >= 32 and find('sendButton').isVisible()
         assert provider['name'] in selector.property('hint') and long_model in selector.property('hint')
         for name in ('composerProviderName','composerModelName','reasoningEffortBadge','composerModelChevron'):
-            label = find(name)
+            label = find(name,parent=selector)
             if label.isVisible():
                 a,b = rect(label),rect(selector)
                 assert a[0] >= b[0]-.5 and a[2] <= b[2]+.5, (name,a,b,
@@ -195,7 +196,8 @@ try:
                     check_toolbar()
                     saw_stacked |= find('composerToolbar').property('stacked')
                     assert not find('composerStatus').isVisible(), 'Permanent shortcut hint returned'
-                    saw_elided_name |= not find('composerProviderName').isVisible() or find('composerProviderName').property('truncated')
+                    provider_label = find('composerProviderName',parent=find('modelSelector'))
+                    saw_elided_name |= not provider_label.isVisible() or provider_label.property('truncated')
     assert saw_stacked and saw_elided_name
     # Serif and monospace bearings differ from their horizontal advance.
     for family in ('serif','monospace'):
