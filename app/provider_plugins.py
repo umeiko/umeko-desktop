@@ -839,23 +839,27 @@ class ProviderPlugins(QObject):
     def importZip(self, url):
         return bool(self._import_zip(url))
 
-    @Slot(str, result=bool)
-    def importChatZip(self, url):
-        return bool(self._import_zip(url, chat_only=True))
+    @Slot(str, result=str)
+    @Slot(str, bool, result=str)
+    def importChatZip(self, url, allow_embedding=True):
+        return self._import_zip(url, chat_only=True, allow_embedding=allow_embedding)
 
     @Slot(str, str, result=str)
     def importGenerationZip(self, url, kind):
         return self._import_zip(url, kind)
 
-    def _import_zip(self, url, kind=None, *, chat_only=False):
+    def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
             manifest, _, _ = unpack_package(path, staging)
-            if chat_only and manifest['generationCapabilities'] not in ([], ['embedding']):
-                raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
+            if chat_only and manifest['generationCapabilities']:
+                if not allow_embedding:
+                    raise ProviderError("请选择支持聊天的供应商 ZIP")
+                if manifest['generationCapabilities'] != ['embedding']:
+                    raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
                 raise ProviderError("这个 ZIP 不支持当前的多模态类型")
             destination = self.root / "packages" / manifest["id"] / manifest["version"]

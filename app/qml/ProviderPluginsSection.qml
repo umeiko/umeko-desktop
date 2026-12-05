@@ -2,12 +2,16 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "ProviderZip.js" as ProviderZip
 
 Column {
     id: root
     property var manager: backend.providerPlugins
     property string onlyProviderId: ""
     property string generationKind: ""
+    property bool setupMode: false
+    readonly property bool accountReady: !!accountDetails.item && !accountDetails.item.activity.busy
+                                         && (accountDetails.item.modelData.models || []).length > 0
     readonly property bool chatAccounts: !onlyProviderId && !generationKind
     readonly property bool compactAccounts: chatAccounts && manager.chatAccountCount > 4
     property var displayedPackages: []
@@ -33,9 +37,6 @@ Column {
     onGenerationKindChanged: invalidatePackages()
     Component.onCompleted: showAccounts()
     Connections { target: root.manager; function onChanged() { root.invalidatePackages() } }
-    function acceptsPackage(urls) {
-        return urls.length === 1 && String(urls[0]).toLowerCase().startsWith("file:") && String(urls[0]).toLowerCase().endsWith(".zip")
-    }
     function importPackage(url) {
         if (root.manager.importChatZip(String(url))) importDialog.close()
         else errorDialog.open()
@@ -46,12 +47,7 @@ Column {
         if (!root.manager.installBundled(pluginId)) importDialog.open()
     }
     function errorText() {
-        const error = root.manager.importError
-        if (!error.rule) return I18n.t(error.message)
-        let text = I18n.t("ZIP 条目") + ": " + JSON.stringify(error.entry) + "\n"
-        text += I18n.t("命中规则") + ": " + error.rule + "\n" + I18n.t(error.detail)
-        if (error.conflict) text += "\n" + I18n.t("冲突条目") + ": " + JSON.stringify(error.conflict)
-        return text
+        return ProviderZip.errorText(root.manager.importError, text => I18n.t(text))
     }
 
     SectionCard {
@@ -185,6 +181,7 @@ Column {
         property var fields: []
         property var cardFields: []
         property var cardActions: []
+        padding: root.setupMode ? 16 : 24
         width: root.width
         visible: !!modelData.id
         function refresh() {
@@ -245,6 +242,7 @@ Column {
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     objectName: "renamePluginAccount_" + card.providerId
+                    visible: !root.setupMode
                     glyph: "edit"; quiet: true; hint: I18n.t("重命名账号")
                     onClicked: {
                         renameDialog.providerId = card.providerId
@@ -252,8 +250,8 @@ Column {
                         renameDialog.open()
                     }
                 }
-                ProviderProxy { providerId: card.providerId; enabled: !card.activity.busy }
-                ActionButton { objectName: "removePluginAccount_" + card.modelData.id; glyph: "trash"; quiet: true; hint: I18n.t("删除账号，保留已安装插件"); enabled: !card.activity.busy; onClicked: {
+                ProviderProxy { visible: !root.setupMode; providerId: card.providerId; enabled: !card.activity.busy }
+                ActionButton { visible: !root.setupMode; objectName: "removePluginAccount_" + card.modelData.id; glyph: "trash"; quiet: true; hint: I18n.t("删除账号，保留已安装插件"); enabled: !card.activity.busy; onClicked: {
                     const section = root
                     const identifier = card.providerId
                     section.manager.remove(identifier)
@@ -301,7 +299,7 @@ Column {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 ActionButton { text: I18n.t("连接配置"); quiet: true; enabled: !card.activity.busy; onClicked: { root.currentId = card.modelData.id; configEditor.text = root.manager.configJson(root.currentId); configDialog.open() } }
-                ActionButton { objectName: "refreshPluginModels_" + card.modelData.id; text: I18n.t("刷新模型"); quiet: true; enabled: !card.activity.busy; onClicked: root.manager.refreshModels(card.modelData.id) }
+                ActionButton { visible: !root.setupMode; objectName: "refreshPluginModels_" + card.modelData.id; text: I18n.t("刷新模型"); quiet: true; enabled: !card.activity.busy; onClicked: root.manager.refreshModels(card.modelData.id) }
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "cancelPluginLogin_" + card.modelData.id; text: I18n.t("取消登录"); quiet: true; visible: !!card.activity.loginCancellable; onClicked: root.manager.cancelLogin(card.modelData.id) }
                 ActionButton { objectName: "loginPlugin_" + card.modelData.id; text: card.activity.busy ? I18n.t("连接中…") : I18n.t("登录并刷新模型"); primary: true; enabled: !card.activity.busy; onClicked: { const id = card.modelData.id; const values = card.credentials(); card.clearSecrets(); root.manager.login(id, values) } }
@@ -453,9 +451,9 @@ Column {
                 }
                 DropArea {
                     id: packageDrop; objectName: "providerPackageDropArea"; anchors.fill: parent
-                    onEntered: drag => { drag.accepted = drag.hasUrls && root.acceptsPackage(drag.urls) }
+                    onEntered: drag => { drag.accepted = drag.hasUrls && ProviderZip.accepts(drag.urls) }
                     onDropped: drop => {
-                        if (!drop.hasUrls || !root.acceptsPackage(drop.urls)) { drop.accepted = false; return }
+                        if (!drop.hasUrls || !ProviderZip.accepts(drop.urls)) { drop.accepted = false; return }
                         const url = drop.urls[0]
                         drop.acceptProposedAction()
                         root.importPackage(url)
@@ -473,7 +471,8 @@ Column {
         }
     }
     FileDialog {
-        id: packagePicker; title: I18n.t("导入自定义供应商实现"); nameFilters: ["Provider packages (*.zip)"]
+        id: packagePicker
+        title: I18n.t("导入自定义供应商实现"); nameFilters: ["Provider packages (*.zip)"]
         onAccepted: root.importPackage(selectedFile)
     }
     FileDialog {

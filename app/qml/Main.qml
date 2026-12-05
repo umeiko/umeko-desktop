@@ -303,6 +303,11 @@ ApplicationWindow {
         page = "settings"
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
+    function finishProviderWelcome(focusChat) {
+        if (!backend.dismissProviderWelcome()) return
+        welcomeOverlay.finished = true
+        if (focusChat) composer.focusInput()
+    }
     function openCowork() {
         closeConversationSearch(false)
         cancelSidebarSelection()
@@ -859,6 +864,15 @@ ApplicationWindow {
                 id: projectDrop; anchors.fill: parent; z: 20; listView: sessionList; groupButton: groupShortcut
                 onSessionTransferRequested: (row, projectId, title) => sidebarMenus.confirmTransfer(row, projectId, title)
                 onGroupInviteRequested: identifier => window.inviteDraggedSession(identifier)
+                onFolderOpened: if (welcomeOverlay.projectGuide) providerWelcome.item.goTo("chat")
+            }
+            Rectangle {
+                anchors.left: projectDrop.left; anchors.right: projectDrop.right
+                anchors.leftMargin: 7; anchors.rightMargin: 7
+                anchors.top: sessionList.top; anchors.topMargin: -36
+                anchors.bottom: sessionList.bottom
+                z: 19; radius: 10; color: "transparent"; border.color: Theme.accent
+                visible: welcomeOverlay.visible && welcomeOverlay.projectGuide && !projectDrop.containsDrag
             }
             Rectangle {
                 anchors.fill: parent; anchors.margins: 7; radius: 10; z: 21; visible: projectDrop.containsDrag && !projectDrop.internalSession; color: projectDrop.sessionDrop ? "transparent" : Theme.accentBg; border.color: Theme.accent
@@ -1130,6 +1144,8 @@ ApplicationWindow {
                 id: welcome; width: Math.min(parent.width - 70, 620); height: welcomeMascot.height + 60
                 x: composer.x + (composer.width - width) / 2; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -119
                 visible: !window.coworkEmpty && (conversationHost.revealPending ? conversationHost.heldWelcome : backend.messageCount === 0)
+                opacity: welcomeOverlay.visible && !welcomeOverlay.projectGuide ? 0 : 1
+                enabled: opacity > 0
                 WelcomeMascot { id: welcomeMascot; anchors.horizontalCenter: parent.horizontalCenter; portraitIndex: backend.portrait }
                 Connections { target: backend; function onViewChanged() { welcomeMascot.reset() } }
                 Text { font.family: Theme.fontFamily; objectName: "welcomeGreeting"; anchors.horizontalCenter: parent.horizontalCenter; y: welcomeMascot.height + 21; width: parent.width; text: welcomeMascot.reactionText || welcomeMascot.rareGreeting || Character.greeting(I18n.t(backend.greeting), welcomeMascot.portraitIndex); color: Theme.yanami ? Theme.accent : Theme.muted; font.pixelSize: Theme.font(14, visible); horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; lineHeight: 1.35 }
@@ -1457,6 +1473,61 @@ ApplicationWindow {
                     onTabSelected: value => window.settingsTab = value
                     onBack: window.page = "chat"
                 }
+            }
+        }
+    }
+
+    Item {
+        id: welcomeOverlay
+        anchors.fill: parent
+        z: 90
+        property bool started: false
+        property bool finished: false
+        readonly property bool available: chatPage.visible && !window.searchVisible && !backend.cowork.active
+                                          && !backend.historyOnly && backend.messageCount === 0 && !chatCover.visible
+        readonly property bool guiding: providerWelcome.item?.guiding ?? false
+        readonly property bool projectGuide: providerWelcome.item?.stage === "project"
+        visible: available && providerWelcome.active && !!providerWelcome.item
+                 && (backend.providerSetupPending || providerWelcome.item.stage !== "choose")
+        Connections {
+            target: backend
+            function onChatChanged() {
+                if (welcomeOverlay.guiding && backend.messageCount > 0) window.finishProviderWelcome(false)
+            }
+        }
+        Rectangle {
+            objectName: "providerWelcomeBackdrop"
+            anchors.fill: parent
+            visible: !welcomeOverlay.guiding
+            color: Qt.alpha("#121925", Theme.dark ? 0.7 : 0.43)
+        }
+        Rectangle {
+            visible: welcomeOverlay.guiding && !welcomeOverlay.projectGuide
+            x: mainArea.x + composer.x
+            y: header.height + composer.y
+            width: composer.width
+            height: composer.height
+            radius: 16
+            color: "transparent"
+            border.color: Theme.accent
+            border.width: 2
+        }
+        Loader {
+            id: providerWelcome
+            active: !welcomeOverlay.finished && (welcomeOverlay.started || (welcomeOverlay.available && backend.providerSetupPending))
+            onLoaded: welcomeOverlay.started = true
+            width: Math.max(0, Math.min(welcomeOverlay.guiding ? 390 : 620, mainArea.width - 48))
+            height: item ? Math.min(item.implicitHeight, parent.height - 64) : 0
+            x: mainArea.x + (welcomeOverlay.projectGuide ? 16
+                           : welcomeOverlay.guiding ? composer.x + (composer.width - width) / 2
+                           : (mainArea.width - width) / 2)
+            y: welcomeOverlay.projectGuide ? header.height + 18
+               : welcomeOverlay.guiding ? Math.max(header.height + 12, header.height + composer.y - height - 14)
+               : (parent.height - height) / 2 - 12
+            sourceComponent: ProviderWelcome {
+                onFinished: focusChat => window.finishProviderWelcome(focusChat)
+                onProjectGuideStarted: window.sidebarCollapsed = false
+                onChatGuideStarted: Qt.callLater(composer.focusInput)
             }
         }
     }
