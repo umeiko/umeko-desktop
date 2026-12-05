@@ -1570,6 +1570,7 @@ var strings = {
   "服务器正在使用本机网络": "The server is using this computer's network",
   "服务器使用自己的网络": "The server is using its own network",
   "本机网络共享已关闭": "Network sharing is off",
+  "服务器不允许 SSH 端口转发，已改为通过 SSH 会话连接": "The server does not allow SSH port forwarding. Connected through the SSH session instead.",
   "服务器拒绝 SSH 反向转发，无法使用本机网络": "The server refuses SSH reverse forwarding, so it cannot use this computer's network",
   "本机代理无法启动或代理地址无效": "The local proxy could not start or its address is invalid",
   "让 Agent 用 OpenSSH 主机别名添加远程环境，或测试现有连接。": "Ask the agent to add a remote environment using an OpenSSH host alias or test an existing connection.",
