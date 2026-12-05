@@ -19,6 +19,7 @@ let expireNextBlock = false;
 let interruptLaunch = true;
 let interruptInputReady = true;
 const launchRequests = new Map();
+const loginCaptures = new Set();
 let modelBootstrapFailure = false;
 let bootstrapReads = 0;
 const connection = {
@@ -57,6 +58,10 @@ const connection = {
       }
       case 'fs/close': await handles.get(params.handleId).close(); handles.delete(params.handleId); return {};
       case 'process/start': {
+        if (params.argv[0] === '/usr/bin/timeout') {
+          loginCaptures.add(params.processId);
+          return { processId: params.processId };
+        }
         assert.equal(options.retry, false);
         assert.deepEqual(params.envPolicy, { inherit: 'all', ignoreDefaultExcludes: false, exclude: [], set: {}, includeOnly: [] });
         if (launchRequests.has(params.processId)) assert.deepEqual(params, launchRequests.get(params.processId));
@@ -81,6 +86,7 @@ const connection = {
         return { processId: params.processId };
       }
       case 'process/read': {
+        if (loginCaptures.delete(params.processId)) return { chunks: [], closed: true, exitCode: 0 };
         if (modelBootstrapFailure) {
           bootstrapReads++;
           if (bootstrapReads === 1) return { chunks: [{ seq: 0, stream: 'stderr', chunk: Buffer.from('loader diagnostic 8009001d').toString('base64') }], nextSeq: 0, exited: false, exitCode: null };

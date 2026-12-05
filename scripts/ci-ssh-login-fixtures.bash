@@ -27,7 +27,7 @@ create_user() {
 as_user() {
   local user="$1"
   shift
-  sudo -H -u "$user" "$@"
+  (cd "/home/$user" && sudo -H -u "$user" "$@")
 }
 
 install_probe() {
