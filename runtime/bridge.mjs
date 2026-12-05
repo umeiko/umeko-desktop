@@ -1,5 +1,6 @@
 import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
 // Tools, loop, skill expansion, extension hooks and session trees belong to Pi.
@@ -99,7 +100,7 @@ const remoteToolsApi = {
 };
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
-const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
+const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
   getShellConfig(shellPath) {
     if (windowsSandbox?.enabled) {
       const root = windowsSandbox.gitRoot;
@@ -332,6 +333,9 @@ const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
   gatewayRecovery,
+  childSessionCreated({ sessionId, parentSessionId }) {
+    if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
+  },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
@@ -993,9 +997,16 @@ async function restoreSubagentSession(child, context, customTools) {
       ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
-  auxiliaryVision.guardSession(session);
-  await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
-    shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  const id = manager.getSessionId();
+  shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
+  try {
+    auxiliaryVision.guardSession(session);
+    await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
+      shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  } catch (error) {
+    await session.dispose();
+    throw error;
+  }
   return session;
 }
 
