@@ -15,7 +15,9 @@ async function captureLogin(connection, info, shell) {
   const boundary = randomUUID();
   const marker = label => "\0" + boundary + "-" + label + "\0";
   const emit = label => "command printf '\\0%s\\0' '" + boundary + "-" + label + "'";
-  const captureFunctions = shell.endsWith("/bash") ? "builtin declare -f" : shell.endsWith("/zsh") ? "builtin functions" : ":";
+  const captureFunctions = shell.endsWith("/bash")
+    ? "{ builtin declare -f; command printf 'builtin '; builtin shopt -p extglob || :; }"
+    : shell.endsWith("/zsh") ? "builtin functions" : ":";
   const capture = [
     emit("environment") + " && command -p env -0 || exit",
     emit("functions") + " && " + captureFunctions + " || exit",
@@ -74,7 +76,8 @@ export function cleanShellFlag(shell, command = false) {
 }
 
 export function restoreShellFunctions(shell, login, env) {
-  const setup = shell.endsWith("/bash") ? "set +o privileged\n" : "";
+  const bash = shell.endsWith("/bash");
+  const setup = bash ? "set +o privileged\n" : "";
   if (!login?.functions) return setup;
   const values = Array.from(login.functions);
   const names = [];
@@ -84,7 +87,9 @@ export function restoreShellFunctions(shell, login, env) {
     names.push(name);
     env[name] = values.slice(offset, offset + 15_000).join("");
   }
-  return setup + 'eval "unset ' + names.join(" ") + '\n' +
+  // Completion functions can contain extended glob patterns. Enable the parser
+  // for their definitions; the final shopt line restores the captured setting.
+  return setup + (bash ? "builtin shopt -s extglob\n" : "") + 'eval "unset ' + names.join(" ") + '\n' +
     names.map(name => "$" + "{" + name + "}").join("") + '" >/dev/null 2>&1\n';
 }
 

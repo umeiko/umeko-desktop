@@ -291,14 +291,18 @@ class WorkdirAcceptance:
         # 3. change-review (trigger a real Pi turn that edits alpha.txt, then verify status & diff)
         self.call_tool('edit', {'path': 'alpha.txt', 'edits': [{'oldText': 'line-three-modified', 'newText': 'line-three-reviewed'}]})
         cr_status = None
+        last_review = None
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             res = self.call_plugin('change-review', 'status', {})
+            last_review = res
+            if res.get('ok') and res['result'].get('error'):
+                raise AssertionError(('Remote change-review failed', res['result']['error']))
             if res.get('ok') and not res['result'].get('active') and any(e.get('path') == 'alpha.txt' for e in res['result'].get('entries', [])):
                 cr_status = res['result']
                 break
             time.sleep(0.3)
-        assert cr_status is not None, 'change-review did not capture remote turn edit on alpha.txt'
+        assert cr_status is not None, ('change-review did not capture remote turn edit on alpha.txt', last_review)
         cr_diff = self.call_plugin('change-review', 'diff', {'path': 'alpha.txt'})
         assert cr_diff.get('ok') and 'line-three-reviewed' in cr_diff['result'].get('text', ''), cr_diff
         self.checks['changeReview'] = {'ok': True, 'entries': [e['path'] for e in cr_status['entries']]}
@@ -392,9 +396,10 @@ class WorkdirAcceptance:
         failures = []
         for name, command, expected in commands[case]:
             output = self.call_tool('bash', {'command': command}, label=name)
-            ok = expected in output and 'not found' not in output
+            ok = output.strip() == expected
             if case == 'noise':
-                ok = ok and 'banner' not in output and '/home/umekonoise/work/' in output and '7' in output
+                lines = [line for line in output.splitlines() if line]
+                ok = lines == [self.backend.activeRemoteWorkspace['remotePath'], expected, 'Command exited with code 7']
             self.note('login-command', case=case, check=name, ok=ok, output=output[:500])
             if not ok:
                 failures.append(name)
