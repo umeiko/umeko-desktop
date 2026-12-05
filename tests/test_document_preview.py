@@ -147,6 +147,28 @@ class DocumentPreviewTests(unittest.TestCase):
             self.assertEqual(document_kind('/tmp/a.pdf', 'file'), '')
             self.assertEqual(document_kind('/tmp/a', 'text'), 'text')
 
+    def test_gbk_without_bom_decodes_like_the_read_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'gbk.txt'
+            # Issue 344: BOM-less GBK text must preview as the same Chinese the
+            # read tool returns instead of replacement characters.
+            path.write_bytes('中文\nhello'.encode('gbk'))
+            self.assertEqual(read_preview(str(path))['text'], '中文\nhello')
+            # A prefix cut may land inside a multi-byte character: strict decodings
+            # must not fail, the partial trailing character is dropped (no U+FFFD),
+            # and the long line is bounded like any other preview.
+            path.write_bytes('中'.encode('gbk') * (256 * 1024 // 2 + 1))
+            result = read_preview(str(path))
+            self.assertTrue(result['truncated'])
+            self.assertNotIn('\ufffd', result['text'])
+            self.assertTrue(result['text'].startswith('中' * 200))
+            # Bytes that are valid in neither encoding keep the legacy replacement
+            # behavior instead of an error.
+            path.write_bytes(b'\xff\xff\xff\xffab')
+            result = read_preview(str(path))
+            self.assertNotIn('error', result)
+            self.assertIn('\ufffd', result['text'])
+
     def test_one_reader_latest_request_and_cancellation_keep_ui_responsive(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         entered, release = threading.Event(), threading.Event()
