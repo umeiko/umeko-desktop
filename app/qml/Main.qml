@@ -1483,7 +1483,8 @@ ApplicationWindow {
         z: 90
         property bool started: false
         property bool finished: false
-        readonly property bool available: chatPage.visible && !window.searchVisible && !backend.cowork.active
+        readonly property bool available: chatPage.visible && !webPane.opened && !webPane.visible
+                                          && !window.searchVisible && !backend.cowork.active
                                           && !backend.historyOnly && backend.messageCount === 0 && !chatCover.visible
         readonly property bool guiding: providerWelcome.item?.guiding ?? false
         readonly property bool projectGuide: providerWelcome.item?.stage === "project"
