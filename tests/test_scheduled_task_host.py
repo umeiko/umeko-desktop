@@ -25,8 +25,8 @@ class ScheduledTaskHostTests(unittest.TestCase):
         self.allowed = {'a'*32}
         self.bus = SimpleNamespace(active=True, agents={'a'*32:{'name':'Connected'}, 'b'*32:{'name':'Other'}}, records={}, requests={},
             allowed=lambda source, target:target.removeprefix('agent:') in self.allowed)
-        def dispatch(operation, args, caller):
-            self.dispatched.append((operation, args, caller));key='request-one'
+        def dispatch(operation, args, caller, *, timer_run_id):
+            self.dispatched.append((operation, args, caller, timer_run_id));key='request-one'
             self.bus.requests[key] = {'status':'queued'}
             return {'requestId':key}
         self.bus.execute = dispatch
@@ -56,6 +56,7 @@ class ScheduledTaskHostTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.trigger(target='agent:'+'b'*32)
         self.trigger(target='agent:'+'a'*32)
         self.assertIs(self.dispatched[0][2], self.record)
+        self.assertEqual(self.dispatched[0][3], 'c' * 32)
         self.bus.requests['request-one']['status'] = 'running'
         self.assertEqual(self.request('status', {'run_ids':['c'*32]})['runs'][0]['state'], 'delivered')
         self.allowed.clear()

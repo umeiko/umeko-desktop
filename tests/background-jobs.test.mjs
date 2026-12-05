@@ -1,16 +1,95 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackgroundJobsExtension, createJobManager } from "../runtime/background-jobs.mjs";
 import { blockedProcessCommand } from "../runtime/process-guard.mjs";
+import { createSubagentExtension } from "../runtime/subagents.mjs";
 
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
+
+test("child disposal stops a running job and removes its populated log directory", async () => {
+  const jobs = createBackgroundJobsExtension();
+  const handlers = new Map();
+  const childHooks = new Map();
+  const ctx = { sessionManager: { getSessionId: () => "child" } };
+  jobs.childExtension({ on: (name, handler) => childHooks.set(name, handler), registerTool() {} });
+  childHooks.get("session_start")({}, ctx);
+  const adapter = createSubagentExtension({
+    emit() {},
+    loadPackage: async () => ({ factory() {} }),
+    childSessionFinished: id => jobs.dispose(id, { removeDirectory: true }),
+  });
+  const child = await jobs.getManager("child");
+  try {
+    const sibling = await jobs.getManager("sibling");
+    const job = await child.start({ background: true,
+      command: nodeCommand("console.log('child-log-ready', process.pid); setInterval(()=>{},1000)") });
+    let processId;
+    for (let attempt = 0; attempt < 200 && !processId; attempt++) {
+      const output = await child.read(job.id);
+      processId = Number(output.stdout.match(/child-log-ready (\d+)/)?.[1]);
+      if (!processId) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(processId, "the running background process wrote its PID to the log");
+    assert.ok((await stat(job.stdoutPath)).size > 0);
+    process.kill(processId, 0);
+    await adapter.extension({
+      on() {},
+      events: {
+        on(name, handler) {
+          handlers.set(name, handler);
+          return () => handlers.delete(name);
+        },
+      },
+    });
+    // The community package awaits session_shutdown before publishing disposal.
+    await childHooks.get("session_shutdown")({}, ctx);
+    await handlers.get("subagents:child:disposed")({ sessionId: "child" });
+    assert.throws(() => process.kill(processId, 0), { code: "ESRCH" });
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal((await stat(sibling.directory)).isDirectory(), true);
+  } finally {
+    adapter.dispose();
+    await jobs.disposeAll();
+    await rm(child.directory, { recursive: true, force: true });
+  }
+});
+
+test("child log deletion retries at shutdown after a Windows file handle closes", {
+  skip: process.platform !== "win32", timeout: 20000,
+}, async () => {
+  const jobs = createBackgroundJobsExtension();
+  const child = await jobs.getManager("child");
+  const log = join(child.directory, "output.log");
+  await writeFile(log, "retained output");
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$handle = [IO.File]::OpenRead($env:UMEKO_TEST_LOCKED_LOG); try { [Console]::WriteLine('ready'); $null = [Console]::ReadLine() } finally { $handle.Dispose() }"],
+  { env: { ...process.env, UMEKO_TEST_LOCKED_LOG: log }, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const exited = once(holder, "exit");
+  try {
+    const [line] = await once(holder.stdout, "data");
+    assert.equal(line.toString().trim(), "ready");
+    await assert.rejects(jobs.dispose("child", { removeDirectory: true }), { code: /^(?:EBUSY|EPERM|EACCES)$/ });
+    assert.equal(await readFile(log, "utf8"), "retained output");
+    holder.stdin.end("release\n");
+    assert.deepEqual(await exited, [0, null]);
+    assert.deepEqual(await jobs.disposeAll(), [{ status: "fulfilled", value: undefined }]);
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.deepEqual(await jobs.disposeAll(), []);
+  } finally {
+    if (holder.exitCode === null) holder.stdin.end();
+    await exited;
+    await jobs.disposeAll();
+    await rm(child.directory, { recursive: true, force: true });
+  }
+});
 
 test("process guard blocks image-name and bulk kills, permits explicit positive PIDs", () => {
   const blocked = [
@@ -182,6 +261,27 @@ console.log(child.pid);setInterval(()=>{},1000);`);
     await rm(directory, { recursive: true, force: true });
     await rm(jobs.directory, { recursive: true, force: true });
     await rm(other.directory, { recursive: true, force: true });
+  }
+});
+
+test("a finished child releases its jobs and logs without affecting another session", async () => {
+  const extension = createBackgroundJobsExtension();
+  const child = await extension.getManager("child");
+  const parent = await extension.getManager("parent");
+  try {
+    const job = await child.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const survivor = await parent.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const stopped = extension.dispose("child", { removeDirectory: true });
+    const resumed = extension.getManager("child");
+    await stopped;
+    assert.equal(child.status(job.id).status, "killed");
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal(parent.status(survivor.id).status, "running");
+    assert.ok((await stat(parent.directory)).isDirectory());
+    assert.notEqual((await resumed).directory, child.directory);
+  } finally {
+    await Promise.allSettled([extension.dispose("child", { removeDirectory: true }),
+      extension.dispose("parent", { removeDirectory: true })]);
   }
 });
 

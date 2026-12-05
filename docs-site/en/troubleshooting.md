@@ -32,7 +32,7 @@ Check input in another app first. If you selected an input frontend manually, in
 
 Linux needs an unlocked Secret Service / KWallet in the current login session; macOS needs an accessible login Keychain. When the app reports it unavailable, check that the desktop credential service is running and watch for OS prompts. Umeko stores Keys only in this OS-protected storage, so the service needs to be available.
 
-Sign in again after moving to another machine or OS. The Python and C++ editions each use their own profile.
+Sign in again after moving to another machine or OS.
 
 ## An extension prevents kernel startup {#an-extension-prevents-kernel-startup}
 
@@ -48,7 +48,6 @@ Copy project information from **Settings → About**, then report to the relevan
 
 *This demo runs from main source. Your installed build displays its own version and provenance.*
 
-- [Python / Qt issues](https://github.com/umeiko/umeko-desktop/issues/new)
-- [C++ / Qt issues](https://github.com/umeiko/umeko-desktop-cpp/issues/new)
+[Open an Umeko Desktop issue](https://github.com/umeiko/umeko-desktop/issues/new)
 
 Include version and commit, OS and CPU, reliable steps, expected versus actual behavior, screenshots or a short recording, and relevant error details. For Linux UI problems include the desktop environment and X11 / Wayland. Remove keys, cookies, private conversations and project contents before posting publicly.

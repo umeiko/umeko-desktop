@@ -179,6 +179,20 @@ class WindowsPublishTests(unittest.TestCase):
         self.assertIn(name, names)
         self.assertIn(name + '.sha256', names)
 
+    def test_stable_windows_release_includes_the_ora_plugin_and_its_checksum(self):
+        data = b'fixture Ora plugin'
+        digest = hashlib.sha256(data).hexdigest()
+        name = 'umeiko.umeko-0.7.0-x86_64-pc-windows-msvc.orax'
+        self.report['oraPlugin'] = dict(name=name, size=len(data), sha256=digest)
+        self.metadata.write_text(json.dumps(self.report))
+        self.metadata.with_name(name).write_bytes(data)
+        self.metadata.with_name(name + '.sha256').write_text(f'{digest}  {name}\n')
+        self.publish()
+        assets = {row['name']: row for row in self.release['assets']}
+        self.assertEqual(len(assets), 8)
+        self.assertEqual(assets[name]['digest'], 'sha256:' + digest)
+        self.assertIn(name + '.sha256', assets)
+
     def test_failed_build_or_wrong_version_or_failed_gui_cannot_create_a_release(self):
         for field, value in (('version', '0.6.9'), ('gui', 'failed'), ('checks', 'failure')):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as work:

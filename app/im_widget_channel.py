@@ -15,7 +15,7 @@ OPERATIONS = {'welink.agents': 'agents', 'welink.start': 'start',
               'welink.startInteractive': 'startInteractive',
               'welink.steer': 'steer', 'welink.sent': 'sent'}
 OPERATIONS.update({
-    'im.agents': 'agents', 'im.startChannel': 'startChannel', 'im.status': 'status',
+    'im.agents': 'agents', 'im.startChannel': 'startChannel', 'im.startShared': 'startShared', 'im.status': 'status',
     'im.steer': 'steer', 'im.cancel': 'cancel', 'im.sent': 'sent',
 })
 WIDGET_ID = 'welink-cli'
@@ -66,6 +66,7 @@ class ImWidgetChannel:
             'start': {'agent', 'text', 'sender', 'group'},
             'startInteractive': {'agent', 'text', 'sender', 'group', 'timestamp'},
             'startChannel': {'agent', 'binding', 'text', 'sender', 'group', 'timestamp', 'prompt'},
+            'startShared': {'agent', 'binding', 'text', 'sender', 'group', 'timestamp', 'prompt'},
             'steer': {'inputId', 'text', 'sender', 'timestamp'},
             'sent': {'deliveryId', 'ok', 'error'},
         }.get(action, set()) | {'id'}
@@ -75,7 +76,7 @@ class ImWidgetChannel:
         run = self.runs.get(request_id)
         if run and run.widget != widget:
             raise ValueError('IM turn belongs to another Widget')
-        if run is None and action in ('start', 'startInteractive', 'startChannel'):
+        if run is None and action in ('start', 'startInteractive', 'startChannel', 'startShared'):
             return self.start(request_id, arguments, action, widget)
         if action == 'steer':
             return self.steer(run, arguments)
@@ -157,12 +158,13 @@ class ImWidgetChannel:
             raise ValueError('绑定的全局智能体已暂停，请检查模型额度。')
         if service.running_count() >= 4:
             return {'state': 'busy'}
-        if action == 'startChannel':
+        if action in ('startChannel', 'startShared'):
             binding = service.text(arguments, 'binding', 32)
             if not TURN_ID.fullmatch(binding):
                 raise ValueError('Invalid IM channel binding')
             hint = service.text(arguments, 'prompt', 1800, False)
-            record = self.channel_record(agent, binding, widget)
+            record = (self.channel_record(agent, binding, widget) if action == 'startChannel'
+                      else service.record('agent:' + agent))
             if record is None:
                 return {'state': 'busy'}
             prompt = '【外部群聊】' + ('\n' + hint if hint else '')
@@ -170,6 +172,7 @@ class ImWidgetChannel:
             record = service.record('agent:' + agent)
             prompt = '【外部群聊】' if interactive else '【外部群聊】最终回复正文将自动发回原群。'
         if (record.busy or record.bus_task or record.approval or record.subagents_active
+                or action == 'startShared' and record.background_jobs_active
                 or self.owns(record) or record.key in service.group_chat.active
                 or not record.im_channel and any(item['sent'] and item['target'] == 'agent:' + agent
                                                 for item in service.outbox.values())):
@@ -213,6 +216,9 @@ class ImWidgetChannel:
 
     def finish(self, run, state, error=''):
         self.active.pop(run.record.key, None)
+        if run.interactive and not run.record.im_channel:
+            # The next private or group turn needs its own tool scope.
+            run.record.stale = True
         run.state, run.error = state, error
         if state != 'completed':
             run.reply = ''
@@ -242,6 +248,9 @@ class ImWidgetChannel:
         for key in tuple(self.channels):
             if key[0] == agent:
                 self.release_channel(key)
+        for run in tuple(self.active.values()):
+            if run.record.global_agent == agent:
+                self.agents.retire_turn(run.record)
 
     def expire(self):
         now = monotonic()

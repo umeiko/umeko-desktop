@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Sl
 import shiboken6
 
 from .pi_runtime import node_executable, CREATE_NO_WINDOW
+from .legacy_history import is_history_only
 
 
 class SessionFiles(QObject):
@@ -180,8 +181,18 @@ class SessionFiles(QObject):
 
     @Slot(str)
     def deleteSession(self, identifier):
+        self.delete_session(identifier)
+
+    def delete_session(self, identifier, finished=None):
         session = next((dict(s) for s in self.b._sessions if s['id'] == identifier), None)
-        if session: self._delete([session], '')
+        if session is None and finished is not None:
+            record = self.b._pool.find(identifier)
+            if record is not None and record.terminal_owned:
+                session = {'id': identifier, 'file': record.file}
+        if session is not None:
+            self._delete([session], '', finished=finished)
+        elif finished is not None:
+            finished(None)
 
     @Slot(str)
     def deleteProject(self, identifier):
@@ -200,9 +211,10 @@ class SessionFiles(QObject):
             sessions = [dict(row) for row in self.b._sessions if row.get('cowork') == identifier]
             self._delete(sessions, '', identifier)
 
-    def _delete(self, sessions, project_id, cowork_id=''):
+    def _delete(self, sessions, project_id, cowork_id='', *, finished=None):
+        reject = finished if finished is not None else self.b.toast.emit
         if self.busy:
-            self.b.toast.emit('请等待当前会话文件操作完成'); return
+            reject('请等待当前会话文件操作完成'); return
         b = self.b
         ids = {s['id'] for s in sessions}
         project = next((p for p in b.store.data['projects'] if p['id'] == project_id), None)
@@ -211,7 +223,7 @@ class SessionFiles(QObject):
                    (cowork_id and r.cowork == cowork_id) or
                    key is not None and not r.cowork and self._workspace(r.workspace) == key]
         if any(b._pool.protected(r, side=False) for r in records) or ids & b._management_jobs:
-            b.toast.emit('此会话或项目仍有任务运行，请先停止任务'); return
+            reject('此会话或项目仍有任务运行，请先停止任务'); return
         self._busy = True
         self.pending = ids | {record.id for record in records}
         self.changed.emit()
@@ -224,7 +236,6 @@ class SessionFiles(QObject):
         b._subagents.forget(records)
         b._side_chat.forget(records)
         for record in records: b._pool.retire(record)
-        writers = tuple(b._dsh_history.pending)
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
         if cowork_id:
             payload['cowork'] = cowork_id
@@ -237,15 +248,14 @@ class SessionFiles(QObject):
                 excluded.update(row['id'] for row in b._sessions
                                 if b._ungrouped_import(row['id'], default_workspace, row.get('workspace')))
                 payload['excludedSessionIds'] = sorted(excluded)
-        self._job = (payload, {'project': project_id, 'cowork': cowork_id, 'records': records})
+        self._job = (payload, {'project': project_id, 'cowork': cowork_id,
+                               'records': records, 'finished': finished})
         def work():
-            # A pending large-history index must finish before its database
-            # is removed, otherwise it could recreate the deleted cache.
-            for future in writers: future.result(timeout=15)
             from .side_chat import side_chat_file
             for session in sessions:
-                if session.get('file'): b.transcripts.discard(session['file'])
-                if session.get('file'): side_chat_file(session['file']).unlink(missing_ok=True)
+                if session.get('file') and not is_history_only(session):
+                    b.transcripts.discard(session['file'])
+                    side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore
@@ -267,11 +277,14 @@ class SessionFiles(QObject):
         self.pending.clear()
         self.changed.emit()
         operation = payload['operation']
+        finished = context.get('finished')
         if not result['ok']:
             title = {'move': '无法移动会话', 'clone': '无法克隆会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
             self.fail(title, [{'error': str(result['value'])}])
             b.chatChanged.emit()
+            if finished is not None:
+                finished(str(result['value']) or 'Session deletion failed')
             return
         value = result['value']
         if operation in ('move', 'clone'):
@@ -336,3 +349,5 @@ class SessionFiles(QObject):
             self.fail('无法导入会话' if payload['operation'] == 'import' else '会话未能完全删除', value['errors'])
         b.changed.emit()
         b.chatChanged.emit()
+        if finished is not None:
+            finished((value['errors'][0].get('error') or 'Session deletion failed') if value['errors'] else None)

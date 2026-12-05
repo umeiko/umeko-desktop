@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-side-chat-ui-")
-from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QMetaObject, QMimeData, QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from app.message_attachments import split_attachments
@@ -75,12 +75,13 @@ try:
     QTest.qWait(300)
     window.setWidth(1500)
     window.setHeight(950)
+    main_model = "main-fixture-with-an-intentionally-long-model-alias-128k"
     assert backend.saveProvider("", "Preview models", "openai", "http://127.0.0.1:1/v1", "fixture-only",
                                 json.dumps([{"upstream": model, "alias": model, "reasoningLevels": ["low", "high"],
                                              "reasoningLevelsAuto": False, "reasoningFormatAuto": False}
-                                            for model in ("main-fixture", "side-fixture")]))
+                                            for model in (main_model, "side-fixture")]))
     provider = next(row["id"] for row in backend.config["providers"] if row["name"] == "Preview models")
-    backend.selectModel(provider, "main-fixture")
+    backend.selectModel(provider, main_model)
     record = backend._view
     session = Path(os.environ["UMEKO_DATA_DIR"]) / "2026-12-01_side.jsonl"
     session.write_text(json.dumps({"type": "session", "id": "side-ui"}) + "\n")
@@ -91,6 +92,11 @@ try:
     wait(lambda: backend.messageCount == 2, "No main transcript")
     with patch.object(backend, "_write_pi") as write:
         window.setProperty("page", "chat")
+        selector = find("modelSelector")
+        provider_label = selector.findChild(QObject, "composerProviderName")
+        model_label = selector.findChild(QObject, "composerModelName")
+        wait(lambda: provider_label.isVisible() and model_label.property("text") == main_model,
+             "The wide model selector did not show the provider and model")
         find("promptInput").forceActiveFocus()
         assert any(row["id"] == "side-chat" and row["sessionEnabled"] for row in backend.desktopPlugins.sessionPlugins)
         click("desktopPluginMenuButton")
@@ -110,7 +116,7 @@ try:
         wait(lambda: popup.property("desiredOpen") and not popup.property("animating"), "Side model popup did not open")
         click("modelOption_" + provider + "_side-fixture")
         wait(lambda: backend.sideChat.state["model"]["alias"] == "side-fixture", "Side model choice was not applied")
-        assert backend.config["selectedModel"] == "main-fixture"
+        assert backend.config["selectedModel"] == main_model
         wait(lambda: find("sidePromptInput").hasActiveFocus(), "Model picker did not restore side input focus")
         attachment = Path(os.environ["UMEKO_DATA_DIR"]) / "侧聊资料.txt"
         attachment.write_text("The entry point is main.py.", encoding="utf-8")
@@ -147,12 +153,17 @@ try:
         window.setProperty("webPreferredWidth", 2000)
         wait(lambda: abs(find("chatPage").width() - 320) < 2 and pane("side"), "Chat cannot be squeezed to 320")
         permission = find("composerPermissionStatus")
-        selector = find("modelSelector")
-        compact_label = selector.findChild(QObject, "composerProviderName")
-        compact_model = selector.findChild(QObject, "composerModelName")
         assert permission.property("text") == "" and permission.property("glyph") == "lock"
-        assert compact_label.property("text") == "Models" and compact_label.isVisible() and not compact_model.isVisible()
-        assert selector.width() >= compact_label.width() + 24
+        assert not provider_label.isVisible()
+        assert model_label.isVisible() and model_label.property("text") == main_model
+        assert model_label.width() > 0 and model_label.property("truncated") and main_model in selector.property("hint")
+        utility = find("composerUtilityControls")
+        trailing = find("composerSendControls")
+        chevron = selector.findChild(QObject, "composerModelChevron")
+        assert QMetaObject.invokeMethod(chevron.parentItem(), "forceLayout", Qt.DirectConnection)
+        assert chevron.mapToItem(selector, QPointF(chevron.width(), 0)).x() <= selector.width() + .5
+        assert selector.x() + selector.width() <= trailing.x()
+        assert utility.y() + utility.height() <= selector.y() or utility.x() + utility.width() <= selector.x()
         assert window.grabWindow().save(str(output / "side-chat-compact.png"))
         window.setProperty("webPreferredWidth", 0)
         # Hiding the pane keeps the question running; its answer is then unread.
@@ -181,6 +192,8 @@ try:
         wait(lambda: pane("side"), "/btw did not open the side pane")
         running = write.call_args.args[0]["id"]
         backend.sideChat.handle(record, {"type": "side_delta", "id": running, "text": "尚未写完的上下文"})
+        wait(lambda: find("sendSideQuestionButton").property("glyph") == "stop",
+             "Running side chat did not reuse Send as Stop")
 
         def submit_side(text, key=Qt.Key_Return, modifier=Qt.NoModifier):
             field = find("sidePromptInput")

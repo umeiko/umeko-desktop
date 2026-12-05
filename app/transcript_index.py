@@ -21,9 +21,9 @@ from pathlib import Path
 
 from .chat_model import ChatModel
 from .message_attachments import split_attachments
-from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view
+from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, scheduled_wake_view
 
-SCHEMA = 8
+SCHEMA = 9
 LARGE_FILE = 256 * 1024
 PAGE_ROWS = 24
 GROUP_MESSAGES = 16
@@ -409,7 +409,8 @@ class Snapshot:
                 entry = json.loads(source.read(value['length']))
                 receipt = compaction_view(entry)
                 message = entry.get('message', {})
-                text = receipt['text'] if receipt else content_text(message.get('content', ''))
+                projected = receipt or scheduled_wake_view(entry)
+                text = projected['text'] if projected else content_text(message.get('content', ''))
                 if message.get('role') == 'user':
                     text, attachments = split_attachments(text)
                     text = '\n'.join([text, *(item.get('name', '') for item in attachments)]).strip()
@@ -642,6 +643,9 @@ class TranscriptRepository:
                         role = message.get('role', '')
                         text, thinking = content_text(content), content_thinking(content)
                         text = text or ('' if message.get('stopReason') == 'aborted' else message.get('errorMessage', ''))
+                        wake = scheduled_wake_view(entry)
+                        if wake:
+                            role, text = 'user', wake['text']
                         receipt = compaction_view(entry)
                         vision = automatic_vision_view(entry) or background_job_view(entry)
                         if receipt:

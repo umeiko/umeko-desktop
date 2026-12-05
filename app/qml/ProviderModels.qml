@@ -8,6 +8,7 @@ ColumnLayout {
     spacing: 10
     property int count: entries.count
     property bool fixedModels: false
+    property bool compact: false
     // Saved provider used to show detection results in the gear dialog.
     property string providerId: ""
     property string api: ""
@@ -42,7 +43,7 @@ ColumnLayout {
         Layout.fillWidth: true; spacing: 12
         Text { font.family: Theme.fontFamily; text: I18n.t("模型 ID"); color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; Layout.preferredWidth: 1 }
         Text { font.family: Theme.fontFamily; text: I18n.t("别名"); color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; Layout.preferredWidth: 1 }
-        Item { Layout.preferredWidth: 82 }
+        Item { Layout.preferredWidth: root.compact ? 38 : 82 }
     }
     Repeater {
         model: entries
@@ -74,11 +75,11 @@ ColumnLayout {
                     onTextChanged: if (text !== modelRow.alias)
                         entries.setProperty(index, "alias", text)
                 }
-                ActionButton { objectName: (root.fixedModels ? "pluginModelSettings_" : "providerModelSettings_") + index; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: reasoningDialog.edit(index, alias || upstream, reasoningLevelsJson, entries.get(index), root.providerId, root.api) }
+                ActionButton { visible: !root.compact; objectName: (root.fixedModels ? "pluginModelSettings_" : "providerModelSettings_") + index; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: reasoningDialog.edit(index, alias || upstream, reasoningLevelsJson, entries.get(index), root.providerId, root.api) }
                 ActionButton { visible: !root.fixedModels; glyph: "trash"; width: Theme.control(32); quiet: true; enabled: entries.count > 1; onClicked: entries.remove(index) }
             }
             RowLayout {
-                Layout.fillWidth: true; spacing: 8
+                visible: !root.compact; Layout.fillWidth: true; spacing: 8
                 Text { font.family: Theme.fontFamily; text: I18n.t("上下文长度"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
                 HelpButton { help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
                 ContextWindowField {

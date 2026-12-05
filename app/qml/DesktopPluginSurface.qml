@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 FocusScope {
     id: root
     objectName: "desktopPluginSurface"
@@ -34,6 +35,15 @@ FocusScope {
         function copyText(text) { backend.copy(text) }
         function groupChatAttachments(urls) {
             return root.live ? root.manager.groupChatAttachments(urls ? JSON.stringify(urls) : "") : []
+        }
+        function globalAgentAttachments(urls) {
+            return root.live ? root.manager.globalAgentAttachments(JSON.stringify(urls)) : []
+        }
+        function openAgentProviderSettings() {
+            if (root.live && root.page.id === "global-agents" && root.Window.window) root.Window.window.settings(0)
+        }
+        function openAgentVoiceSettings() {
+            if (root.live && root.page.id === "global-agents" && root.Window.window) root.Window.window.openVoiceInputSettings()
         }
     }
     Component { id: conversationRenderer; AgentConversationPane {} }

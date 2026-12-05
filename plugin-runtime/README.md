@@ -92,6 +92,9 @@ Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词�
 
 每个包必须提供单行 `summary`（1–20 个 Unicode 字符）和 `agent.document` 指向的非空 Markdown（最多 64 KiB）。文档说明用途、公开方法、参数、返回值、主动消息和限制；没有 Agent 方法时也写明使用方式。缺少这些材料时安装会被拒绝。`agent.methods` 声明 Agent 可调用的方法和参数 schema；页面自己的调用仍可使用插件内部方法。
 
+要向已启用此 Widget 的普通 Pi 会话提供独立工具，在 manifest 的 `agent.tools` 中加入 `"widget_lookup": {"method":"lookup","scope":"session"}`。工具复用 `agent.methods.lookup` 的说明和 JSON 参数 schema，直接返回 RPC 结果；worker 通过 `context.request_session` 获取宿主确认的调用会话。每个 Widget 最多声明 16 个工具。工具名需与其他 Widget 不重复。
+
+
 ```bash
 python -m umeko_plugin_sdk validate my-plugin
 python -m umeko_plugin_sdk pack my-plugin my-plugin.zip

@@ -7,7 +7,6 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 
 const hash = (text, size = 64) => createHash('sha256').update(text).digest('hex').slice(0, size);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -138,20 +137,19 @@ async function removeTree(path) {
 
 export async function deleteSession({ profile, session }) {
   profile = await fs.realpath(profile);
-  let file = session.file ? resolve(session.file) : '';
-  if (session.backend === 'dsh' && !file) {
-    if (!/^dsh-[a-zA-Z0-9]+$/.test(session.id)) throw new Error('会话编号无效');
-    file = join(profile, 'dsh/transcripts', session.id + '.json');
-  }
+  const historyOnly = session.backend === 'dsh';
+  if (historyOnly && !/^dsh-[a-zA-Z0-9]+$/.test(session.id)) throw new Error('会话编号无效');
   const role = typeof session.cowork === 'string' && /^(?:[a-z]+|custom-[a-f0-9]{32})$/.test(session.cowork) ? session.cowork : '';
-  const root = role ? join(profile, 'cowork/sessions', role) : join(profile, session.backend === 'dsh' ? 'dsh/transcripts' : 'pi/sessions');
+  const root = historyOnly ? join(profile, 'dsh/transcripts') : role ? join(profile, 'cowork/sessions', role) : join(profile, 'pi/sessions');
+  // The old catalog has no display file path. Only delete its owned snapshot.
+  const file = historyOnly ? join(root, session.id + '.json') : session.file ? resolve(session.file) : '';
   const related = [];
   if (file) {
     await owned(join(root, 'boundary'), profile);
     await owned(file, root);
-    if (!file.toLowerCase().endsWith(session.backend === 'dsh' ? '.json' : '.jsonl')) throw new Error('会话文件类型无效');
+    if (!historyOnly && !file.toLowerCase().endsWith('.jsonl')) throw new Error('会话文件类型无效');
     related.push(file);
-    if (session.backend !== 'dsh') {
+    if (!historyOnly) {
       const tree = file.slice(0, -6);
       async function children(directory) {
         let rows; try { rows = await fs.readdir(directory, { withFileTypes: true }); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
@@ -165,13 +163,6 @@ export async function deleteSession({ profile, session }) {
       await owned(tree, root); await owned(file + '.images', root);
       // Keep the primary transcript visible/retryable until dependent deletion succeeds.
       await removeTree(tree); await removeTree(file + '.images');
-    }
-    if (session.backend === 'dsh') {
-      const home = !session.dshOwnConfig ? session.dshHome : session.dshSessionRoot ? dirname(session.dshSessionRoot) : '';
-      if (home) {
-        await owned(join(profile, 'dsh/profiles/boundary'), profile);
-        await removeTree(await owned(home, join(profile, 'dsh/profiles')));
-      }
     }
   }
   for (const source of related) {
@@ -304,7 +295,7 @@ export async function execute(input) {
   }
   throw new Error('未知的会话文件操作');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     let raw = ''; for await (const chunk of process.stdin) raw += chunk;
     console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));
