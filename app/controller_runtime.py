@@ -701,7 +701,12 @@ class PiControllerMixin:
                 self._write_pi({"type": "umeko_response", "id": event.get("id"),
                                 "result": {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}}, record)
                 return
+            widget_call = event.get('operation') == 'widgets.call'
+            process = record.process if widget_call else None
+
             def respond(result):
+                if widget_call and record.process is not process:
+                    return
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
@@ -1154,6 +1159,7 @@ class PiControllerMixin:
                 if record is self._view:
                     self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
+            self._desktop_plugins.bridge.release_call_replies(record.key)
             record.approval = {}
             self.approvalChanged.emit()
             self.chatChanged.emit()

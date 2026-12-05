@@ -33,7 +33,7 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 
 配置、插件和聊天保存在当前用户配置目录，升级应用时会保留。`settings.get` 返回当前实例的路径和配置，以它为准。
 
-已注册的 Widget 工具可按名称直接调用，并返回最终结果。查找陌生 Widget 时，可用 `widgets.list`（`activeOnly:true`）查看列表，或用 `widgets.docs` 读取用法。结果中的 `directTools` 列出当前会话可用的独立工具。通用接口 `widgets.call` 的结果可通过 `widgets.result` 查询。Widget 可以主动推送消息，无需轮询；`widgets.messages` 提供可按游标查询的历史记录。
+已注册的 Widget 工具可按名称直接调用，并返回最终结果。查找陌生 Widget 时，可用 `widgets.list`（`activeOnly:true`）查看列表，或用 `widgets.docs` 读取用法。`directTools` 列出当前会话可用的独立工具。使用通用接口 `widgets.call` 时，收到 `completed` 或 `failed` 就读取回复中的 `result` 和 `updates`。收到 `accepted` 时，用 `requestId` 调用 `widgets.result`。Widget 可以主动推送消息，`widgets.messages` 提供可按游标查询的历史记录。
 
 用户附带 `terminal-ID-...` 终端时，读取 Widget `terminal` 的文档并操作已有终端；终端 ID 作为方法参数传入，插件包 ID 是 `terminal`。Agent 输入的命令和输出会出现在用户的同一个终端界面。
 

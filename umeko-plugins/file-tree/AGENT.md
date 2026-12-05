@@ -15,7 +15,7 @@
 {"operation":"widgets.call","arguments":{"id":"file-tree","method":"list","arguments":{"path":"."}}}
 ```
 
-返回 `accepted`、`requestId`、`jobId`。使用 `widgets.result`，参数 `{"requestId":"返回的 ID"}`，查询至 `completed` 或 `failed`；`result.ok` 和 `result.result` 是实际结果。也可用 `jobs.get` 查看最终状态。
+收到 `completed` 或 `failed` 时直接读取 `result`。收到 `accepted` 时用 `widgets.result` 查询，参数为 `{"requestId":"返回的 ID"}`。从 `result.ok` 确认成功或失败，成功的数据在 `result.result`。也可用 `jobs.get` 查看最终状态。
 
 `widgets.messages` 的 `id` 为 `file-tree`，用于按游标读取本会话的 Widget 通知。此插件通常直接返回方法结果；`focus` 通过结构化页面事件更新可见选择。
 
