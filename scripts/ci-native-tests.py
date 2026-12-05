@@ -102,6 +102,8 @@ NODE_HOST = [
 NODE_WINDOWS = [
     ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
+    ('subagent-ui',
+     'native child streams, repeated roles and more than four background agents, steering, stop, retained resume and cold native resume'),
     ('shell-snapshot', 'child commands reuse the parent capture across refresh and invalidation'),
     ('windows-command-host', 'Windows command host is shared by nine managers and stopping one leaves the rest alive'),
     ('windows-command-host', 'Windows command host crash reaps all trees and the next launch recreates the host'),

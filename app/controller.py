@@ -59,7 +59,7 @@ from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
 from .auxiliary_vision import AuxiliaryVisionMixin
-from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin
+from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
 
 
 GREETINGS = (
@@ -785,6 +785,38 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return [self._public_provider_settings(copy.deepcopy(provider)) for provider in self.store.data["providers"]
                 if provider["api"] in ("openai", "anthropic")]
 
+    @Property(bool, notify=changed)
+    def providerSetupPending(self):
+        if self.store.data["ui"].get("providerWelcomeDismissed"):
+            return False
+        adapter_available = not isinstance(self.adapter, UnconfiguredAdapter)
+        return not any(
+            adapter_available if p["api"] == "internal"
+            else p["api"] != "plugin" or p["models"] or is_generation_plugin(p)
+            for p in self.store.data["providers"]
+        )
+
+    @Slot(result=str)
+    def pendingWelcomeProviderId(self):
+        if not self.providerSetupPending:
+            return ""
+        return next((p["id"] for p in reversed(self.store.data["providers"]) if p["api"] == "plugin"), "")
+
+    @Slot(result=bool)
+    def dismissProviderWelcome(self):
+        ui = self.store.data["ui"]
+        if ui.get("providerWelcomeDismissed"):
+            return True
+        ui["providerWelcomeDismissed"] = True
+        try:
+            self.store.save()
+        except (OSError, RuntimeError):
+            ui.pop("providerWelcomeDismissed")
+            self.toast.emit("无法保存欢迎指引设置")
+            return False
+        self.changed.emit()
+        return True
+
     @Property(int, notify=layoutChanged)
     def sidebarWidth(self):
         return self.store.data["ui"]["sidebarWidth"]
@@ -1356,24 +1388,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 Path(project["path"]).mkdir(parents=True, exist_ok=True)
             self.setWorkspace(QUrl.fromLocalFile(project["path"]).toString())
 
-    @Slot(str)
-    @Slot(str, str)
+    @Slot(str, result=bool)
+    @Slot(str, str, result=bool)
     def dropProjects(self, raw, project_id=''):
         try:
             urls = json.loads(raw)
         except (ValueError, TypeError):
-            return
+            return False
         files = []
+        opened_folder = False
         for value in urls:
             url = QUrl(value)
             if not url.isLocalFile():
                 files.append(value)
             elif Path(url.toLocalFile()).is_dir():
-                self.setWorkspace(value)
+                if self.setWorkspace(value):
+                    opened_folder = True
             else:
                 files.append(value)
         if files:
             self._session_files.importFiles(json.dumps(files), project_id)
+        return opened_folder
 
     @Slot(str, result=bool)
     def addAttachments(self, raw):

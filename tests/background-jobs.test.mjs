@@ -17,6 +17,10 @@ const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e
 test("child disposal stops a running job and removes its populated log directory", async () => {
   const jobs = createBackgroundJobsExtension();
   const handlers = new Map();
+  const childHooks = new Map();
+  const ctx = { sessionManager: { getSessionId: () => "child" } };
+  jobs.childExtension({ on: (name, handler) => childHooks.set(name, handler), registerTool() {} });
+  childHooks.get("session_start")({}, ctx);
   const adapter = createSubagentExtension({
     emit() {},
     loadPackage: async () => ({ factory() {} }),
@@ -45,6 +49,8 @@ test("child disposal stops a running job and removes its populated log directory
         },
       },
     });
+    // The community package awaits session_shutdown before publishing disposal.
+    await childHooks.get("session_shutdown")({}, ctx);
     await handlers.get("subagents:child:disposed")({ sessionId: "child" });
     assert.throws(() => process.kill(processId, 0), { code: "ESRCH" });
     await assert.rejects(stat(child.directory), { code: "ENOENT" });

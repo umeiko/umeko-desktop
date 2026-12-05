@@ -14,6 +14,7 @@ const channels = ["created", "started", "resuming", "completed", "failed", "resu
 const active = new Set(["queued", "running"]);
 const terminal = new Set(["completed", "stopped", "aborted", "error"]);
 const textOf = content => (content || []).filter(item => item.type === "text").map(item => item.text).join("\n");
+const notificationText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const sessionHook = Symbol.for("umeko:subagent-session");
 const boundedArgs = args => {
   const json = JSON.stringify(args || {});
@@ -134,7 +135,7 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   const continuing = channel === "resuming";
   const terminalStatus = ["stopped", "aborted"].includes(record.status) ? record.status
     : ["stopped", "aborted"].includes(event.status) ? event.status : "error";
-  const status = continuing || channel === "started" ? "running"
+  const status = continuing ? (record.status === "queued" ? "queued" : "running") : channel === "started" ? "running"
     : channel === "failed" ? terminalStatus
     : record.status || event.status || (channel === "completed" || channel === "resumed" ? "completed" : old.status || "queued");
   const subagent = {
@@ -151,6 +152,7 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
     completedAt: record.completedAt || (active.has(status) ? undefined : old.completedAt),
     avatarSlot: old.avatarSlot,
     turnBudget: record.turnBudget || old.turnBudget,
+    ...(record.reopenedFromDisk ? { reopenedFromDisk: true, pendingQuestion: record.pendingQuestion } : {}),
   };
   return {
     id: "subagent:" + event.id, name: "subagent", path: "",
@@ -352,6 +354,159 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     return counts.indexOf(Math.min(...counts));
   }
 
+  function waitForNativeChildDisposal(session, signal) {
+    const id = session.sessionManager.getSessionId();
+    return new Promise((resolve, reject) => {
+      let timer;
+      const stop = api.events.on("subagents:child:disposed", event => {
+        if (event.sessionId === id) settle();
+      });
+      const abort = () => settle(signal.reason);
+      const settle = error => {
+        clearTimeout(timer);
+        stop();
+        signal.removeEventListener("abort", abort);
+        if (error) reject(error);
+        else resolve();
+      };
+      timer = setTimeout(() => settle(new Error("原子代理会话尚未释放，请稍后再试。")), 10_000);
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  function startSavedChild(id, text, { signal, isBackground = false, scope, onUpdate, onSettled } = {}) {
+    const row = rows.get(id)?.tool.subagent;
+    if (!restoreSession || !row?.outputFile) throw new Error("没有可继续的原生子代理会话文件。");
+    if (active.has(row.status) || restoring.has(id) || compacting.has(id))
+      throw new Error("子代理正在运行、排队或压缩上下文。");
+    signal?.throwIfAborted();
+    const cancellation = new AbortController(), token = generation;
+    const resumeSignal = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal;
+    const run = { cancellation, collectors: 0 };
+    restoring.set(id, run);
+    update("resuming", { id }, { ...row, status: "queued", isBackground, reopenedFromDisk: true,
+      pendingQuestion: undefined, completedAt: undefined }, scope);
+
+    let session, question, latest;
+    const current = () => token === generation && restoring.get(id) === run;
+    const abort = () => { if (session) void Promise.resolve().then(() => session.abort()).catch(() => {}); };
+    const finish = (status, result = "", error = "") => {
+      if (!current()) return;
+      const completed = { ...rows.get(id).tool.subagent, status, result, error,
+        pendingQuestion: status === "completed" ? question : undefined, completedAt: Date.now() };
+      update(status === "error" ? "failed" : status === "completed" ? "completed" : "progress", { id, activity: "" }, completed, scope);
+      return rows.get(id).tool.subagent;
+    };
+    const work = async () => {
+      // Sidebar browsing may have opened a copy without the turn's ask/update tools.
+      await loadingChildren.get(id)?.catch(() => {});
+      if (!current() || resumeSignal.aborted) return;
+      const cached = sessions.get(id);
+      if (cached && !restoredChildren.has(id) && getService?.()?.getRecord(id)?.resumeRefusal === "session-released") {
+        // Retention marks the record released before its native shutdown handlers finish.
+        await waitForNativeChildDisposal(cached.session, resumeSignal);
+      } else if (cached) {
+        cached.unsubscribe();
+        sessions.delete(id);
+        restoredChildren.delete(id);
+        await cached.session.dispose?.();
+      }
+      if (!current() || resumeSignal.aborted) return;
+      const report = message => {
+        if (!current() || resumeSignal.aborted) return;
+        update("progress", { id, activity: message });
+        api.sendMessage?.({ customType: "subagent-update", content: `Subagent ${id}: ${message}`, display: true }, { triggerTurn: false });
+      };
+      session = await restoreSession(row, contexts.get(id), resumeTools?.(message => {
+        question = message.slice(0, 8192);
+        report(message);
+      }, report) || []);
+      if (!current() || resumeSignal.aborted) return;
+      observe(session, {}, id);
+      update("started", { id, activity: "" }, { ...rows.get(id).tool.subagent, status: "running" }, scope);
+      let turns = 0;
+      const ceiling = row.turnBudget?.maxTurns;
+      const unsubscribe = session.subscribe(event => {
+        if (event.type === "message_end" && event.message?.role === "assistant") latest = event.message;
+        if (event.type === "turn_end" && ceiling && ++turns >= ceiling && event.toolResults?.length) abort();
+      });
+      if (onUpdate) onUpdate(savedChildResult(rows.get(id).tool.subagent));
+      resumeSignal.addEventListener("abort", abort, { once: true });
+      try {
+        if (!resumeSignal.aborted) await session.prompt(text);
+      } finally {
+        resumeSignal.removeEventListener("abort", abort);
+        unsubscribe();
+      }
+    };
+    run.completion = (async () => {
+      try {
+        const admission = getAdmission?.();
+        if (admission && admissionLife) {
+          await admission.run({ signal: AbortSignal.any([resumeSignal, admissionLife.signal]), onWaiting: () => {
+            if (current()) update("progress", { id, activity: "同会话补充已排队" });
+          } }, work);
+        } else await work();
+        if (resumeSignal.aborted || !session) return finish("stopped");
+        if (latest?.stopReason === "error") return finish("error", "", latest.errorMessage || "子代理执行失败。");
+        return finish("completed", textOf(latest?.content));
+      } catch (error) {
+        return resumeSignal.aborted ? finish("stopped") : finish("error", "", error.message);
+      } finally {
+        if (current() && session && sessions.get(id)?.session === session) {
+          sessions.get(id)?.unsubscribe();
+          sessions.delete(id);
+        }
+        try { await session?.dispose?.(); }
+        catch (error) { if (current()) emit({ type: "notice", message: error.message }); }
+        finally { if (current()) restoring.delete(id); }
+      }
+    })().then(outcome => {
+      if (outcome && token === generation && !run.collectors && onSettled) {
+        try { onSettled(outcome); }
+        catch (error) { emit({ type: "notice", message: error.message }); }
+      }
+      return outcome;
+    });
+    return run.completion;
+  }
+
+  function savedChildResult(row) {
+    const text = [`Agent ID: ${row.id}`, `Status: ${row.status}`,
+      row.error || row.result, row.pendingQuestion && `The subagent asks: ${row.pendingQuestion}`,
+      row.pendingQuestion && "Answer by calling subagent with resume set to this agent ID.",
+      !active.has(row.status) && row.outputFile && `Transcript: ${row.outputFile}`].filter(Boolean).join("\n\n");
+    return { content: [{ type: "text", text }], isError: row.status === "error",
+      details: { agentId: row.id, status: row.status, toolUses: row.toolUses } };
+  }
+
+  async function savedChildOutcome(args, signal) {
+    const id = args.agent_id;
+    const run = restoring.get(id);
+    const row = rows.get(id)?.tool.subagent;
+    if (!row) throw new Error("当前会话中没有这个子代理。");
+    if (!run || !active.has(row.status) || args.wait !== true || signal?.aborted) return row;
+    const timeout = args.timeout === undefined ? null : Math.ceil(args.timeout * 1000);
+    if (timeout !== null && (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647))
+      throw new Error("等待超时必须为正数，且不能超过 2147483.647 秒。");
+    let timer, notify;
+    run.collectors++;
+    try {
+      const interrupted = new Promise(resolve => {
+        notify = () => resolve(undefined);
+        if (signal?.aborted) notify();
+        else signal?.addEventListener("abort", notify, { once: true });
+        if (timeout !== null) timer = setTimeout(notify, timeout);
+      });
+      return (await Promise.race([run.completion, interrupted])) || rows.get(id)?.tool.subagent || row;
+    } finally {
+      run.collectors--;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", notify);
+    }
+  }
+
   async function command(input) {
     const {action,id} = input;
     const reply = (ok, message = "") => emit({type:"subagent_command",requestId:input.requestId,id,action,ok,message});
@@ -374,7 +529,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       }
       if (action === "stop") {
         observed?.queue.cancel();
-        if (restoring.has(id)) { restoring.get(id).abort(); await sessions.get(id)?.session.abort(); }
+        if (restoring.has(id)) restoring.get(id).cancellation.abort();
         else if (!service?.abort(id)) throw new Error("这个子代理已经停止。");
         reply(true); return;
       }
@@ -406,56 +561,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
         void work.then(outcome => { if (outcome.kind === "refused") reply(false,"无法继续子代理：" + outcome.reason); }).catch(error=>reply(false,error.message));
         return;
       }
-      if (!restoreSession || !row.tool.subagent.outputFile) throw new Error("没有可继续的原生子代理会话文件。");
-      const cancellation = new AbortController(), token = generation;
-      restoring.set(id,cancellation);
-      update("progress",{id,activity:"Continuing"},{...row.tool.subagent,status:"queued",avatarSlot:slot});
+      void startSavedChild(id, text, { isBackground: row.tool.subagent.isBackground });
       reply(true);
-      const resumeWork = async () => {
-        let session;
-        try {
-          const report = text => {
-            update("progress",{id,activity:text});
-            api.sendMessage?.({customType:"subagent-update",content:`Subagent ${id}: ${text}`,display:true},{triggerTurn:false});
-          };
-          session = sessions.get(id)?.session || await (loadingChildren.get(id) || restoreSession(row.tool.subagent,contexts.get(id),resumeTools?.(report) || []));
-          if (token !== generation || cancellation.signal.aborted) return;
-          observe(session,{},id);
-          update("started",{id, activity:""},{...rows.get(id).tool.subagent,status:"running"});
-          let turns = 0;
-          const ceiling = row.tool.subagent.turnBudget?.maxTurns;
-          const unlimit = session.subscribe(event => { if (event.type === "turn_end" && ceiling && ++turns >= ceiling && event.toolResults?.length) void session.abort(); });
-          try { await session.prompt(text); } finally { unlimit(); }
-          const failure = [...session.messages].reverse().find(message=>message.role === "assistant");
-          update(cancellation.signal.aborted ? "progress" : failure?.stopReason === "error" ? "failed" : "completed",{id},
-            {...rows.get(id).tool.subagent,status:cancellation.signal.aborted ? "stopped" : failure?.stopReason === "error" ? "error" : "completed",
-              result:textOf(failure?.content),error:failure?.errorMessage || "",completedAt:Date.now()});
-        } catch (error) { if (token === generation) update("failed",{id,error:error.message},{...rows.get(id)?.tool.subagent,status:"error",error:error.message}); }
-        finally {
-          await session?.dispose?.();
-          if (token === generation) {
-            if (active.has(rows.get(id)?.tool.subagent.status)) update("progress",{id},{...rows.get(id).tool.subagent,status:"stopped"});
-            sessions.get(id)?.unsubscribe(); sessions.delete(id); restoredChildren.delete(id); restoring.delete(id);
-          }
-        }
-      };
-      const admission = getAdmission?.();
-      if (admission && admissionLife) {
-        const waiting = {label:"同会话补充已排队"};
-        const clearWaiting = () => { if (waitingActivity.get(id) === waiting) waitingActivity.delete(id); };
-        void admission.run({signal: AbortSignal.any([cancellation.signal, admissionLife.signal]), onWaiting: () => {
-          if (token !== generation) return;
-          waitingActivity.set(id,waiting);
-          update("progress", {id,activity:waiting.label});
-        }}, async () => { clearWaiting(); await resumeWork(); }).catch(error => {
-          if (token === generation) update("failed", {id,error:error.message}, {...rows.get(id)?.tool.subagent,status:"error",error:error.message});
-        }).finally(() => {
-          clearWaiting();
-          if (token !== generation || restoring.get(id) !== cancellation) return;
-          if (active.has(rows.get(id)?.tool.subagent.status)) update("progress",{id},{...rows.get(id).tool.subagent,status:"stopped"});
-          restoring.delete(id);
-        });
-      } else void resumeWork();
     } catch (error) { reply(false,error.message); }
   }
 
@@ -465,7 +572,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     if (globalThis[admissionKey] === admissionHook) delete globalThis[admissionKey];
     admissionLife = admissionHook = undefined;
     waitingActivity.clear();
-    for (const [id,cancellation] of restoring) { cancellation.abort(); void sessions.get(id)?.session.abort(); }
+    for (const { cancellation } of restoring.values()) cancellation.abort();
     restoring.clear();
     for (const unsubscribe of observed) unsubscribe();
     observed.clear(); pendingSessions.clear();
@@ -520,7 +627,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       // Match the package widget's self-driven observation without a terminal UI.
       timer = setInterval(() => {
         const service = getService?.();
-        for (const [id, row] of rows) if (row.tool.state === "running") {
+        for (const [id, row] of rows) if (row.tool.state === "running" && !restoring.has(id)) {
           const record = service?.getRecord(id);
           if (record) update("progress", { id }, record, undefined);
         }
@@ -574,7 +681,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
         ? await jiti.import(fileURLToPath(import.meta.resolve("@gotgenes/pi-subagents-worktrees")), { default: true })
         : undefined;
       return { factory, worktreeFactory, getService: service.getSubagentsService,
-        resumeTools:report=>[new AskParentTool(report).toToolDefinition(),new NotifyParentTool(report).toToolDefinition()] };
+        resumeTools:(ask, notify = ask)=>[new AskParentTool(ask).toToolDefinition(),new NotifyParentTool(notify).toToolDefinition()] };
     })();
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
@@ -599,6 +706,25 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
         };
         if (property !== "registerTool") return target[property];
         return tool => {
+          if (tool.name === "get_subagent_result") {
+            return target.registerTool({ ...tool, async execute(toolCallId, args, signal, onUpdate, ctx) {
+              if (rows.get(args.agent_id)?.tool.subagent.reopenedFromDisk) {
+                return savedChildResult(await savedChildOutcome(args, signal));
+              }
+              return tool.execute(toolCallId, args, signal, onUpdate, ctx);
+            } });
+          }
+          if (tool.name === "steer_subagent") {
+            return target.registerTool({ ...tool, async execute(toolCallId, args, signal, onUpdate, ctx) {
+              const id = args.agent_id, child = sessions.get(id);
+              if (restoring.has(id) && child && rows.get(id)?.tool.subagent.status === "running") {
+                signal?.throwIfAborted();
+                await child.queue.submit({ type: "native-steer", text: args.message, messageId: toolCallId });
+                return { content: [{ type: "text", text: `Steering sent to agent ${id}.` }] };
+              }
+              return tool.execute(toolCallId, args, signal, onUpdate, ctx);
+            } });
+          }
           if (tool.name !== "subagent") return target.registerTool(tool);
           target.registerTool({ ...tool, execute: async (toolCallId, args, signal, onUpdate, ctx) => {
             const cowork = getCowork?.();
@@ -610,6 +736,31 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
             return calls.run(scope, async () => {
               try {
+                const stored = args.resume && rows.get(args.resume)?.tool.subagent;
+                const live = stored && getService?.()?.getRecord(args.resume);
+                if (stored && (!live || live.resumeRefusal === "session-released")) {
+                  const text = String(args.prompt || "").trim();
+                  if (!text || text.length > 65536) throw new Error("请输入消息，长度不得超过 64K 字符。");
+                  const isBackground = args.run_in_background === true;
+                  signal?.throwIfAborted();
+                  const completion = startSavedChild(stored.id, text, { scope, isBackground,
+                    onUpdate: isBackground ? undefined : onUpdate,
+                    signal: isBackground ? undefined : signal,
+                    ...(isBackground ? { onSettled: outcome => {
+                      if (!scope.parentRun?.cancelled && outcome.status !== "stopped") api.sendMessage?.({
+                        customType: "subagent-notification",
+                        content: ["<task-notification>", `<task-id>${notificationText(outcome.id)}</task-id>`,
+                          `<status>${outcome.status}</status>`,
+                          `<result>${notificationText((outcome.pendingQuestion || outcome.error || outcome.result).slice(0, 500))}</result>`,
+                          "</task-notification>", "Use get_subagent_result to collect this subagent's outcome."].join("\n"),
+                        display: true, details: { id: outcome.id },
+                      }, { deliverAs: "followUp", triggerTurn: true });
+                    } } : {}) });
+                  if (isBackground) return savedChildResult(rows.get(stored.id).tool.subagent);
+                  const result = await completion;
+                  if (!result) throw new Error("子代理会话已切换。");
+                  return savedChildResult(result);
+                }
                 let result = await tool.execute(toolCallId, args, signal, progress => {
                   onUpdate?.(progress);
                   const details = progress.details;

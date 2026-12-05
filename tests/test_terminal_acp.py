@@ -1,0 +1,83 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+from app.terminal_acp import ACP
+from app.terminal_client import main, parser
+
+
+class TerminalACPTests(unittest.TestCase):
+    def test_connect_only_is_opt_in(self):
+        self.assertFalse(parser().parse_args(["acp"]).connect_only)
+        self.assertTrue(parser().parse_args(["acp", "--connect-only"]).connect_only)
+
+    def test_all_host_requests_respect_connect_only(self):
+        methods = ("session/list", "session/new", "session/load")
+        params = {"cwd": str(Path.cwd()), "sessionId": "sample", "mcpServers": []}
+        for connect_only in (False, True):
+            for method in methods:
+                with self.subTest(connect_only=connect_only, method=method):
+                    adapter = ACP(connect_only=connect_only)
+                    output = io.StringIO()
+                    with redirect_stdout(output), patch(
+                        "app.terminal_acp.TerminalClient", side_effect=OSError("Host unavailable")
+                    ) as client:
+                        adapter.handle({"id": 1, "method": "initialize"})
+                        client.assert_not_called()
+                        adapter.handle({"id": 2, "method": method, "params": params})
+                        client.assert_called_once_with(start=not connect_only)
+                    handshake, response = map(json.loads, output.getvalue().splitlines())
+                    self.assertEqual(handshake["result"]["protocolVersion"], 1)
+                    self.assertEqual(response["error"]["message"], "Host unavailable")
+
+    def test_model_catalog_queries_running_host_without_attaching_a_session(self):
+        output = io.StringIO()
+        with redirect_stdout(output), patch("app.terminal_client.TerminalClient") as client:
+            connection = client.return_value
+            connection.call.return_value = [
+                {"model": "local-model", "name": "Local Provider"},
+                {"model": "中文模型", "name": "Other Provider"},
+            ]
+            self.assertEqual(main(["models"]), 0)
+        client.assert_called_once_with(start=False)
+        connection.call.assert_called_once_with("models")
+        connection.close.assert_called_once_with()
+        self.assertEqual(json.loads(output.getvalue()), ["local-model", "中文模型"])
+
+    def test_model_catalog_reports_unavailable_host_without_spawning_it(self):
+        output, diagnostics = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(diagnostics), patch(
+            "app.terminal_client.TerminalClient", side_effect=OSError("Open Umeko Desktop")
+        ) as client:
+            self.assertEqual(main(["models"]), 1)
+        client.assert_called_once_with(start=False)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("Open Umeko Desktop", diagnostics.getvalue())
+
+    def test_delete_responds_only_when_the_desktop_confirms(self):
+        adapter = ACP(connect_only=True)
+        attached = adapter.sessions["target"] = Mock()
+        attached.read.return_value = ()
+        output = io.StringIO()
+        with redirect_stdout(output), patch("app.terminal_acp.TerminalClient") as host:
+            client = host.return_value
+            client.send.return_value = 7
+            client.read.return_value = iter(())
+            adapter.handle({"id": 1, "method": "initialize"})
+            adapter.handle({"id": 2, "method": "session/delete", "params": {"sessionId": "target"}})
+            adapter.poll()
+            self.assertEqual(len(output.getvalue().splitlines()), 1)
+            attached.close.assert_not_called()
+            client.read.return_value = iter([{"id": 7, "result": {}}])
+            adapter.poll()
+        host.assert_called_once_with(start=False)
+        client.send.assert_called_once_with("delete-session", session="target")
+        client.close.assert_called_once_with()
+        attached.close.assert_called_once_with()
+        self.assertNotIn("target", adapter.sessions)
+        initialization, reply = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(initialization["result"]["agentCapabilities"]["sessionCapabilities"]["delete"], {})
+        self.assertEqual(reply, {"jsonrpc": "2.0", "id": 2, "result": {}})

@@ -60,12 +60,7 @@ Item {
     function editProvider(p) {
         editingCommon = !!(p && p.presetId)
         editId = p ? p.id : ""
-        providerName.text = p ? p.name : ""
-        providerUrl.text = p ? p.baseUrl : ""
-        providerKey.clear()
-        providerKey.placeholderText = p && p.hasKey ? I18n.t("已保存，留空保持现有密钥") : I18n.t("输入 API Key")
-        providerModels.load(p ? p.models : [])
-        providerProtocol.currentIndex = p && p.api === "anthropic" ? 1 : 0
+        providerEditor.load(p)
         editingProvider = true
         providerPopup.open()
     }
@@ -440,14 +435,14 @@ Item {
         width: Math.min(Theme.control(760), parent.width - 40)
         height: Math.min(parent.height - 40, providerEditor.implicitHeight + providerHeader.implicitHeight + providerFooter.implicitHeight + padding * 2 + 60)
         x: (parent.width - width) / 2; y: (parent.height - height) / 2
-        onOpened: providerName.forceActiveFocus()
+        onOpened: providerEditor.focusName()
         modal: true; focus: true; padding: Theme.control(24)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
         exit: Transition {}
         background: Rectangle { radius: 16; color: Theme.surface; border.color: Theme.line }
         Overlay.modal: Rectangle { color: "#32000000" }
-        onClosed: { root.editingProvider = false; providerKey.clear() }
+        onClosed: { root.editingProvider = false; providerEditor.clearKey() }
         contentItem: ColumnLayout {
             spacing: 20
             RowLayout {
@@ -461,35 +456,16 @@ Item {
                 clip: true; contentWidth: availableWidth; contentHeight: providerEditor.implicitHeight
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
-                ColumnLayout {
-                    id: providerEditor; objectName: "providerEditor"
-                    width: providerFormScroll.availableWidth; spacing: 18
-                    RowLayout { Layout.fillWidth: true; spacing: 16
-                        ColumnLayout { Layout.fillWidth: true; spacing: 8
-                            Text { font.family: Theme.fontFamily; text: I18n.t("供应商名称"); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-                            InputField { id: providerName; objectName: "providerName"; Layout.fillWidth: true; placeholderText: I18n.t("例如：我的模型服务") }
-                        }
-                        ColumnLayout { Layout.preferredWidth: Theme.control(220); Layout.fillWidth: false; spacing: 8
-                            Text { font.family: Theme.fontFamily; text: I18n.t("API 协议"); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
-                            Picker { id: providerProtocol; Layout.fillWidth: true; model: [I18n.t("OpenAI 兼容"), I18n.t("Anthropic 兼容")] }
-                        }
-                    }
-                    ColumnLayout { Layout.fillWidth: true; spacing: 8
-                        RowLayout { Text { font.family: Theme.fontFamily; text: "Base URL"; color: Theme.ink; font.pixelSize: Theme.font(11, visible) } HelpButton { help: I18n.t("OpenAI 兼容地址需包含服务的版本路径，例如 /v1；Anthropic 地址可填根路径或 /v1。") } }
-                        InputField { id: providerUrl; objectName: "providerUrl"; Layout.fillWidth: true; placeholderText: I18n.t("https://你的服务地址/v1") }
-                    }
-                    ColumnLayout { Layout.fillWidth: true; spacing: 8
-                        RowLayout { Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.font(11, visible) } HelpButton { help: I18n.t("密钥使用系统凭据保护保存。编辑供应商时留空可保持已有密钥。") } }
-                        InputField { id: providerKey; objectName: "providerKey"; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: I18n.t("输入 API Key") }
-                    }
-                    ProviderModels { id: providerModels; objectName: "providerModelsEditor"; Layout.fillWidth: true; providerId: root.editId; api: providerProtocol.currentIndex === 0 ? "openai" : "anthropic" }
+                ApiProviderFields {
+                    id: providerEditor
+                    width: providerFormScroll.availableWidth
                 }
             }
             RowLayout {
                 id: providerFooter; Layout.fillWidth: true; spacing: 12
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "cancelProviderButton"; text: I18n.t("取消"); quiet: true; onClicked: providerPopup.close() }
-                ActionButton { objectName: "saveProviderButton"; text: I18n.t("保存供应商"); primary: true; onClicked: { if (backend.saveProvider(root.editId, providerName.text, providerProtocol.currentIndex === 0 ? "openai" : "anthropic", providerUrl.text, providerKey.text, providerModels.json())) providerPopup.close() } }
+                ActionButton { objectName: "saveProviderButton"; text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditor.save()) providerPopup.close() } }
             }
         }
     }
