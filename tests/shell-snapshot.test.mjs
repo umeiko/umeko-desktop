@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } from "../runtime/shell-snapshot.mjs";
 
 test("a shell snapshot reads exported values and does not retain secrets or mutable shell state", () => {
@@ -46,11 +47,12 @@ test("Windows PATH puts a real executable before a conflicting Store alias", { s
   }
 });
 
-test("child commands reuse the parent capture across refresh and invalidation", async () => {
+test("child commands reuse the parent capture across refresh and invalidation", async t => {
   const paths = [];
   const snapshots = createShellSnapshots({
     getShellConfig: path => { paths.push(path); return null; },
     getPowerShellConfig: () => null,
+    registerCleanup: cleanup => t.after(registerSessionResourceCleanup(cleanup)),
   });
   const key = "UMEKO_CHILD_SNAPSHOT_TEST_VALUE";
   try {
@@ -71,8 +73,9 @@ test("child commands reuse the parent capture across refresh and invalidation", 
       snapshots.environment("bash", "second", null, "another-shell"),
     ]);
     assert.deepEqual(paths, ["parent-shell", "parent-shell", "parent-shell"]);
-    snapshots.forget("first");
+    cleanupSessionResources("first");
     assert.equal(snapshots.shellPath("first"), undefined);
+    assert.equal(snapshots.shellPath("second"), "parent-shell");
     assert.equal((await snapshots.environment("bash", "parent"))[key], "changed");
   } finally {
     delete process.env[key];
