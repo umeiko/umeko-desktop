@@ -182,12 +182,13 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
-export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork,
-  getAdmission, gatewayRecovery, childSessionCreated, childSessionFinished } = {}) {
+export function createSubagentExtension({ emit, loadPackage, restoreSession, resolveModel, streamMaxRetries,
+  getParentRun, getCowork, getAdmission, gatewayRecovery, childSessionCreated, childSessionFinished } = {}) {
   const calls = new AsyncLocalStorage();
   const rows = new Map();
   const parentRuns = new Map();
   const sessions = new Map(), contexts = new Map(), restoring = new Map();
+  const modelSelections = new Map();
   const pendingSessions = new Set(), observed = new Set();
   const compacting = new Set(), loadingChildren = new Map(), restoredChildren = new Set();
   let api, getService, timer, unbind = [], watching = "", hook, generation = 0, resumeTools;
@@ -199,8 +200,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     if (watching !== id) return;
     const session = sessions.get(id)?.session, row = rows.get(id)?.tool.subagent;
     const busy = compacting.has(id) || active.has(row?.status) || !!session?.isStreaming || !!session?.isCompacting;
-    emit({type:"subagent_usage",id,busy,compactAvailable:!busy && (!!session || !!restoreSession && !!row?.outputFile),
-      usage:{tokens:null,contextWindow:null,percent:null,...session?.getContextUsage?.(),model:session?.model?.id || contexts.get(id)?.model || ""}});
+    const context = contexts.get(id);
+    const model = session?.model?.id || context?.model || "";
+    const selection = modelSelections.get(id) || {model, effort:session?.thinkingLevel || context?.thinkingLevel || "off"};
+    emit({type:"subagent_usage",id,busy,selection,compactAvailable:!busy && (!!session || !!restoreSession && !!row?.outputFile),
+      usage:{tokens:null,contextWindow:null,percent:null,...session?.getContextUsage?.(),model}});
   }
   function publishContext(id) {
     const observed = sessions.get(id), session = observed?.session;
@@ -218,13 +222,18 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       : session ? childMessages(session) : {messages:[]})});
     publishUsage(id);
   }
+  function restoreContext(id) {
+    const context = contexts.get(id);
+    const selection = modelSelections.get(id);
+    return selection ? { ...context, model: selection.model } : context;
+  }
   async function childSession(id) {
     if (sessions.has(id)) return sessions.get(id).session;
     if (loadingChildren.has(id)) return loadingChildren.get(id);
     const row=rows.get(id)?.tool.subagent, token=generation;
     if (!restoreSession || !row?.outputFile) throw new Error("没有可加载的原生子代理会话文件。");
     const work=(async()=>{
-      const session=await restoreSession(row,contexts.get(id),[]);
+      const session=await restoreSession(row,restoreContext(id),[]);
       if (token!==generation) { await session.dispose?.(); throw new Error("子代理会话已切换。"); }
       observe(session,{},id);restoredChildren.add(id);
       for (const old of [...restoredChildren]) {
@@ -248,11 +257,40 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     const recovery = gatewayRecovery?.bind(session, {retry, emit:project,
       publishMessage:message => project(childEvent({type:"message_end",message}))});
     const originalPayload = session.agent?.onPayload;
-    const configurePayload = async (payload, model) => {
-      const result = await originalPayload?.(payload, model) ?? payload;
-      return recovery.inFlight ? {...result,_umeko_gateway_continuation:true} : result;
+    const originalPrepareRequest = session.agent?.prepareRequest;
+    let appliedSelection;
+    const prepareRequest = async (request, signal) => {
+      const selection = modelSelections.get(identify());
+      if (!selection || signal?.aborted) return originalPrepareRequest?.(request, signal) ?? request;
+      if (selection !== appliedSelection) {
+        const model = resolveModel(selection.model);
+        if (!model) throw new Error("子智能体选用的模型已不在供应商配置中。");
+        if (session.model?.id !== model.id) await session.setModel(model);
+        const maxRetries = streamMaxRetries?.(selection.model);
+        if (maxRetries !== undefined) {
+          const retry = session.settingsManager.getSettings().retry;
+          session.settingsManager.applyOverrides({ retry: { ...retry, maxRetries } });
+        }
+        appliedSelection = selection;
+        publishUsage(id);
+      }
+      const selectedRequest = { ...request, model: session.model };
+      return originalPrepareRequest?.(selectedRequest, signal) ?? selectedRequest;
     };
-    if (recovery) session.agent.onPayload = configurePayload;
+    const configurePayload = async (payload, model) => {
+      const original = await originalPayload?.(payload, model) ?? payload;
+      if (!appliedSelection && !recovery?.inFlight) return original;
+      const result = { ...original };
+      if (appliedSelection) {
+        result._umeko_reasoning_effort = appliedSelection.effort;
+        if (appliedSelection.effort === "off") delete result.reasoning_effort;
+        else result.reasoning_effort = appliedSelection.effort;
+      }
+      if (recovery?.inFlight) result._umeko_gateway_continuation = true;
+      return result;
+    };
+    if (resolveModel) session.agent.prepareRequest = prepareRequest;
+    if (resolveModel || recovery) session.agent.onPayload = configurePayload;
     const queue=createInputQueue({getSession:()=>session,isRunning:()=>prompting || !session.isIdle,
       onQueue:(_steering,_followUp,items)=>{if (identify()) emit({type:"subagent_queue",id,items});},
       onEdited:item=>{if (identify()) emit({type:"subagent_queue_edited",id,item});},
@@ -342,6 +380,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       clearTimeout(retryTimer);
       recovery?.close();
       if (session.agent?.onPayload === configurePayload) session.agent.onPayload = originalPayload;
+      if (session.agent?.prepareRequest === prepareRequest) session.agent.prepareRequest = originalPrepareRequest;
       if (session.prompt===prompt) session.prompt=nativePrompt;
     };
     observed.add(cleanup);
@@ -353,6 +392,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     for (const entry of branch) {
       if (entry.type !== "custom") continue;
       if (entry.customType === "umeko-subagent-context" && entry.data?.version === 1) contexts.set(entry.data.id,entry.data.context);
+      if (entry.customType === "umeko-subagent-model" && entry.data?.version === 1) {
+        const { id, model, effort } = entry.data;
+        if (typeof id === "string" && typeof model === "string" && typeof effort === "string")
+          modelSelections.set(id, { model, effort });
+      }
       const tool = entry.customType === "umeko-subagent" && entry.data?.version === 1 && entry.data.tool;
       if (tool?.subagent?.id) rows.set(tool.subagent.id,{tool:structuredClone(tool),toolCallId:entry.data.toolCallId,ownerEntryId:entry.data.ownerEntryId});
     }
@@ -438,7 +482,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
         update("progress", { id, activity: message });
         api.sendMessage?.({ customType: "subagent-update", content: `Subagent ${id}: ${message}`, display: true }, { triggerTurn: false });
       };
-      session = await restoreSession(row, contexts.get(id), resumeTools?.(message => {
+      session = await restoreSession(row, restoreContext(id), resumeTools?.(message => {
         question = message.slice(0, 8192);
         report(message);
       }, report) || []);
@@ -542,6 +586,18 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       }
       const service = getService?.(), live = service?.getRecord(id);
       const observed=sessions.get(id);
+      if (action === "set-model") {
+        const { model, effort } = input;
+        if (typeof model !== "string" || !resolveModel?.(model) || typeof effort !== "string" ||
+            !/^[^\s\x00-\x1f\x7f]{1,64}$/u.test(effort)) throw new Error("请选择可用模型和思考强度。");
+        const previous = modelSelections.get(id);
+        if (previous?.model !== model || previous.effort !== effort) {
+          api.appendEntry("umeko-subagent-model", { version: 1, id, model, effort });
+          modelSelections.set(id, { model, effort });
+        }
+        publishUsage(id);
+        reply(true); return;
+      }
       if (["edit-queue","delete-queue","steer-queued","promote-queue"].includes(action)) {
         if (!observed) throw new Error("这个子代理的输入队列已不可用。");
         await observed.queue.submit({type:action,id:input.queueId});
@@ -613,7 +669,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     observed.clear(); pendingSessions.clear();
     for (const id of restoredChildren) void sessions.get(id)?.session.dispose?.();
     restoredChildren.clear();loadingChildren.clear();compacting.clear();
-    sessions.clear(); contexts.clear(); watching = "";
+    sessions.clear(); contexts.clear(); modelSelections.clear(); watching = "";
     if (globalThis[sessionHook] === hook) delete globalThis[sessionHook];
     clearInterval(timer); timer = undefined;
     for (const stop of unbind.splice(0)) stop();

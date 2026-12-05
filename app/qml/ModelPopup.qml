@@ -8,19 +8,27 @@ AnchoredPidPopup {
     objectName: "modelPopup"
     property real heightLimit: 470
     property var sideChat: null
-    readonly property var sideModel: sideChat ? sideChat.state.model : null
-    readonly property string selectedProvider: sideModel ? sideModel.provider : backend.config.selectedProvider
-    readonly property string selectedModel: sideModel ? sideModel.alias : backend.config.selectedModel
-    readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected === true
-    readonly property string currentEffort: sideModel ? sideModel.effort : backend.reasoningEffort
-    function setEffort(value) { (sideChat || backend).setReasoningEffort(value) }
+    property var scopedModel: null
+    property bool allowModelGroup: true
+    signal modelRequested(string provider, string alias)
+    signal effortRequested(string effort)
+    signal groupRequested()
+    readonly property var selection: sideChat ? sideChat.state.model : scopedModel
+    readonly property string selectedProvider: selection ? selection.provider : backend.config.selectedProvider
+    readonly property string selectedModel: selection ? selection.alias : backend.config.selectedModel
+    readonly property bool groupSelected: selection ? !!selection.group : backend.modelGroupSelected === true
+    readonly property string currentEffort: selection ? selection.effort : backend.reasoningEffort
+    function setEffort(value) {
+        if (scopedModel !== null) effortRequested(value)
+        else (sideChat || backend).setReasoningEffort(value)
+    }
     readonly property var reasoningSettings: {
         backend.reasoningDetectionState
         return typeof backend.modelReasoningSettings === "function"
             ? backend.modelReasoningSettings(root.selectedProvider || "", root.selectedModel || "") || ({}) : ({})
     }
     readonly property var formatDetection: reasoningSettings.reasoningFormatDetection || ({})
-    readonly property bool offUnsupported: (sideChat ? formatDetection.offSupported : backend.reasoningOffSupported) === false
+    readonly property bool offUnsupported: (selection ? formatDetection.offSupported : backend.reasoningOffSupported) === false
         && formatDetection.onObserved === true
     readonly property bool defaultReasoning: reasoningSettings.reasoningFormatAuto !== false
         && !offUnsupported && formatDetection.offVerified !== true
@@ -52,7 +60,7 @@ AnchoredPidPopup {
     onAboutToHide: { focus = false; dismissed() }
     onOpened: {
         modelSearch.forceActiveFocus()
-        if (!sideChat && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
+        if (!selection && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
     }
     onClosed: dismissed()
     component ModelChoice: Rectangle {
@@ -118,9 +126,10 @@ AnchoredPidPopup {
                         matches: (provider.name + " " + title + " " + subtitle).toLowerCase().includes(modelSearch.text.toLowerCase())
                         selected: !root.groupSelected && root.selectedProvider === provider.id && root.selectedModel === modelData.alias
                         onChosen: {
-                            const controller = root.sideChat || backend, providerId = provider.id, alias = modelData.alias
+                            const providerId = provider.id, alias = modelData.alias
                             root.close()
-                            controller.selectModel(providerId, alias)
+                            if (root.scopedModel !== null) root.modelRequested(providerId, alias)
+                            else (root.sideChat || backend).selectModel(providerId, alias)
                         }
                     }
                 }
@@ -129,10 +138,16 @@ AnchoredPidPopup {
                 objectName: "modelGroupOption"
                 width: modelList.width
                 title: I18n.t(root.sideChat ? "使用主会话模型" : "模型组")
-                matches: root.sideChat ? !!root.sideModel.overridden : backend.modelGroupReady === true &&
-                         (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
+                matches: root.sideChat ? !!root.selection.overridden : root.allowModelGroup
+                    && backend.modelGroupReady === true
+                    && (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
                 selected: !root.sideChat && root.groupSelected
-                onChosen: { root.close(); if (root.sideChat) root.sideChat.inheritModel(); else backend.selectModelGroup() }
+                onChosen: {
+                    root.close()
+                    if (root.sideChat) root.sideChat.inheritModel()
+                    else if (root.scopedModel !== null) root.groupRequested()
+                    else backend.selectModelGroup()
+                }
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
@@ -142,7 +157,7 @@ AnchoredPidPopup {
             visible: !root.groupSelected
             Layout.fillWidth: true; spacing: 3
             // Effective levels; detection results can replace them while the popup is open.
-            readonly property var levels: { backend.reasoningDetectionState; let values = ["off"]; for (const level of (root.sideModel ? root.sideModel.levels : backend.reasoningLevels)) values.push(level); return values }
+            readonly property var levels: ["off", ...(root.selection ? root.selection.levels || [] : backend.reasoningLevels)]
             RowLayout {
                 Layout.fillWidth: true
                 Text { text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
