@@ -90,7 +90,7 @@
 - 会话内子代理默认隔离 `general-purpose`。在 Pi Agent 配置目录的 `subagents-worktrees.json` 中设置 `{"worktreeAgents":["general-purpose"]}` 可选择类型，项目的 `.pi/subagents-worktrees.json` 可以覆盖该列表。会话内子代理结束后由配套包保存分支。
 
 
-悬浮小助手可读取 `widgets.docs`（`id: scheduled-tasks`），并通过 `widgets.call` 使用已启用的定时任务 Widget，为自己创建与管理全局计时器；通过 `widgets.result` 查看调用结果。默认目标就是它自己，仅能查看和修改目标为自己的全局计时器，不能改投其他智能体或前台会话。计时器保存稳定的助手身份，重启后仍可唤醒原助手；隐藏桌宠、停用绑定服务或删除助手时不会向别处投递。普通会话的计时器、共享配额及 Agent Bus 权限保持原有行为。
+定时任务 Widget 启用时，悬浮小助手直接调用 `scheduled_task` 创建和管理自己的全局计时器。默认目标就是它自己，仅能查看和修改目标为自己的全局计时器，不能改投其他智能体或前台会话。计时器保存稳定的助手身份，重启后仍可唤醒原助手；隐藏桌宠、停用绑定服务或删除助手时不会向别处投递。普通会话的计时器、共享配额及 Agent Bus 权限保持原有行为。
 
 
 ### 悬浮助手的 reminder()

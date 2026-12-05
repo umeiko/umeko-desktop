@@ -20,32 +20,33 @@ export function toolInventory(session, nativeDefinitions, blocked) {
     source:tool.sourceInfo?.path || tool.sourceInfo?.kind || "Pi"}));
 }
 
-const mediaSearchTerms = new Map([
+const directToolSearchTerms = new Map([
   ["audio_recognition", "voice speech audio recognition transcription transcribe ASR STT speech to text dictation 语音转写 语音识别 音频识别 语音转文字 听写"],
   ["voice_gen", "voice speech audio generation synthesis text to speech TTS narration read aloud 语音生成 语音合成 文字转语音 配音 朗读"],
   ["analyze_image", "image picture photo vision analysis visual understanding OCR 图像理解 图片分析 识图 看图 识字"],
   ["image_gen", "image picture photo generation text to image draw illustration 生图 图像生成 图片生成 文生图 画图"],
   ["video_gen", "video clip animation generation text to video 视频生成 生成视频 文生视频 动画"],
+  ["scheduled_task", "time timer schedule scheduled task delay later countdown reminder remind alarm wake wakeup notification recurring recurrence repeat periodic interval deadline snooze follow-up check back run later in seconds minutes tomorrow clock  时间 定时 定时器 定时任务 计时 计时器 倒计时 闹钟 提醒 唤醒 通知 稍后 过一会儿 秒 分钟 几点 今日 明早 明天 到点 延时 延迟 周期 循环 重复 定期 每隔 下次 回来检查 跟进"],
 ]);
 
-export function withMediaToolSearch(nativeExtension) {
+export function withDirectToolSearch(nativeExtension) {
   return pi => {
-    const activeMedia = () => {
+    const searchable = () => {
       const active = new Set(pi.getActiveTools());
       return new Set(pi.getAllTools().filter(tool => tool.exposure === "direct" &&
-        active.has(tool.name) && mediaSearchTerms.has(tool.name)).map(tool => tool.name));
+        active.has(tool.name) && directToolSearchTerms.has(tool.name)).map(tool => tool.name));
     };
-    // Present active media tools as candidates only inside the native ranker.
+    // Present searchable direct tools as candidates only inside the native ranker.
     // Their real exposure and active state stay unchanged.
     nativeExtension({
       getActiveTools() {
-        const media = activeMedia();
-        return pi.getActiveTools().filter(name => !media.has(name));
+        const direct = searchable();
+        return pi.getActiveTools().filter(name => !direct.has(name));
       },
       getAllTools() {
-        const media = activeMedia();
-        return pi.getAllTools().map(tool => media.has(tool.name)
-          ? {...tool, exposure: "deferred", description: tool.description + "\n" + mediaSearchTerms.get(tool.name)}
+        const direct = searchable();
+        return pi.getAllTools().map(tool => direct.has(tool.name)
+          ? {...tool, exposure: "deferred", description: tool.description + "\n" + directToolSearchTerms.get(tool.name)}
           : tool);
       },
       setActiveTools(names) {
@@ -56,10 +57,10 @@ export function withMediaToolSearch(nativeExtension) {
       registerTool(definition) {
         pi.registerTool({
           ...definition,
-          description: definition.description + "\nAlso finds already available Umeko media tools by name or capability.",
+          description: definition.description + "\nAlso finds already available Umeko media and scheduling tools by name or capability.",
           promptSnippet: "Find tools by name or capability and load deferred matches",
           async execute(...args) {
-            const active = activeMedia();
+            const active = searchable();
             const result = await definition.execute(...args);
             const matches = result.details.loaded;
             const available = matches.filter(name => active.has(name));

@@ -34,6 +34,7 @@ def find(name):
 
 art=component=None
 try:
+    assert backend.dismissProviderWelcome()
     QTest.qWait(300)
     welcome=find('welcomeMascot')
     assert welcome and welcome.property('loaded')

@@ -87,6 +87,8 @@ class GlobalAgents(QObject):
         for value in reversed(values[-64:]):
             if not isinstance(value,dict): continue
             row = {key:str(value.get(key,''))[:6000] for key in ('role','text','thinking','name')}
+            if value.get('scheduledWake') is True:
+                row.update(scheduledWake=True, text=str(value.get('text', ''))[:8000])
             if value.get('errorMessage'): row['errorMessage'] = str(value['errorMessage'])[:6000]
             for key in ('timestamp','stopReason','entryId'):
                 if key in value: row[key] = value[key] if key=='timestamp' else str(value[key])[:128]
@@ -674,7 +676,7 @@ class GlobalAgents(QObject):
             if not self.m.openPage('global-agents'):
                 self.creation_requests.pop(identifier);raise ValueError('无法打开全局子智能体 Widget')
         self.changed();self.save();return self.creation_result(row)
-    def execute(self, operation, args, caller, *, reply=None):
+    def execute(self, operation, args, caller, *, reply=None, timer_run_id=''):
         if not self.active: raise ValueError('全局子智能体服务未启用')
         if not caller: raise ValueError('智能体总线需要真实的会话身份')
         if operation == 'agent_bus.reply_to_groupchat':
@@ -723,6 +725,8 @@ class GlobalAgents(QObject):
                 self.requests.pop(key)
             identifier=uuid.uuid4().hex; row={'id':identifier,'source':identity,'target':target_id,'text':text,'status':'queued','sourceTitle':self.self_info(caller)['name'],'queueOrder':max([v.get('queueOrder',v['created']) for v in self.requests.values()]+[time.time()])+1,'created':time.time(),'deadline':time.time()+1800,'result':''}
             row.update(scope)
+            if timer_run_id:
+                row['timerRunId'] = timer_run_id
             self.requests[identifier]=row
             self.enqueue(target_id,row,'Agent Bus sender '+self.self_info(caller)['name']+' sent the task in structured data.task. Report through umeko_desktop agent_bus.reply with requestId='+identifier+', status=progress|completed|failed, result=your report. The originator awaits an explicit result. Follow your own permissions and user approvals.',True)
             self.changed(); return {'status':'accepted','requestId':identifier}
@@ -1021,6 +1025,8 @@ class GlobalAgents(QObject):
         except (ValueError,OSError):sender=''
         order=max([v.get('queueOrder',v['created']) for v in self.outbox.values()]+[v.get('queueOrder',v['created']) for v in self.requests.values()]+[time.time()])+1
         self.outbox[identifier]={'sourceTitle':sender,'queueOrder':order,'id':identifier,'target':target,'requestId':row['id'],'message':message[:8000],'wake':wake,'sent':0,'created':time.time(),'data':{'bridgeRequestId':row['id'],'source':row['source'],'target':row['target'],'status':row['status'],'task':row['text'],'result':row.get('result','')}}
+        if target == row['target'] and row.get('timerRunId'):
+            self.outbox[identifier]['data']['timerRunId'] = row['timerRunId']
         if row.get('access'):
             self.outbox[identifier]['data']['access'] = row['access']
         if row.get('worktree'):

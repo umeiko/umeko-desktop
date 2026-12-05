@@ -119,7 +119,8 @@ class ScheduledTaskHost:
                 elif not self.b._command_pi('widget-notify', caller, notification=notification):
                     raise ValueError('目标内核暂不可用 / Target kernel is unavailable')
             else:
-                accepted = self.m.global_agents.execute('agent_bus.dispatch', {'targetId': target, 'text': text}, caller)
+                accepted = self.m.global_agents.execute('agent_bus.dispatch', {'targetId': target, 'text': text}, caller,
+                                                        timer_run_id=key)
                 job['bus'] = accepted['requestId']
                 target_record = self.m.global_agents.records.get(target.removeprefix('agent:'))
                 if target_record:job['target_record'] = weakref.ref(target_record)

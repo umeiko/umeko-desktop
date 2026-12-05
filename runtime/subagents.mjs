@@ -81,14 +81,24 @@ function childEvent(event) {
     result:event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined};
 }
 
+function resumeCard(id, args, state, child) {
+  return {
+    id, resumeCall: true,
+    type: child?.type || args.subagent_type || "general-purpose",
+    task: String(args.prompt || child?.task || "").slice(0, 2000),
+    status: child?.status || ({ running: "running", done: "completed", error: "error" })[state] || "stopped",
+    ...(child?.avatarSlot !== undefined ? { avatarSlot: child.avatarSlot } : {}),
+    ...(child?.character ? { character: child.character } : {}),
+  };
+}
+
 export function projectSubagents(branch, messages) {
   const owners = new Map(messages.filter(row => row.role === "assistant").map(row => [row.entryId, row]));
   const calls = new Map();
   for (const entry of branch) {
     if (entry.type !== "message" || entry.message?.role !== "assistant") continue;
-    const owner = owners.get(entry.id);
-    if (!owner || !Array.isArray(entry.message.content)) continue;
-    for (const call of entry.message.content) if (call.type === "toolCall") calls.set(call.id, owner);
+    if (!Array.isArray(entry.message.content)) continue;
+    for (const call of entry.message.content) if (call.type === "toolCall") calls.set(call.id, entry.id);
   }
   const callOwner = id => {
     if (typeof id !== "string") return;
@@ -97,9 +107,11 @@ export function projectSubagents(branch, messages) {
     return [...calls.keys()].filter(call => id.startsWith(call + "/"))
       .sort((a, b) => b.length - a.length).map(call => calls.get(call))[0];
   };
-  const launches = new Set(branch.filter(entry => entry.type === "custom" &&
+  const continuations = new Map(branch.filter(entry => entry.type === "custom" &&
     entry.customType === "umeko-subagent-link" && entry.data?.version === 1 &&
-    typeof entry.data.toolCallId === "string").map(entry => entry.data.toolCallId));
+    typeof entry.data.toolCallId === "string" && typeof entry.data.subagentId === "string" &&
+    entry.data.subagentId.startsWith("subagent:")).map(entry => [entry.data.toolCallId, entry.data.subagentId]));
+  const launches = new Set();
   const children = new Map();
   let previousAssistant;
   for (const entry of branch) {
@@ -113,7 +125,8 @@ export function projectSubagents(branch, messages) {
         !snapshot.subagent || typeof snapshot.subagent !== "object") continue;
     let child = children.get(snapshot.id);
     if (!child) {
-      const owner = owners.get(data.ownerEntryId) || callOwner(data.toolCallId) || previousAssistant;
+      const ownerId = data.ownerEntryId || callOwner(data.toolCallId);
+      const owner = ownerId ? owners.get(ownerId) : previousAssistant;
       if (!owner) continue;
       const tools = owner.tools ||= [];
       const position = tools.findIndex(tool => tool.id === data.toolCallId);
@@ -125,8 +138,15 @@ export function projectSubagents(branch, messages) {
       path: snapshot.path || "" });
     if (typeof data.toolCallId === "string") launches.add(data.toolCallId);
   }
-  for (const row of messages) if (row.tools) row.tools = row.tools.filter(tool =>
-    !(tool.name === "subagent" && launches.has(tool.id) && !children.has(tool.id)));
+  for (const row of messages) if (row.tools) row.tools = row.tools.filter(tool => {
+    if (tool.name !== "subagent") return true;
+    const target = continuations.get(tool.id);
+    if (target) {
+      tool.subagent = resumeCard(target.slice("subagent:".length), tool.arguments || {}, tool.state);
+      return true;
+    }
+    return !launches.has(tool.id) || children.has(tool.id);
+  });
   return messages;
 }
 
@@ -606,6 +626,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     if (scope) scope.agentId = event.id;
     if (scope?.parentRun) parentRuns.set(event.id, scope.parentRun);
     const record = snapshot ?? (restoring.has(event.id) ? previous?.tool.subagent : getService?.()?.getRecord(event.id)) ?? {};
+    let continuation = previous?.continuation;
+    if (channel === "resuming") continuation = scope?.toolCallId && previous
+      ? { id: scope.toolCallId, args: scope.args || {} } : undefined;
     if (channel === "resuming" && scope?.toolCallId) {
       api?.appendEntry("umeko-subagent-link", { version: 1, toolCallId: scope.toolCallId,
         subagentId: "subagent:" + event.id });
@@ -621,9 +644,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     if (!Number.isInteger(tool.subagent.avatarSlot)) tool.subagent.avatarSlot = ensureSlot(event.id);
     if (record.avatarSlot !== undefined) tool.subagent.avatarSlot = record.avatarSlot;
     const owner = previous?.toolCallId || scope?.toolCallId;
-    if (JSON.stringify(previous?.tool) === JSON.stringify(tool)) return;
+    if (previous?.continuation === continuation && JSON.stringify(previous?.tool) === JSON.stringify(tool)) return;
     const ownerEntryId = previous?.ownerEntryId || scope?.ownerEntryId;
-    const row = { tool, toolCallId: owner, ownerEntryId };
+    const row = { tool, toolCallId: owner, ownerEntryId,
+      continuation: active.has(tool.subagent.status) ? continuation : undefined };
     rows.set(event.id, row);
     const before = previous?.tool.subagent;
     const after = tool.subagent;
@@ -634,6 +658,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     }
     emit({ type: "tool", id: tool.id, name: tool.name, args: tool.arguments,
       state: tool.state, result: tool.result, subagent: tool.subagent });
+    if (continuation && (continuation !== previous?.continuation || previous.tool.state !== tool.state)) {
+      emit({ type: "tool", id: continuation.id, name: tool.name, args: boundedArgs(continuation.args),
+        state: tool.state, result: tool.result, subagent: resumeCard(event.id, continuation.args, tool.state, tool.subagent) });
+    }
     for (const attach of [...pendingSessions]) attach();
     if (active.has(before?.status) && terminal.has(tool.subagent.status)) {
       const id = sessions.get(event.id)?.session.sessionManager.getSessionId();

@@ -27,10 +27,10 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
-import { createWidgetMessages, createLoopReview } from "./widget-messages.mjs";
+import { createWidgetMessages, createLoopReview, scheduledWakeView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
-import { blockedToolNames, toolInventory, withMediaToolSearch } from "./tool-visibility.mjs";
+import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
@@ -745,7 +745,14 @@ async function bindSession(session) {
     if (event.type === "queue_update") {
       inputQueue.sync(event.steering, event.followUp);
     }
-    if (event.type === "message_start" && event.message.role === "user") emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+    if (event.type === "message_start") {
+      if (event.message.role === "user")
+        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+      else if (event.message.role === "custom") {
+        const wake = scheduledWakeView(event.message);
+        if (wake) emit({type:"scheduled_wake", row:wake});
+      }
+    }
     // Keep the retry indicator visible as "Reconnecting..." while the retry
     // request is in flight, then clear it right before the assistant stream starts.
     if (event.type === "summarization_retry_attempt_start" && retryState.active) {
@@ -1168,6 +1175,9 @@ async function init(input) {
             {name:"cowork-tools",hidden:true,replaceable:false,factory:pi => coworkTools(pi, sideWorker ? [...coworkToolNames(input), SPEC_MAIN_CHAT] : coworkToolNames(input), webNetwork)},
             {name:"cowork-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
+          ...(!sideWorker && input.boundWidgetTools?.length ? [{
+            name:"widget-tools", builtin:true, replaceable:false, factory:pi => umekoControl.widgetToolsExtension(pi),
+          }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
@@ -1209,7 +1219,7 @@ async function init(input) {
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
-          { name: "tool-search", builtin: true, replaceable: true, factory: withMediaToolSearch(Pi.createToolSearchExtension()) },
+          { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
@@ -1310,7 +1320,7 @@ async function state() {
   const compactions = new Map();
   const candidates = branch.flatMap(e => {
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
-    if (automaticVisionView(e) || backgroundResultView(e)) return [e];
+    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && scheduledWakeView(e))) return [e];
     if (e.type !== "custom" || e.customType !== "umeko-compaction" || ![1, 2].includes(e.data?.version)) return [];
     if (e.data.version === 1) return [e];
     if (compactions.has(e.data.eventId)) {
@@ -1327,6 +1337,8 @@ async function state() {
   const messages = projectSubagents(branch, selected.map(e => {
     if (e.customType === AUTO_VISION_ENTRY) return automaticVisionView(e);
     if (e.customType === backgroundResultType) return backgroundResultView(e);
+    if (e.type === "custom_message")
+      return {...scheduledWakeView(e), entryId:e.id, timestamp:e.timestamp};
     if (e.type === "custom") return { role: "assistant", text: e.data.version === 1 ? compactionText(e.data) : "", customType: e.customType,
       compaction: e.data, entryId: e.id, timestamp: e.timestamp };
     const message = e.message;
@@ -1362,7 +1374,7 @@ async function state() {
   const file = manager.getSessionFile();
   emit({ type: "state", session: { id: manager.getSessionId(), file: file && existsSync(file) ? file : undefined,
     title: manager.getSessionName() || messages.find(m => m.role === "user")?.text.slice(0, 28) || "新会话", workspace: manager.getCwd() },
-    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities(),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
