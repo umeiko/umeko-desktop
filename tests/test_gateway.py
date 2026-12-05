@@ -11,8 +11,9 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
-from app.gateway import Gateway, LocalServer, validate_base_url
+from app.gateway import Gateway, GatewayHttpServer, LocalServer, validate_base_url
 from app.integration import Completion, UnconfiguredAdapter
 from app.pi_runtime import node_executable, verify_runtime
 from app.storage import Store
@@ -62,6 +63,14 @@ class GatewayTests(unittest.TestCase):
 
     def payload(self, **kwargs):
         return {"model": "umeko-default", "messages": [{"role": "user", "content": "你好"}], **kwargs}
+
+    def test_gateway_binds_numeric_addresses_without_reverse_dns(self):
+        for host in ("127.0.0.1", "0.0.0.0"):
+            with self.subTest(host=host), patch("socket.getfqdn", side_effect=AssertionError("Reverse DNS at bind")):
+                with GatewayHttpServer((host, 0), BaseHTTPRequestHandler) as server:
+                    self.assertEqual(server.server_name, host)
+                    self.assertEqual(server.server_port, server.server_address[1])
+                    self.assertGreater(server.server_port, 0)
 
     def test_requires_key(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:

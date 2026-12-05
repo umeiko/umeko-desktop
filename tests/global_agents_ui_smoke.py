@@ -401,17 +401,23 @@ try:
     wait(lambda: g.agents[kazuhiko['id']]['model'] == 'fixture' and not skill_record.busy
          and not find('createGlobalAgentDialog').property('opened'), 'The selected model did not save with the settings')
     window.resize(1580, 680)
-    QTest.qWait(180)
-    assert QMetaObject.invokeMethod(page, 'form', Q_ARG('QVariant', kazuhiko['id']))
-    wait(lambda: find('createGlobalAgentDialog').property('opened'), 'Clear-history settings did not open')
+    wait(lambda: evaluate(page, 'state.agents.some(agent => agent.id === ' + json.dumps(kazuhiko['id'])
+         + ' && agent.model === "fixture" && !agent.busy)')[0], 'Settings did not refresh after the node reload')
+    wait(lambda: find('openGlobalAgentSettings').isVisible(), 'The settings action did not become available')
+    click('openGlobalAgentSettings')
+    wait(lambda: find('createGlobalAgentDialog').property('opened')
+         and find('clearGlobalAgentHistory').isVisible(), 'The editable clear-history settings did not open')
     scroll = find('globalAgentFormScroll')
     clear_button = find('clearGlobalAgentHistory')
+    wait(lambda: evaluate(scroll, 'contentHeight > contentItem.height && contentItem.atYBeginning')[0],
+         'The shortened settings viewport did not settle at the top')
+
     def clear_in_view():
         center = clear_button.mapToItem(scroll, clear_button.boundingRect().center())
         return scroll.boundingRect().contains(center)
-    evaluate(scroll, 'contentItem.contentY = contentItem.originY')
+
     assert not clear_in_view(), 'The clear button should scroll with the form'
-    evaluate(scroll, 'contentItem.contentY = contentItem.originY + Math.max(0,contentHeight-contentItem.height)')
+    evaluate(scroll, 'contentItem.contentY = contentItem.originY + contentItem.contentHeight - contentItem.height')
     wait(clear_in_view, 'Scrolling did not reveal the clear button')
     click('clearGlobalAgentHistory')
     wait(lambda: find('clearGlobalAgentHistoryDialog').property('opened'), 'Missing clear-history confirmation')
