@@ -42,7 +42,7 @@ import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
+import { readFileSync, existsSync, statSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
 import { join, resolve, dirname, basename, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -100,7 +100,7 @@ const remoteToolsApi = {
 };
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
-const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
+const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
   getShellConfig(shellPath) {
     if (windowsSandbox?.enabled) {
       const root = windowsSandbox.gitRoot;
@@ -117,8 +117,6 @@ const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
     return { ...sandboxCommand({ ...command, cwd: workspace, workspace, policy }), cwd: workspace };
   },
 });
-globalThis[Symbol.for("umeko:forget-child-shell-environment")] = ctx =>
-  shellSnapshots.forget(ctx.sessionManager.getSessionId());
 function shellSnapshotExtension(getShellPath) {
   return pi => {
     pi.on("session_start", (_event, ctx) => shellSnapshots.begin(ctx.sessionManager.getSessionId(), getShellPath()));
@@ -957,6 +955,9 @@ async function reloadSession(session) {
 async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
+  const cwd = manager.getCwd();
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error("子代理原有的工作目录已不存在。");
   const model = modelRuntime.getModel("umeko", context?.model || runtime.session.model?.id);
   if (!model) throw new Error("原子代理使用的模型已不在供应商配置中。");
   const profile = config.cowork ? coworkSubagentFromPrompt(context?.systemPrompt) : undefined;
@@ -1014,7 +1015,6 @@ async function restoreSubagentSession(child, context, customTools) {
       shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
   } catch (error) {
     await session.dispose();
-    shellSnapshots.forget(id);
     throw error;
   }
   return session;
