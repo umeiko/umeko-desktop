@@ -17,6 +17,10 @@ Rectangle {
     signal sideConfigureVoiceInput()
     readonly property bool sideInputFocused: !!sideSurface.item && sideSurface.item.inputFocused
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
+    readonly property var documentEditor: backend.documentPreview.editor
+    readonly property var editState: documentEditor.state
+    readonly property bool documentEditing: mode === "document" && backend.cowork.active && editState.editing
+    readonly property bool documentInputFocused: documentEditing && !!documentEditSurface.item && documentEditSurface.item.inputFocused
     property string documentPath: ""
     property string previewWidget: ""
     property var previewConversation: null
@@ -61,6 +65,13 @@ Rectangle {
         documentPath = item.path; pageTitle = item.title || item.name || item.path.split(/[\\/]/).pop()
         mode = "document"; opened = true
         backend.documentPreview.load(documentPath, item.kind || "file")
+    }
+    function finishDocumentEdit(discard) {
+        const path = documentPath
+        const kind = backend.documentPreview.state.kind || "file"
+        if (discard) documentEditor.discard()
+        else documentEditor.preview()
+        backend.documentPreview.load(path, kind)
     }
     function returnFromDocument() {
         const source = previewWidget
@@ -115,7 +126,7 @@ Rectangle {
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32
         height: visible ? Theme.control(39) : 0
-        visible: pane.mode === "document" && ["markdown","html"].includes(backend.documentPreview.state.fileType || "")
+        visible: pane.mode === "document" && !pane.documentEditing && ["markdown","html"].includes(backend.documentPreview.state.fileType || "")
         Row { spacing: 3; anchors.verticalCenter: parent.verticalCenter
             Repeater {
                 model: ["source","rendered"]
@@ -139,8 +150,31 @@ Rectangle {
         Text { font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: fileActions.left; anchors.verticalCenter: parent.verticalCenter; text: pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
-            ActionButton { objectName: "copyDocumentPreviewButton"; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
+            ActionButton {
+                objectName: "editDocumentPreviewButton"
+                visible: backend.cowork.active && pane.editState.available && !pane.documentEditing
+                text: pane.editState.dirty ? (backend.language === "en" ? "Resume draft" : "恢复草稿") : I18n.t("编辑")
+                enabled: !pane.editState.busy && !backend.documentPreview.state.busy && !backend.documentPreview.state.error
+                quiet: true; height: Theme.control(30); glyph: "edit"
+                onClicked: pane.documentEditor.begin()
+            }
+            ActionButton { objectName: "copyDocumentPreviewButton"; visible: !pane.documentEditing; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
             ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.openChatboxPath(pane.documentPath, false) }
+        }
+    }
+    Item {
+        id: editOpenError
+        objectName: "documentEditOpenError"
+        x: 12; y: fileToolbar.y + fileToolbar.height; width: parent.width - 24
+        readonly property bool hasError: pane.mode === "document" && backend.cowork.active && !pane.documentEditing && !!pane.editState.error
+        visible: hasError
+        height: hasError ? editOpenErrorLabel.contentHeight + 6 : 0
+        Text {
+            id: editOpenErrorLabel
+            width: parent.width
+            text: editOpenError.hasError ? pane.documentEditor.errorText(pane.editState.error, backend.language) : ""
+            textFormat: Text.PlainText; wrapMode: Text.Wrap
+            color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
         }
     }
     Rectangle { x: 1; y: toolbar.y + toolbar.height; width: parent.width - 1; height: 1; color: Theme.line; visible: pane.mode !== "subagent" && pane.mode !== "side" }
@@ -181,11 +215,23 @@ Rectangle {
     }
     Loader {
         id: documentSurface; objectName: "documentSurfaceLoader"
-        x: 1; y: fileToolbar.y + fileToolbar.height + 1
+        x: 1; y: editOpenError.y + editOpenError.height + 1
         width: Math.max(0, pane.preferredWidth - 1); height: parent.height - y
-        active: pane.opened && pane.mode === "document"; visible: !pane.blocked
+        active: pane.opened && pane.mode === "document"; visible: !pane.blocked && !pane.documentEditing
         source: active ? "DocumentSurface.qml" : ""
         onLoaded: item.browserAllowed = Qt.binding(function() { return pane.live })
+    }
+    Loader {
+        id: documentEditSurface
+        objectName: "documentEditSurfaceLoader"
+        anchors.fill: documentSurface
+        active: pane.opened && pane.documentEditing
+        visible: !pane.blocked
+        sourceComponent: DocumentEditSurface {
+            editor: pane.documentEditor
+            onPreviewRequested: pane.finishDocumentEdit(false)
+            onDiscardRequested: pane.finishDocumentEdit(true)
+        }
     }
     Connections {
         target: surface.item
