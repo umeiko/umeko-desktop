@@ -43,6 +43,12 @@ def click(name):
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,point);QTest.qWait(80)
     assert spy.count()==1,(name,'click was not delivered')
 def ready():return find('piManagerWidget') is not None and not find('piManagerWidget').property('working') and not backend._view.busy and not backend.kernelBusy
+def scheduled_tool_ready(enabled):
+    switch = find('piToolSwitch_scheduled_task')
+    record = backend._view
+    return (ready() and not record.stale and switch is not None and switch.isVisible()
+            and switch.isEnabled() and switch.property('checked') == enabled
+            and ('scheduled_task' in record.resources['tools']) == enabled)
 def profile():
     page=find('piManagerWidget')
     if page is None:return {}
@@ -70,14 +76,11 @@ try:
     search.setProperty('text', 'widget-tools')
     wait(lambda:find('piExtension_'+widget_tools['id']) is not None and ready(), 'Widget tools extension not found')
     click('piExtension_'+widget_tools['id'])
-    wait(lambda:find('piToolSwitch_scheduled_task') is not None and ready(), 'Scheduled Tasks switch not shown')
+    wait(lambda:scheduled_tool_ready(True), 'Scheduled Tasks switch not shown')
     click('piToolSwitch_scheduled_task')
-    wait(lambda:ready() and not backend._view.stale
-         and 'scheduled_task' not in backend._view.resources['tools'], 'Scheduled Tasks tool was not excluded')
-    switch = find('piToolSwitch_scheduled_task')
-    assert switch is not None and switch.isVisible() and switch.isEnabled() and not switch.property('checked')
+    wait(lambda:scheduled_tool_ready(False), 'Disabled Scheduled Tasks switch did not remain available')
     click('piToolSwitch_scheduled_task')
-    wait(lambda:ready() and 'scheduled_task' in backend._view.resources['tools'], 'Scheduled Tasks tool did not re-enable')
+    wait(lambda:scheduled_tool_ready(True), 'Scheduled Tasks tool did not re-enable')
     click('piPreset_full')
     wait(lambda:ready() and profile()['preset']=='full', 'Full preset did not restore after Widget tools test')
     remote_tools = {'remote_command', 'remote_files', 'remote_network'}
