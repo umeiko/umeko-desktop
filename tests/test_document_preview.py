@@ -1,3 +1,4 @@
+import codecs
 import tempfile
 import threading
 import time
@@ -6,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QTest
-from app.document_preview import DocumentPreview, read_preview, document_kind
+from app.document_preview import READ_LIMIT, DocumentPreview, read_preview, document_kind
 from app.document_blocks import source_blocks, parse_markdown
 
 
@@ -157,17 +158,26 @@ class DocumentPreviewTests(unittest.TestCase):
             # A prefix cut may land inside a multi-byte character: strict decodings
             # must not fail, the partial trailing character is dropped (no U+FFFD),
             # and the long line is bounded like any other preview.
-            path.write_bytes('中'.encode('gbk') * (256 * 1024 // 2 + 1))
+            path.write_bytes(b'A' + '中'.encode('gbk') * (READ_LIMIT // 2 + 1))
             result = read_preview(str(path))
             self.assertTrue(result['truncated'])
             self.assertNotIn('\ufffd', result['text'])
-            self.assertTrue(result['text'].startswith('中' * 200))
+            self.assertTrue(result['text'].startswith('A' + '中' * 200))
             # Bytes that are valid in neither encoding keep the legacy replacement
             # behavior instead of an error.
             path.write_bytes(b'\xff\xff\xff\xffab')
             result = read_preview(str(path))
             self.assertNotIn('error', result)
             self.assertIn('\ufffd', result['text'])
+
+    def test_utf8_bom_keeps_utf8_even_with_invalid_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'utf8.txt'
+            path.write_text('中文\nhello', encoding='utf-8-sig')
+            self.assertEqual(read_preview(str(path))['text'], '中文\nhello')
+
+            path.write_bytes(codecs.BOM_UTF8 + b'\x81A')
+            self.assertEqual(read_preview(str(path))['text'], '\ufffdA')
 
     def test_one_reader_latest_request_and_cancellation_keep_ui_responsive(self):
         app = QCoreApplication.instance() or QCoreApplication([])
