@@ -52,6 +52,24 @@ class PreviewReleaseTests(unittest.TestCase):
         self.assertEqual(len(list(self.output.iterdir())), 4)
         self.assertEqual(len((self.output / 'SHA256SUMS.txt').read_text().splitlines()), 3)
 
+    def test_windows_release_publishes_only_the_verified_ora_plugin(self):
+        metadata, report = self.fixture()
+        name = 'umeiko.umeko-0.6.9-x86_64-pc-windows-msvc.orax'
+        archive = metadata.with_name(name)
+        archive.write_bytes(b'Ora plugin fixture')
+        sha256 = digest(archive)
+        metadata.with_name(name + '.sha256').write_text(f'{sha256}  {name}\n', encoding='ascii')
+        report['oraPlugin'] = dict(name=name, sha256=sha256, size=archive.stat().st_size)
+        metadata.write_text(json.dumps(report), encoding='utf-8')
+
+        collect_assets(self.incoming, self.output, ['windows-x64'], COMMIT)
+        self.assertEqual(digest(self.output / name), sha256)
+        self.assertIn(f'{sha256}  {name}', (self.output / 'SHA256SUMS.txt').read_text())
+
+        archive.write_bytes(b'Tampered plugin!!!')
+        with self.assertRaisesRegex(ValueError, 'Wrong digest'):
+            collect_assets(self.incoming, self.root / 'tampered', ['windows-x64'], COMMIT)
+
     def test_multiple_platforms_include_both_macos_archives(self):
         platforms = ['linux-x64', 'macos-arm64', 'macos-x64']
         for platform in platforms:

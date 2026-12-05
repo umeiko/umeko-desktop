@@ -153,11 +153,22 @@ class PiManagement(QObject):
                 and record.resources.get('remoteWorkspaceEnabled', False)
                 == self.controller.store.data['desktop']['remoteWorkspaceEnabled'])
 
+    def _capability_catalog(self, record):
+        from .pi_capabilities import catalog
+        owner = 'builtin:widget-tools'
+        registered = [tool for tool in catalog(record.resources) if tool['owner'] != owner]
+        # Widget declarations remain configurable while Pi excludes the tool.
+        widgets = [{"name": tool["name"], "description": tool["description"], "owner": owner,
+                    "source": owner, "exposure": "direct"}
+                   for tool in self.controller.desktopPlugins.widget_tools.configurable(record)]
+        return list({tool['name']: tool for tool in [*registered, *widgets]}.values())
+
     def capability_extensions(self):
-        from .pi_capabilities import catalog,plugin_enabled,tool_enabled
-        record=self.controller._view;profile=self.capability_profile();tools=catalog(record.resources)
+        from .pi_capabilities import plugin_enabled,tool_enabled
+        record=self.controller._view;profile=self.capability_profile()
         if getattr(record, 'cowork', ''):
             return self._cowork_capabilities(record)
+        tools=self._capability_catalog(record)
         rows=[{'id':'builtin:pi-tools','path':'native','name':'Pi 原生工具','source':'native','scope':'session','enabled':True,
                'info':{'icon':'code','origin':'pi','bundled':True,'description':'read · bash · powershell · edit · write · grep · find · ls'}},*copy.deepcopy(self._extensions)]
         total = next((i for i, row in enumerate(rows) if row['path'] == 'builtin:mcp'), None)
@@ -198,7 +209,7 @@ class PiManagement(QObject):
         return rows
 
     def capability_tools(self,identifier,query='',offset=0,limit=100):
-        from .pi_capabilities import catalog,plugin_enabled,tool_enabled
+        from .pi_capabilities import plugin_enabled,tool_enabled
         row=next((r for r in self.capability_extensions() if r['id']==('builtin:pi-tools' if identifier=='native' else identifier)),None)
         if row is None:raise ValueError('Refresh the current extension catalog first')
         record=self.controller._view;profile=self.capability_profile();source=row['path'];fallback=row['sessionEnabled']
@@ -209,20 +220,20 @@ class PiManagement(QObject):
                     'profile': profile, 'loading': False, 'sessionEnabled': row['sessionEnabled']}
         prefix = 'mcp__' + source.removeprefix('mcp:').replace('-', '_') + '__' if source.startswith('mcp:') else ''
         tools=[{'name':t['name'][:256],'label':t.get('shortName') or t['name'].removeprefix(prefix),'description':t.get('description','')[:1024],'enabled':tool_enabled(profile,t,fallback) and t.get('exposure')!='hidden','visible':tool_enabled(profile,t,fallback) and t.get('exposure')!='hidden','editable':row['sessionEnabled'] and t.get('exposure')!='hidden','owner':source}
-            for t in catalog(record.resources) if t['owner']==source and (not query or query.casefold() in (t['name']+' '+t.get('description','')).casefold())]
+            for t in self._capability_catalog(record) if t['owner']==source and (not query or query.casefold() in (t['name']+' '+t.get('description','')).casefold())]
         return {'tools':tools[offset:offset+limit],'total':len(tools),'hasMore':offset+limit<len(tools),'profile':profile,
                 'loading':record.busy and record.action=='inspect','sessionEnabled':plugin_enabled(profile,source,fallback)}
 
     def configure_capabilities(self,action,args):
-        from .pi_capabilities import change,catalog,tool_enabled,CORE
+        from .pi_capabilities import change,tool_enabled
         c=self.controller;record=c._view
         if record.busy or record.subagents_active or self._busy or c.kernelBusy:raise ValueError('当前会话正在运行，请在任务结束后调整工具')
         if record.global_agent:raise ValueError('当前会话的运行边界不允许修改工具配置')
         if getattr(record, 'cowork', ''):raise ValueError('请在 Coworker 编辑器中调整角色工具')
         previous=copy.deepcopy((record.pi_capabilities,record.blocked_tools,record.resources,c.store.data['sessionMeta'].get(record.id,{})))
         try:
-            record.pi_capabilities=change(self.capability_profile(),action,args,self.capability_extensions(),record.resources)
-            definitions=catalog(record.resources)
+            definitions=self._capability_catalog(record)
+            record.pi_capabilities=change(self.capability_profile(),action,args,self.capability_extensions(),{'toolCatalog':definitions})
             record.blocked_tools=[t['name'] for t in definitions if not tool_enabled(record.pi_capabilities,t)]
             for t in record.resources.get('allTools',[]):
                 t['visible']=tool_enabled(record.pi_capabilities,next((d for d in definitions if d['name']==t['name']),t)) and t.get('exposure')!='hidden'

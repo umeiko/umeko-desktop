@@ -89,6 +89,7 @@ def click(item):
 
 
 try:
+    assert backend.dismissProviderWelcome()
     QTest.qWait(200)
     window.resize(1600, 1000)
     record = backend._view

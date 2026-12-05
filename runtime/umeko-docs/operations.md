@@ -6,7 +6,7 @@
 
 `pi.run` 的 `arguments.command` 可传 Pi 管理命令、斜杠命令或 `!<Bash 命令>`。`!` 后的命令使用当前会话的 Bash 工具，沿用工具审批、工作区和 Windows 沙箱设置。
 
-只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`。
+只读及组合操作：`help`、`operations.list`、`batch`、`settings.get`、`providers.list`、`models.list`、`characters.list`、`characters.get`、`characters.config`、`plugins.list`、`plugins.getConfig`、`themes.list`、`themes.prompt`、`projects.list`、`sessions.list`、`sessions.get`、`mcp.get`、`status.get`、`jobs.get`、`system.get`。
 
 会话专用：`models.select(provider, model, sessionId?)`、`sessions.reasoning(value, sessionId?)`。缺省关联调用会话。
 
@@ -15,6 +15,7 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `generation.get` | 无 | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
 | `providers.addCommon` | `preset: string`, `key: string`, `alias: string=""`, `region: string="cn"` | 无 | 否 |
@@ -40,10 +41,6 @@
 | `appearance.fontFamily`（仅 python） | `family: string` | 无 | 否 |
 | `appearance.lineSpacing`（仅 python） | `spacing: string` | 无 | 否 |
 | `sessions.cache`（仅 python） | `size: integer` | 无 | 否 |
-| `sessions.backend`（仅 python） | `value: string` | view | 否 |
-| `sessions.dshModel`（仅 python） | `value: string` | view | 否 |
-| `dsh.path`（仅 python） | `path: string` | 无 | 否 |
-| `dsh.useOwnConfig`（仅 python） | `enabled: boolean` | 无 | 否 |
 | `desktop.startup`（仅 python） | `umeko: boolean`, `proxy: boolean` | 无 | 否 |
 | `network.requestHeaders`（仅 python） | `headers: json` | 无 | 否 |
 | `network.remoteSharing`（仅 python） | `enabled: boolean` | 无 | 否 |
@@ -85,6 +82,7 @@
 | `plugins.refreshModels` | `id: string` | provider | 是 |
 | `plugins.config` | `id: string`, `config: json` | provider | 否 |
 | `plugins.models` | `id: string`, `models: json` | provider | 否 |
+| `plugins.generationModels` | `id: string`, `kind: string`, `config: json` | provider | 否 |
 | `plugins.resource` | `kind: string` | 无 | 否 |
 | `plugins.exportResource` | `kind: string`, `path: string` | 无 | 否 |
 | `widgets.list`（仅 python） | `activeOnly: boolean=false` | 无 | 否 |
@@ -164,4 +162,26 @@ reasoningEffort 省略或空字符串时保留当前配置；inherit 删除配�
 
 Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。
 
-`plugins.*` 管理 Provider 插件；`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`widget`、`agents` 或 `command_rules`。
+`generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。
+
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`widget`、`agents` 或 `command_rules`。
+
+### `system.get`
+
+用 `{"operation":"system.get","arguments":{}}` 在会话中单独查询本机 Umeko。远程工作区也返回本机数据。这个操作需要会话回复通道，不能放在批量操作、侧聊或 Widget 调用中。需要会话标题时另查 `sessions.get`。
+
+| 返回字段 | 含义 |
+| --- | --- |
+| `ok`、`operation`、`error` | 成功标志、操作名和失败说明。失败时保留已经采到的字段。 |
+| `umekoVersion`、`piVersion`、`osVersion` | Umeko、Pi 和操作系统版本。 |
+| `umekoUptimeMs`、`osUptimeMs` | 从 Umeko 主进程启动、从系统开机起经过的毫秒。系统无法读取时为 `null`。 |
+| `instances` | `piProcesses`、`globalAgents`、`commandHosts`、`terminalHosts`、`widgetHosts`、`scheduledTaskHosts`、`mcpServers`、`backgroundCommands`、`commandProcesses`、`otherChildProcesses`。计数按进程角色互斥。后台命令按命令宿主下的命令根进程计数，其后代归 `commandProcesses`。 |
+| `processes[]` | 每行包含 `pid`、`executableName`（文件名）、`role`、`workingSetBytes`（驻留物理内存）、`privateBytes`（Windows 私有提交内存，其他系统为 `null`）、`cpuPercentOfMachine`（整机 CPU 百分比 0–100）、`cpuTimeMs`（进程累计 CPU 毫秒）。 |
+| Pi 进程附加字段 | `sessionId`、`sessionKind`、`busy`、`subagentsByStatus`（`running`、`queued`、`completed`、`error`、`stopped`）、`subagentsLoadedByStatus`（实际在内存中的五类计数）、`subagentsLoadedInMemory`（其中已结束的总数）、`subagentsMemoryQueryUnavailable`（查询不可用标志）。Pi 两秒内没有回复时，两个内存计数字段均为 `null`。 |
+| `memory` | `sampledAtUnixMs`（采样时间）、`machineTotalBytes`、`machineAvailableBytes`、`machineUsedPercent`、`umekoWorkingSetBytes`、`umekoPrivateBytes`（仅 Windows）。进程工作集相加时，共享页面可被多次计入。 |
+| `cpu` | 一秒采样的 `windowStartUnixMs`、`windowEndUnixMs` 和 `logicalCores`。例如 8 个逻辑核心上跑满一个核心约为 12.5%。 |
+| `storage` | `measuredAtUnixMs`（遍历开始时间）、`totalBytes`、`fileCount`、`diskFreeBytes`（无法获取时为 `null`）、`cacheHit`、`skippedEntries`、`complete`、`limitReached`（`time`、`entryCount` 或 `null`）。 |
+| `storage.categories` | `conversationRecords`、`diagnostics`、`logs`、`backgroundJobLogs`、`runtimeCaches`、`pluginsAndExtensions`、`temporary`、`other`，每项含 `bytes` 和 `files`，合计为数据目录总量。 |
+| `storage.outsideDataDirectory` | `piAgent`、`backgroundJobLogs`、`temporary` 各自的 `bytes`、`files`。路径通过类别表示，另计于数据目录总量之外。 |
+
+存储按文件逻辑大小计数，跳过符号链接和目录联接，每条硬链接路径各计一次。遍历达到 20 秒或 200,000 个目录项时返回已累计的值。完成的遍历结果缓存 60 秒，每次调用重新查询磁盘剩余空间。整个采集程序在 30 秒后结束，返回已经采好的字段和错误。

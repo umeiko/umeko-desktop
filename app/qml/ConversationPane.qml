@@ -1198,12 +1198,12 @@ Item {
                     property int index: rowShell.index
                     readonly property bool compactionNotice: modelData.customType === "umeko-compaction"
                     readonly property bool asyncCompactionNotice: modelData.customType === "umeko-async-compaction"
-                    readonly property bool dshInterruptionNotice: modelData.customType === "umeko-dsh-interruption"
+                    readonly property bool interruptionNotice: modelData.customType === "umeko-interruption"
                     readonly property bool gatewayContinuationNotice: modelData.customType === "umeko-gateway-continuation"
                     readonly property bool networkRetryNotice: modelData.customType === "umeko-network-retry"
                     readonly property bool backgroundJobNotice: modelData.customType === "umeko-background-job-result"
                     property bool backgroundJobExpanded: false
-                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || dshInterruptionNotice
+                    readonly property bool statusNotice: compactionNotice || asyncCompactionNotice || interruptionNotice
                         || gatewayContinuationNotice || networkRetryNotice || backgroundJobNotice
                     readonly property point hoverPoint: chatSelection.mapToItem(messageRow, chatSelection.pointer.x, chatSelection.pointer.y)
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
@@ -1264,6 +1264,8 @@ Item {
                                 activity: modelData.activity || []
                                 selectionController: chatSelection
                                 messageIndex: messageRow.index
+                                liveReply: pane.current && pane.running && modelData.role === "assistant"
+                                    && messageRow.index === conversation.count - 1
                             }
                             Text {
                                 objectName: "partialIncompleteNotice_" + messageRow.index
@@ -1283,6 +1285,7 @@ Item {
                                 visible: active
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
+                                    scheduledWake: !!modelData.scheduledWake
                                     attachments: modelData.attachments || []
                                     selectionController: chatSelection
                                     messageIndex: messageRow.index
@@ -1303,7 +1306,7 @@ Item {
                     }
                     Loader {
                         readonly property bool showDetails: (modelData.diagnosticId || "").length > 0
-                        readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
+                        readonly property bool showStagedContinue: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
                         active: !modelData._loading && !messageRow.statusNotice && !!modelData.error && (showDetails || showStagedContinue)
                         visible: active
                         x: 33
@@ -1320,7 +1323,7 @@ Item {
                             }
                             ActionButton {
                                 objectName: "stagedContinue_" + messageRow.index
-                                visible: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && backend.sessionBackend !== "dsh"
+                                visible: !pane.messagePrefix && !!modelData.stagedContinueAvailable && messageRow.index === conversation.count - 1 && !pane.busy && !backend.historyOnly
                                 selectionController: chatSelection
                                 text: I18n.t("分阶段继续")
                                 glyph: "layers"
@@ -1330,13 +1333,12 @@ Item {
                         }
                     }
                     Text {
-                        objectName: "dshInterruptionNotice_" + messageRow.index
+                        objectName: "interruptionNotice_" + messageRow.index
                         x: 33
                         width: parent.width - 33
                         height: Math.max(Theme.control(24), implicitHeight)
-                        visible: !modelData._loading && messageRow.dshInterruptionNotice
-                        // Saved items may still hold the full model instruction; users see the short status.
-                        text: messageRow.dshInterruptionNotice ? I18n.t("已停止上一条请求") : ""
+                        visible: !modelData._loading && messageRow.interruptionNotice
+                        text: messageRow.interruptionNotice ? I18n.t("已停止上一条请求") : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         verticalAlignment: Text.AlignVCenter
@@ -1621,7 +1623,7 @@ Item {
                     Loader {
                         id: closingMascot
                         readonly property string mascotName: pane.messagePrefix === "subagent" ? "subagentReplyMascot_" + messageRow.index : "replyEndMascot_" + messageRow.index
-                        readonly property bool eligible: !pane.officeMode && pane.controller.sessionBackend !== "dsh" && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
+                        readonly property bool eligible: !pane.officeMode && (pane.controller !== backend || !backend.historyOnly) && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
                         property bool created: false
                         objectName: active ? "" : mascotName
                         width: Character.id === "doubao" ? Theme.icon(72) : 56

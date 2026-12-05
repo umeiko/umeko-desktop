@@ -45,13 +45,9 @@ test('policy change automatically initializes a new MCP client before the next c
       return transport(trace, policy);
     },
     createExtension: options => pi => {
-      pi.registerCommand('mcp', { handler: async args => {
-        assert.equal(args, 'reconnect local');
-        await connection.reconnect();
-      } });
       pi.on('session_start', async () => {
-        connection = new McpServerConnection({ entry, cwd: process.cwd(), createTransport: options.createTransport,
-          credentials: {}, onTools() {} });
+        connection = options.acquireConnection({ entry, cwd: process.cwd(), credentials: {}, onTools() {} },
+          values => new McpServerConnection(values));
         await connection.getClient();
       });
     },
@@ -81,6 +77,47 @@ test('policy change automatically initializes a new MCP client before the next c
   assert.deepEqual(trace.filter(([method]) => method === 'initialize'), [['initialize', 'off'], ['initialize', 'on']]);
   assert.deepEqual(trace.filter(([method]) => method === 'tools/call'), [['tools/call', 'off'], ['tools/call', 'on']]);
   await connection.close();
+});
+
+test('Windows policy reconnects child-only servers after the primary closes', async t => {
+  const trace = [];
+  let policy = 'off';
+  const adapter = createWindowsSandboxMcp({
+    platform: 'win32',
+    loadConfig: ctx => ({ servers: ctx.servers }),
+    createTransport() { throw new Error('Local transport bypassed preparation'); },
+    async prepareTransport() { return transport(trace, policy); },
+    createExtension: options => pi => {
+      let leases = [];
+      pi.on('session_start', async (_event, ctx) => {
+        leases = options.loadConfig(ctx).servers.map(entry => options.acquireConnection({
+          entry, cwd: process.cwd(), credentials: {},
+        }, values => new McpServerConnection(values)));
+        await Promise.all(leases.map(lease => lease.getClient()));
+        ctx.leases = leases;
+      });
+      pi.on('session_shutdown', () => Promise.all(leases.map(lease => lease.close())));
+    },
+  });
+  const launch = async (extension, names) => {
+    const events = new Map();
+    const ctx = { servers: names.map(name => ({ name, config: { command: 'fixture' } })) };
+    extension({ on(name, fn) { events.set(name, fn); } });
+    const stop = () => events.get('session_shutdown')();
+    t.after(stop);
+    await events.get('session_start')({}, ctx);
+    return { ...ctx, stop };
+  };
+  const parent = await launch(adapter.extension, ['parent']);
+  const child = await launch(adapter.extensionFor(ctx => ({ servers: ctx.servers })), ['child']);
+  const [lease] = child.leases;
+  await parent.stop();
+  assert.equal((await lease.callTool('action', {})).content[0].text, 'off');
+  policy = 'on';
+  await adapter.invalidate();
+  assert.equal((await lease.callTool('action', {})).content[0].text, 'on');
+  assert.deepEqual(trace.filter(([method]) => method === 'initialize'),
+    [['initialize', 'off'], ['initialize', 'off'], ['initialize', 'on']]);
 });
 
 test('HTTP and non-Windows transports use the original factory directly', () => {

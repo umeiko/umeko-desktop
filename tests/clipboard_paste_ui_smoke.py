@@ -9,8 +9,8 @@ sys.path.insert(0, str(ROOT))
 os.environ['UMEKO_DATA_DIR'] = tempfile.mkdtemp(prefix='umeko-clipboard-ui-')
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'  # Keep the desktop clipboard untouched.
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
-from PySide6.QtCore import QMimeData, Qt, QUrl
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QObject, QMimeData, Qt, QUrl
+from PySide6.QtGui import QContextMenuEvent, QImage
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -28,11 +28,34 @@ def find(name):
         pending.extend(item.childItems())
     raise AssertionError(name)
 
-def paste(data, expected):
+def open_menu():
+    point = prompt.mapToScene(prompt.boundingRect().center()).toPoint()
+    # Offscreen QTest input does not generate the platform context menu event.
+    event = QContextMenuEvent(QContextMenuEvent.Mouse, point, window.mapToGlobal(point))
+    app.sendEvent(window, event)
+    QTest.qWait(180)
+    menu = prompt.findChild(QObject, 'promptInputContextMenu')
+    assert menu and menu.property('opened'), 'Composer context menu did not open'
+    return menu
+
+
+def choose(menu, name):
+    action = menu.findChild(QObject, 'chatInput' + name)
+    assert action and action.property('enabled'), name
+    position = action.mapToScene(action.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, position)
+    QTest.qWait(60)
+    assert not menu.property('opened'), name
+
+
+def paste(data, expected, *, via_menu=False):
     prompt.setProperty('text', '')
     app.clipboard().setMimeData(data)
     prompt.forceActiveFocus()
-    QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
+    if via_menu:
+        choose(open_menu(), 'Paste')
+    else:
+        QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
     QTest.qWait(40)
     assert prompt.property('text') == expected, repr(prompt.property('text'))
 
@@ -46,6 +69,25 @@ try:
     url = QUrl.fromLocalFile(str(file))
     image = QImage(8, 8, QImage.Format_RGB32)
     image.fill(0x668877)
+
+    app.clipboard().clear()
+    menu = open_menu()
+    for action in ('Cut', 'Copy', 'Paste', 'SelectAll'):
+        assert not menu.findChild(QObject, 'chatInput' + action).property('enabled'), action
+    menu.close()
+
+    prompt.setProperty('text', code)
+    prompt.forceActiveFocus()
+    prompt.select(4, 9)
+    selected = prompt.property('selectedText')
+    choose(open_menu(), 'Copy')
+    assert app.clipboard().text() == selected and prompt.property('text') == code
+    choose(open_menu(), 'Cut')
+    assert app.clipboard().text() == selected and prompt.property('text') == code[:4] + code[9:]
+    choose(open_menu(), 'SelectAll')
+    assert prompt.property('selectedText') == prompt.property('text')
+    choose(open_menu(), 'Paste')
+    assert prompt.property('text') == selected and prompt.property('activeFocus')
 
     for metadata in ('plain', 'rich', 'empty-uri', 'remote-uri', 'local-uri', 'image'):
         data = QMimeData()
@@ -63,7 +105,7 @@ try:
             data.setUrls([url])
         elif metadata == 'image':
             data.setImageData(image)
-        paste(data, code)
+        paste(data, code, via_menu=metadata == 'rich')
         assert not backend.attachments, metadata
 
     # File-only data can synthesize text from its URL. Both that representation
@@ -73,14 +115,14 @@ try:
         data.setUrls([url])
         if text is not None:
             data.setText(text)
-        paste(data, '')
+        paste(data, '', via_menu=text is None)
         assert len(backend.attachments) == 1
         assert Path(backend.attachments[0]['path']).samefile(file)
     backend.removeAttachment(backend.attachments[0]['id'])
 
     data = QMimeData()
     data.setImageData(image)
-    paste(data, '')
+    paste(data, '', via_menu=True)
     assert len(backend.attachments) == 1 and backend.attachments[0]['kind'] == 'image'
     backend.removeAttachment(backend.attachments[0]['id'])
 
@@ -104,7 +146,7 @@ try:
     backend._view.attachments.clear()
     backend.attachmentsChanged.emit()
     assert not warnings, '\n'.join(warnings)
-    print('CLIPBOARD_PASTE_UI_OK: mixed IDE formats, empty/invalid URIs, file copies, duplicate files, screenshots and rejected attachments')
+    print('CLIPBOARD_PASTE_UI_OK: context menu actions, mixed IDE formats, file copies, screenshots and rejected attachments')
 finally:
     app.clipboard().clear()
     backend.close()

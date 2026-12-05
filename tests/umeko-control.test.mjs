@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createUmekoControl, umekoHelp, UMEKO_PROMPT } from '../runtime/releases/coding-1.5.2/umeko-control.mjs';
 
+test('system.get always asks the local desktop', async () => {
+  let desktop;
+  const control = createUmekoControl({
+    emit(event) {
+      assert.equal(event.operation, 'system.get');
+      control.response({id:event.id,result:{ok:true,operation:'system.get'}});
+    },
+    remoteOperation() { assert.fail('system.get must stay in the local desktop'); },
+  });
+  control.extension({registerTool:value=>{desktop=value;},registerCommand(){}});
+  const response = await desktop.execute('system', {operation:'system.get',arguments:{}});
+  assert.deepEqual(JSON.parse(response.content[0].text), {ok:true,operation:'system.get'});
+});
+
 test('the desktop tool routes environment refresh and command rules locally', async () => {
   let desktop;
   const control = createUmekoControl({

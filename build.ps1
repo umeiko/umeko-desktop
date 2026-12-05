@@ -16,6 +16,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
 & '.venv/Scripts/python.exe' scripts/build-command-host.py
 if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
+& '.venv/Scripts/python.exe' scripts/build-system-snapshot.py
+if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
 & '.venv/Scripts/python.exe' prepare_runtime.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
@@ -65,8 +67,6 @@ if (Test-Path -LiteralPath $generatedRuntimeCache) { Remove-Item -LiteralPath $g
 Copy-Item -LiteralPath 'runtime/node' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Recurse -Force
 Copy-Item -LiteralPath 'runtime/preview-network.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/package-install.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/dsh-acp-bridge.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/dsh-permissions.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -Path 'runtime/remote-*.mjs','runtime/remote-exec-assets.json' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $buildDestination 'Umeko/README.md') -Force
