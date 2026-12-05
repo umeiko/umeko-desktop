@@ -91,6 +91,17 @@ class DesktopPlugins(QObject):
         except (OSError, ValueError):
             return []
 
+    @Slot(str, result='QVariantList')
+    def globalAgentAttachments(self, raw):
+        if (self._page != 'global-agents' or not self.enabled('global-agents')
+                or not self.entries.get('global-agents', {}).get('builtin')):
+            return []
+        try:
+            return self.global_agents.stage_attachments(json.loads(raw))
+        except (TypeError, ValueError, OSError) as error:
+            self.b.toast.emit(str(error))
+            return []
+
     def _task_records_changed(self):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})
@@ -367,6 +378,9 @@ class DesktopPlugins(QObject):
     def closePage(self):
         if not self._page:return
         old=self._page;self._page='';self._selection='';self._error=''
+        voice = getattr(self.b, 'voiceInput', None)
+        if old == 'global-agents' and voice is not None:
+            voice.cancelDestination('global')
         self.send(old,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':False}}})
         if not self.application(old):self.stop(old)
         self.sessionChanged.emit();self.pageChanged.emit();self.dismissed.emit()
