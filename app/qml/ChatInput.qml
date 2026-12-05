@@ -3,7 +3,49 @@ import QtQuick.Controls
 
 TextArea {
     id: input
+    property bool pasteClipboardAttachments: false
     signal submitted()
+
+    ContextMenu.menu: FloatingMenu {
+        objectName: input.objectName + "ContextMenu"
+        property bool hasClipboardAttachments: false
+        onAboutToShow: {
+            input.persistentSelection = true
+            hasClipboardAttachments = input.pasteClipboardAttachments && backend.hasClipboardAttachments()
+        }
+        onClosed: input.persistentSelection = false
+
+        ContextAction {
+            objectName: "chatInputCut"
+            text: I18n.t("剪切")
+            enabled: !input.readOnly && input.selectionStart !== input.selectionEnd
+            onTriggered: input.cut()
+        }
+        ContextAction {
+            objectName: "chatInputCopy"
+            text: I18n.t("复制")
+            enabled: input.selectionStart !== input.selectionEnd
+            onTriggered: input.copy()
+        }
+        ContextAction {
+            objectName: "chatInputPaste"
+            text: I18n.t("粘贴")
+            enabled: !input.readOnly && (input.canPaste || menu.hasClipboardAttachments)
+            onTriggered: {
+                if (!input.pasteClipboardAttachments || !backend.pasteAttachments())
+                    input.paste()
+            }
+        }
+        ContextAction {
+            objectName: "chatInputSelectAll"
+            text: I18n.t("全选")
+            enabled: input.length > 0
+            onTriggered: {
+                input.forceActiveFocus()
+                input.selectAll()
+            }
+        }
+    }
 
     function handleReturn(event) {
         if (inputMethodComposing) {

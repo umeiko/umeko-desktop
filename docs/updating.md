@@ -14,17 +14,17 @@ Updates require a writable portable application directory and parent directory. 
 
 ## Architecture and packaging
 
-The installer is an independent process started from a complete copy of the current application outside its installation directory. It uses the app's existing Qt libraries and the bundled Node.js; no separate Python installation is needed by the native edition, including minimal builds. `--install-update <job.json>` enters installer mode before any controller, agent, provider or API server is created.
+The installer is an independent process started from a complete copy of the current application outside its installation directory. It uses the app's bundled Python, Qt libraries and Node.js. `--install-update <job.json>` enters installer mode before any controller, agent, provider or API server is created.
 
-Both editions share `runtime/update-engine.mjs`, `app/qml/Installer.qml` and `app/icons/yanami-installer.png`. The native host is `src/update.cpp`; the Python host is `app/update.py`. The parent records a committed handoff only after the helper emits readiness. Without that commit, or after cancellation, the worker cannot install even if the parent later exits. It waits up to two minutes for the parent, and a per-destination lock prevents concurrent replacement.
+`app/update.py` hosts the updater. It uses `runtime/update-engine.mjs`, `app/qml/Installer.qml` and `app/icons/yanami-installer.png`. The parent records a committed handoff only after the helper emits readiness. Without that commit, or after cancellation, the worker cannot install even if the parent later exits. It waits up to two minutes for the parent, and a per-destination lock prevents concurrent replacement.
 
-Keep the updater engine in release resources. Native packages use `UmekoCpp/...` (macOS: `UmekoCpp/UmekoCpp.app/...`); Python packages use `Umeko/...` (macOS: `Umeko.app/...`). Build metadata and the complete bundled Node.js must be present in replacement packages. The native standard and minimal editions keep their upstream update channels; the installer validates the edition as well as the release version. Minimal release tags may end in `-minimal`.
+Keep the updater engine in release resources. Keep the `Umeko/` directory in the release archive, or `Umeko.app` on macOS. Build metadata and the complete bundled Node.js must be present in replacement packages.
 
 ## Verification
 
 Run `node --test tests/update-engine.test.mjs` in either repository. It covers archive selection, streamed download verification, checksum sidecars, ZIP/TAR installation, symlink preservation, unsafe paths, changed packages, wrong versions, missing runtime files, failed replacement rollback, helper isolation, cancelled/uncommitted handoffs, post-launch cleanup, historical residue, and retention of active/failed work and unrelated files.
 
-Native: build with CMake and run `ctest --test-dir build --output-on-failure`; `native_update` runs the real installer QML with successful and rejected packages. Python: run `python -m unittest discover -s tests -p 'test_*.py'`, `python tests/about_ui_smoke.py` and `python tests/installer_ui_smoke.py`. Use the project environment and an isolated/offscreen desktop as described in the build guide. Cross-platform CI runs the engine and installer UI tests. A packaged-app update on each OS additionally exercises its filesystem permissions, process locks and unsigned-app launch behavior.
+Run `python -m unittest discover -s tests -p 'test_*.py'`, `python tests/about_ui_smoke.py` and `python tests/installer_ui_smoke.py`. Use the project environment and an isolated/offscreen desktop as described in the build guide. Cross-platform CI runs the engine and installer UI tests. A packaged-app update on each OS additionally exercises its filesystem permissions, process locks and unsigned-app launch behavior.
 
 ## System tray
 

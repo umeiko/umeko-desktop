@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createWidgetMessages} from '../runtime/widget-messages.mjs';
+import {createWidgetMessages, scheduledWakeView} from '../runtime/widget-messages.mjs';
 const update=(suffix='a')=>({id:suffix.repeat(32),widgetId:'sample',name:'Sample',requestId:'request-one',message:'result ready',data:{count:3},wake:true});
 
 test('Widget push uses native steering, preserves structured data and correlates delivery',async()=>{
@@ -15,6 +15,22 @@ test('Widget push uses native steering, preserves structured data and correlates
   channel.observe({type:'message_start',message:{role:'custom',...sent[0].message}});
   assert.equal(events.at(-1).status,'delivered');
   await channel.deliver(update());assert.equal(sent.length,1);
+});
+
+test('timer wake-ups project only the delivered prompt and retain native steering', async () => {
+  const sent = [];
+  const channel = createWidgetMessages({getSession: () => ({
+    async sendCustomMessage(message) { sent.push(message); }
+  }), emit: () => {}});
+  await channel.deliver({...update('a'), widgetId:'scheduled-tasks', message:'Check progress',
+    data:{timerRunId:'a'.repeat(32)}});
+  await channel.deliver({...update('b'), widgetId:'global-agents',
+    data:{timerRunId:'a'.repeat(32), task:'Check linked progress'}});
+  await channel.deliver({...update('c'), data:{timerRunId:'a'.repeat(32)}});
+  assert.equal(sent[0].customType, 'umeko-widget-update');
+  assert.deepEqual(scheduledWakeView(sent[0]), {role:'user', text:'Check progress', scheduledWake:true, timestamp:undefined});
+  assert.equal(scheduledWakeView(sent[1]).text, 'Check linked progress');
+  assert.equal(scheduledWakeView(sent[2]), null);
 });
 
 test('passive updates do not wake the model and failures have explicit receipts',async()=>{

@@ -1,19 +1,14 @@
 # Preferences and upgrades
 
-Both editions keep user data outside the application bundle:
+Umeko stores user data outside the application bundle. The default directory on Windows, macOS and Linux is `~/.umeko/desktop`.
 
-| Edition | Directory on Windows, macOS and Linux |
-| --- | --- |
-| Python / Qt | `~/.umeko/desktop` |
-| C++ / Qt | `~/.umeko/desktop-cpp` |
-
-`~` is your home directory, such as `C:\Users\your-name` on Windows. **Settings → Appearance → User data directory** opens the actual location. `UMEKO_DATA_DIR` overrides the profile path; the C++ edition also accepts `UMEKO_CPP_DATA_DIR` and `--data-dir`. Keep the editions in separate profiles because their credential formats differ.
+`~` is your home directory, such as `C:\Users\your-name` on Windows. **Settings → Appearance → User data directory** opens the actual location. `UMEKO_DATA_DIR` overrides the profile path.
 
 The first launch copies an existing platform-specific profile into the new directory before activating it. Providers, plugin packages and state, themes, attachments and conversations are preserved. Managed session paths are remapped; user-authored messages stay as written. The original directory remains available for rollback. macOS/Linux keychain namespaces are preserved and credentials stay in the system credential store. After moving to another computer or OS, sign in again.
 
 ## Release and Preview channels
 
-In **Settings → About → Update channel**, choose **Release** for published stable packages or **Preview** to run the latest official `main` source before release. Preview is unreleased software and may be unstable. The channel picker is available in Python packaged installations on Windows, macOS and Linux, and in source installations managed by this feature. In an ordinary source checkout, update with your own Git workflow.
+In **Settings → About → Update channel**, choose **Release** for published stable packages or **Preview** to run the latest official `main` source before release. Preview is unreleased software and may be unstable. The channel picker is available in packaged installations on Windows, macOS and Linux, and in source installations managed by this feature. In an ordinary source checkout, update with your own Git workflow.
 
 Before the first switch, wait for tasks to finish, exit the app and back up the user data directory shown in Appearance settings, along with your project files. Both channels use the same profile. Keep the original Release executable so you can return later. Settings migrate forward only: an older Release may not read settings written by a newer version, so restore your backup in that case.
 

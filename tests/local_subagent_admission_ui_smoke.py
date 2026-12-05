@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', UMEKO_LANGUAGE='zh')
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtQml import QQmlEngine, QQmlExpression
+from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
 
@@ -165,7 +165,7 @@ def run(output):
                     print('command-reply', record is a, event, flush=True)
                     if event.get('type') == 'subagent_command' else None)
                 with patch.object(backend._pool,'write',wraps=backend._pool.write) as outgoing, patch.object(broker,'event',side_effect=trace):
-                    click('stopSubagentButton')
+                    click('sendSubagentButton')
                     QTest.qWait(500)
                     assert any(call.args[1].get('action') == 'stop' and call.args[1].get('id') == row_a['id'] for call in outgoing.call_args_list), outgoing.call_args_list
                     print('stop trace',calls,flush=True)
@@ -206,8 +206,10 @@ def run(output):
                     wait(lambda:backend.subagents.owner is record and backend.subagents.selected.get('id')==row['id']
                          and not backend.subagents.context.get('loading') and find('subagentPromptInput')
                          and not find('webPane').property('moving'), 'child composer loaded')
-                    find('subagentPromptInput').setProperty('text', tag)
-                    expression(find('subagentComposer'), 'send(false)')
+                    child_input = find('subagentPromptInput')
+                    child_input.forceActiveFocus()
+                    child_input.setProperty('text', tag)
+                    QTest.keyClick(window, Qt.Key_Return)
                 def wait_child_queue(tag):
                     wait(lambda:a.subagents[warm['id']]['status']=='queued' and
                          '补充已排队' in a.subagents[warm['id']].get('activity','') and len(broker.waiting)==1,
@@ -258,8 +260,8 @@ def run(output):
                 assert len(local_waiters)==2 and all('并发名额' not in row.get('activity','') for row in local_waiters)
                 cancelled=local_waiters[0]
                 backend.subagents.open(cancelled['id'])
-                wait(lambda:find('stopSubagentButton') and not find('webPane').property('moving'),'locally queued child can be stopped')
-                click('stopSubagentButton')
+                wait(lambda:find('sendSubagentButton') and not find('webPane').property('moving'),'locally queued child can be stopped')
+                click('sendSubagentButton')
                 wait(lambda:d.subagents[cancelled['id']]['status'] in ('stopped','aborted'),'locally queued cancellation')
                 e=parent('E')
                 wait(lambda:len(matching('CHILD_E'))==7 and queued(e),'another project can use all seven remaining shared slots')
