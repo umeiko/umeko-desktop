@@ -1,0 +1,198 @@
+"""Exercise nested folds for mixed ReAct steps in the real QML transcript."""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ["UMEKO_LANGUAGE"] = "zh"
+
+from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from main import create_application
+
+
+def descendants(root):
+    pending = [root]
+    while pending:
+        item = pending.pop()
+        yield item
+        pending.extend(item.childItems())
+
+
+with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
+    os.environ["UMEKO_DATA_DIR"] = profile
+    os.environ["PI_CODING_AGENT_DIR"] = str(Path(profile) / "agent")
+    app, engine, backend = create_application()
+    window = engine.rootObjects()[0]
+    window.resize(1100, 820)
+    window.setProperty("page", "chat")
+    warnings = []
+    engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
+
+    def wait_for(predicate, description):
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            value = predicate()
+            if value:
+                return value
+            QTest.qWait(20)
+        raise AssertionError((description, backend.messageModel.rowCount(), warnings))
+
+    def lookup(name):
+        return next((item for item in descendants(window.contentItem()) if item.objectName() == name), None)
+
+    def find(name):
+        return wait_for(lambda: lookup(name), name)
+
+    def displayed(name):
+        item = lookup(name)
+        return item is not None and item.isVisible()
+
+    def preview_text():
+        label = lookup("activityProcessSummary")
+        return label.property("text") if label is not None else ""
+
+    def click(item, x, y):
+        wait_for(lambda: item.isVisible() and item.isEnabled() and item.width() > x, item.objectName())
+        point = item.mapToScene(QPointF(x, y)).toPoint()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+
+    def shortcut(key):
+        app.sendEvent(window, QKeyEvent(QEvent.KeyPress, key, Qt.ControlModifier))
+        app.sendEvent(window, QKeyEvent(QEvent.KeyRelease, key, Qt.ControlModifier))
+
+    selection = find("chatSelection")
+    # Mixed reasoning and tools fold together within each range of the response.
+    react_messages = [
+        {"role": "user", "text": "检查两个阶段，并报告结果。"},
+        {"role": "assistant", "text": "先检查运行配置。"},
+        {"role": "assistant", "thinking": "逐项核对本地配置与运行记录，再查出缺失项。", "tools": [
+            {"id": "react-check", "name": "bash", "arguments": {"command": "check --config"},
+             "state": "error", "result": "PROCESS_RESULT: missing option"}]},
+        {"role": "assistant", "thinking": "使用补齐的参数重试。", "tools": [
+            {"id": "react-retry", "name": "bash", "arguments": {"command": "check --retry"},
+             "state": "running"}]},
+        {"role": "assistant", "text": "配置差异已定位。"},
+        {"role": "assistant", "thinking": "验证下一阶段。", "tools": [
+            {"id": "react-final", "name": "bash", "arguments": {"command": "verify"},
+             "state": "done"}]},
+        {"role": "assistant", "text": "验证完成。"},
+    ]
+    backend._view.messages = react_messages
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    process = find("toggleActivityProcess_1_10000")
+    wait_for(process.isVisible, "mixed processing fold is visible")
+    wait_for(lambda: displayed("activityProcessSpinner"), "running tool shows the spinner")
+    summary = "逐项核对本地配置与运行记录，再查出缺失项。 · 调用工具 2 次"
+    wait_for(lambda: preview_text() == summary, "collapsed summary includes reasoning and tool count")
+    assert lookup("toggleThinking_1_10000") is None
+    # A single thought and call after intervening prose stay individually visible.
+    assert find("toggleThinking_1_60000").isVisible()
+    assert find("toggleTools_1_70000").isVisible()
+    preview = os.getenv("UMEKO_REACT_FOLD_PREVIEW")
+    if preview:
+        window.grabWindow().save(preview + "-collapsed.png")
+    click(process, 15, 10)
+    thought = find("toggleThinking_1_10000")
+    tools = find("toggleTools_1_20000")
+    assert thought.isVisible() and tools.isVisible()
+    assert not find("thinkingText_1_10000").isVisible()
+    click(thought, 15, 10)
+    click(tools, 15, 10)
+    click(find("toggleToolDetail_react-check"), 100, 10)
+    wait_for(lambda: displayed("thinkingText_1_10000"), "opened reasoning text")
+    wait_for(lambda: displayed("toolDetail_react-check"), "opened tool result")
+    if preview:
+        window.grabWindow().save(preview + "-expanded.png")
+    react_messages[3]["tools"][0]["state"] = "done"
+    react_messages[2]["tools"][0]["result"] += "\nMore streamed output."
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: "More streamed output" in find("toolDetail_react-check").property("text"), "streaming tool output")
+    assert find("toolDetail_react-check").isVisible()
+    assert not find("activityProcessSpinner").isVisible()
+    assert find("activityProcessSummary").property("text") == summary
+    click(find("toggleActivityProcess_1_10000"), 15, 10)
+    wait_for(lambda: lookup("toggleThinking_1_10000") is None, "processing fold closed")
+    selection.forceActiveFocus()
+    shortcut(Qt.Key_A)
+    shortcut(Qt.Key_C)
+    QTest.qWait(50)
+    copied = app.clipboard().text()
+    assert "PROCESS_RESULT" not in copied and "逐项核对本地配置与运行记录" not in copied, copied
+    assert "先检查运行配置。" in copied and "配置差异已定位。" in copied and "验证完成。" in copied, copied
+    QMetaObject.invokeMethod(selection, "clear")
+    click(find("toggleActivityProcess_1_10000"), 15, 10)
+    wait_for(lambda: displayed("toolDetail_react-check"), "reopening retains the tool detail fold")
+    wait_for(lambda: displayed("thinkingText_1_10000"), "reopening retains the thought fold")
+
+    english_thought = ("Compare the runtime configuration with the local example and verify each option "
+                       "before running the validation command and documenting the result.")
+    react_messages[2]["thinking"] = english_thought
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    suffix = "… · 调用工具 2 次"
+    wait_for(lambda: preview_text().startswith("Compare the runtime"), "English reasoning preview")
+    wide = preview_text()
+    assert wide.endswith(suffix), wide
+    assert len(wide.removesuffix(suffix)) > 35, wide
+    assert english_thought.startswith(wide.removesuffix(suffix) + " "), wide
+
+    window.setMinimumWidth(660)
+    window.resize(660, 820)
+    wait_for(lambda: 0 < len(preview_text()) < len(wide), "narrow window truncates the reasoning preview")
+    narrow = preview_text()
+    assert narrow.endswith(suffix) and len(narrow) < len(wide), (wide, narrow)
+    assert english_thought.startswith(narrow.removesuffix(suffix) + " "), narrow
+
+    window.resize(1100, 820)
+    QTest.qWait(150)
+    click(find("toggleActivityProcess_1_10000"), 15, 10)
+    backend._view.phase = "running"
+    backend.chatChanged.emit()
+    QTest.qWait(100)
+    assert not find("activityProcessSpinner").isVisible(), "completed group spun during later prose"
+    # Between tool calls the last group is still active even with no running tools.
+    backend._view.messages = react_messages[:4]
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: displayed("activityProcessSpinner"), "spinner stays visible between tools")
+    if preview:
+        window.grabWindow().save(preview + "-running.png")
+    backend._view.phase = "idle"
+    backend.chatChanged.emit()
+    wait_for(lambda: not displayed("activityProcessSpinner"), "spinner stops when the reply finishes")
+
+    react_messages[2]["thinking"] = "Read the configuration " + "检查构建配置和记录" * 20
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: preview_text().startswith("Read the configuration 检"), "mixed Chinese and English reasoning preview")
+    assert preview_text().endswith(suffix), preview_text()
+
+    backend._view.messages = [
+        {"role": "user", "text": "核对构建配置。"},
+        {"role": "assistant", "tools": [
+            {"id": "tool-read-config", "name": "read", "state": "done", "path": "/preview/检查入口.md"},
+            {"id": "tool-read-profile", "name": "read", "state": "done", "path": "/preview/build-profile.toml"},
+            {"id": "tool-run-check", "name": "bash", "state": "done", "arguments": {"command": "python --version"}},
+        ]},
+        {"role": "assistant", "text": "构建配置已核对。"},
+    ]
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    wait_for(lambda: lookup("activityProcessSummary") is None, "replaced the mixed activity with tools only")
+    assert find("toolHistorySummary").property("text") == "执行了 3 项操作 · 读取 检查入口.md、运行命令"
+
+    assert not warnings, "\n".join(warnings)
+    backend.close()
+    import shiboken6
+    shiboken6.delete(engine)
+
+print("ACTIVITY_FOLD_UI_OK: prose boundaries, mixed steps, live status, retained folds and visible-only copying")

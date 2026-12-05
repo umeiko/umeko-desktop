@@ -75,13 +75,14 @@ Column {
             }
         }
         Column {
+            id: categoryList
             visible: root.kind === ""; width: parent.width; spacing: 10
             Repeater {
                 model: root.categories
                 MenuRow {
                     required property var modelData
                     objectName: "multimodalCategory_" + modelData.id
-                    width: parent.width
+                    width: categoryList.width
                     label: modelData.label; glyph: modelData.glyph
                     onClicked: root.kind = modelData.id
                 }
@@ -115,7 +116,6 @@ Column {
             ProviderPluginsSection {
                 width: parent.width
                 generationKind: defaults.kind
-                visible: displayedPackages.length > 0
             }
         }
     }

@@ -1,5 +1,5 @@
 // One visible retry budget; the provider SDK must not add hidden attempts.
-// Align retry count (5) with Codex CLI / DSH and backoff with Pi's exponential schedule.
+// Align retry count (5) with Codex CLI and backoff with Pi's exponential schedule.
 export const NETWORK_RETRY = Object.freeze({ enabled: true, maxRetries: 5, baseDelayMs: 2000, maxAgentDelayMs: 30000 });
 export const GATEWAY_CONTINUATION_DELAYS = Object.freeze([5000, 10000, 30000]);
 export const GATEWAY_TIMEOUT_MARKER = '[Umeko:gateway_timeout]';

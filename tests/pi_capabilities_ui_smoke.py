@@ -43,6 +43,12 @@ def click(name):
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,point);QTest.qWait(80)
     assert spy.count()==1,(name,'click was not delivered')
 def ready():return find('piManagerWidget') is not None and not find('piManagerWidget').property('working') and not backend._view.busy and not backend.kernelBusy
+def scheduled_tool_ready(enabled):
+    switch = find('piToolSwitch_scheduled_task')
+    record = backend._view
+    return (ready() and not record.stale and switch is not None and switch.isVisible()
+            and switch.isEnabled() and switch.property('checked') == enabled
+            and ('scheduled_task' in record.resources['tools']) == enabled)
 def profile():
     page=find('piManagerWidget')
     if page is None:return {}
@@ -65,6 +71,18 @@ record.file=str(transcript);record.title='Pi fixture';backend._index_record(reco
 try:
     window.resize(1480,1000);window.show();window.requestActivate();wait(window.isActive,'Test window did not activate');window.setProperty('page','chat');open_page()
     wait(lambda:'toolCatalog' in backend._view.resources and ready(),'Native tools not loaded')
+    widget_tools = next(row for row in backend.piManagement.extensions if row['path'] == 'builtin:widget-tools')
+    search = find('piManagerSearch')
+    search.setProperty('text', 'widget-tools')
+    wait(lambda:find('piExtension_'+widget_tools['id']) is not None and ready(), 'Widget tools extension not found')
+    click('piExtension_'+widget_tools['id'])
+    wait(lambda:scheduled_tool_ready(True), 'Scheduled Tasks switch not shown')
+    click('piToolSwitch_scheduled_task')
+    wait(lambda:scheduled_tool_ready(False), 'Disabled Scheduled Tasks switch did not remain available')
+    click('piToolSwitch_scheduled_task')
+    wait(lambda:scheduled_tool_ready(True), 'Scheduled Tasks tool did not re-enable')
+    click('piPreset_full')
+    wait(lambda:ready() and profile()['preset']=='full', 'Full preset did not restore after Widget tools test')
     remote_tools = {'remote_command', 'remote_files', 'remote_network'}
     control = next(row for row in backend.piManagement.extensions if row['path'] == 'builtin:umeko-control')
     search = find('piManagerSearch')
@@ -137,7 +155,7 @@ try:
     wait(lambda:restored_profile_ready(identifier),'Restored custom profile did not reach the current Widget')
     assert profile()['preset']=='custom'
     assert find('piManagerWidget').property('expandedId')=='', 'Reopening expanded a plugin automatically'
-    icon=next(r for r in manager.rows if r['id']=='pi-manager');assert icon['iconGlyph']=='pi-widget' and not icon.get('iconSource')
+    icon=next(r for r in manager.rows if r['id']=='pi-manager');assert icon['iconGlyph']=='tools' and not icon.get('iconSource')
     output=ROOT/'build/pi-capabilities-ui';output.mkdir(parents=True,exist_ok=True);window.grabWindow().save(str(output/'capabilities.png'))
     assert not warnings,'\n'.join(warnings)
     print('PI_CAPABILITIES_UI_OK: presets, per-plugin child/parent exclusions, restored custom configuration, chat isolation, themed icon')
