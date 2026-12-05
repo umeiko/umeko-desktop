@@ -101,6 +101,7 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-text-files', 'Windows PowerShell writes UTF-8 and appends using the existing file encoding'),
     ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
     ('subagent-ui',

@@ -318,6 +318,10 @@ def main():
         raise RuntimeError("Bundled Pi package installer is missing")
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
+    if os.name == 'nt':
+        name = 'powershell-text-files.ps1'
+        if (resources / 'runtime' / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
+            raise RuntimeError('Bundled PowerShell text settings differ from the source')
     for folder in (runtime, resources / 'runtime'):
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
