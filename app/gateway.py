@@ -22,6 +22,7 @@ import uuid
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 from .integration import Completion, IntegrationRequired
 from .model_capabilities import normalize_model, normalize_vision
@@ -687,6 +688,12 @@ class Gateway:
 
 class GatewayHttpServer(ThreadingHTTPServer):
     request_queue_size = 128
+
+    def server_bind(self):
+        # The endpoints bind numeric IPv4 addresses. Reverse DNS on startup
+        # can block the desktop or CLI host while the resolver is unavailable.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class LocalServer:
