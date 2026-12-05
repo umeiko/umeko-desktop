@@ -377,12 +377,60 @@ class WorkdirAcceptance:
             'uiReconnectingText': self.ui_reconnecting_text,
         }
 
+    def _check_login_commands(self, case):
+        commands = {
+            'bash': [
+                ('profile', 'login_probe', 'login_probe'),
+                ('bashrc', 'bashrc_probe', 'bashrc_probe'),
+                ('conda', 'conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"', '/home/umekobash/test-env'),
+                ('lmod', 'module load probe && printf "%s\\n" "$UMEKO_MODULE_PROBE"', 'module_loaded'),
+            ],
+            'zsh': [('zprofile', 'login_probe', 'login_probe'), ('zshrc', 'zshrc_probe', 'zshrc_probe')],
+            'sh': [('profile', 'login_probe', 'login_probe')],
+            'noise': [('startup', 'pwd; printf "clean_stdout\\n"; exit 7', 'clean_stdout')],
+        }
+        failures = []
+        for name, command, expected in commands[case]:
+            output = self.call_tool('bash', {'command': command}, label=name)
+            ok = expected in output and 'not found' not in output
+            if case == 'noise':
+                ok = ok and 'banner' not in output and '/home/umekonoise/work/' in output and '7' in output
+            self.note('login-command', case=case, check=name, ok=ok, output=output[:500])
+            if not ok:
+                failures.append(name)
+            arguments = {'environment': self.backend.activeRemoteWorkspace['environment'],
+                         'cwd': self.backend.activeRemoteWorkspace['remotePath'], 'yieldMs': 1000}
+            result = json.loads(self.call_tool('remote_command', {**arguments, 'action': 'run', 'command': command},
+                                               label='background ' + name))
+            background = result.get('output', '')
+            while result.get('status') == 'running':
+                result = json.loads(self.call_tool('remote_command', {**arguments, 'action': 'read',
+                                                                     'sessionId': result['sessionId']}))
+                background += result.get('output', '')
+            if case == 'noise':
+                ok = (background.splitlines() == [arguments['cwd'], expected] and result.get('exitCode') == 7)
+            else:
+                ok = (background.splitlines() == [expected] and result.get('exitCode') == 0)
+            self.note('login-background', case=case, check=name, ok=ok, exitCode=result.get('exitCode'), output=background)
+            if not ok:
+                failures.append('background ' + name)
+        return failures
+
     def run_main(self):
         self._configure_model()
         active, mirror = self._run_dialog_flow()
+        case = self.spec.get('loginCase')
+        failures = self._check_login_commands(case) if case else []
         self._run_seven_tools()
         self._run_four_plugins(active)
+        if case == 'bash':
+            used = self.call_tool('bash', {'command': 'cat "$HOME/used-login-tool"'}, label='login tool paths')
+            used_rg = 'rg' in used.splitlines()
+            used_git = any(line.startswith('git ') and 'status' in line.split() for line in used.splitlines())
+            self.note('login-argv', rg=used_rg, git=used_git, output=used[:700])
+            assert used_rg and used_git, used
         self._run_reconnect_check()
+        assert not failures, ('Login commands failed', failures)
         rows = self.backend.projectRows
         proj = next((r for r in rows if r.get('environment') == active['environment'] and r.get('remotePath') == active['remotePath']), None)
         assert proj is not None, rows
