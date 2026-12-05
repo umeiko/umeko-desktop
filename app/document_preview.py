@@ -39,6 +39,26 @@ class LocalDocument(QTextDocument):
         return None
 
 
+def _decode_preview_text(raw, truncated):
+    """Decode preview bytes with the same rule as the `read` tool.
+
+    Without a BOM the `read` tool tries strict UTF-8 first and then strict GB18030
+    (a GBK superset), so a BOM-less GBK file that reads fine in chat must not turn
+    into replacement characters in the preview. A UTF-8 BOM declares the encoding;
+    keep the legacy UTF-8 replacement behavior for any invalid bytes in that case
+    or when both strict trials fail. `truncated` marks a prefix cut of the file: a
+    multi-byte character split at the cut must not fail the strict trials, so
+    the final-chunk flag stays False and the partial trailing bytes are dropped.
+    """
+    if not raw.startswith(codecs.BOM_UTF8):
+        for encoding in ('utf-8', 'gb18030'):
+            try:
+                return codecs.getincrementaldecoder(encoding)(errors='strict').decode(raw, final=not truncated)
+            except UnicodeDecodeError:
+                continue
+    return codecs.getincrementaldecoder('utf-8-sig')(errors='replace').decode(raw, final=not truncated)
+
+
 def read_preview(path, kind='', cancelled=lambda: False):
     result = {'path': path, 'busy': False}
     def fail(message):
@@ -75,7 +95,7 @@ def read_preview(path, kind='', cancelled=lambda: False):
     else:
         if b'\0' in raw:
             return fail('这是二进制文件，无法作为文本预览')
-        text = codecs.getincrementaldecoder('utf-8-sig')(errors='replace').decode(raw, final=not truncated)
+        text = _decode_preview_text(raw, truncated)
     text = text.replace('\r\n', '\n').replace('\r', '\n')
     if cancelled():
         raise InterruptedError('Document changed')
