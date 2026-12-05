@@ -865,6 +865,15 @@ function scopedMcpFactory(tools, loadConfig, registeredServers) {
   return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers));
 }
 
+function childMcpFactory(input, tools) {
+  const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
+  return scopedMcpFactory(tools, ctx => {
+    if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
+    const loaded = loadSessionMcpConfig(input, ctx, true);
+    return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
+  }, registeredServers);
+}
+
 function coworkMcpFactory(input, tools, owners, onLoad) {
   return scopedMcpFactory(tools, ctx => {
     const ordinary = loadSessionMcpConfig(input, ctx, !onLoad);
@@ -979,10 +988,14 @@ async function restoreSubagentSession(child, context, customTools) {
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
+  const tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
     extensionFactories: [
       ...(scoped?.extensionFactories || []),
+      ...(!profile && tools?.some(name => name.startsWith("mcp__")) ? [{
+        name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, tools),
+      }] : []),
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
       { name: "tool-permissions", hidden: true, replaceable: false,
@@ -1007,7 +1020,6 @@ async function restoreSubagentSession(child, context, customTools) {
     appendSystemPrompt:!scoped && storedPrompt?.includes(SUBAGENT_COMPLETION_HINT) ? [] : [SUBAGENT_COMPLETION_HINT],
     extensionsOverride:base=>({...base,extensions:base.extensions.filter(extension=>!String(extension.path || "").includes("pi-subagents"))})});
   await loader.reload();
-  const tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
   const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
@@ -1032,14 +1044,7 @@ async function init(input) {
   config = input;
   mcpEntries = [];
   mcpTools.clear();
-  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => {
-    const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
-    return scopedMcpFactory(tools, ctx => {
-      if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
-      const loaded = loadSessionMcpConfig(input, ctx, true);
-      return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
-    }, registeredServers);
-  };
+  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => childMcpFactory(input, tools);
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};
