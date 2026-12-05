@@ -303,6 +303,7 @@ ApplicationWindow {
         page = "settings"
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
+    function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
     function finishProviderWelcome(focusChat) {
         if (!backend.dismissProviderWelcome()) return
         welcomeOverlay.finished = true
@@ -396,6 +397,8 @@ ApplicationWindow {
     // Claude Desktop opens its side chat with Ctrl+; (code.claude.com/docs/en/desktop).
     Shortcut { objectName: "sideChatShortcut"; sequence: "Ctrl+;"; enabled: window.page === "chat" && !window.coworkEmpty && backend.sideChat.state.available; onActivated: window.toggleSideChat() }
     function toggleSideChat() { if (webPane.opened && webPane.mode === "side") { webPane.dismiss(); composer.focusInput() } else backend.desktopPlugins.openPage("side-chat") }
+    readonly property string voiceInputDestination: activeFocusItem?.objectName === "globalAgentInput" ? "global"
+        : webPane.sideInputFocused ? "side" : webPane.subagentInputFocused ? "subagent" : "main"
     Shortcut { sequence: "Ctrl+,"; onActivated: window.settings(0) }
     Shortcut { sequence: "Ctrl+B"; onActivated: window.toggleSidebar() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: chatSelection.activeFocus && chatSelection.hasSelection; onActivated: Qt.callLater(chatSelection.copy) }
@@ -1354,6 +1357,7 @@ ApplicationWindow {
                 x: launchMode ? (parent.width - width) / 2 : chatWidth.composerLeft; anchors.bottom: parent.bottom
                 anchors.bottomMargin: launchMode ? Math.max(65, Math.round(parent.height * 0.36)) : Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
                 width: launchMode ? Math.min(600, parent.width - 46) : parent.width - chatWidth.composerLeft - chatWidth.composerRight
+                modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
                 onChooseFiles: attachmentDialog.open()
                 onMessageSent: if (!conversation.followTail) conversation.jumpToLatest()
@@ -1415,6 +1419,7 @@ ApplicationWindow {
         WebPane {
             id: webPane
             onSideConfigureProvider: window.settings(0)
+            onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
             preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.resizing ? webResizeHandle.dragWidth : window.webPreferredWidth > 0 ? window.webPreferredWidth : Math.min(540, Math.max(350, parent.width * 0.46))))

@@ -1,0 +1,149 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+
+Rectangle {
+    id: root
+    property alias text: input.text
+    readonly property alias inputFocused: input.activeFocus
+    property string inputObjectName
+    property string attachObjectName
+    property string sendObjectName
+    property string usageObjectName
+    property string modelObjectName
+    property string voiceDestination
+    property string placeholder
+    property string sendHint: I18n.t("发送")
+    property string stopHint: I18n.t("停止生成")
+    property bool canSend: true
+    property bool canPrioritizeQueued: false
+    property bool running: false
+    property bool stoppable: running
+    property bool showCompaction: true
+    property var usageController: null
+    property var selectedModel: null
+    property bool modelChooserVisible: false
+    property var attachments: []
+    signal sendRequested(string value, bool priority)
+    signal stopRequested()
+    signal filesRequested(var urls)
+    signal removeAttachmentRequested(string id)
+    signal modelRequested()
+    signal voiceSetupRequested()
+    readonly property bool voiceActive: voiceButton.activeHere
+    readonly property string voiceStatus: voiceActive ? I18n.t(voiceButton.voice.statusText) : ""
+    readonly property real attachmentHeight: attachments.length ? Theme.control(45) : 0
+    readonly property real footerGap: 8
+    readonly property bool stacked: sendControls.x - modelControls.x - footerGap
+        < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
+    readonly property bool canSubmit: canSend && (input.text.trim().length > 0 || attachments.length > 0)
+    implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
+    height: implicitHeight
+    radius: 14
+    color: Theme.bg
+    border.color: input.activeFocus ? Qt.alpha(Theme.accent, 0.5) : Theme.line
+
+    function focusInput(atEnd) {
+        input.forceActiveFocus()
+        if (atEnd) input.cursorPosition = input.text.length
+    }
+    function submit(priority) {
+        if ((canSubmit || (priority && canPrioritizeQueued)) && !input.inputMethodComposing)
+            sendRequested(input.text, !!priority)
+    }
+
+    FileDialog {
+        id: files
+        title: I18n.t("添加文件")
+        fileMode: FileDialog.OpenFiles
+        onAccepted: root.filesRequested(selectedFiles.map(url => url.toString()))
+    }
+    Shortcut {
+        sequence: "Ctrl+S"
+        enabled: input.activeFocus && (root.canSubmit || root.canPrioritizeQueued)
+        onActivated: root.submit(true)
+    }
+    ComposerAttachments {
+        objectName: root.objectName + "Attachments"
+        x: 12; y: 9; width: parent.width - 24; height: implicitHeight
+        visible: items.length > 0
+        items: root.attachments
+        onRemoveRequested: id => root.removeAttachmentRequested(id)
+    }
+    ScrollView {
+        x: 14; y: 11 + root.attachmentHeight; width: parent.width - 28
+        height: Theme.control(118) - 58
+        ChatInput {
+            id: input
+            objectName: root.inputObjectName
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(12, visible)
+            color: Theme.ink
+            placeholderTextColor: Theme.muted
+            placeholderText: root.placeholder
+            selectByMouse: true
+            wrapMode: TextArea.Wrap
+            background: null
+            padding: 0
+            onSubmitted: root.submit(false)
+        }
+    }
+    Row {
+        id: sendControls
+        objectName: root.voiceDestination + "SendControls"
+        anchors.right: parent.right; anchors.rightMargin: 10
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 9
+        spacing: 8
+        VoiceInputButton {
+            id: voiceButton
+            editor: input
+            destination: root.voiceDestination
+            setupLabel: I18n.t("语音转写")
+            onSetupRequested: root.voiceSetupRequested()
+        }
+        ActionButton {
+            objectName: root.sendObjectName
+            primary: true
+            width: Theme.control(32); height: width
+            glyph: root.stoppable ? "stop" : "arrow-up"
+            enabled: root.stoppable || root.canSubmit
+            hint: root.stoppable ? root.stopHint : root.sendHint
+            Accessible.name: hint
+            onClicked: { if (root.stoppable) root.stopRequested(); else root.submit(false) }
+        }
+    }
+    Row {
+        id: modelControls
+        objectName: root.voiceDestination + "ModelControls"
+        x: 9
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 9 + (root.stacked ? sendControls.height + root.footerGap : 0)
+        spacing: 5
+        ActionButton {
+            objectName: root.attachObjectName
+            quiet: true
+            glyph: "plus"; hint: I18n.t("添加文件")
+            width: Theme.control(30); height: Theme.control(31)
+            onClicked: files.open()
+        }
+        ContextUsage {
+            objectName: root.usageObjectName
+            visible: root.usageController !== null
+            controller: root.usageController || backend
+            showCompaction: root.showCompaction
+        }
+        ModelSelectorButton {
+            id: modelButton
+            objectName: root.modelObjectName
+            visible: root.selectedModel !== null
+            sideModel: root.selectedModel
+            chooserVisible: root.modelChooserVisible
+            readonly property real modelBudget: (root.stacked ? root.width - 10 : sendControls.x - root.footerGap)
+                - modelControls.x - x
+            compact: modelBudget < Theme.control(128)
+            width: Math.max(0, Math.min(naturalWidth, modelBudget))
+            onClicked: root.modelRequested()
+        }
+    }
+    readonly property alias modelAnchor: modelButton
+}

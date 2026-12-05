@@ -342,6 +342,7 @@ const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, emit:even
 const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
+  resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
   childSessionFinished(id) {
     backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>

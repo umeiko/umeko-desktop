@@ -374,6 +374,7 @@ class VoiceInputController(QObject):
         self._listening = False
         self._processing = False
         self._mode = ""
+        self._destination = "main"
         self._status = ""
         self._draft = ""
         self._error = ""
@@ -440,6 +441,10 @@ class VoiceInputController(QObject):
     @Property(str, notify=stateChanged)
     def mode(self):
         return self._mode
+
+    @Property(str, notify=stateChanged)
+    def destination(self):
+        return self._destination
 
     @Property(str, notify=stateChanged)
     def statusText(self):
@@ -651,28 +656,35 @@ class VoiceInputController(QObject):
         self.stateChanged.emit()
 
     @Slot()
-    def toggleClick(self):
-        if self._closed:
+    @Slot(str)
+    def toggleClick(self, destination="main"):
+        if self._closed or (self.active and destination != self._destination):
             return
         if self._listening:
             self._finish_capture()
             return
         if self._processing:
             return
-        self._begin("toggle")
+        self._begin("toggle", destination)
 
     @Slot()
-    def beginHold(self):
+    @Slot(str)
+    def beginHold(self, destination="main"):
         if self._closed or not self.enabled:
             return
         if self._listening or self._processing:
             return
-        self._begin("hold")
+        self._begin("hold", destination)
 
     @Slot()
     def endHold(self):
         if self._listening and self._mode == "hold":
             self._finish_capture()
+
+    @Slot(str)
+    def cancelDestination(self, destination):
+        if self._destination == destination:
+            self.cancel()
 
     @Slot()
     def cancel(self):
@@ -702,7 +714,9 @@ class VoiceInputController(QObject):
         if had_session:
             self.sessionCancelled.emit()
 
-    def _begin(self, mode: str):
+    def _begin(self, mode: str, destination: str):
+        if self._permission_token is not None:
+            return
         if not self.enabled:
             message = "请先在「多模态模型选项 → 语音转写」中选择模型并开启语音输入"
             self._error = message
@@ -717,6 +731,7 @@ class VoiceInputController(QObject):
             self.c.toast.emit(str(exc))
             return
         self.stopMicTest()
+        self._destination = destination
         self._ensure_mic_permission(lambda: self._start_session(mode, provider, model, dict(settings)))
 
     def _start_session(self, mode: str, provider: dict, model: str, settings: dict):
@@ -1144,7 +1159,10 @@ class VoiceHotkeyFilter(QObject):
                 return False
             if not self._holding and not self._voice.active:
                 self._holding = True
-                self._voice.beginHold()
+                destination = self._window.property("voiceInputDestination") if self._window is not None else None
+                if destination not in ("side", "subagent", "global"):
+                    destination = "main"
+                self._voice.beginHold(destination)
                 if sys.platform == "win32":
                     self._watchdog.start()
             return True

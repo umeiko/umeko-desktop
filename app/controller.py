@@ -543,6 +543,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
+        voice = getattr(self, '_voice_input', None)
+        if previous is not record and voice is not None and voice.destination != 'global':
+            voice.cancel()
         self.viewAboutToChange.emit()
         previous_approval = self._dangerous_allowed(self._view)
         previous_configuration = {key: self.store.data.get(key) for key in ("workspace", "activeProject", "selectedProvider", "selectedModel", "selectedModelGroup")}
