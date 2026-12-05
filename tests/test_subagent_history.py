@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from app.chat_model import ChatModel
 from app.controller_runtime import PiControllerMixin
 from app.pi_sessions import SessionState
 from app.transcripts import present, preview
@@ -33,12 +34,20 @@ def snapshot(identifier, call="launch", child="child", state="running", backgrou
 
 
 class SubagentHistoryTests(unittest.TestCase):
-    def test_resume_link_suppresses_launch_on_a_later_page(self):
-        entries = [launch('continued', 'resume-call'), {'id':'link', 'type':'custom',
+    def test_resume_link_keeps_clickable_call_on_a_later_page(self):
+        call = launch('continued', 'resume-call')
+        call['message']['content'][0]['arguments'] = {'resume': 'child', 'prompt': 'Try again'}
+        entries = [call, {'id':'link', 'type':'custom',
             'customType':'umeko-subagent-link', 'data':{'version':1, 'toolCallId':'resume-call',
-            'subagentId':'subagent:child'}}]
+            'subagentId':'subagent:child'}},
+            message('result', 'toolResult', 'Answer'),
+            message('answer', content='Finished')]
+        entries[2]['message']['toolCallId'] = 'resume-call'
         rows, _ = present(entries, '.')
-        self.assertEqual(rows[0]['tools'], [])
+        self.assertEqual(rows[0]['tools'][0]['id'], 'resume-call')
+        self.assertEqual(rows[0]['tools'][0]['subagent'],
+                         {'id':'child', 'resumeCall':True, 'type':'general-purpose', 'task':'Try again', 'status':'completed'})
+        self.assertEqual([step['kind'] for step in ChatModel.project(rows)[0]['activity']], ['subagents', 'text'])
 
     def test_snapshots_update_launch_owner_and_suppress_duplicate_launch(self):
         entries = [launch("a"), snapshot("s1"), message("b", content="Later answer"),

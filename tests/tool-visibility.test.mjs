@@ -9,6 +9,8 @@ import {createServer} from 'node:http';
 import {blockedToolNames} from '../runtime/tool-visibility.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
+const timerTool={name:'scheduled_task',widget:'scheduled-tasks',method:'manage',scope:'session',
+ description:'Create user-requested reminders, countdowns and recurring tasks.',parameters:{type:'object',properties:{}}};
 test('tool denial accepts exact names only, not wildcards or invalid settings',()=>{
  assert.deepEqual(blockedToolNames(['write','write','mcp__demo__find','*','foo?','bad name',null]),['write','mcp__demo__find']);
  assert.deepEqual(blockedToolNames({write:false}),[]);
@@ -40,7 +42,7 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
   async function command(input) {const n=events.filter(e=>e.type==='done').length;send(input);const end=Date.now()+40000;while(events.filter(e=>e.type==='done').length===n){if(Date.now()>end||child.exitCode!==null)throw new Error(stderr+' '+JSON.stringify(events.slice(-4)));await new Promise(done=>setTimeout(done,15));}assert.equal(events.filter(e=>e.type==='error').length,0,JSON.stringify(events.slice(-5)));return events.filter(e=>e.type==='state').at(-1);}
   return {child,events,command,load:()=>command({type:'load',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir,sessionFile,blockedTools,model:'fixture',models:[{id:'fixture'}],
    generation:{transcription:{provider:'Fixture ASR',model:'transcriber'},speech:{provider:'Fixture TTS',model:'speaker'}},
-   agent:{},gateway:`http://127.0.0.1:${server.address().port}/`,token:'local'})};
+   boundWidgetTools:[timerTool],agent:{},gateway:`http://127.0.0.1:${server.address().port}/`,token:'local'})};
  }
  async function search(session, query, limit=8) {
   nextCall={name:'tool_search',args:{query,limit}};
@@ -50,7 +52,7 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
   return result.result;
  }
  try {
-  const denied=['write','umeko_desktop','fixture_secret','audio_recognition'];const a=start(denied);let state=await a.load();
+  const denied=['write','umeko_desktop','fixture_secret','audio_recognition','scheduled_task'];const a=start(denied);let state=await a.load();
   for(const name of denied){assert.equal(state.resources.allTools.find(t=>t.name===name)?.visible,false,name);assert.ok(!state.resources.tools.includes(name));}
   assert.ok(state.resources.allTools.find(t=>t.name==='fixture_public').visible);
   nextCall={name:'tool_search',args:{query:'Uniquely hidden visibility fixture',limit:20}};
@@ -71,6 +73,7 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
    for(const name of denied)assert.ok(!serialized.includes('"name":"'+name+'"'),name);
   }
   assert.doesNotMatch(await search(a,'语音转写'),/audio_recognition/);
+  assert.doesNotMatch(await search(a,'定时任务'),/scheduled_task/);
   // Same workspace and package, independent policy. No global settings edited.
   const b=start([]);const normal=await b.load();
   for(const name of denied) assert.equal(normal.resources.allTools.find(t=>t.name===name)?.visible,true,name);
@@ -81,6 +84,10 @@ test('real Pi excludes native, Umeko and deferred tools across reload, nested ca
   assert.match(await search(b,'语音'),/audio_recognition/);
   assert.match(await search(b,'语音转写',1),/audio_recognition/);
   assert.match(await search(b,'TTS',1),/voice_gen/);
+  for (const query of ['scheduled_task','schedule message after delay send chat reminder','时间','定时任务','倒计时','提醒','唤醒','每隔']) {
+   assert.match(await search(b,query,1),/scheduled_task \(already available\)/,query);
+  }
+  assert.ok(requests.at(-1).tools.some(tool=>tool.function?.name==='scheduled_task'));
   assert.doesNotMatch(await search(b,'video generation'),/video_gen/);
   const mixed=await search(b,'voice fixture_secret');
   assert.match(mixed,/fixture_secret \(loaded for the next call\)/);

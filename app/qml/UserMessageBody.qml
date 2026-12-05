@@ -5,11 +5,25 @@ import Umeko.Text 1.0
 Item {
     id: root
     property string text: ""
+    property bool scheduledWake: false
     property var attachments: []
     property var selectionController: null
     property int messageIndex: -1
-    implicitWidth: Math.ceil(textMeasure.advanceWidth) + attachmentMeasure.implicitWidth + Math.max(0, attachments.length - (text.length ? 0 : 1)) * 6 + 1
-    implicitHeight: content.implicitHeight
+    implicitWidth: Math.max(wakeLabel.visible ? wakeLabel.implicitWidth : 0,
+        Math.ceil(textMeasure.advanceWidth) + attachmentMeasure.implicitWidth + Math.max(0, attachments.length - (text.length ? 0 : 1)) * 6 + 1)
+    implicitHeight: content.y + content.implicitHeight
+    Text {
+        id: wakeLabel
+        objectName: "scheduledWakeLabel_" + root.messageIndex
+        visible: root.scheduledWake
+        width: root.width
+        text: I18n.t("由定时任务唤醒")
+        color: Theme.accent
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.font(11, visible, root.selectionController)
+        font.weight: Font.DemiBold
+        wrapMode: Text.Wrap
+    }
     TextMetrics { id: textMeasure; font: prose.font; text: root.text.slice(0,512).split("\n").reduce((a,b) => a.length > b.length ? a : b, "") }
     Row {
         id: attachmentMeasure; visible: false
@@ -23,7 +37,7 @@ Item {
         }
     }
     Flow {
-        id: content; width: root.width; spacing: 6
+        id: content; y: wakeLabel.visible ? wakeLabel.height + 4 : 0; width: root.width; spacing: 6
         SelectableText {
             id: prose; visible: root.text.length > 0
             width: Math.min(root.width, Math.max(1, Math.ceil(textMeasure.advanceWidth) + 1))

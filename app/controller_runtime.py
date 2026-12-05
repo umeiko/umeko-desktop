@@ -277,6 +277,7 @@ class PiControllerMixin:
             skillsEnabled=self._desktop_plugins.skills_enabled(record),
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
+            boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
@@ -320,7 +321,6 @@ class PiControllerMixin:
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
                 reminderBinding=service.m.reminders.binding_for(record),
-                boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
@@ -765,6 +765,13 @@ class PiControllerMixin:
             record.messages[-1][field] = record.messages[-1].get(field, "") + event["text"]
             record.tail_characters += len(event['text'])
             transcript = True
+        elif kind == "scheduled_wake":
+            row = event.get("row", {})
+            if isinstance(row.get("text"), str) and row["text"].strip():
+                record.messages.append({"role": "user", "text": row["text"], "scheduledWake": True,
+                                        "timestamp": row.get("timestamp")})
+                record.tail_characters += len(row["text"])
+                transcript = True
         elif kind == "user_start":
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
@@ -875,7 +882,8 @@ class PiControllerMixin:
             if record.preparing_tools:
                 record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
             if isinstance(event.get("subagent"), dict):
-                self._subagents.merge(record, event["subagent"])
+                if not event["subagent"].get("resumeCall"):
+                    self._subagents.merge(record, event["subagent"])
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
