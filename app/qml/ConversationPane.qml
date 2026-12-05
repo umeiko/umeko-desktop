@@ -1285,6 +1285,7 @@ Item {
                                 visible: active
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
+                                    scheduledWake: !!modelData.scheduledWake
                                     attachments: modelData.attachments || []
                                     selectionController: chatSelection
                                     messageIndex: messageRow.index
