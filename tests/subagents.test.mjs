@@ -257,12 +257,13 @@ test("terminal failure channel preserves a native queued or running stop", () =>
 });
 
 test("subagent progress stays live and the parent stores only restorable state", async () => {
-  const events = [], entries = [], handlers = new Map();
+  const events = [], entries = [], finished = [], handlers = new Map();
   const child = { id: "child", status: "running", isBackground: false, toolUses: 0 };
   const service = { getRecord: () => child, listAgents: () => linked ? [{ ...child, outputFile: "first.jsonl" }] : [] };
   let linked = false;
   const adapter = createSubagentExtension({ emit: event => events.push(event),
-    loadPackage: async () => ({ getService: () => service, factory() {} }) });
+    loadPackage: async () => ({ getService: () => service, factory() {} }),
+    childSessionFinished: id => finished.push(id) });
   const send = (channel, data = {}) => handlers.get(`subagents:${channel}`)({ id: child.id, ...data });
   const snapshots = () => entries.filter(entry => entry.customType === "umeko-subagent")
     .map(entry => entry.data.tool.subagent);
@@ -271,7 +272,7 @@ test("subagent progress stays live and the parent stores only restorable state",
       on() {}, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
     globalThis[Symbol.for("umeko:subagent-session")]({ prompt() {}, subscribe: () => () => {}, getActiveToolNames: () => [],
       clearQueue: () => ({ steering: [], followUp: [] }),
-      sessionManager: { getSessionFile: () => "first.jsonl", getCwd: () => "." } });
+      sessionManager: { getSessionId: () => "child-session", getSessionFile: () => "first.jsonl", getCwd: () => "." } });
     linked = true;
     send("started");
     assert.deepEqual(snapshots().map(row => row.outputFile), ["", "first.jsonl"]);
@@ -296,6 +297,7 @@ test("subagent progress stays live and the parent stores only restorable state",
     assert.equal(snapshots().at(-1).result, "Compared");
     assert.equal(snapshots().at(-1).toolUses, 4);
     assert.equal(snapshots().length, 5);
+    assert.deepEqual(finished, ["child-session"]);
 
     Object.assign(child, { status: "running", toolUses: 4 });
     send("resuming");
