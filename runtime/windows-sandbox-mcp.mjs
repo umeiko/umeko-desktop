@@ -1,15 +1,16 @@
 import { StdioTransport } from '@earendil-works/pi-mcp';
+import { McpConnectionPool } from './mcp-connection-pool.mjs';
 
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
 // and its prohibition on retrying tool calls which may already have run.
-export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig, acquireConnection, platform = process.platform }) {
+export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig,
+    resolveEntry = entry => entry, platform = process.platform }) {
   const transports = new Set();
-  const localServers = new Set();
-  let context, command, reconnecting = Promise.resolve(), revision = 0;
+  const connectionPool = new McpConnectionPool();
+  let reconnecting = Promise.resolve();
 
   function deferredTransport(server, work, auth) {
     if (platform !== 'win32' || 'url' in server.config) return createTransport(server, work, auth);
-    localServers.add(server.name);
     const listeners = { Message: new Set(), Error: new Set(), Close: new Set() };
     const shutdown = new AbortController();
     let inner, opening, closing, closed = false;
@@ -70,11 +71,9 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
     return wrapper;
   }
 
-  const extensionFor = (config, primary = false) => pi => {
-    if (primary) {
-      pi.on('session_start', (_event, ctx) => { context = ctx; });
-      pi.on('session_shutdown', () => { context = undefined; revision++; localServers.clear(); });
-    }
+  const transportFor = (server, work, auth) => deferredTransport(resolveEntry(server), work, auth);
+  const extensionFor = config => pi => {
+    let projectTrusted = false;
     pi.on('tool_call', async event => {
       if (event.toolName.startsWith('mcp__') || ['codemode', 'tool_search',
         'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(event.toolName)) {
@@ -83,28 +82,32 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
         do { waiting = reconnecting; await waiting; } while (waiting !== reconnecting);
       }
     });
-    createExtension({ createTransport: deferredTransport, loadConfig: config, acquireConnection })({
-      ...pi,
-      registerCommand(name, definition) {
-        if (primary && name === 'mcp') command = definition.handler;
-        return pi.registerCommand(name, definition);
+    createExtension({
+      createTransport: transportFor,
+      loadConfig(ctx) {
+        const loaded = config(ctx);
+        projectTrusted = loaded.projectTrusted === true;
+        return loaded;
       },
-    });
+      acquireConnection(options, create) {
+        const transportEntry = resolveEntry(options.entry);
+        return connectionPool.acquire({
+          ...options, projectTrusted, transportEntry,
+          createTransport: (_server, work, auth) => deferredTransport(transportEntry, work, auth),
+        }, create);
+      },
+    })(pi);
   };
 
   function invalidate() {
-    const current = ++revision;
-    const ctx = context;
-    const closing = Promise.all([...transports].map(transport => transport.close()));
+    if (platform !== 'win32') return Promise.resolve();
+    const closing = Promise.allSettled([...transports].map(transport => transport.close()));
     reconnecting = reconnecting.catch(() => {}).then(async () => {
       await closing;
-      if (!ctx || context !== ctx || current !== revision || !command) return;
-      // Native MCP owns pending discovery, initialized clients and tool
-      // registration. Invoke its command directly without a synthetic prompt.
-      await Promise.all([...localServers].map(name => command(`reconnect ${name}`, ctx)));
+      await connectionPool.reconnectLocalEntries();
     });
     return reconnecting;
   }
 
-  return { extension: extensionFor(loadConfig, true), extensionFor, invalidate, createTransport: deferredTransport };
+  return { extension: extensionFor(loadConfig), extensionFor, invalidate, createTransport: transportFor };
 }

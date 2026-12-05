@@ -1,4 +1,5 @@
 import { mcpNamespace } from '@earendil-works/pi-mcp';
+import { resolve } from 'node:path';
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
 
@@ -8,12 +9,59 @@ export function mcpEntriesForTools(loaded, tools, accepts = () => true) {
     .map(entry => entry.config.exposure === 'hidden' ? entry : { ...entry, config: { ...entry.config, exposure: 'direct' } });
 }
 
-function connectionKey({ entry, cwd }) {
-  const transport = Object.fromEntries(Object.entries(entry.config).filter(([key]) => !policyFields.has(key)));
-  return JSON.stringify([entry.source, entry.name, cwd, transport], (_key, value) => {
+function projectMcpTrust(ctx, parentCwd, trustStore) {
+  if (!ctx.isProjectTrusted()) return false;
+  if (parentCwd === undefined) return true;
+  const decision = trustStore.get(ctx.cwd);
+  return decision ?? (resolve(ctx.cwd) === resolve(parentCwd));
+}
+
+export function loadMcpForContext(loadConfig, ctx, { agentDir, parentCwd, safeMode, trustStore }) {
+  const projectTrusted = !safeMode && projectMcpTrust(ctx, parentCwd, trustStore);
+  return { ...loadConfig({ agentDir, cwd: ctx.cwd, projectTrusted }), projectTrusted };
+}
+
+export function withMcpToolAllowlist(pi, allowed) {
+  return new Proxy(pi, { get(target, key) {
+    if (key === 'getMcpServers') return () => [];
+    if (key === 'registerTool') return tool => {
+      if (allowed.has(tool.name)) target.registerTool(tool.exposure === 'hidden' ? tool : { ...tool, exposure: 'direct' });
+    };
+    return target[key];
+  } });
+}
+
+function connectionKey({ entry, transportEntry = entry, cwd, projectTrusted }) {
+  const config = transportEntry.config;
+  // 凭据和动态环境由各会话按原有规则解析。
+  if ('url' in config || config.auth ||
+      Object.values(config.env ?? {}).some(value => typeof value !== 'string' || value.startsWith('!') || value.includes('$'))) {
+    return Symbol();
+  }
+  const transport = Object.fromEntries(Object.entries(config).filter(([key]) => !policyFields.has(key)));
+  return JSON.stringify([entry.source, entry.name, resolve(cwd), projectTrusted === true, transport], (_key, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   });
+}
+
+async function waitForLease(signal, start) {
+  signal.throwIfAborted();
+  let onAbort;
+  const stopped = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([stopped, Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return start();
+    })]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export class McpConnectionPool {
@@ -21,10 +69,14 @@ export class McpConnectionPool {
   #closing = new Map();
 
   acquire(options, create) {
-    const key = connectionKey(options);
+    let key = connectionKey(options);
     let entry = this.#entries.get(key);
+    if (entry?.changing) {
+      key = Symbol();
+      entry = undefined;
+    }
     if (!entry) {
-      entry = { leases: new Map(), ready: this.#closing.get(key) };
+      entry = { leases: new Map(), ready: this.#closing.get(key), local: 'command' in options.entry.config };
       const notify = method => {
         for (const [lease, callbacks] of entry.leases) {
           if (method === 'onTools') lease.refreshTools();
@@ -38,7 +90,11 @@ export class McpConnectionPool {
       });
       this.#entries.set(key, entry);
     }
-    const lease = new McpConnectionLease(options, entry.connection, entry.ready, async () => {
+    const exclusive = method => {
+      if (entry.leases.size !== 1) throw new Error('The MCP connection is in use by other sessions.');
+      return this.#change(entry, method);
+    };
+    const lease = new McpConnectionLease(options, entry.connection, entry.ready, exclusive, async () => {
       entry.leases.delete(lease);
       if (entry.leases.size === 0) {
         this.#entries.delete(key);
@@ -51,6 +107,24 @@ export class McpConnectionPool {
     entry.leases.set(lease, { onChange: options.onChange });
     return lease;
   }
+
+  #change(entry, method) {
+    const previous = entry.changing;
+    const next = Promise.resolve(previous).catch(() => {}).then(async () => {
+      await entry.ready;
+      if (entry.leases.size) return entry.connection[method]();
+    });
+    entry.changing = next;
+    const clear = () => { if (entry.changing === next) entry.changing = undefined; };
+    next.then(clear, clear);
+    return next;
+  }
+
+  async reconnectLocalEntries() {
+    const entries = [...this.#entries.values()].filter(entry => entry.local);
+    // 各连接的初始化和错误状态仍由原生运行时维护。
+    await Promise.allSettled(entries.map(entry => this.#change(entry, 'reconnect')));
+  }
 }
 
 class McpConnectionLease {
@@ -58,14 +132,16 @@ class McpConnectionLease {
   #closing;
   #connection;
   #ready;
+  #exclusive;
   #release;
   #onTools;
   #lastTools;
 
-  constructor({ entry, onTools }, connection, ready, release) {
+  constructor({ entry, onTools }, connection, ready, exclusive, release) {
     this.entry = entry;
     this.#connection = connection;
     this.#ready = ready;
+    this.#exclusive = exclusive;
     this.#release = release;
     this.#onTools = onTools;
   }
@@ -83,10 +159,11 @@ class McpConnectionLease {
   oauthSettings() { return this.#connection.oauthSettings(); }
 
   async getClient() {
-    await this.#ready;
-    this.#scope.signal.throwIfAborted();
-    const client = await this.#connection.getClient();
-    this.#scope.signal.throwIfAborted();
+    const client = await waitForLease(this.#scope.signal, async () => {
+      await this.#ready;
+      this.#scope.signal.throwIfAborted();
+      return this.#connection.getClient();
+    });
     this.refreshTools();
     return client;
   }
@@ -98,11 +175,12 @@ class McpConnectionLease {
   }
 
   async #request(method, args, options) {
-    await this.#ready;
-    const signal = this.#scope.signal;
-    signal.throwIfAborted();
-    return this.#connection[method](...args, {
-      ...options, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+    const scope = this.#scope.signal;
+    const signal = options?.signal ? AbortSignal.any([scope, options.signal]) : scope;
+    return waitForLease(signal, async () => {
+      await this.#ready;
+      signal.throwIfAborted();
+      return this.#connection[method](...args, { ...options, signal });
     });
   }
 
@@ -115,12 +193,12 @@ class McpConnectionLease {
   async reconnect() {
     await this.#ready;
     this.#scope.signal.throwIfAborted();
-    return this.#connection.reconnect();
+    return this.#exclusive('reconnect');
   }
   async signOut() {
     await this.#ready;
     this.#scope.signal.throwIfAborted();
-    return this.#connection.signOut();
+    return this.#exclusive('signOut');
   }
 
   close() {

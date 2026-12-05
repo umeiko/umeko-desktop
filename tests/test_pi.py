@@ -825,32 +825,42 @@ class PiTests(unittest.TestCase):
         self.assertEqual(forked["messages"], state["messages"])
 
     def test_cowork_children_share_server_without_parent_mcp_tools(self):
-        tool = "mcp__fixture__identify"
-        profile = {"id": "mcp-probe", "name": "MCP probe", "prompt": "Use the requested tool.",
-                   "context": "empty", "skillPaths": [], "tools": [tool], "toolOwners": {tool: "builtin:mcp"}}
-        config = {"allowedTools": ["read"], "toolOwners": {}, "skillPaths": [], "subagents": [profile]}
+        children = {"Identify worker one": "mcp__fixture__identify",
+                    "Identify worker two": "mcp__fixture__identify_peer"}
+        profiles = {
+            child: {"id": f"mcp-probe-{index}", "name": f"MCP probe {index}", "prompt": "Use the requested tool.",
+                    "context": "empty", "skillPaths": [], "tools": [tool], "toolOwners": {tool: "builtin:mcp"}}
+            for index, (child, tool) in enumerate(children.items())
+        }
+        config = {"allowedTools": ["read"], "toolOwners": {}, "skillPaths": [], "subagents": list(profiles.values())}
         fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
         (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
             "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
         }}}), encoding="utf-8")
-        children = {"Identify worker one", "Identify worker two"}
-        responses, advertised = {}, {}
+        responses, advertised = {child: [] for child in children}, {}
 
         def respond(_model, messages, tools, _tokens):
             message = next((item["content"] for item in reversed(messages) if item["role"] == "user"), "")
             if isinstance(message, list):
                 message = "".join(part.get("text", "") for part in message)
-            advertised[message] = {item["name"] for item in tools if item["name"].startswith("mcp__")}
+            advertised[message] = {item["name"] for item in tools
+                                   if item["name"].startswith("mcp__") or item["name"] == "read_mcp_resource"}
             result = messages[-1]
             if message in children:
                 if result["role"] == "tool":
-                    responses[message] = result["content"]
+                    responses[message].append(result["content"])
+                allowed = children[message]
+                sibling = next(tool for child, tool in children.items() if child != message)
+                calls = [(allowed, {}), (sibling, {}), ("read_mcp_resource", {"server": "fixture", "uri": "fixture://one"})]
+                if len(responses[message]) == len(calls):
                     return Completion("Identified")
-                return Completion(tool_calls=[{"id": "identify", "name": tool, "arguments": {}}])
+                index = len(responses[message])
+                name, arguments = calls[index]
+                return Completion(tool_calls=[{"id": f"identify-{index}", "name": name, "arguments": arguments}])
             if message == "Run children" and result["role"] != "tool":
                 return Completion(tool_calls=[
                     {"id": f"child-{index}", "name": "subagent", "arguments": {
-                        "prompt": child, "description": child, "subagent_type": profile["id"],
+                        "prompt": child, "description": child, "subagent_type": profiles[child]["id"],
                         "run_in_background": False,
                     }}
                     for index, child in enumerate(sorted(children))
@@ -860,9 +870,13 @@ class PiTests(unittest.TestCase):
         self.response_fn = respond
         self.command({**self.payload, "type": "prompt", "text": "Run children", "cowork": config})
         self.assertEqual(advertised["Run children"], set())
-        self.assertEqual(responses.keys(), children)
-        self.assertTrue(all(advertised[child] == {tool} for child in children), advertised)
-        self.assertEqual(len({json.loads(result)["pid"] for result in responses.values()}), 1)
+        self.assertEqual({child: advertised[child] for child in children},
+                         {child: {tool} for child, tool in children.items()})
+        self.assertEqual(len({json.loads(results[0])["pid"] for results in responses.values()}), 1)
+        for results in responses.values():
+            self.assertEqual(len(results), 3)
+            for error in results[1:]:
+                self.assertRegex(error.lower(), r"tool.{0,120}(not found|unknown|not available|not registered|does not exist)|unknown tool")
 
     def test_chatbox_tool_rejects_unsupported_urls_or_missing_paths_without_media(self):
         self.command(self.payload)

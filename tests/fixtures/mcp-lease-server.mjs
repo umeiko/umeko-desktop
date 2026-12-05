@@ -14,7 +14,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     respond(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {}, resources: {} },
       serverInfo: { name: 'fixture', version: '1' } });
   } else if (message.method === 'tools/list') {
-    respond(message.id, { tools: ['identify', 'hold', 'state', 'complete', 'roots'].map(name => ({ name, inputSchema: { type: 'object' } })) });
+    respond(message.id, { tools: ['identify', 'identify_peer', 'hold', 'state', 'complete', 'roots'].map(name => ({ name, inputSchema: { type: 'object' } })) });
   } else if (message.method === 'resources/list') {
     respond(message.id, { resources: [{ uri: 'fixture://one', name: 'one' }] });
   } else if (message.method === 'notifications/cancelled') {
@@ -27,6 +27,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.method === 'tools/call') {
     const { name, arguments: { token } = {} } = message.params;
     if (name === 'identify') tool(message.id, { pid: process.pid, cwd: process.cwd() });
+    if (name === 'identify_peer') tool(message.id, { pid: process.pid, peer: true });
     if (name === 'hold') {
       held.set(message.id, token);
       outcomes.set(token, 'waiting');
