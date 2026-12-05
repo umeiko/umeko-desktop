@@ -12,6 +12,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 
 const channels = ["created", "started", "resuming", "completed", "failed", "resumed", "update", "steered", "compacted"];
 const active = new Set(["queued", "running"]);
+const terminal = new Set(["completed", "stopped", "aborted", "error"]);
 const textOf = content => (content || []).filter(item => item.type === "text").map(item => item.text).join("\n");
 const sessionHook = Symbol.for("umeko:subagent-session");
 const boundedArgs = args => {
@@ -159,7 +160,8 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
-export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork, getAdmission, gatewayRecovery } = {}) {
+export function createSubagentExtension({ emit, loadPackage, restoreSession, getParentRun, getCowork,
+  getAdmission, gatewayRecovery, childSessionCreated, childSessionFinished } = {}) {
   const calls = new AsyncLocalStorage();
   const rows = new Map();
   const parentRuns = new Map();
@@ -505,6 +507,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       state: tool.state, result: tool.result, subagent: tool.subagent });
     // Keep durable state/tool-use transitions; spinner/text changes are transient.
     const before = previous?.tool.subagent;
+    if (active.has(before?.status) && terminal.has(tool.subagent.status)) {
+      const id = sessions.get(event.id)?.session.sessionManager.getSessionId();
+      if (id) childSessionFinished?.(id);
+    }
     if (!before || channel !== "progress" || before.toolUses !== tool.subagent.toolUses ||
         before.status !== tool.subagent.status || before.isBackground !== tool.subagent.isBackground) {
       api?.appendEntry("umeko-subagent", { version: 1, tool, toolCallId: owner, ownerEntryId });
@@ -573,10 +579,12 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
     for (const channel of channels) unbind.push(pi.events.on("subagents:" + channel, event => update(channel, event)));
+    if (childSessionCreated) unbind.push(pi.events.on("subagents:child:session-created", childSessionCreated));
     unbind.push(pi.events.on("subagents:child:disposed", event => {
       for (const [id,entry] of sessions) if (entry.session.sessionManager.getSessionId() === event.sessionId) {
         entry.unsubscribe(); observed.delete(entry.unsubscribe); sessions.delete(id); publishContext(id);
       }
+      return childSessionFinished?.(event.sessionId);
     }));
     pi.on("session_before_switch", dispose);
     pi.on("session_shutdown", dispose);

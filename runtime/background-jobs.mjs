@@ -1,6 +1,6 @@
 // Command sessions, bounded collection and yield adapted from OpenAI Codex,
 // rust-v0.172.0: codex-rs/core/src/unified_exec/. See licenses/codex-NOTICE.txt.
-import { mkdtemp, open, rmdir } from "node:fs/promises";
+import { mkdtemp, open, rm, rmdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +78,7 @@ const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: 
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
 export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
-  getBashConfig = getShellConfig } = {}) {
+  getBashConfig = getShellConfig, onDirectoryCleanupFailed } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
   const inputHistory = new Map();
@@ -305,13 +305,19 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       return job.cleanup || { cleanup: "failed", remaining: job.pid ? [job.pid] : null };
     }));
   }
-  function dispose() {
+  function dispose({ removeDirectory = false } = {}) {
     if (disposal) return disposal;
     disposed = true;
     disposal = (async () => {
       const results = await stopRunning("session closed");
       if (results.some(result => result.cleanup !== "done")) throw new Error("Could not stop all background jobs");
-      await rmdir(directory).catch(() => {});
+      if (removeDirectory) {
+        try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+        catch (error) {
+          onDirectoryCleanupFailed?.(directory);
+          throw error;
+        }
+      } else await rmdir(directory).catch(() => {});
     })();
     return disposal;
   }
@@ -335,26 +341,39 @@ const parameters = { type: "object", properties: {
 
 export function createBackgroundJobsExtension(options = {}) {
   const managers = new Map();
+  const closing = new Map();
+  const pendingDirectoryCleanup = new Set();
   const sessionId = ctx => ctx?.sessionManager?.getSessionId();
-  const getManager = id => {
+  const getManager = async id => {
+    if (closing.has(id)) await closing.get(id);
     if (!managers.has(id)) managers.set(id, createJobManager({ ...options,
       onCleanup: job => options.onCleanup?.(id, job),
       onBackgroundChange: job => options.onBackgroundChange?.(id, job),
+      onDirectoryCleanupFailed: directory => pendingDirectoryCleanup.add(directory),
     }));
     return managers.get(id);
   };
-  async function dispose(id) {
+  function dispose(id, { removeDirectory = false } = {}) {
+    if (closing.has(id)) return closing.get(id);
     const current = managers.get(id);
     if (!current) return;
-    try { await (await current).dispose(); }
-    finally { if (managers.get(id) === current) managers.delete(id); }
+    const release = current.then(manager => manager.dispose({ removeDirectory })).finally(() => {
+      managers.delete(id);
+      closing.delete(id);
+    });
+    closing.set(id, release);
+    return release;
   }
   async function stop(id) {
     const current = managers.get(id);
     return current ? (await current).stopRunning("aborted") : [];
   }
   async function disposeAll() {
-    return Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const results = await Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const directories = [...pendingDirectoryCleanup];
+    pendingDirectoryCleanup.clear();
+    const retries = await Promise.allSettled(directories.map(directory => rm(directory, { recursive: true, force: true })));
+    return results.concat(retries);
   }
   async function foreground({ signal, timeout, onData, owner, sessionId: id, waitForExit = false, ...request }) {
     const jobs = await getManager(id);

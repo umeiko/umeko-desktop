@@ -117,6 +117,8 @@ const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
     return { ...sandboxCommand({ ...command, cwd: workspace, workspace, policy }), cwd: workspace };
   },
 });
+globalThis[Symbol.for("umeko:forget-child-shell-environment")] = ctx =>
+  shellSnapshots.forget(ctx.sessionManager.getSessionId());
 function shellSnapshotExtension(getShellPath) {
   return pi => {
     pi.on("session_start", (_event, ctx) => shellSnapshots.begin(ctx.sessionManager.getSessionId(), getShellPath()));
@@ -340,6 +342,13 @@ const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
   gatewayRecovery,
+  childSessionFinished(id) {
+    backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
+      emit({ type: "notice", message: String(error) }));
+  },
+  childSessionCreated({ sessionId, parentSessionId }) {
+    if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
+  },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
@@ -991,9 +1000,17 @@ async function restoreSubagentSession(child, context, customTools) {
       ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
-  auxiliaryVision.guardSession(session);
-  await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
-    shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  const id = manager.getSessionId();
+  shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
+  try {
+    auxiliaryVision.guardSession(session);
+    await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
+      shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  } catch (error) {
+    await session.dispose();
+    shellSnapshots.forget(id);
+    throw error;
+  }
   return session;
 }
 
