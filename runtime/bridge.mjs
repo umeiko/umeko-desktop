@@ -42,7 +42,7 @@ import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
+import { readFileSync, existsSync, statSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
 import { join, resolve, dirname, basename, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -948,6 +948,9 @@ async function reloadSession(session) {
 async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
+  const cwd = manager.getCwd();
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error("子代理原有的工作目录已不存在。");
   const model = modelRuntime.getModel("umeko", context?.model || runtime.session.model?.id);
   if (!model) throw new Error("原子代理使用的模型已不在供应商配置中。");
   const profile = config.cowork ? coworkSubagentFromPrompt(context?.systemPrompt) : undefined;
