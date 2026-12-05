@@ -517,6 +517,9 @@ ApplicationWindow {
         HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
         Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: Theme.line }
         Item {
+            id: sidebarContent
+            readonly property int headerActionSize: Math.min(Theme.control(26), 34)
+            readonly property int rowActionSize: Math.min(Theme.control(28), 38)
             // Keep content at its expanded width while the outer panel reveals or clips it.
             width: Math.max(window.sidebarMinimumWidth, sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth))
             anchors.top: parent.top; anchors.bottom: parent.bottom
@@ -525,63 +528,77 @@ ApplicationWindow {
             Item { anchors.fill: parent; visible: !window.searchVisible
             Row {
                 id: sidebarActions
-                x: 16; y: 24; width: parent.width - 32; height: Theme.control(42); spacing: 8
+                x: 16; y: 24; width: parent.width - 32; height: Math.min(Theme.control(42), 58); spacing: 8
                 ActionButton {
                     id: newChatAction
                     objectName: "newChatButton"
-                    width: parent.width - parent.height - parent.spacing; height: parent.height
+                    width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
                     text: backend.cowork.active ? (backend.language === "en" ? "New work" : "新建工作") : I18n.t("新建会话"); glyph: "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {
                         Row {
-                            x: 13; width: parent.width - 26; spacing: 9; anchors.verticalCenter: parent.verticalCenter
-                            Glyph { name: "plus"; width: Theme.icon(18); height: Theme.icon(18); anchors.verticalCenter: parent.verticalCenter }
-                            Text { font.family: Theme.fontFamily; width: Math.max(0, parent.width - Theme.icon(18) - 9); elide: Text.ElideRight; text: newChatAction.text; font.pixelSize: Theme.font(12, visible); color: Theme.ink; anchors.verticalCenter: parent.verticalCenter }
+                            x: 10; width: parent.width - 20; spacing: 6; anchors.verticalCenter: parent.verticalCenter
+                            Glyph { id: newChatGlyph; name: "plus"; width: Math.min(Theme.icon(18), 22); height: width; anchors.verticalCenter: parent.verticalCenter }
+                            Text { font.family: Theme.fontFamily; width: Math.max(0, parent.width - newChatGlyph.width - parent.spacing); elide: Text.ElideRight; text: newChatAction.text; font.pixelSize: Theme.font(12, visible); color: Theme.ink; anchors.verticalCenter: parent.verticalCenter }
                         }
                     }
                 }
                 ActionButton {
+                    id: sidebarSearchAction
                     objectName: "searchChatsButton"
-                    width: height; height: parent.height
+                    width: Math.min(height, 46); height: parent.height
                     glyph: "search"; hint: I18n.t("搜索") + " Ctrl+K"
                     Accessible.name: I18n.t("搜索会话")
                     onClicked: window.openConversationSearch()
                 }
             }
-            Text { font.family: Theme.fontFamily; id: recentLabel; x: 29; y: 52 + Theme.control(42); text: backend.showArchived ? I18n.t("已归档") : backend.cowork.active ? window.coworkRoleGroups ? (backend.language === "en" ? "Roles" : "角色") : (backend.language === "en" ? "Recent work" : "最近工作") : I18n.t("项目"); font.pixelSize: Theme.font(10, visible); color: Theme.muted; font.letterSpacing: 1 }
-            ActionButton {
-                id: groupShortcut
-                objectName: "workspaceGroupChatButton"
-                visible: !backend.cowork.active
-                anchors.right: parent.right; anchors.rightMargin: 34 + 2 * Theme.control(26)
-                y: recentLabel.y - 7; width: Theme.control(26); height: Theme.control(26)
-                glyph: "group-chat"; quiet: true
-                glyphColor: Theme.accent
-                hint: window.groupPageOpen ? I18n.t("返回会话")
-                                           : backend.language === "en" ? "Group chat" : "群聊"
-                Accessible.name: hint
-                background: Rectangle {
-                    radius: 6
-                    color: window.groupPageOpen || projectDrop.groupTarget ? Theme.accentBg : parent.hovered ? Theme.hover : "transparent"
-                    border.color: projectDrop.groupTarget ? Theme.accent : "transparent"
+            RowLayout {
+                id: sidebarSectionHeader
+                x: 16; y: sidebarActions.y + sidebarActions.height + 21; width: parent.width - 32
+                height: sidebarContent.headerActionSize; spacing: 5
+                Text {
+                    objectName: "sidebarSectionLabel"
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.leftMargin: 7
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                    color: Theme.muted; font.letterSpacing: 1; elide: Text.ElideRight
+                    text: backend.showArchived ? I18n.t("已归档")
+                          : backend.cowork.active ? window.coworkRoleGroups ? (backend.language === "en" ? "Roles" : "角色")
+                                                   : (backend.language === "en" ? "Recent work" : "最近工作")
+                          : I18n.t("项目")
                 }
-                onClicked: {
-                    if (window.groupPageOpen) {
-                        window.page = "chat"
-                        Qt.callLater(composer.focusInput)
-                    } else window.showSessionGroup()
-                }
+                ActionButton {
+                    id: groupShortcut
+                    objectName: "workspaceGroupChatButton"
+                    visible: !backend.cowork.active
+                    Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize
+                    glyph: "group-chat"; quiet: true
+                    glyphColor: Theme.accent
+                    hint: window.groupPageOpen ? I18n.t("返回会话")
+                                               : backend.language === "en" ? "Group chat" : "群聊"
+                    Accessible.name: hint
+                    background: Rectangle {
+                        radius: 6
+                        color: window.groupPageOpen || projectDrop.groupTarget ? Theme.accentBg : parent.hovered ? Theme.hover : "transparent"
+                        border.color: projectDrop.groupTarget ? Theme.accent : "transparent"
+                    }
+                    onClicked: {
+                        if (window.groupPageOpen) {
+                            window.page = "chat"
+                            Qt.callLater(composer.focusInput)
+                        } else window.showSessionGroup()
+                    }
 
+                }
+                ActionButton { objectName: "archivedViewButton"; Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize; glyph: "archive"; quiet: true; hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话"); onClicked: backend.toggleArchived() }
+                ActionButton {
+                    objectName: "coworkGroupRolesButton"; visible: backend.cowork.active && !backend.showArchived
+                    Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize
+                    glyph: "layers"; quiet: true
+                    hint: backend.language === "en" ? "Toggle role grouping" : "切换角色分类"
+                    onClicked: window.coworkRoleGroups = !window.coworkRoleGroups
+                }
+                ActionButton { objectName: "openWorkspacePickerButton"; visible: !backend.cowork.active; Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize; glyph: "plus"; quiet: true; hint: I18n.t("打开项目文件夹"); onClicked: workspacePicker.openPicker() }
             }
-            ActionButton { objectName: "archivedViewButton"; anchors.right: parent.right; anchors.rightMargin: 28 + Theme.control(26); y: recentLabel.y - 7; width: Theme.control(26); height: Theme.control(26); glyph: "archive"; quiet: true; hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话"); onClicked: backend.toggleArchived() }
-            ActionButton {
-                objectName: "coworkGroupRolesButton"; visible: backend.cowork.active && !backend.showArchived
-                anchors.right: parent.right; anchors.rightMargin: 22; y: recentLabel.y - 7
-                width: Theme.control(26); height: width; glyph: "layers"; quiet: true
-                hint: backend.language === "en" ? "Toggle role grouping" : "切换角色分类"
-                onClicked: window.coworkRoleGroups = !window.coworkRoleGroups
-            }
-            ActionButton { objectName: "openWorkspacePickerButton"; visible: !backend.cowork.active; anchors.right: parent.right; anchors.rightMargin: 22; y: recentLabel.y - 7; width: Theme.control(26); height: Theme.control(26); glyph: "plus"; quiet: true; hint: I18n.t("打开项目文件夹"); onClicked: workspacePicker.openPicker() }
             ListView {
                 id: sessionList; objectName: "projectList"
                 // A full track would crowd the folder controls, so overlay a
@@ -603,14 +620,18 @@ ApplicationWindow {
                     }
                     background: null
                 }
-                x: 12; y: recentLabel.y + Theme.control(28); width: parent.width - 24; height: apiStatus.y - y - 16
+                x: 12; y: sidebarSectionHeader.y + sidebarSectionHeader.height + 9; width: parent.width - 24; height: apiStatus.y - y - 16
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true; model: backend.cowork.active ? (backend.showArchived || window.coworkRoleGroups ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
                 // Edge auto-scroll moves the dragged row out of the default
                 // buffer; grow it so the row keeps ownership of the pointer.
                 cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
                 readonly property int selectedRow: model.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
-                function rowHeight(row) { return row.kind === "project" ? 38 : row.kind === "coworkType" ? 32 : 34 }
+                function rowHeight(row) {
+                    if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
+                    if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
+                    return 34
+                }
                 function syncSelection() {
                     currentIndex = selectedRow
                     sidebarHighlight.updateTarget()
@@ -647,6 +668,10 @@ ApplicationWindow {
                         function onSpacingChanged() { sidebarHighlight.scheduleTarget() }
                         function onOriginYChanged() { sidebarHighlight.scheduleTarget() }
                     }
+                    Connections {
+                        target: sidebarContent
+                        function onRowActionSizeChanged() { sidebarHighlight.scheduleTarget() }
+                    }
                     width: sessionList.width; height: sidebarHeightMotion.value.height
                     radius: 7; color: Theme.surface; visible: positioned && sessionList.selectedRow >= 0 && window.page === "chat"; z: -1
                     PidYAnimator { id: sidebarMotion; objectName: "sidebarPidMotion"; target: sidebarHighlight }
@@ -660,6 +685,9 @@ ApplicationWindow {
                     readonly property bool coworkType: modelData.kind === "coworkType"
                     readonly property bool project: modelData.kind === "project"
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
+                    readonly property int actionCount: coworkType || project ? (backend.showArchived ? 1 : coworkType ? 3 : 2) : 0
+                    readonly property int actionsWidth: actionCount * sidebarContent.rowActionSize
+                    readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
                     opacity: reordering ? 0.55 : 1
@@ -777,13 +805,22 @@ ApplicationWindow {
                             window.selectSidebar(modelData)
                         }
                     }
-                    Glyph { visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork; name: modelData.glyph || (modelData.cowork ? "chat" : "folder"); x: 15; anchors.verticalCenter: parent.verticalCenter; width: Theme.icon(16); height: Theme.icon(16) }
+                    Glyph {
+                        id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
+                        visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork
+                        name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
+                        x: 15; anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(Theme.icon(16), 24); height: width
+                    }
                     Text {
+                        id: sidebarRowTitle; objectName: "sidebarTitle_" + modelData.id
                         font.family: Theme.fontFamily
-                        x: modelData.kind === "label" ? 17 : sidebarItem.coworkType ? 40 : modelData.cowork ? 48 : 42
-                        width: Math.max(0, parent.width - x - (sidebarItem.coworkType ? Theme.control(backend && backend.showArchived ? 28 : 84) + 8
-                            : sidebarItem.project ? Theme.control(56) + (modelData.pinned ? Theme.icon(12) + 12 : 8)
-                            : (sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 + (modelData.pinned ? Theme.icon(12) + 6 : 0) : 32)))
+                        x: modelData.kind === "label" ? 17
+                           : Math.max(sidebarItem.coworkType ? 40 : modelData.cowork ? 48 : 42,
+                                      sidebarRowGlyph.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
+                        width: Math.max(0, parent.width - x - sidebarItem.pinWidth
+                            - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
+                                : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 : 16))
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
                         elide: Text.ElideRight
@@ -791,15 +828,29 @@ ApplicationWindow {
                         font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
                         color: modelData.kind === "label" ? Theme.muted : Theme.ink
                     }
-                    TaskStatus { id: sidebarStatus; objectName: "sessionStatus_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; compact: true; status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""}); unread: modelData.unread === true && !modelData.running }
-                    Glyph { anchors.right: parent.right; anchors.rightMargin: modelData.kind === "project" ? Theme.control(56) + 4 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 11; anchors.verticalCenter: parent.verticalCenter; width: Theme.icon(12); height: Theme.icon(12); name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !(rowMouse.containsMouse) }
+                    TaskStatus {
+                        id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
+                        anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                        compact: true
+                        iconOnly: sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
+                        status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
+                        unread: modelData.unread === true && !modelData.running
+                    }
+                    Glyph {
+                        id: sidebarPin
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
+                                             : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 11
+                        width: Math.min(Theme.icon(12), 18); height: width
+                        name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowMouse.containsMouse
+                    }
                     Accessible.role: Accessible.Button
                     Accessible.name: (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
-                    ActionButton { objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: Theme.control(28); anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: Theme.control(28); quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
+                    ActionButton { objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
                         active: sidebarItem.coworkType && !backend.showArchived
-                        anchors.right: parent.right; anchors.rightMargin: Theme.control(28); anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.control(28); height: Theme.control(28)
+                        anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
+                        width: sidebarContent.rowActionSize; height: width
                         sourceComponent: ActionButton {
                             objectName: "newCoworkInstance_" + modelData.typeId
                             quiet: true; glyph: "plus"
@@ -810,8 +861,8 @@ ApplicationWindow {
                     }
                     Loader {
                         active: sidebarItem.coworkType && !backend.showArchived
-                        anchors.right: parent.right; anchors.rightMargin: Theme.control(56); anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.control(28); height: Theme.control(28)
+                        anchors.right: parent.right; anchors.rightMargin: 2 * sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
+                        width: sidebarContent.rowActionSize; height: width
                         sourceComponent: ActionButton {
                             objectName: "editCoworkType_" + modelData.typeId
                             quiet: true; glyph: "settings"
@@ -828,7 +879,7 @@ ApplicationWindow {
                     ActionButton {
                         objectName: sidebarItem.coworkType ? "toggleCoworkType_" + modelData.typeId : "toggleProject_" + modelData.id
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.control(28); height: Theme.control(28); quiet: true
+                        width: sidebarContent.rowActionSize; height: width; quiet: true
                         glyph: modelData.collapsed ? "chevron-right" : "chevron-down"
                         visible: sidebarItem.project || sidebarItem.coworkType
                         onClicked: {
