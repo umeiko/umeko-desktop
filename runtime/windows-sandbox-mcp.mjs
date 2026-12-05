@@ -4,9 +4,13 @@ import { McpConnectionPool } from './mcp-connection-pool.mjs';
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
 // and its prohibition on retrying tool calls which may already have run.
 export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig,
-    resolveEntry = entry => entry, platform = process.platform }) {
+    resolveEntry = entry => entry, platform = process.platform, registerCleanup, onCleanupError }) {
   const transports = new Set();
   const connectionPool = new McpConnectionPool();
+  // Raw Pi sessions loaded from disk can be disposed without a shutdown event.
+  registerCleanup?.(sessionId => {
+    void connectionPool.releaseSession(sessionId).catch(error => onCleanupError?.(error));
+  });
   let reconnecting = Promise.resolve();
 
   function deferredTransport(server, work, auth) {
@@ -74,6 +78,7 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
   const transportFor = (server, work, auth) => deferredTransport(resolveEntry(server), work, auth);
   const extensionFor = config => pi => {
     let projectTrusted = false;
+    let sessionId;
     pi.on('tool_call', async event => {
       if (event.toolName.startsWith('mcp__') || ['codemode', 'tool_search',
         'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(event.toolName)) {
@@ -87,12 +92,13 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
       loadConfig(ctx) {
         const loaded = config(ctx);
         projectTrusted = loaded.projectTrusted === true;
+        sessionId = ctx.sessionManager?.getSessionId();
         return loaded;
       },
       acquireConnection(options, create) {
         const transportEntry = resolveEntry(options.entry);
         return connectionPool.acquire({
-          ...options, projectTrusted, transportEntry,
+          ...options, projectTrusted, transportEntry, sessionId,
           createTransport: (_server, work, auth) => deferredTransport(transportEntry, work, auth),
         }, create);
       },

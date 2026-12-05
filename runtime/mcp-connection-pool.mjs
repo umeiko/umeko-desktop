@@ -3,9 +3,20 @@ import { resolve } from 'node:path';
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
 
-export function mcpEntriesForTools(loaded, tools, accepts = () => true) {
-  return (loaded?.servers || []).filter(entry => tools.some(name =>
-    accepts(name, entry) && name.startsWith(mcpNamespace(entry.name) + '__')))
+export function mcpEntriesForTools(loaded, tools, registeredServers = new Map()) {
+  const entries = loaded?.servers || [];
+  const selected = new Set();
+  for (const name of tools) {
+    const registered = registeredServers.get(name);
+    if (registered) {
+      selected.add(registered);
+    } else if (name.startsWith('mcp__')) {
+      // Explicit tools can be configured before the parent discovers them.
+      const matches = entries.filter(entry => name.startsWith(mcpNamespace(entry.name) + '__'));
+      if (matches.length === 1) selected.add(matches[0].name);
+    }
+  }
+  return entries.filter(entry => selected.has(entry.name))
     .map(entry => entry.config.exposure === 'hidden' ? entry : { ...entry, config: { ...entry.config, exposure: 'direct' } });
 }
 
@@ -21,11 +32,13 @@ export function loadMcpForContext(loadConfig, ctx, { agentDir, parentCwd, safeMo
   return { ...loadConfig({ agentDir, cwd: ctx.cwd, projectTrusted }), projectTrusted };
 }
 
-export function withMcpToolAllowlist(pi, allowed) {
+export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map()) {
   return new Proxy(pi, { get(target, key) {
     if (key === 'getMcpServers') return () => [];
     if (key === 'registerTool') return tool => {
-      if (allowed.has(tool.name)) target.registerTool(tool.exposure === 'hidden' ? tool : { ...tool, exposure: 'direct' });
+      const server = registeredServers.get(tool.name);
+      if (allowed.has(tool.name) && (!server || tool.namespace?.aliases?.includes(server)))
+        target.registerTool(tool.exposure === 'hidden' ? tool : { ...tool, exposure: 'direct' });
     };
     return target[key];
   } });
@@ -67,6 +80,7 @@ async function waitForLease(signal, start) {
 export class McpConnectionPool {
   #entries = new Map();
   #closing = new Map();
+  #sessionLeases = new Map();
 
   acquire(options, create) {
     let key = connectionKey(options);
@@ -94,7 +108,10 @@ export class McpConnectionPool {
       if (entry.leases.size !== 1) throw new Error('The MCP connection is in use by other sessions.');
       return this.#change(entry, method);
     };
+    const { sessionId } = options;
     const lease = new McpConnectionLease(options, entry.connection, entry.ready, exclusive, async () => {
+      const owned = this.#sessionLeases.get(sessionId);
+      if (owned?.delete(lease) && !owned.size) this.#sessionLeases.delete(sessionId);
       entry.leases.delete(lease);
       if (entry.leases.size === 0) {
         this.#entries.delete(key);
@@ -105,7 +122,16 @@ export class McpConnectionPool {
       }
     });
     entry.leases.set(lease, { onChange: options.onChange });
+    if (sessionId) {
+      if (!this.#sessionLeases.has(sessionId)) this.#sessionLeases.set(sessionId, new Set());
+      this.#sessionLeases.get(sessionId).add(lease);
+    }
     return lease;
+  }
+
+  async releaseSession(sessionId) {
+    const leases = this.#sessionLeases.get(sessionId);
+    if (leases) await Promise.all([...leases].map(lease => lease.close()));
   }
 
   #change(entry, method) {

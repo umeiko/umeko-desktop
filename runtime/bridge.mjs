@@ -228,6 +228,8 @@ function createBridgeSandboxMcp(loadConfig) {
     createExtension: Pi.createMcpExtension,
     createTransport: createDefaultTransport,
     resolveEntry: preparedMcpServer,
+    registerCleanup: registerSessionResourceCleanup,
+    onCleanupError: error => emit({ type: "notice", message: String(error) }),
     async prepareTransport(server, work, auth, signal) {
       const { policy } = await waitForWindowsSandbox(signal, { file: server.config.command });
       if (policy?.enabled) {
@@ -269,7 +271,7 @@ function trackMcpTools(extension, cowork = false) {
       const entry = mcpEntries.find(entry => entry.name === server);
       const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
       const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
-      mcpTools.set(tool.name, { owner, exposure: tool.exposure || "direct", shortName });
+      mcpTools.set(tool.name, { server, owner, exposure: tool.exposure || "direct", shortName });
       const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
       return target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
     };
@@ -850,9 +852,9 @@ function privateMcpEntries(agentDir, cwd) {
   })) };
 }
 
-function scopedMcpFactory(tools, loadConfig) {
+function scopedMcpFactory(tools, loadConfig, registeredServers) {
   const selected = new Set(tools);
-  return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected));
+  return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers));
 }
 
 function coworkMcpFactory(input, tools, owners, onLoad) {
@@ -1022,11 +1024,14 @@ async function init(input) {
   config = input;
   mcpEntries = [];
   mcpTools.clear();
-  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => scopedMcpFactory(tools, ctx => {
-    if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
-    const loaded = loadSessionMcpConfig(input, ctx, true);
-    return { ...loaded, servers: mcpEntriesForTools(loaded, tools), autoEnableCodemode: false };
-  });
+  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => {
+    const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
+    return scopedMcpFactory(tools, ctx => {
+      if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
+      const loaded = loadSessionMcpConfig(input, ctx, true);
+      return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
+    }, registeredServers);
+  };
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};

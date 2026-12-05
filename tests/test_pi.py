@@ -824,6 +824,46 @@ class PiTests(unittest.TestCase):
         forked = next(e for e in self.command({"type":"fork"}) if e["type"] == "state")
         self.assertEqual(forked["messages"], state["messages"])
 
+    def test_child_calls_mcp_tool_with_a_shortened_native_name(self):
+        server = "integration-fixture-with-a-long-local-mcp-server-identifier"
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {server: {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        }}}), encoding="utf-8")
+        state = next(event for event in self.command(self.payload) if event["type"] == "state")
+        tool, = [item["name"] for item in state["resources"]["toolCatalog"]
+                 if item["owner"] == f"mcp:{server}" and item.get("shortName") == "identify"]
+        self.assertEqual(len(tool), 64)
+        agents = self.path / "agent/agents"
+        agents.mkdir()
+        (agents / "mcp-probe.md").write_text(
+            f"---\ndescription: MCP probe\ntools: [{tool}]\n---\nUse the assigned tool.\n", encoding="utf-8")
+        self.command({"type": "reload"})
+        child_tools, child_results = [], []
+
+        def respond(_model, messages, tools, _tokens):
+            user = next(item["content"] for item in reversed(messages) if item["role"] == "user")
+            last = messages[-1]
+            if "Identify the fixture" in str(user):
+                child_tools.append({item["name"] for item in tools})
+                if last["role"] == "tool":
+                    child_results.append(json.loads(last["content"]))
+                    return Completion("Identified")
+                return Completion(tool_calls=[{"id": "identify", "name": tool, "arguments": {}}])
+            if last["role"] == "tool":
+                return Completion("Probe complete")
+            return Completion(tool_calls=[{"id": "probe", "name": "subagent", "arguments": {
+                "prompt": "Identify the fixture", "description": "MCP probe",
+                "subagent_type": "mcp-probe", "run_in_background": False,
+            }}])
+
+        self.response_fn = respond
+        self.command({"type": "prompt", "text": "Run the MCP probe"})
+        self.assertTrue(child_tools)
+        self.assertIn(tool, child_tools[0])
+        result, = child_results
+        self.assertGreater(result["pid"], 0)
+
     def test_cowork_children_share_server_without_parent_mcp_tools(self):
         children = {"Identify worker one": "mcp__fixture__identify",
                     "Identify worker two": "mcp__fixture__identify_peer"}

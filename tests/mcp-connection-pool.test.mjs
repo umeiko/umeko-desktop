@@ -43,6 +43,69 @@ test('MCP children share a real stdio process and outlive the parent lease', asy
   assert.throws(() => process.kill(first.pid, 0), { code: 'ESRCH' });
 });
 
+test('disposing a native Pi session releases only its MCP leases', { timeout: 10000 }, async t => {
+  const runtime = new URL('../runtime/releases/coding-1.5.2/', import.meta.url);
+  const pi = await import(new URL('node_modules/@earendil-works/pi-coding-agent/dist/index.js', runtime));
+  const { AuthStorage } = await import(new URL('node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js', runtime));
+  const { registerSessionResourceCleanup } = await import(new URL('node_modules/@earendil-works/pi-ai/dist/index.js', runtime));
+  const transport = await import(new URL('node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js', runtime));
+  const { createWindowsSandboxMcp } = await import(new URL('windows-sandbox-mcp.mjs', runtime));
+  const agentDir = await mkdtemp(join(tmpdir(), 'mcp-dispose-'));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  const modelRuntime = await pi.ModelRuntime.create({
+    credentials: AuthStorage.inMemory(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false,
+  });
+  t.after(() => modelRuntime.dispose?.());
+  const entry = { name: 'fixture', config: { command: process.execPath, args: [script], exposure: 'direct' } };
+  const acquired = [];
+  const adapter = createWindowsSandboxMcp({
+    createExtension: options => pi.createMcpExtension({
+      ...options, acquireConnection(...args) {
+        const lease = options.acquireConnection(...args);
+        acquired.push(lease);
+        t.after(() => lease.close());
+        return lease;
+      },
+    }),
+    createTransport: transport.createDefaultTransport,
+    loadConfig: () => ({ servers: [entry], errors: [], projectTrusted: true }),
+    registerCleanup: callback => t.after(registerSessionResourceCleanup(callback)),
+    // The session lifetime is independent of the Windows sandbox transport.
+    platform: 'linux',
+  });
+  const settingsManager = pi.SettingsManager.inMemory({ cacheWarming: 'off' });
+  const tool = 'mcp__fixture__identify';
+  async function launch() {
+    const index = acquired.length;
+    const loader = new pi.DefaultResourceLoader({
+      cwd: workspace, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
+      extensionFactories: [{ name: 'cowork-child-mcp', hidden: true, replaceable: false,
+        factory: extension => adapter.extension(withMcpToolAllowlist(extension, new Set([tool]))) }],
+    });
+    await loader.reload();
+    const { session } = await pi.createAgentSession({
+      cwd: workspace, agentDir, modelRuntime, settingsManager, resourceLoader: loader,
+      sessionManager: pi.SessionManager.inMemory(workspace), tools: [tool],
+    });
+    t.after(() => session.dispose());
+    await session.bindExtensions({});
+    for (let attempt = 0; attempt < 100 && !acquired[index]; attempt++) await setTimeout(10);
+    assert.ok(acquired[index]);
+    return { session, lease: acquired[index] };
+  }
+  const first = await launch();
+  const sibling = await launch();
+  const identity = await first.lease.callTool('identify', {}).then(unwrap);
+  assert.deepEqual(await sibling.lease.callTool('identify', {}).then(unwrap), identity);
+  first.session.dispose();
+  assert.equal(first.lease.state, 'closed');
+  assert.deepEqual(await sibling.lease.callTool('identify', {}).then(unwrap), identity);
+  sibling.session.dispose();
+  assert.equal(sibling.lease.state, 'closed');
+  await sibling.lease.close();
+  assert.throws(() => process.kill(identity.pid, 0), { code: 'ESRCH' });
+});
+
 test('MCP shared clients cancel only the initiating child request', async t => {
   const acquire = fixture(t);
   const first = acquire();

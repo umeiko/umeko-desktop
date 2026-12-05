@@ -54,6 +54,7 @@ UNIX = [
 
 NODE_HOST = [
     ('mcp-connection-pool', 'MCP children share a real stdio process and outlive the parent lease'),
+    ('mcp-connection-pool', 'disposing a native Pi session releases only its MCP leases'),
     ('mcp-connection-pool', 'MCP shared clients cancel only the initiating child request'),
     ('mcp-connection-pool', 'MCP cwd and private config partition connections and roots'),
     ('mcp-connection-pool', 'MCP child resource tools only reach allowlisted servers'),
