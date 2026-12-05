@@ -215,6 +215,11 @@ def run():
                     assert find(window, kind + 'GenerationModel').property('count') == 1
                     switch = find(window, kind + 'ToolEnabled')
                     assert not switch.isEnabled() and not switch.property('checked')
+                    names = {'image': 'image_gen', 'speech': 'voice_gen', 'video': 'video_gen',
+                             'transcription': 'audio_recognition'}
+                    assert find(window, kind + 'ToolName').property('text') == names[kind]
+                else:
+                    assert find(window, 'auxiliaryVisionToolName').property('text') == 'analyze_image'
                 if kind == 'transcription':
                     assert not find(window, 'transcriptionVoiceInputToggle').isEnabled()
                 click('backMultimodalSettings')
@@ -273,7 +278,18 @@ def run():
             assert not manager.importGenerationZip(url, 'speech')
             plugin_id = manager.importGenerationZip(url, 'transcription')
             assert plugin_id and visible('editGenerationProvider_' + plugin_id)
-            assert manager.saveGenerationModels(plugin_id, 'transcription', '["asr-zip-model"]')
+            control = backend._umeko_control
+            catalog_update = control.execute({
+                'operation': 'plugins.generationModels',
+                'arguments': {'id': plugin_id, 'kind': 'transcription', 'config': {'models': ['asr-zip-model']}},
+            })
+            assert catalog_update['ok'], catalog_update
+            catalog = control.execute({'operation': 'generation.get'})
+            account = next(row for row in catalog['providers'] if row['id'] == plugin_id)
+            assert account['models']['transcription'] == ['asr-zip-model'], catalog
+            assert catalog['toolSelections']['transcription'] is None
+            assert not catalog['voiceInput']['enabled']
+            assert 'fixture-asr-key' not in json.dumps(catalog)
 
             model = find(window, 'transcriptionGenerationModel')
             correction = find(window, 'transcriptionCorrectionModel')
@@ -294,10 +310,23 @@ def run():
                           'voiceInputEnabled': False, 'microphoneId': ''}
             assert Store(Path(profile)).data['multimodal']['transcription'] == configured
             assert not backend.voiceInput.enabled
-            voice_toggle = find(window, 'transcriptionVoiceInputToggle')
-            voice_toggle.setProperty('checked', True)
-            click('transcriptionVoiceInputToggle')
             configured_enabled = {**configured, 'voiceInputEnabled': True}
+            enabled = control.execute({
+                'operation': 'generation.configure',
+                'arguments': {'config': {'transcription': {'providerId': plugin_id, 'model': 'asr-zip-model',
+                                                          'toolEnabled': True, 'voiceInputEnabled': True}}},
+            })
+            assert enabled['ok'], enabled
+            state = control.execute({'operation': 'generation.get'})
+            assert state['config']['transcription'] == {**configured_enabled, 'toolEnabled': True}, state
+            assert state['toolSelections']['transcription']['model'] == 'asr-zip-model', state
+            assert state['voiceInput']['enabled'], state
+            assert any(row['id'] == '' for row in state['voiceInput']['microphones'])
+            disabled_tool = control.execute({
+                'operation': 'generation.configure',
+                'arguments': {'config': {'transcription': {'toolEnabled': False}}},
+            })
+            assert disabled_tool['ok'], disabled_tool
             until(lambda: Store(Path(profile)).data['multimodal']['transcription'] == configured_enabled,
                   lambda: str(warnings))
             assert backend.voiceInput.enabled

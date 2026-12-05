@@ -203,7 +203,8 @@ try:
             assert not backend.attachments
             assert len(backend.subagents.context["attachments"]) == 1
             if i == 0:
-                click("sendSubagentButton")
+                assert find("sendSubagentButton").property("glyph") == "stop"
+                QTest.keyClick(window, Qt.Key_Return)
                 payload = command.call_args.kwargs["command"]
                 assert payload["id"] == "collection-0" and str(attachment.resolve()) in payload["text"]
                 backend.subagents.handle(record, {"type": "subagent_command", "requestId": payload["requestId"], "ok": True})

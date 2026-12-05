@@ -92,7 +92,7 @@ def verify_packaged_cli(executable, environment, report_dir):
         return result.stdout.decode('utf-8')
 
     help_text = run('--help')
-    assert all(command in help_text for command in ('chat', 'session', 'acp'))
+    assert all(command in help_text for command in ('chat', 'session', 'acp', 'models'))
     diagnostic = report_dir / 'packaged-cli-host.log'
     diagnostic.unlink(missing_ok=True)
     with TemporaryDirectory(prefix='packaged-cli-', dir=report_dir) as directory:
@@ -115,6 +115,8 @@ def verify_packaged_cli(executable, environment, report_dir):
                     raise RuntimeError('Could not start the packaged CLI host')
                 rows = json.loads(run('session', 'list'))
                 assert [(row['id'], row['title']) for row in rows] == [('cli-fixture', title)]
+                models = json.loads(run('models'))
+                assert isinstance(models, list) and all(isinstance(model, str) for model in models)
                 requests = [
                     ('initialize', {'protocolVersion': 1}),
                     ('session/list', {'cwd': str(profile)}),
@@ -122,9 +124,10 @@ def verify_packaged_cli(executable, environment, report_dir):
                 messages = ''.join(json.dumps({
                     'jsonrpc': '2.0', 'id': index, 'method': method, 'params': params
                 }) + '\n' for index, (method, params) in enumerate(requests))
-                responses = [json.loads(line) for line in run('acp', input=messages.encode('utf-8')).splitlines()]
+                responses = [json.loads(line) for line in run('acp', '--connect-only', input=messages.encode('utf-8')).splitlines()]
                 assert [response['id'] for response in responses] == [0, 1]
                 assert responses[0]['result']['protocolVersion'] == 1
+                assert responses[0]['result']['agentCapabilities']['sessionCapabilities']['delete'] == {}
                 assert responses[1]['result']['sessions'] == [
                     {'sessionId': 'cli-fixture', 'title': title, 'cwd': str(profile)}
                 ]
@@ -353,6 +356,12 @@ def main():
     (report_dir / "command-host.log").write_bytes(host_test.stdout + host_test.stderr)
     if host_test.returncode:
         raise RuntimeError("Packaged resident command host failed. See " + str(report_dir / "command-host.log"))
+    snapshot = resources / "system-snapshot" / ("umeko-system-snapshot.exe" if os.name == "nt" else "umeko-system-snapshot")
+    if not snapshot.is_file():
+        raise RuntimeError("打包产物缺少系统信息采集程序")
+    collector_version = subprocess.check_output([str(snapshot), "--version"], timeout=10, text=True)
+    if not collector_version.startswith("umeko-system-snapshot "):
+        raise RuntimeError("系统信息采集程序未返回版本")
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':

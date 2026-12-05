@@ -11,7 +11,46 @@ Rectangle {
     readonly property var c: sdk.colors
     property var state: ({agents:[],targets:[],projects:[],appearances:[],models:[],messages:[],queue:[]})
     property string selected: ""
+    readonly property var chatModel: state.selectedId === selected && state.modelSelection
+        ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[]})
+    property string formModelAlias: ""
+    property string formEffort: "off"
+    readonly property var formRoute: state.models.find(row => row.id === formModelAlias)
+    readonly property var formModel: ({
+        alias: formModelAlias, provider: formRoute?.providerID || "",
+        group: !!formRoute?.group, levels: formRoute?.reasoningLevels || [],
+        format: formRoute?.reasoningFormat || "openai", effort: formEffort
+    })
+    function selectFormModel(route, effort) {
+        formModelAlias = route?.id || ""
+        formEffort = route?.reasoningLevels?.includes(effort) ? effort : "off"
+    }
+    function setChatModel(alias, effort) {
+        if (!selected || !alias || (alias === chatModel.alias && effort === chatModel.effort)) return
+        call("setModel", {id:selected, model:alias, reasoningEffort:effort})
+    }
     property var drafts: ({})
+    property var pendingSends: ({})
+    property var stagedAttachments: ({})
+    readonly property var currentAttachments: stagedAttachments[selected] || []
+    property string clearHistoryId: ""
+    property string clearHistoryError: ""
+    function setAttachments(id, items) {
+        const next = Object.assign({}, stagedAttachments)
+        if (items.length) next[id] = items
+        else delete next[id]
+        stagedAttachments = next
+    }
+    function acceptChatFiles(urls) {
+        if (!selected) return false
+        const added = sdk.globalAgentAttachments(urls)
+        if (!added.length) return false
+        const paths = new Map(currentAttachments.map(item => [item.path, item]))
+        for (const item of added) if (!paths.has(item.path) && paths.size < 20) paths.set(item.path, item)
+        setAttachments(selected, Array.from(paths.values()))
+        input.focusInput(true)
+        return true
+    }
     property string section: "agents"
     readonly property bool groupChatVisible: visible && sdk.active && !selected && section === "group"
     readonly property bool busTreeVisible: visible && sdk.active && !selected && section === "bridge" && !busSessionId
@@ -146,8 +185,9 @@ Rectangle {
     }
     property string returnSection: "agents"
     function openAgent(id, fromSection) {
-        if (selected) drafts[selected] = input.text
         if (!sdk.openConversation(id)) return
+        chatModelPopup.close()
+        if (selected) drafts[selected] = input.text
         if (id) returnSection = fromSection || "agents"
         selected = id
         input.text = drafts[id] || ""
@@ -164,9 +204,10 @@ Rectangle {
         chosenSkills=(row.skills || []).slice()
         chosenTools=(row.tools || []).slice()
         chosenCharacter=state.appearances.some(value=>value.id===row.character)?row.character:(state.defaultCharacter || "")
-        let index=state.models.findIndex(value=>value.id===(row.model || state.defaultModel))
-        modelPicker.currentIndex=Math.max(0,index)
+        selectFormModel(state.models.find(value => value.id === (row.model || state.defaultModel))
+                        || state.models[0], row.reasoningEffort)
         formError.text="";createDialog.open()
+        Qt.callLater(() => formScroll.contentItem.contentY = formScroll.contentItem.originY)
     }
     function showCreationDraft() {
         const draft=state.creationDraft || ({})
@@ -175,20 +216,26 @@ Rectangle {
         form("")
         proposalId=draft.requestId;proposalSource=draft.sourceTitle || Umeko.I18n.t("会话")
         nameInput.text=draft.name || "";instructions.text=draft.instructions || "";chosenCharacter=draft.character
-        modelPicker.currentIndex=state.models.findIndex(row=>row.id===draft.model)
+        selectFormModel(state.models.find(row => row.id === draft.model), "off")
     }
     function abandonCreation() {
         if(proposalId && !formSubmitting){const request=proposalId;dismissedProposalId=request;proposalId="";proposalSource="";call("cancelCreation",{requestId:request})}
     }
     function submitForm() {
         if(formSubmitting)return
-        const model=state.models[modelPicker.currentIndex]
-        if(!model){formError.text=Umeko.I18n.t("请先在设置中添加模型供应商");return}
-        formSubmitting=!!(switchOnly ? call("setModel",{id:editing,model:model.id}) : call(editing?"update":proposalId?"confirmCreation":"create",{id:editing,requestId:proposalId,name:nameInput.text,character:chosenCharacter,model:model.id,instructions:instructions.text,skills:chosenSkills,tools:chosenTools}))
+        if (!formRoute) { formError.text=Umeko.I18n.t("请先在设置中添加模型供应商"); return }
+        const selection = {id:editing, model:formModelAlias, reasoningEffort:formEffort}
+        formSubmitting = !!(switchOnly ? call("setModel", selection)
+            : call(editing ? "update" : proposalId ? "confirmCreation" : "create", Object.assign(selection, {
+                requestId:proposalId, name:nameInput.text, character:chosenCharacter,
+                instructions:instructions.text, skills:chosenSkills, tools:chosenTools
+            })))
     }
-    function send() {
-        const text=input.text.trim();if(!text || !selected)return
-        call("send",{id:selected,text:text})
+    function send(value, priority) {
+        if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
+        const files = currentAttachments
+        const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
+        if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {agent:selected, value:value, files:files.map(item => item.id)}})
     }
     Component.onCompleted: refresh()
     Timer {interval:650;repeat:true;running:root.sdk.active;onTriggered:root.refresh()}
@@ -211,7 +258,18 @@ Rectangle {
                 root.skillCatalog=result.result.skills || []
                 return
             }
-            if(!value.ok){root.error=value.error || Umeko.I18n.t("操作失败");if(createDialog.opened)formError.text=root.error;return}
+            const sent = root.pendingSends[id]
+            if (sent) {
+                const remaining = Object.assign({}, root.pendingSends)
+                delete remaining[id]
+                root.pendingSends = remaining
+            }
+            if (!value.ok) {
+                root.error = value.error || Umeko.I18n.t("操作失败")
+                if (method === "clearHistory") root.clearHistoryError = root.error
+                else if (createDialog.opened) formError.text = root.error
+                return
+            }
             root.error=""
             if(method==="snapshot") {
                 if(root.snapshotSelection!==root.selected){Qt.callLater(root.refresh);return}
@@ -229,7 +287,12 @@ Rectangle {
             } else {
                 if(method==="create" || method==="confirmCreation"){root.dismissedProposalId=root.proposalId;root.proposalId="";root.proposalSource="";root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
-                if(method==="send")input.clear()
+                if (sent) {
+                    if (root.selected === sent.agent && input.text === sent.value) input.text = ""
+                    if (root.drafts[sent.agent] === sent.value) delete root.drafts[sent.agent]
+                    root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || []).filter(item => !sent.files.includes(item.id)))
+                }
+                if (method === "clearHistory") clearHistoryDialog.close()
                 if(method==="delete"){root.openAgent("");deleteDialog.close()}
                 root.refresh()
             }
@@ -289,7 +352,16 @@ Rectangle {
                 LabelText {visible:!!root.selected;text:root.activityText(root.current);color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
             }
             SmallButton {objectName:"newGlobalAgentButton";visible:!root.selected;text:Umeko.I18n.t("＋ 创建");primary:true;onClicked:root.form("")}
-            SmallButton {visible:!!root.selected;text:root.current.busy || root.current.state==="quota_paused"?Umeko.I18n.t("切换模型"):Umeko.I18n.t("设置");onClicked:root.form(root.selected)}
+            Umeko.ActionButton {
+                objectName: "openGlobalAgentSettings"
+                visible: !!root.selected && !root.current.busy && root.current.state !== "quota_paused"
+                quiet: true
+                glyph: "settings"
+                hint: Umeko.I18n.t("设置")
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 36
+                onClicked: root.form(root.selected)
+            }
         }
         Flow {
             Layout.fillWidth: true
@@ -433,32 +505,36 @@ Rectangle {
                         onLoaded:{item.controller=busQueueController;item.objectPrefix="global_bus_";item.primaryActionText=Umeko.I18n.t("优先");item.showSourceNames=true;item.editEnabled=false;item.heightLimit=170*root.sdk.scale}
                         Connections {target:busQueue.item;function onInspected(message){root.queuePreview=message;queueMessageDialog.open()}}
                     }
-                Rectangle {
-                    Layout.fillWidth:true;implicitHeight:Math.min(180,Math.max(88,input.contentHeight+24));radius:14;color:root.c.bg;border.color:input.activeFocus?root.c.accent:root.c.line
-                    ScrollView {anchors.fill:parent;anchors.margins:10;clip:true
-                        Umeko.ChatInput {
-                            id: input; objectName: "globalAgentInput"
-                            placeholderText: root.current.busy ? Umeko.I18n.t("补充或引导当前任务…") : Umeko.I18n.t("输入任务…")
-                            color: root.c.ink; placeholderTextColor: root.c.muted
-                            selectionColor: root.c.accent; selectedTextColor: "white"
-                            selectByMouse: true; wrapMode: TextArea.Wrap
-                            font.pixelSize: 14*root.sdk.scale; background: null
-                            onSubmitted: root.send()
+                    Umeko.PaneChatComposer {
+                        id: input
+                        objectName: "globalAgentComposer"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        inputObjectName: "globalAgentInput"
+                        attachObjectName: "attachGlobalAgentFilesButton"
+                        sendObjectName: "sendGlobalAgentButton"
+                        usageObjectName: "globalAgentContextUsage"
+                        modelObjectName: "globalAgentModelSelector"
+                        voiceDestination: "global"
+                        placeholder: root.current.busy ? Umeko.I18n.t("补充或引导当前任务…") : Umeko.I18n.t("输入任务…")
+                        canSend: !!root.selected && !Object.values(root.pendingSends).some(send => send.agent === root.selected)
+                        running: !!root.current.busy
+                        stoppable: running || !!root.state.hasPendingDispatch
+                        usageController: root.sdk.conversation
+                        selectedModel: root.selected ? root.chatModel : null
+                        modelChooserVisible: chatModelPopup.visible
+                        attachments: root.currentAttachments
+                        onFilesRequested: urls => root.acceptChatFiles(urls)
+                        onRemoveAttachmentRequested: id => root.setAttachments(root.selected, attachments.filter(item => item.id !== id))
+                        onVoiceSetupRequested: root.sdk.openAgentVoiceSettings()
+                        onModelRequested: chatModelPopup.toggle()
+                        onStopRequested: root.call("stop", {id:root.selected})
+                        onSendRequested: (value, priority) => root.send(value, priority)
+                        Umeko.ChatFileDrop {
+                            anchors.fill: parent; z: 3; chatWindow: root
+                            enabled: !!root.selected
                         }
                     }
-                }
-                }
-                RowLayout {Layout.fillWidth:true;spacing:8
-                    Loader {
-                        active:!!root.selected && !!root.sdk.conversation
-                        sourceComponent:root.sdk.contextUsageComponent
-                        Layout.preferredWidth:25*root.sdk.scale;Layout.preferredHeight:31*root.sdk.scale
-                        onLoaded:{item.objectName="globalAgentContextUsage";item.controller=root.sdk.conversation}
-                    }
-                    SmallButton {visible:!!root.current.busy || !!root.state.hasPendingDispatch;text:Umeko.I18n.t("停止");dangerous:true;onClicked:root.call("stop",{id:root.selected})}
-                    Item {Layout.fillWidth:true}
-                    LabelText {text:Umeko.I18n.t("Ctrl+Enter / Alt+Enter / Shift+Enter 换行");font.pixelSize:10*root.sdk.scale;color:root.c.muted}
-                    SmallButton {objectName:"sendGlobalAgentButton";text:root.current.busy?Umeko.I18n.t("引导"):Umeko.I18n.t("发送");primary:true;enabled:!!input.text.trim();onClicked:root.send()}
                 }
             }
             GroupChat {
@@ -468,6 +544,23 @@ Rectangle {
                 onOpenAgent: id => root.openAgent(id, "group")
             }
         }
+    }
+    Umeko.ModelPopup {
+        id: chatModelPopup
+        objectName: "globalAgentModelPopup"
+        parent: input.modelAnchor
+        scopedModel: root.chatModel
+        alignRight: true
+        onModelRequested: (provider, alias) => {
+            const route = root.state.models.find(row => row.id === alias && row.providerID === provider)
+            if (route) root.setChatModel(alias, route.reasoningLevels.includes(root.chatModel.effort) ? root.chatModel.effort : "off")
+        }
+        onEffortRequested: effort => root.setChatModel(root.chatModel.alias, effort)
+        onGroupRequested: {
+            const group = root.state.models.find(row => row.group)
+            if (group) root.setChatModel(group.id, "off")
+        }
+        onConfigure: root.sdk.openAgentProviderSettings()
     }
     Dialog {
         id:queueMessageDialog;objectName:"globalBusQueueMessageDialog";anchors.centerIn:parent
@@ -496,7 +589,7 @@ Rectangle {
         anchors.centerIn:parent;width:Math.min(460,root.width-28);modal:true;closePolicy:Popup.CloseOnEscape
         height:Math.min(root.height-28,formBody.implicitHeight+formHeader.implicitHeight+formFooter.implicitHeight+2*padding+28)
         padding:20;background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
-        onClosed:{root.abandonCreation();Qt.callLater(root.showCreationDraft)}
+        onClosed: { formModelPopup.close(); root.abandonCreation(); Qt.callLater(root.showCreationDraft) }
         contentItem:ColumnLayout {
             spacing:14
             RowLayout {id:formHeader;Layout.fillWidth:true
@@ -511,8 +604,9 @@ Rectangle {
             ScrollView {
                 id:formScroll;objectName:"globalAgentFormScroll";Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:0
                 clip:true;ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+                contentHeight: formBody.implicitHeight
                 ColumnLayout {
-                    id:formBody;width:formScroll.availableWidth;spacing:14
+                    id:formBody;width:formScroll.availableWidth;height:implicitHeight;spacing:14
             LabelText {objectName:"globalCreationSource";visible:!!root.proposalId;text:root.proposalSource?Umeko.I18n.t("来自 %1").arg(root.proposalSource):"";color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
             Field {id:nameInput;objectName:"globalAgentName";visible:!root.switchOnly;Layout.fillWidth:true;placeholderText:Umeko.I18n.t("名称（可选，留空使用人物名）");maximumLength:60}
             LabelText {visible:!root.switchOnly;text:Umeko.I18n.t("形象");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
@@ -535,15 +629,28 @@ Rectangle {
             }
             }
             LabelText {text:Umeko.I18n.t("成员模型");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
-            ComboBox {id:modelPicker;objectName:"globalAgentModel";Layout.fillWidth:true;model:root.state.models.map(row=>Object.assign({},row,{label:row.group?Umeko.I18n.t("模型组"):row.label || row.id}));textRole:"label";font.pixelSize:13*root.sdk.scale
-                implicitHeight:42;leftPadding:12;rightPadding:30
-                contentItem:Text {text:modelPicker.displayText;color:root.c.ink;verticalAlignment:Text.AlignVCenter;font:modelPicker.font;elide:Text.ElideRight}
-                indicator:Umeko.Glyph {
-                    name:"chevron-down";color:root.c.muted
-                    width:Umeko.Theme.icon(14);height:width
-                    x:modelPicker.width-width-9;y:(modelPicker.height-height)/2
+            Umeko.ModelSelectorButton {
+                id: formModelButton
+                objectName: "globalAgentModel"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                sideModel: root.formModel
+                chooserVisible: formModelPopup.visible
+                onClicked: formModelPopup.toggle()
+            }
+            Umeko.ModelPopup {
+                id: formModelPopup
+                objectName: "globalAgentSettingsModelPopup"
+                parent: formModelButton
+                scopedModel: root.formModel
+                openBelow: anchorPosition.y < (anchorWindow?.height || 0) / 2
+                onModelRequested: (provider, alias) => {
+                    const route = root.state.models.find(row => row.id === alias && row.providerID === provider)
+                    if (route) root.selectFormModel(route, root.formEffort)
                 }
-                background:Rectangle {radius:10;color:root.c.bg;border.color:modelPicker.activeFocus?root.c.accent:root.c.line}
+                onEffortRequested: effort => root.formEffort = effort
+                onGroupRequested: root.selectFormModel(root.state.models.find(row => row.group), "off")
+                onConfigure: { createDialog.close(); root.sdk.openAgentProviderSettings() }
             }
             RowLayout {visible:!root.switchOnly;Layout.fillWidth:true
                 LabelText {text:"Skills";color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
@@ -553,9 +660,20 @@ Rectangle {
                 LabelText {text:Umeko.I18n.t("可用工具");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
                 SmallButton {objectName:"globalAgentToolsButton";text:root.chosenTools.length?Umeko.I18n.t("已启用")+" "+root.chosenTools.length:Umeko.I18n.t("默认");onClicked:toolsDialog.open()}
             }
-            Rectangle {Layout.fillWidth:true;implicitHeight:100;radius:10;color:root.c.bg;border.color:root.c.line
+            Rectangle {visible:!root.switchOnly;Layout.fillWidth:true;implicitHeight:100;radius:10;color:root.c.bg;border.color:root.c.line
                 ScrollView {anchors.fill:parent;anchors.margins:8;clip:true
                     TextArea {id:instructions;objectName:"globalAgentInstructions";placeholderText:Umeko.I18n.t("职责与偏好（可选）");color:root.c.ink;placeholderTextColor:root.c.muted;wrapMode:TextArea.Wrap;font.pixelSize:13*root.sdk.scale;background:null}
+                }
+            }
+            SmallButton {
+                objectName: "clearGlobalAgentHistory"
+                visible: !!root.editing && !root.switchOnly
+                text: Umeko.I18n.t("清空聊天记录")
+                dangerous: true
+                onClicked: {
+                    root.clearHistoryId = root.editing
+                    root.clearHistoryError = ""
+                    clearHistoryDialog.open()
                 }
             }
             LabelText {id:formError;visible:!!text;color:root.c.danger;wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
@@ -669,6 +787,41 @@ Rectangle {
     }
     NativeDialogs.FolderDialog {id:skillFolderPicker;title:Umeko.I18n.t("导入 Skill 文件夹");onAccepted:root.loadSkills("importSkills",{source:selectedFolder.toString()})}
     NativeDialogs.FileDialog {id:skillFilePicker;title:Umeko.I18n.t("导入 Skill 压缩包");nameFilters:["Skills (*.zip *.skill)"];onAccepted:root.loadSkills("importSkills",{source:selectedFile.toString()})}
+    Dialog {
+        id: clearHistoryDialog
+        objectName: "clearGlobalAgentHistoryDialog"
+        anchors.centerIn: parent
+        width: Math.min(380, root.width - 28)
+        modal: true; padding: 20
+        background: Rectangle {radius:16;color:root.c.surface;border.color:root.c.line}
+        contentItem: ColumnLayout {
+            spacing: 18
+            LabelText {
+                text: Umeko.I18n.t("清空该全局子智能体的聊天记录？")
+                wrapMode: Text.Wrap; elide: Text.ElideNone; Layout.fillWidth: true
+            }
+            LabelText {
+                visible: !!root.clearHistoryError
+                text: root.clearHistoryError
+                color: root.c.danger
+                wrapMode: Text.Wrap; elide: Text.ElideNone; Layout.fillWidth: true
+            }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                SmallButton { text: Umeko.I18n.t("取消"); onClicked: clearHistoryDialog.close() }
+                SmallButton {
+                    objectName: "confirmClearGlobalAgentHistory"
+                    text: Umeko.I18n.t("清空"); dangerous: true
+                    enabled: !Object.values(root.pending).includes("clearHistory")
+                    onClicked: {
+                        root.clearHistoryError = ""
+                        if (!root.call("clearHistory", {id:root.clearHistoryId}))
+                            root.clearHistoryError = root.error
+                    }
+                }
+            }
+        }
+    }
     Dialog {
         id:deleteDialog;anchors.centerIn:parent;width:Math.min(380,root.width-28);modal:true;padding:20
         background:Rectangle {radius:16;color:root.c.surface;border.color:root.c.line}

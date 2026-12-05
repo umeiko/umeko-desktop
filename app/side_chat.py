@@ -290,7 +290,7 @@ class SideChat(QObject):
 
     def available(self, record):
         manager = getattr(self.controller, "_desktop_plugins", None)
-        return (not record.global_agent and getattr(self.controller, "sessionBackend", "pi") != "dsh"
+        return (not record.global_agent and not getattr(record, "history_only", False)
                 and (manager is None or manager.enabled("side-chat") and manager.session_enabled("side-chat")))
 
     # ----- pane ---------------------------------------------------------------
@@ -322,6 +322,9 @@ class SideChat(QObject):
         """Hiding the pane does not cancel a running question (opencode)."""
         if self.viewing is None:
             return
+        voice_input = getattr(self.controller, "voiceInput", None)
+        if voice_input is not None:
+            voice_input.cancelDestination("side")
         self.viewing = None
         self._stream.stop()
         self.presentation.switch_to("")

@@ -32,9 +32,9 @@ export function extensionInfo(row) {
   const builtin = row.path.startsWith("builtin:"), name = row.path.slice(8), required = false;
   let root = row.metadata?.packageRoot || row.metadata?.baseDir || "";
   let origin = "local", updateKind = "none", manifest = {};
-  if (builtin && ["chatbox", "umeko-control", "background-jobs"].includes(name)) {
-    const descriptions = {chatbox:"向聊天和侧栏展示文件、图片、文档与网页。", "umeko-control":"管理 Umeko 的桌面设置，并通过 pi.run 使用当前内嵌 Pi 的命令。", "background-jobs":"运行后台命令、读取独立日志、等待结果或只停止该任务的进程树；阻止按名称批量结束进程。"};
-    return {icon:name, required, origin:"desktop", bundled:true, description:descriptions[name], homepage:desktopRepository, repository:desktopRepository, version:"", package:"", updateKind:"desktop"};
+  if (builtin && ["chatbox", "umeko-control", "widget-tools", "background-jobs"].includes(name)) {
+    const descriptions = {"widget-tools":"运行当前会话已启用的 Widget 提供的独立工具。", chatbox:"向聊天和侧栏展示文件、图片、文档与网页。", "umeko-control":"管理 Umeko 的桌面设置，并通过 pi.run 使用当前内嵌 Pi 的命令。", "background-jobs":"运行后台命令、读取独立日志、等待结果或只停止该任务的进程树；阻止按名称批量结束进程。"};
+    return {icon:name === "widget-tools" ? "puzzle" : name, required, origin:"desktop", bundled:true, description:descriptions[name], homepage:desktopRepository, repository:desktopRepository, version:"", package:"", updateKind:"desktop"};
   }
   if (builtin) {
     const dependency = name === "subagents" ? "@gotgenes/pi-subagents" : "@earendil-works/pi-coding-agent";
@@ -99,7 +99,7 @@ export async function checkExtensionUpdate(row, {cwd, lookup = npmVersion} = {})
   return {id:row.id,status:"unsupported",message:"本地扩展没有可检查的更新源"};
 }
 
-export const builtins = ["codemode", "tool-search", "mcp", "chatbox", "generation", "umeko-control", "background-jobs", "subagents"];
+export const builtins = ["codemode", "tool-search", "mcp", "chatbox", "generation", "umeko-control", "widget-tools", "background-jobs", "subagents"];
 const target = entry => entry.replace(/^[!+-]/, "");
 const canonical = (value, base) => value.startsWith("builtin:") ? value : resolve(base, value);
 export function extensionName(path, metadata = {}) {
@@ -225,7 +225,7 @@ export async function sessionResourceSettings(Pi, input, native) {
 export function extensionDocument(row) {
   const info=extensionInfo(row);
   const name=row.path.startsWith("builtin:") ? row.path.slice(8) : row.name;
-  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "analyze_image"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
+  const tools={codemode:["codemode"], "tool-search":["tool_search"], mcp:["MCP 服务器提供的工具"], chatbox:["submit_to_chatbox"], "umeko-control":["umeko_desktop", "analyze_image"], "widget-tools":["启用的 Widget 提供的工具"], "background-jobs":["background_job"], subagents:["subagent", "get_subagent_result", "steer_subagent"]};
   const summary=`# ${name}
 
 ${info.description || "本地 Pi 扩展。"}

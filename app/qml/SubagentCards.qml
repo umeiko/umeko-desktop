@@ -7,7 +7,12 @@ Column {
     property var selectionController: null
     readonly property bool grouped: agents.length > 4
     spacing: 8
-    function current(agent) { return backend.subagents.agents.find(row => row.id === agent.id) || agent }
+    function current(agent) {
+        const live = backend.subagents.agents.find(row => row.id === agent.id)
+        return live && agent.resumeCall
+            ? Object.assign({}, live, {task: agent.task || live.task, resumeCall: true})
+            : live || agent
+    }
     Rectangle {
         id: group; objectName: "subagentGroupCard"
         width: Math.min(root.width, Theme.control(340)); height: Theme.control(78); radius: 10

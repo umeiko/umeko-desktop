@@ -121,7 +121,7 @@ def rewrite_profile_paths(previous, target, staging, *, full=False):
         _rewrite_cowork_roles(staging, remap)
         _rewrite_global_agents_state(staging, previous, target)
 
-    roots = ('pi/sessions', 'cowork/sessions', 'global-agents/sessions', 'dsh/transcripts') if full else ('pi/sessions',)
+    roots = ('pi/sessions', 'cowork/sessions', 'global-agents/sessions') if full else ('pi/sessions',)
     for root in roots:
         directory = staging / root
         if not directory.resolve().is_relative_to(staging.resolve()):

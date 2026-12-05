@@ -23,8 +23,13 @@ test('delegation guide contains current wrapped model names without changing the
   const current = readFileSync(join(umekoHelp().docsRoot,'delegate-subagents.md'),'utf8');
   assert.equal(umekoHelp().topics.generation, 'generation-providers.md');
   const generation = readFileSync(join(umekoHelp().docsRoot, umekoHelp().topics.generation), 'utf8');
-  for (const name of ['plugins.import', 'plugins.login', 'jobs.get', 'generation.configure', 'MODEL_NOT_READY'])
+  for (const name of ['plugins.import', 'plugins.login', 'jobs.get', 'generation.get', 'generation.configure', 'voiceInputEnabled', 'MODEL_NOT_READY'])
     assert.ok(generation.includes(name), name);
+  const settings = readFileSync(join(umekoHelp().docsRoot, umekoHelp().topics.settings), 'utf8');
+  assert.match(settings, /desktop\.configure/);
+  const index = readFileSync(join(umekoHelp().docsRoot, 'README.md'), 'utf8');
+  assert.match(index, /## Generation/);
+  assert.match(generation, /umeko-asr\.zip\.sha256/);
   assert.match(current,/umeko\/other-model/); assert.doesNotMatch(current,/analysis-model/);
   assert.equal(UMEKO_PROMPT,prompt);
   assert.deepEqual(availableModels(models).map(row=>row.model),['umeko/analysis-model']);

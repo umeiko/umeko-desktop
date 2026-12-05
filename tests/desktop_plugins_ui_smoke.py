@@ -10,8 +10,8 @@ subprocess.run(['git','init','-q',str(workspace)],check=True)
 subprocess.run(['git','-C',str(workspace),'add','baseline.py'],check=True)
 subprocess.run(['git','-C',str(workspace),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-q','-m','Initial fixture'],check=True)
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
-from PySide6.QtCore import QUrl,Qt,QObject,QCoreApplication,QEvent
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QUrl,Qt,QObject,QCoreApplication,QEvent,QMetaObject,QPoint,QPointF
+from PySide6.QtGui import QKeyEvent,QWheelEvent
 from PySide6.QtTest import QTest
 from main import create_application
 app,engine,backend=create_application();window=engine.rootObjects()[0];warnings=[]
@@ -72,6 +72,46 @@ try:
     wait(lambda:find('desktopPluginInstalledList').property('count')==1,'English Widget search did not find Version Control')
     backend.setLanguage('zh')
     search.setProperty('text','');QTest.qWait(50);window.grabWindow().save(str(out/'manager.png'))
+
+    # A short window and large text used to let the outer Flickable hide the toolbar.
+    listing = find('desktopPluginInstalledList')
+    tall_list_height = listing.height()
+    window.resize(1060, 700)
+    backend.setFontScale(2)
+    outer = find('settingsScroll').property('contentItem')
+    back = find('backFromDesktopPluginsButton')
+    wait(lambda: 0 < listing.height() < tall_list_height and listing.property('contentHeight') > listing.height(),
+         'Widget list did not overflow the resized viewport')
+    page = find('desktopPluginsPage')
+    assert page.mapToItem(outer, QPointF(0, page.height())).y() <= outer.height() + 1
+    back_y = back.mapToScene(QPointF()).y()
+    list_y = listing.property('contentY')
+
+    def wheel(item, delta):
+        pos = item.mapToScene(item.boundingRect().center())
+        event = QWheelEvent(pos, QPointF(window.mapToGlobal(pos.toPoint())), QPoint(),
+                            QPoint(0, delta), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        event.setTimestamp(time.monotonic_ns() // 1_000_000)
+        QTest.mouseMove(window, pos.toPoint())
+        QCoreApplication.sendEvent(window, event)
+
+    wheel(search, -1200)
+    assert listing.property('contentY') == list_y
+    wheel(listing, -1200)
+    wait(lambda: listing.property('contentY') > list_y, 'Widget list did not scroll')
+    wait(lambda: not listing.property('moving'), 'Widget list did not settle')
+    QMetaObject.invokeMethod(listing, 'positionViewAtEnd')
+    wait(lambda: listing.property('atYEnd'), 'Widget list did not reach the end')
+    bottom_y = listing.property('contentY')
+    wheel(listing, -1200)
+    wait(lambda: listing.property('atYEnd') and not listing.property('moving'), 'Widget list did not settle at the end')
+    assert abs(outer.property('contentY')) < 1 and back.mapToScene(QPointF()).y() == back_y
+    wheel(listing, 1200)
+    wait(lambda: listing.property('contentY') < bottom_y - 1, 'Widget list did not scroll back')
+    click('backFromDesktopPluginsButton')
+    assert outer.property('interactive'), 'Regular settings must be scrollable again'
+    window.resize(1560, 1000)
+    backend.setFontScale(1)
     manager=backend.desktopPlugins
     window.setProperty('page','chat');QTest.qWait(100)
     launcher=find('desktopPluginLauncher');assert launcher.isVisible()
@@ -82,7 +122,7 @@ try:
     assert not manager.enabled('task-records')
     window.grabWindow().save(str(out/'quick-menu.png'))
     backend.setLanguage('en')
-    widget_names = {'global-agents':'Global Agents', 'pi-manager':'Plugin management',
+    widget_names = {'global-agents':'Global Agents', 'pi-manager':'Tools & MCP',
                     'file-tree':'File Manager', 'git-viewer':'Version Control', 'terminal':'Terminal', 'side-chat':'Side chat'}
     for widget, expected in widget_names.items():
         entry = find('openDesktopPlugin_' + widget)
