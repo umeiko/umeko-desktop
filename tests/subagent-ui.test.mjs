@@ -135,10 +135,13 @@ test("native child streams, repeated roles and more than four background agents,
     assert.match(JSON.stringify(pending[8].body.messages),/resumed-answer/);
     assert.match(JSON.stringify(pending[8].body.messages),/continue from disk/);
     assert.ok(pending[8].body.tools.some(tool=>tool.function.name==="ask_parent"));
+    assert.ok(events.some(event=>event.id==="from-disk" && event.state==="running"
+      && event.subagent?.id===ids[0] && event.subagent.resumeCall && event.subagent.task==="continue from disk"));
     await assert.rejects(execute("subagent","duplicate-from-disk",{resume:ids[0],prompt:"duplicate"}),
       /子代理正在运行、排队或压缩上下文/);
     pending[8].respond("foreground disk answer");
     assert.match((await foreground).content[0].text,/foreground disk answer/);
+    assert.ok(events.some(event=>event.id==="from-disk" && event.state==="done" && event.result==="foreground disk answer"));
     assert.equal(restored.sessionManager.getSessionFile(),file);
     const background = await execute("subagent","background-from-disk",{
       resume:ids[0],prompt:"background disk continuation",subagent_type:"general-purpose",run_in_background:true});
@@ -150,6 +153,7 @@ test("native child streams, repeated roles and more than four background agents,
     assert.match(JSON.stringify(pending[9].body.messages),/foreground disk answer/);
     pending[9].respond("background disk answer");
     assert.match((await awaited).content[0].text,/background disk answer/);
+    assert.ok(events.some(event=>event.id==="background-from-disk" && event.state==="done" && event.result==="background disk answer"));
     const branch=session.sessionManager.getBranch();
     adapter.dispose();
     await session.extensionRunner.emit({type:"session_shutdown"});

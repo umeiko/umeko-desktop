@@ -1,4 +1,10 @@
-// Widget updates use Pi's native custom-message delivery, never a second tool.
+// Widget updates keep their native role in model context. A timer adds a user-side display row.
+export function scheduledWakeView(message) {
+  const text = message?.details?.scheduledWakePrompt;
+  if (message?.customType !== 'umeko-widget-update' || typeof text !== 'string' || !text.trim()) return null;
+  return {role:'user', text, scheduledWake:true, timestamp:message.timestamp};
+}
+
 export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) {
   const seen=new Map();
   function receipt(id,status,error) {
@@ -27,8 +33,13 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
     try {
       if (update.widgetId === 'global-agents' && update.data.groupChat === true && update.wake !== false)
         undoPreparation = prepareGroupChat(session);
-      await session.sendCustomMessage({customType:'umeko-widget-update',content,display:true,
-        details:{widgetEventId:update.id,widgetId:update.widgetId,requestId:update.requestId || '',data:update.data}},
+      const details = {widgetEventId:update.id,widgetId:update.widgetId,requestId:update.requestId || '',data:update.data};
+      if (update.wake !== false && /^[a-f0-9]{32}$/.test(update.data.timerRunId || '')) {
+        if (update.widgetId === 'scheduled-tasks') details.scheduledWakePrompt = update.message;
+        if (update.widgetId === 'global-agents' && typeof update.data.task === 'string')
+          details.scheduledWakePrompt = update.data.task;
+      }
+      await session.sendCustomMessage({customType:'umeko-widget-update',content,display:true,details},
         {deliverAs:'steer',triggerTurn:update.wake!==false});
     } catch(error){undoPreparation?.();receipt(update.id,'failed',error.message);throw error;}
   }

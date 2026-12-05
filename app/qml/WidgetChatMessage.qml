@@ -46,7 +46,12 @@ Column {
                 messageIndex: root.messageIndex
                 liveReply: root.last && root.busy && root.message.role === "assistant"
             }
-            UserMessageBody { id: userBody; width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""; attachments: root.message.attachments || []; messageIndex: root.messageIndex }
+            UserMessageBody {
+                id: userBody
+                width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""
+                scheduledWake: !!root.message.scheduledWake
+                attachments: root.message.attachments || []; messageIndex: root.messageIndex
+            }
             MessageBody {
                 width: parent.width; messageIndex: root.messageIndex
                 text: !root.user && !(root.message.activity || []).length ? root.message.text || "" : ""

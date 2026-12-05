@@ -4,6 +4,7 @@ Rectangle {
     id: root
     property var agent: ({})
     property bool showStatus: false
+    readonly property string displayName: (agent.name || I18n.t("子代理")) + (agent.resumeCall ? " · " + I18n.t("继续子代理") : "")
     readonly property string statusLabel: I18n.t(({running: "运行中", queued: "排队中", completed: "已完成", error: "失败", stopped: "已停止", aborted: "已停止"})[agent.status] || "")
     property var selectionController: null
     signal activated()
@@ -18,7 +19,7 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter; spacing: 5
         Text { font.family: Theme.fontFamily;
             objectName: "subagentTitle_" + (root.agent.id || "")
-            width: parent.width; text: (root.agent.name || I18n.t("子代理")) + (root.statusLabel ? " · " + root.statusLabel : "")
+            width: parent.width; text: root.displayName + (root.statusLabel ? " · " + root.statusLabel : "")
             textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible, root.selectionController)
             maximumLineCount: 1; wrapMode: Text.NoWrap; elide: Text.ElideRight
         }
@@ -32,5 +33,5 @@ Rectangle {
     Glyph { anchors.right: parent.right; anchors.rightMargin: Theme.control(9); anchors.verticalCenter: parent.verticalCenter; width: Theme.icon(12); height: width; name: "chevron-right" }
     ChatHitArea { id: hit; anchors.fill: parent; selectionController: root.selectionController; onClicked: root.activated() }
     Accessible.role: Accessible.Button
-    Accessible.name: (agent.name || I18n.t("子代理")) + " · " + statusLabel + " · " + (agent.task || "")
+    Accessible.name: displayName + " · " + statusLabel + " · " + (agent.task || "")
 }

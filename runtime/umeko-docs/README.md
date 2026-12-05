@@ -4,7 +4,7 @@
 
 umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天中选中文字后可用「附加到聊天」生成 Markdown 文本附件，文件名取选中文字的前 20 个字符；重名时自动加序号，内容保留原选文。
 
-Agent 入口只有一个：`umeko_desktop`。第一次使用先调用 `{"operation":"help"}`，再用文件读取工具打开相应文档。Umeko 的“插件”分为 **Provider 插件**和 **Widget 插件**：接入模型、登录认证查 Provider；桌面面板、与已激活插件通讯查 Widget。`help` 的 `arguments.topic` 可为 `provider`、`widget` 或 `plugins`，会定位相应文档；Widget 分类还列出当前会话已激活的 Widget 和文档路径。`/help` 只提供目录位置。配置一律通过 `umeko_desktop` 修改，Pi 相关操作使用 Umeko 内嵌的 Pi；不要手工改写 `settings.json`。
+桌面管理入口为 `umeko_desktop`。有合适的独立 Widget 工具时，按工具名直接调用。查找桌面管理操作时可调用 `{"operation":"help"}`。Umeko 的“插件”分为 **Provider 插件**和 **Widget 插件**：接入模型、登录认证查 Provider；桌面面板、与已激活插件通讯查 Widget。`help` 的 `arguments.topic` 可为 `provider`、`widget` 或 `plugins`，会定位相应文档；Widget 分类还列出当前会话已激活的 Widget 和文档路径。`/help` 只提供目录位置。配置一律通过 `umeko_desktop` 修改，Pi 相关操作使用 Umeko 内嵌的 Pi；不要手工改写 `settings.json`。
 
 - [委派子代理：选择不同模型、正确调用名称、并行任务](delegate-subagents.md)
 - [工具协议、批量与排队](control.md)
@@ -33,7 +33,7 @@ Agent 入口只有一个：`umeko_desktop`。第一次使用先调用 `{"operati
 
 配置、插件和聊天保存在当前用户配置目录，升级应用时会保留。`settings.get` 返回当前实例的路径和配置，以它为准。
 
-与 Widget 交互时先 `widgets.list`（`activeOnly:true`）发现已激活和已打开的插件，再 `widgets.docs` 读取目标插件的简短介绍、完整文档与公开方法。按文档调用 `widgets.call`，用 `widgets.result` 读取结果及期间更新。Widget 可以主动推送消息，无需轮询；`widgets.messages` 提供可按游标查询的历史记录。
+已注册的 Widget 工具可按名称直接调用，并返回最终结果。查找陌生 Widget 时，可用 `widgets.list`（`activeOnly:true`）查看列表，或用 `widgets.docs` 读取用法。结果中的 `directTools` 列出当前会话可用的独立工具。通用接口 `widgets.call` 的结果可通过 `widgets.result` 查询。Widget 可以主动推送消息，无需轮询；`widgets.messages` 提供可按游标查询的历史记录。
 
 用户附带 `terminal-ID-...` 终端时，读取 Widget `terminal` 的文档并操作已有终端；终端 ID 作为方法参数传入，插件包 ID 是 `terminal`。Agent 输入的命令和输出会出现在用户的同一个终端界面。
 
