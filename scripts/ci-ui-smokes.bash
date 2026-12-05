@@ -77,6 +77,7 @@ smokes=(
   tests/sidebar_animation_ui_smoke.py
   tests/extension_details_ui_smoke.py
   tests/provider_popup_ui_smoke.py
+  tests/provider_welcome_ui_smoke.py
   tests/model_reasoning_ui_smoke.py
   tests/reasoning_auto_ui_smoke.py
   tests/reasoning_detection_ui_smoke.py
