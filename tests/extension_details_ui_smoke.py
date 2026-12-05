@@ -20,6 +20,7 @@ from app.storage import Store
 from main import create_application
 
 store=Store()
+store.data['ui']['providerWelcomeDismissed']=True
 agent,workspace,pkg=(store.directory/name for name in ['agent','workspace','fixture'])
 for directory in [agent,workspace,pkg]: directory.mkdir()
 (pkg/'package.json').write_text(json.dumps({'name':'@fixture/extension-details','version':'1.2.3','homepage':'https://example.com/extensions','repository':{'url':'git+https://github.com/example/extensions.git'},'description':'Fixture extension description','pi':{'extensions':['index.mjs']}}))

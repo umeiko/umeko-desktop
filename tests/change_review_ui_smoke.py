@@ -10,6 +10,8 @@ sys.path.insert(0,str(ROOT))
 temporary=tempfile.TemporaryDirectory(prefix='umeko-review-ui-')
 base=Path(temporary.name);workspace=base/'workspace';(workspace/'src').mkdir(parents=True)
 file=workspace/'src'/'example.py';file.write_text('before = 1\n',encoding='utf-8')
+profile=base/'profile';profile.mkdir()
+(profile/'settings.json').write_text(json.dumps({'ui': {'providerWelcomeDismissed': True}}), encoding='utf-8')
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QObject,QUrl,Qt
 from PySide6.QtTest import QTest
