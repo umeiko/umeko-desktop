@@ -333,6 +333,10 @@ const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
   gatewayRecovery,
+  childSessionFinished(id) {
+    backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
+      emit({ type: "notice", message: String(error) }));
+  },
   childSessionCreated({ sessionId, parentSessionId }) {
     if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
   },
@@ -454,7 +458,10 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (owner && cleanup.cleanup !== "done") owner.cleanupFailures.push(cleanup);
   },
 });
-globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.extension;
+globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.childExtension;
+registerSessionResourceCleanup(id => {
+  backgroundJobs.disposeChild(id)?.catch(error => emit({ type: "notice", message: String(error) }));
+});
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
@@ -973,7 +980,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
-      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
+      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
       { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
       ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
