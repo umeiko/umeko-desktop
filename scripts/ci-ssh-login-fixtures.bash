@@ -19,7 +19,9 @@ create_user() {
   local user="$1" shell="$2"
   sudo useradd --create-home --shell "$shell" "$user"
   sudo passwd -d "$user" >/dev/null
-  sudo install -d -m 755 -o "$user" -g "$user" "/home/$user/work/sample-sub" "/home/$user/login-bin" "/home/$user/rc-bin"
+  sudo install -d -m 755 -o "$user" -g "$user" \
+    "/home/$user/work" "/home/$user/work/sample-sub" "/home/$user/login-bin" "/home/$user/rc-bin"
+  sudo -u "$user" test -w "/home/$user/work"
 }
 
 as_user() {
