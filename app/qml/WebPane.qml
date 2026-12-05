@@ -14,6 +14,7 @@ Rectangle {
     property string mode: "web"
     readonly property bool subagentInputFocused: !!agentSurface.item && agentSurface.item.inputFocused
     signal sideConfigureProvider()
+    signal sideConfigureVoiceInput()
     readonly property bool sideInputFocused: !!sideSurface.item && sideSurface.item.inputFocused
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
     property string documentPath: ""
@@ -76,7 +77,7 @@ Rectangle {
     // and can be opened again from its usual entry.
     function focusSideInput() { if (mode === "side" && opened && sideSurface.item) sideSurface.item.focusInput() }
     function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
-    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); opened = false; if (mode === "subagent") backend.subagents.closeView(); if (mode === "side") backend.sideChat.closeView() }
+    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
     function snapWidth() { motion.snap() }
     function navigate() {
         const url = backend.normalizeWebUrl(address.text)
@@ -205,7 +206,10 @@ Rectangle {
         active: pane.opened && pane.mode === "subagent"
         source: active ? "SubagentPane.qml" : ""
     }
-    Connections { target: agentSurface.item; function onClosed() { pane.dismiss() } }
+    Connections { target: agentSurface.item; function onClosed() { pane.dismiss() }
+        function onConfigureProvider() { pane.sideConfigureProvider() }
+        function onConfigureVoiceInput() { pane.sideConfigureVoiceInput() }
+    }
     Loader {
         id: sideSurface; objectName: "sideSurfaceLoader"
         x: 1; y: 0; width: Math.max(0,pane.preferredWidth-1); height: parent.height
@@ -216,6 +220,7 @@ Rectangle {
         target: sideSurface.item
         function onClosed() { pane.dismiss() }
         function onConfigureProvider() { pane.sideConfigureProvider() }
+        function onConfigureVoiceInput() { pane.sideConfigureVoiceInput() }
     }
     Connections {
         target: backend.sideChat

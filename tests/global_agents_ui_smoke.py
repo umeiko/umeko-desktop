@@ -11,7 +11,7 @@ from app.storage import Store
 from app.integration import Completion
 from app.pi_runtime import verify_runtime, RELEASE_NAME
 verify_runtime(ROOT/"runtime/releases"/RELEASE_NAME, ROOT/"runtime/bridge.mjs")
-store=Store(base/'profile');store.data.update(selectedProvider='internal',selectedModel='fixture',providers=[{'id':'internal','name':'Local fixture','api':'internal','baseUrl':'','key':'','models':[{'upstream':'fixture','alias':'fixture'}]}]);store.data['agent']['agentDir']=str(base/'agent');store.save()
+store=Store(base/'profile');store.data.update(selectedProvider='internal',selectedModel='fixture',providers=[{'id':'internal','name':'Local fixture','api':'internal','baseUrl':'','key':'','models':[{'upstream':'fixture','alias':'fixture'},{'upstream':'fixture-alt','alias':'fixture-alt','reasoningLevels':['low','high'],'reasoningLevelsAuto':False,'reasoningFormat':'openai','reasoningFormatAuto':False}]}]);store.data['agent']['agentDir']=str(base/'agent');store.save()
 # Keep the agent list empty until the user creates the first agent.
 settings = base / 'profile/desktop-plugins/settings.json'
 settings.parent.mkdir(parents=True, exist_ok=True)
@@ -149,6 +149,7 @@ try:
     assert len(fixture.calls)==call_count
     input_field.setProperty('text','coordinate '+target);QTest.keyClick(window,Qt.Key_Return)
     wait(lambda:fixture.pause_started.is_set(),'Native model did not reach pending interval')
+    wait(lambda:find('sendGlobalAgentButton').property('glyph') == 'stop', 'Running global agent did not reuse Send as Stop')
     assert sum(row['role']=='user' and row['text']=='coordinate '+target for row in coordinator.messages)==1,'Native echo duplicated the user message before reply'
     wait(lambda:sum(row['role']=='user' for row in [g.presentation.displayMessage(i) for i in range(g.presentation.messageCount)])==1,'Pending user message missing from Widget')
     QTest.qWait(750)
@@ -260,7 +261,7 @@ try:
     assert find('globalAgentName').property('text')=='待用户确认'
     assert find('globalAgentInstructions').property('text')=='只协调已授权任务'
     assert page.property('chosenCharacter')=='kaju'
-    assert find('globalAgentModel').property('currentIndex')>=0
+    assert find('globalAgentModel').property('modelName') == 'fixture'
     QTest.qWait(1200)
     button=find('confirmCreateGlobalAgent');point=button.mapToScene(button.boundingRect().center())
     assert 0<point.x()<window.width() and 0<point.y()<window.height(),'Confirmation form outside window'
@@ -339,6 +340,94 @@ try:
     assert 'humanizer' in str(fixture.calls[-1][0])
     assert 'read' in {tool.get('name',tool.get('function',{}).get('name')) for tool in fixture.calls[-1][1]}
     assert not g.agents[identifier]['skills'],'One global changed another global’s Skills'
+    wait(lambda: not find('createGlobalAgentDialog').property('opened'), 'First settings dialog did not close')
+    wait(lambda: evaluate(page, 'state.agents.some(agent => agent.id === '
+         + json.dumps(kazuhiko['id']) + ' && !agent.busy)')[0], 'The Widget still showed a busy coordinator')
+    previous_process = skill_record.process
+    history = Path(skill_record.file)
+    marker = 'GLOBAL_PERSONA_REFRESH_FIXTURE'
+    assert QMetaObject.invokeMethod(page, 'form', Q_ARG('QVariant', kazuhiko['id']))
+    wait(lambda: find('createGlobalAgentDialog').property('opened'), 'Identity configuration dialog did not open')
+    assert not page.property('switchOnly')
+    find('globalAgentInstructions').setProperty('text', marker)
+    page.setProperty('chosenTools', ['grep'])
+    QTest.qWait(150)
+    click('confirmCreateGlobalAgent')
+    assert page.property('formSubmitting') or g.agents[kazuhiko['id']]['instructions'] == marker
+    wait(lambda: g.agents[kazuhiko['id']]['instructions'] == marker and not skill_record.busy
+         and skill_record.process is not None and skill_record.process is not previous_process,
+         'Saving the identity did not reload the Pi node')
+    assert Path(skill_record.file) == history and history.is_file()
+    g.handle('send', {'id': kazuhiko['id'], 'text': '核对新配置'})
+    wait(lambda: not skill_record.busy, 'Updated coordinator did not finish')
+    assert marker in str(fixture.calls[-1][0])
+    assert 'grep' in {tool.get('name', tool.get('function', {}).get('name')) for tool in fixture.calls[-1][1]}
+    wait(lambda: not find('createGlobalAgentDialog').property('opened'), 'Identity settings did not close after save')
+    wait(lambda: evaluate(page, 'state.agents.some(agent => agent.id === '
+         + json.dumps(kazuhiko['id']) + ' && !agent.busy)')[0], 'The Widget still showed the updated coordinator as busy')
+    assert QMetaObject.invokeMethod(page, 'openAgent', Q_ARG('QVariant', kazuhiko['id']), Q_ARG('QVariant', 'agents'))
+    wait(lambda: g.presentation.messageCount > 0, 'The selected history was not loaded')
+    other_history = Path(coordinator.file)
+    assert other_history.is_file()
+    assert find('switchGlobalAgentModel') is None
+    click('globalAgentModelSelector')
+    chooser = find('globalAgentModelPopup')
+    wait(lambda: chooser.property('opened') and not chooser.property('animating'), 'The shared model chooser did not open')
+    assert not find('createGlobalAgentDialog').property('opened')
+    click('modelOption_internal_fixture-alt')
+    wait(lambda: g.agents[kazuhiko['id']]['model'] == 'fixture-alt' and not chooser.property('visible'),
+         'The chooser did not switch the selected global agent')
+    assert b.config['selectedModel'] == 'fixture'
+    click('globalAgentModelSelector')
+    wait(lambda: chooser.property('opened') and not chooser.property('animating'), 'The composer model chooser did not open')
+    slider = find('reasoningEffortSlider')
+    assert slider.isEnabled()
+    slider.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key_End)
+    wait(lambda: g.agents[kazuhiko['id']]['reasoningEffort'] == 'high', 'The chooser did not set thinking effort')
+    chooser.close()
+    wait(lambda: not chooser.property('visible'), 'The chooser did not close')
+    click('openGlobalAgentSettings')
+    wait(lambda: find('createGlobalAgentDialog').property('opened'), 'The settings did not open')
+    click('globalAgentModel')
+    settings_chooser = find('globalAgentSettingsModelPopup')
+    wait(lambda: settings_chooser.property('opened') and not settings_chooser.property('animating'),
+         'Settings did not reuse the model chooser')
+    click('modelOption_internal_fixture')
+    wait(lambda: page.property('formModelAlias') == 'fixture' and not settings_chooser.property('visible'),
+         'The settings model selection did not update the form')
+    assert g.agents[kazuhiko['id']]['model'] == 'fixture-alt'
+    click('confirmCreateGlobalAgent')
+    wait(lambda: g.agents[kazuhiko['id']]['model'] == 'fixture' and not skill_record.busy
+         and not find('createGlobalAgentDialog').property('opened'), 'The selected model did not save with the settings')
+    window.resize(1580, 680)
+    QTest.qWait(180)
+    assert QMetaObject.invokeMethod(page, 'form', Q_ARG('QVariant', kazuhiko['id']))
+    wait(lambda: find('createGlobalAgentDialog').property('opened'), 'Clear-history settings did not open')
+    scroll = find('globalAgentFormScroll')
+    clear_button = find('clearGlobalAgentHistory')
+    def clear_in_view():
+        center = clear_button.mapToItem(scroll, clear_button.boundingRect().center())
+        return scroll.boundingRect().contains(center)
+    evaluate(scroll, 'contentItem.contentY = contentItem.originY')
+    assert not clear_in_view(), 'The clear button should scroll with the form'
+    evaluate(scroll, 'contentItem.contentY = contentItem.originY + Math.max(0,contentHeight-contentItem.height)')
+    wait(clear_in_view, 'Scrolling did not reveal the clear button')
+    click('clearGlobalAgentHistory')
+    wait(lambda: find('clearGlobalAgentHistoryDialog').property('opened'), 'Missing clear-history confirmation')
+    click('confirmClearGlobalAgentHistory')
+    wait(lambda: not find('clearGlobalAgentHistoryDialog').property('opened'), 'Clear history did not finish')
+    cleared = g.agents[kazuhiko['id']]
+    assert not cleared['sessionFile'] and not cleared['messages'] and not history.exists()
+    assert cleared['instructions'] == marker and cleared['tools'] == ['grep']
+    assert cleared['model'] == 'fixture' and cleared['reasoningEffort'] == 'off'
+    assert other_history.is_file() and g.presentation.messageCount == 0
+    click('cancelGlobalCreation')
+    g.handle('send', {'id': kazuhiko['id'], 'text': '新对话'})
+    wait(lambda: not g.ensure(kazuhiko['id']).busy, 'The cleared coordinator did not start a new conversation')
+    assert g.ensure(kazuhiko['id']).file != str(history)
+    assert '核对新配置' not in str(fixture.calls[-1][0])
+    assert marker in str(fixture.calls[-1][0])
     for remaining in list(g.agents):g.handle('delete',{'id':remaining})
     page.setProperty('selected','');page.setProperty('section','agents')
     wait(lambda:find('createFirstGlobalAgentButton').isVisible() and not find('globalAgentsList').isVisible(),'Deleting the final agent did not restore the empty state')

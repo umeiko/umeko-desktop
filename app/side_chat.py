@@ -322,6 +322,9 @@ class SideChat(QObject):
         """Hiding the pane does not cancel a running question (opencode)."""
         if self.viewing is None:
             return
+        voice_input = getattr(self.controller, "voiceInput", None)
+        if voice_input is not None:
+            voice_input.cancelDestination("side")
         self.viewing = None
         self._stream.stop()
         self.presentation.switch_to("")

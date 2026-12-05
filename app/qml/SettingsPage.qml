@@ -15,6 +15,10 @@ Item {
     property string editId: ""
     function openPluginManagement(identifier) { agentPage.openPlugins(identifier) }
     function openPluginImport() { agentPage.openPlugins("", true) }
+    function openTranscriptionSettings() {
+        multimodalOpen = true
+        multimodalSettings.kind = "transcription"
+    }
     CommonProviderDialog { id: commonProviders }
     property string mappingSignature: ""
     property string mappingProviderId: ""
@@ -232,6 +236,7 @@ Item {
                 Column {
                     visible: root.tab === 0 && !root.modelGroupOpen; width: parent.width; spacing: 18
                     MultimodalSettings {
+                        id: multimodalSettings
                         width: parent.width; expanded: root.multimodalOpen
                         onOpenRequested: { root.multimodalOpen = true; settingsScroll.contentItem.contentY = 0 }
                         onBackRequested: { root.multimodalOpen = false; settingsScroll.contentItem.contentY = 0 }
