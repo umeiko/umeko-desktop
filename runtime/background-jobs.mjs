@@ -78,7 +78,7 @@ const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: 
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
 export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
-  getBashConfig = getShellConfig } = {}) {
+  getBashConfig = getShellConfig, onDirectoryCleanupFailed } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
   const inputHistory = new Map();
@@ -311,8 +311,13 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     disposal = (async () => {
       const results = await stopRunning("session closed");
       if (results.some(result => result.cleanup !== "done")) throw new Error("Could not stop all background jobs");
-      if (removeDirectory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
-      else await rmdir(directory).catch(() => {});
+      if (removeDirectory) {
+        try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+        catch (error) {
+          onDirectoryCleanupFailed?.(directory);
+          throw error;
+        }
+      } else await rmdir(directory).catch(() => {});
     })();
     return disposal;
   }
@@ -338,12 +343,14 @@ export function createBackgroundJobsExtension(options = {}) {
   const managers = new Map();
   const closing = new Map();
   const childSessions = new Set();
+  const pendingDirectoryCleanup = new Set();
   const sessionId = ctx => ctx?.sessionManager?.getSessionId();
   const getManager = async id => {
     if (closing.has(id)) await closing.get(id);
     if (!managers.has(id)) managers.set(id, createJobManager({ ...options,
       onCleanup: job => options.onCleanup?.(id, job),
       onBackgroundChange: job => options.onBackgroundChange?.(id, job),
+      onDirectoryCleanupFailed: directory => pendingDirectoryCleanup.add(directory),
     }));
     return managers.get(id);
   };
@@ -366,7 +373,11 @@ export function createBackgroundJobsExtension(options = {}) {
     return current ? (await current).stopRunning("aborted") : [];
   }
   async function disposeAll() {
-    return Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const results = await Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const directories = [...pendingDirectoryCleanup];
+    pendingDirectoryCleanup.clear();
+    const retries = await Promise.allSettled(directories.map(directory => rm(directory, { recursive: true, force: true })));
+    return results.concat(retries);
   }
   async function foreground({ signal, timeout, onData, owner, sessionId: id, waitForExit = false, ...request }) {
     const jobs = await getManager(id);

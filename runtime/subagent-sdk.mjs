@@ -33,6 +33,9 @@ export class DefaultResourceLoader extends NativeResourceLoader {
         factory: pi => globalThis[Symbol.for("umeko:auxiliary-vision")]?.toolExtension(pi)}]),
       ...(factories.some(item => item.name === "background-jobs") ? [] :
         [{ name: "background-jobs", builtin: true, replaceable: false, factory: globalThis[Symbol.for("umeko:background-jobs-factory")] || backgroundJobsExtension }]),
+      { name: "child-shell-environment", hidden: true, replaceable: false, factory: pi => {
+        pi.on("session_shutdown", (_event, ctx) => globalThis[Symbol.for("umeko:forget-child-shell-environment")]?.(ctx));
+      } },
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({ getPolicy: () => childPermissionPolicy(permissionHost()?.getPolicy()) }) },
     ], ...(globalThis[Symbol.for("umeko:skill-policy-host")]?.enabled() === false ? {

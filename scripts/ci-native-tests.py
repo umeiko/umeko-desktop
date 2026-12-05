@@ -53,7 +53,7 @@ UNIX = [
 
 NODE_HOST = [
     ('background-jobs', 'a finished child releases its jobs and logs without affecting another session'),
-    ('background-jobs', 'child disposal releases jobs without an observed status change'),
+    ('background-jobs', 'child disposal stops a running job and removes its populated log directory'),
     ('background-jobs', 'real background lifecycle: deadline, exit status, distinct files and byte cursors'),
     ('background-jobs', 'kill by job ID stops only its owned tree; session disposal leaves another manager alone'),
     ('package-install', 'cancellation terminates only the owned installer and its descendant'),
@@ -88,6 +88,9 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
+    ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
+    ('shell-snapshot', 'child commands reuse the parent capture across refresh and invalidation'),
     ('windows-command-host', 'Windows command host is shared by nine managers and stopping one leaves the rest alive'),
     ('windows-command-host', 'Windows command host crash reaps all trees and the next launch recreates the host'),
     ('windows-command-host', 'Windows command host isolates environment and unicode cwd and supports independent stdin'),
