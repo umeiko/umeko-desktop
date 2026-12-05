@@ -94,7 +94,7 @@ class WidgetTools:
             else:
                 pool.retire(current)
 
-    def _session_allowed(self, tool, record):
+    def _session_allowed(self, tool, record, *, include_pi_disabled):
         if not record:
             return False
         manager, widget = self.manager, tool['widget']
@@ -104,13 +104,22 @@ class WidgetTools:
         if getattr(record, 'cowork', '') or getattr(record, 'terminal_owned', False):
             return False
         meta = manager.b.store.data.get('sessionMeta', {}).get(record.id, {})
+        if meta.get('pluginSession') or not manager.session_enabled_for(widget, record):
+            return False
+        if include_pi_disabled:
+            return True
         blocked = getattr(record, 'blocked_tools', ())
         profile = from_legacy(getattr(record, 'pi_capabilities', {}), blocked)
-        return (not meta.get('pluginSession') and manager.session_enabled_for(widget, record)
-                and tool['name'] not in blocked
+        return (tool['name'] not in blocked
                 and tool_enabled(profile, {'name': tool['name'], 'owner': 'builtin:widget-tools'}))
 
     def active(self, record=None, *, agent=''):
+        return self._available(record, agent=agent)
+
+    def configurable(self, record):
+        return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] == 'session']
+
+    def _available(self, record, *, agent='', include_pi_disabled=False):
         bus = self.manager.global_agents
         identifier = record.global_agent if record else agent
         run = bus.im_channel.active.get(record.key) if record else None
@@ -127,7 +136,7 @@ class WidgetTools:
                 continue
             scope = tool['scope']
             if scope == 'session':
-                if self._session_allowed(tool, record):
+                if self._session_allowed(tool, record, include_pi_disabled=include_pi_disabled):
                     tools.append(tool)
                 continue
             if not bus.active or identifier not in bus.agents or not self.manager.workers.get(widget, {}).get('ready'):

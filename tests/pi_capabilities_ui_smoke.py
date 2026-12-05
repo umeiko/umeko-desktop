@@ -65,6 +65,21 @@ record.file=str(transcript);record.title='Pi fixture';backend._index_record(reco
 try:
     window.resize(1480,1000);window.show();window.requestActivate();wait(window.isActive,'Test window did not activate');window.setProperty('page','chat');open_page()
     wait(lambda:'toolCatalog' in backend._view.resources and ready(),'Native tools not loaded')
+    widget_tools = next(row for row in backend.piManagement.extensions if row['path'] == 'builtin:widget-tools')
+    search = find('piManagerSearch')
+    search.setProperty('text', 'widget-tools')
+    wait(lambda:find('piExtension_'+widget_tools['id']) is not None and ready(), 'Widget tools extension not found')
+    click('piExtension_'+widget_tools['id'])
+    wait(lambda:find('piToolSwitch_scheduled_task') is not None and ready(), 'Scheduled Tasks switch not shown')
+    click('piToolSwitch_scheduled_task')
+    wait(lambda:ready() and not backend._view.stale
+         and 'scheduled_task' not in backend._view.resources['tools'], 'Scheduled Tasks tool was not excluded')
+    switch = find('piToolSwitch_scheduled_task')
+    assert switch is not None and switch.isVisible() and switch.isEnabled() and not switch.property('checked')
+    click('piToolSwitch_scheduled_task')
+    wait(lambda:ready() and 'scheduled_task' in backend._view.resources['tools'], 'Scheduled Tasks tool did not re-enable')
+    click('piPreset_full')
+    wait(lambda:ready() and profile()['preset']=='full', 'Full preset did not restore after Widget tools test')
     remote_tools = {'remote_command', 'remote_files', 'remote_network'}
     control = next(row for row in backend.piManagement.extensions if row['path'] == 'builtin:umeko-control')
     search = find('piManagerSearch')

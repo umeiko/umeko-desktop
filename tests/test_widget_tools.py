@@ -40,7 +40,13 @@ class WidgetToolTests(unittest.TestCase):
         self.assertIsNone(self.tools.call(current, args, reply))
         self.assertEqual(self.manager.call_for.call_args.kwargs['session']['workspace'], '/project')
         self.assertEqual([tool['name'] for tool in self.tools.active(current)], ['widget_lookup'])
+        current.pi_capabilities = {'preset': 'custom', 'custom': {'tools': {'widget_lookup': False}}}
+        self.assertFalse(self.tools.active(current))
+        self.assertFalse(self.tools.call(current, args, reply)['ok'])
+        self.assertEqual([tool['name'] for tool in self.tools.configurable(current)], ['widget_lookup'])
+        current.pi_capabilities = {}
         self.manager.session_enabled_for.return_value = False
+        self.assertFalse(self.tools.configurable(current))
         self.tools.complete('rpc', {'ok':True, 'result':{'value':1}})
         self.assertFalse(reply.call_args.args[0]['ok'])
         self.manager.session_enabled_for.return_value = True
