@@ -20,7 +20,6 @@ from app.storage import Store
 from main import create_application
 
 store=Store()
-store.data['ui']['providerWelcomeDismissed']=True
 agent,workspace,pkg=(store.directory/name for name in ['agent','workspace','fixture'])
 for directory in [agent,workspace,pkg]: directory.mkdir()
 (pkg/'package.json').write_text(json.dumps({'name':'@fixture/extension-details','version':'1.2.3','homepage':'https://example.com/extensions','repository':{'url':'git+https://github.com/example/extensions.git'},'description':'Fixture extension description','pi':{'extensions':['index.mjs']}}))
@@ -67,6 +66,7 @@ def snapshot(name):
     target=ROOT/'artifacts/screenshots'/name;target.parent.mkdir(parents=True,exist_ok=True)
     assert window.grabWindow().save(str(target))
 try:
+    assert backend.dismissProviderWelcome()
     assert 'pi-manager' in manager.entries
     assert 'pi-manager' not in manager.workers, 'Widget should start lazily'
     window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(100)

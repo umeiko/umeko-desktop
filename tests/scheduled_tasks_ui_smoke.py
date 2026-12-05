@@ -27,6 +27,12 @@ class Fixture:
         content = last.get('content', '')
         if not isinstance(content, str):
             content = '\n'.join(part.get('text', '') for part in content if part.get('type') == 'text')
+        if content == 'Verify the direct timer tool':
+            available = {tool.get('function', tool).get('name') for tool in tools}
+            assert 'scheduled_task' in available and 'umeko_desktop' not in available, available
+            return Completion(tool_calls=[{'id':'direct-timer-in-test','name':'scheduled_task',
+                'arguments':{'action':'create','name':'Native tool test','message':'Verification',
+                             'enabled':False,'schedule':{'frequency':'once','delay_value':5,'delay_unit':'minutes'}}}])
         request = re.search(r'requestId=([a-f0-9]{32})', content)
         if request and 'Agent Bus sender' in content:
             return Completion(tool_calls=[{'id': 'timer-reply-' + request[1], 'name': 'umeko_desktop',
@@ -141,11 +147,13 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
             return next(task for task in values('tasks') if task['name'] == name)
 
         def agent(method, args=None, caller=None):
-            result = manager.bridge.execute('widgets.call', {'id':'scheduled-tasks', 'method':method,
-                'arguments':args or {}}, caller or foreground, backend._umeko_control)
-            request = result['requestId']
-            until(lambda: manager.bridge.calls[request]['status'] != 'running', 'Agent Widget call timed out')
-            return manager.bridge.calls[request]['result']
+            result = []
+            immediate = manager.widget_tools.call(caller or foreground,
+                {'name':'scheduled_task', 'arguments':{'action':method, **(args or {})}}, result.append)
+            if immediate is not None:
+                return immediate
+            until(lambda: result, 'Direct timer tool did not return its final result')
+            return result[0]
 
         def color(task):
             name = 'scheduledTaskAccent_' + task['id']
@@ -179,6 +187,11 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         assert {task['id']: color(task) for task in tasks} == colors
         assert primary['next_at'] == linked['next_at'] == int(due.timestamp())
         assert not inactive['enabled'] and inactive['next_at'] is None
+        countdown_name = 'scheduledTaskCountdown_' + primary['id']
+        assert find(countdown_name).isVisible()
+        first_countdown = find(countdown_name).property('text')
+        until(lambda: find(countdown_name).property('text') != first_countdown, 'Visible countdown did not tick')
+        assert not find('scheduledTaskCountdown_' + inactive['id']).isVisible()
         screenshot('multi-task-list')
         original_theme = backend.store.data['theme']
         backend.setTheme('dark')
@@ -215,12 +228,23 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         open_history(inactive)
         assert values('runs') == []
         assert fixture.calls >= 3, fixture.calls
+        wakes = [row for row in foreground.messages if row.get('scheduledWake')]
+        assert len(wakes) == 2 and all(row['text'] == primary['message'] for row in wakes), wakes
+        until(lambda: any(find('scheduledWakeLabel_' + str(i)) is not None
+                          and find('scheduledWakeLabel_' + str(i)).isVisible()
+                          for i in range(12)), 'Scheduled wake-up bubble label missing')
+        target_record = bus.records[connected]
+        assert any(row.get('scheduledWake') and row['text'] == linked['message']
+                   for row in target_record.messages), target_record.messages
+        from app.transcripts import present
+        entries = [json.loads(line) for line in Path(foreground.file).read_text(encoding='utf-8').splitlines()]
+        history, _ = present([entry for entry in entries if entry.get('id')], str(workspace))
+        assert [row['text'] for row in history if row.get('scheduledWake')] == [primary['message']] * 2
         assert backend._view is foreground and (foreground.draft, foreground.attachments) == before
         click('scheduledNewOrBack')
         until(lambda: not panel.property('pending'), 'List did not refresh')
 
-        # Real Widget Agent entry point, including manifest/schema checks and
-        # async widgets.result. Neither the model nor a foreground switch picks owner IDs.
+        # The direct tool routes by its actual caller and returns completed Widget results.
         allowed_targets = agent('targets')['result']['targets']
         assert {row['id'] for row in allowed_targets} == {'main', 'agent:' + connected}
         extra = []
@@ -379,6 +403,18 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         assert not [w for w in warnings if 'scheduled-tasks/qml' in w], warnings
         manager.closePage()
         assert manager.workers['scheduled-tasks']['ready']
+        backend.newSession()
+        native_record = backend._view
+        native_record.pi_capabilities = {'preset':'custom',
+            'custom':{'base':'full','tools':{'umeko_desktop':False},'plugins':{}}}
+        assert backend.send('Verify the direct timer tool')
+        def completed_direct_tool():
+            return next((tool for row in native_record.messages for tool in row.get('tools', [])
+                         if tool['name'] == 'scheduled_task' and tool['state'] == 'done'), None)
+        until(completed_direct_tool, 'Pi did not call the declared tool directly')
+        result = json.loads(completed_direct_tool()['result'])
+        assert result['ok'] and result['result']['task_id'], result
+        assert agent('delete', {'task_id':result['result']['task_id']}, caller=native_record)['ok']
         print(f'{language}: real main/AgentBus delivery; decimal 15s repeat across foreground switch; disconnected target rejected; Widget Agent CRUD/quota/owner boundaries; local time/global cards/orphan history/default enablement; colors and 200% bounds; drafts/attachments preserved')
     finally:
         backend.close()

@@ -1,5 +1,6 @@
 .pragma library
 var strings = {
+    "由定时任务唤醒": "Woken by a scheduled task",
     "欢迎使用 Umeko": "Welcome to Umeko",
     "添加一个供应商，即可选择模型开始聊天。": "Add a provider to choose a model and start chatting.",
     "跳过": "Skip",

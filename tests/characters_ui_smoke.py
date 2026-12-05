@@ -8,9 +8,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 profile = tempfile.TemporaryDirectory(prefix='umeko-character-ui-', ignore_cleanup_errors=True)
-(Path(profile.name) / 'settings.json').write_text(
-    json.dumps({'ui': {'providerWelcomeDismissed': True}}), encoding='utf-8',
-)
 os.environ['UMEKO_DATA_DIR'] = profile.name
 os.environ.setdefault('UMEKO_LANGUAGE','zh')
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
@@ -37,6 +34,7 @@ def find(name):
 
 art=component=None
 try:
+    assert backend.dismissProviderWelcome()
     QTest.qWait(300)
     welcome=find('welcomeMascot')
     assert welcome and welcome.property('loaded')

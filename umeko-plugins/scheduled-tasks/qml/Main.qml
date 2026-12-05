@@ -17,6 +17,8 @@ Rectangle {
         : ["#245eb5", "#00796b", "#a54f00", "#7745a8", "#a73868", "#546c14"]
     property var tasks: []
     property var runs: []
+    property double clockNow: Date.now()
+    readonly property bool hasCountdown: tasks.some(task => task.enabled && task.next_at && !task.target_missing)
     property var targets: []
     property string systemZone: ""
     readonly property var targetOptions: {
@@ -47,6 +49,14 @@ Rectangle {
                  outside_dispatch_window:tr("应用未能在计划时间触发", "Umeko missed the scheduled time")})[code] || code || ""
     }
     function stamp(value) { return value ? Qt.formatDateTime(new Date(value * 1000), "yyyy-MM-dd HH:mm:ss") : "—" }
+    function countdown(due, now) {
+        const seconds = Math.max(0, Math.ceil(due - now / 1000))
+        if (!seconds) return tr("等待投递", "Waiting to deliver")
+        const days = Math.floor(seconds / 86400)
+        const digits = value => String(value).padStart(2, "0")
+        const time = digits(Math.floor(seconds / 3600) % 24) + ":" + digits(Math.floor(seconds / 60) % 60) + ":" + digits(seconds % 60)
+        return tr("剩余 ", "In ") + (days ? days + tr(" 天 ", "d ") : "") + time
+    }
     function call(method, args) {
         if (pending || !sdk.active) return
         operation = method
@@ -116,6 +126,11 @@ Rectangle {
         interval: 2000; repeat: true; running: root.sdk.active && root.page !== "edit"
         onTriggered: root.page === "list" ? root.call("list") : root.call("history", {task_id:root.selected.id})
     }
+    Timer {
+        interval: 1000; repeat: true; triggeredOnStart: true
+        running: root.visible && root.sdk.active && root.page === "list" && root.hasCountdown
+        onTriggered: root.clockNow = Date.now()
+    }
     function frequencyLabel(task) {
         if (task.schedule.frequency === "once") return tr("单次定时", "One time")
         if (task.schedule.frequency !== "interval") return tr("旧版计划", "Legacy schedule")
@@ -153,10 +168,6 @@ Rectangle {
                     else { root.error = ""; root.page = "list"; root.call("list") }
                 }
             }
-        }
-        ScheduleLabel {
-            Layout.fillWidth: true; Layout.minimumWidth: 0; visible: root.page === "list"; color: root.c.muted
-            text: root.tr("本会话（含全局） ", "This conversation (incl. global): ") + root.tasks.length + "/5 · " + root.tr("到点发送给选定 Agent，Umeko 需保持运行。", "Sends to the selected Agent. Keep Umeko running.")
         }
         Rectangle {
             Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: notice.implicitHeight + 20; radius: 8
@@ -207,6 +218,14 @@ Rectangle {
                             }
                         }
                         ScheduleLabel { objectName: "scheduledTaskNext_" + modelData.id; Layout.fillWidth: true; Layout.minimumWidth: 0; text: root.frequencyLabel(modelData) + " · " + (modelData.enabled ? root.tr("下次运行 ", "Next run ") + root.stamp(modelData.next_at) : root.tr("未启用", "Inactive")); color: root.c.muted }
+                        ScheduleLabel {
+                            objectName: "scheduledTaskCountdown_" + modelData.id
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            visible: !!modelData.enabled && !!modelData.next_at && !modelData.target_missing
+                            text: visible ? root.countdown(modelData.next_at, root.clockNow) : ""
+                            color: root.c.accent
+                            font.pixelSize: Umeko.Theme.font(12); font.weight: Font.DemiBold
+                        }
                         ScheduleLabel {
                             objectName: "scheduledTaskModelSlot_" + modelData.id
                             Layout.fillWidth: true; Layout.minimumWidth: 0

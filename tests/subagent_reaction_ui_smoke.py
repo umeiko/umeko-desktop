@@ -10,9 +10,6 @@ sys.path.insert(0, str(ROOT))
 test_base = Path("C:/UmekoTests") if os.name == "nt" else Path(tempfile.gettempdir())
 test_base.mkdir(parents=True, exist_ok=True)
 test_profile = tempfile.TemporaryDirectory(prefix="umeko-child-reaction-", dir=test_base)
-(Path(test_profile.name) / "settings.json").write_text(
-    json.dumps({"ui": {"providerWelcomeDismissed": True}}), encoding="utf-8",
-)
 os.environ["UMEKO_DATA_DIR"] = test_profile.name
 os.environ["PI_CODING_AGENT_DIR"] = str(Path(test_profile.name) / "pi-agent")
 os.environ["UMEKO_LANGUAGE"] = "zh"
@@ -92,6 +89,7 @@ def click(item):
 
 
 try:
+    assert backend.dismissProviderWelcome()
     QTest.qWait(200)
     window.resize(1600, 1000)
     record = backend._view
