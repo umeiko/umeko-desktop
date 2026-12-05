@@ -41,8 +41,8 @@ test("native child streams, repeated roles and more than four background agents,
     requests.push(body); pending.push(item);
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  let session, modelRuntime, cold, restored;
-  const adapter=createSubagentExtension({emit:event=>events.push(event)});
+  let session, modelRuntime, cold, restored, reopen;
+  const adapter=createSubagentExtension({emit:event=>events.push(event),restoreSession:(...args)=>reopen(...args)});
   try {
     modelRuntime=await Pi.ModelRuntime.create({credentials:AuthStorage.inMemory(),modelsPath:null,allowModelNetwork:false,refreshOnCreate:false});
     modelRuntime.registerProvider("umeko",{api:"openai-completions",baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:"local-test",
@@ -51,6 +51,18 @@ test("native child streams, repeated roles and more than four background agents,
     await modelRuntime.refresh({allowNetwork:false});
     const model=modelRuntime.getModel("umeko","test");
     const settings=Pi.SettingsManager.inMemory({compaction:{enabled:false},cacheWarming:"off"});
+    reopen = async (child, context, customTools) => {
+      assert.ok(context.systemPrompt);
+      assert.ok(Array.isArray(context.tools));
+      const childLoader=new Pi.DefaultResourceLoader({cwd:directory,agentDir,settingsManager:settings,
+        noExtensions:true,noSkills:true,noContextFiles:true,systemPrompt:context.systemPrompt});
+      await childLoader.reload();
+      ({session:restored}=await Pi.createAgentSession({cwd:directory,agentDir,modelRuntime,model,
+        settingsManager:settings,resourceLoader:childLoader,sessionManager:Pi.SessionManager.open(child.outputFile),
+        tools:context.tools,customTools}));
+      await restored.bindExtensions({});
+      return restored;
+    };
     const loader=new Pi.DefaultResourceLoader({cwd:directory,agentDir,settingsManager:settings,noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,
       additionalExtensionPaths:["builtin:subagents"],extensionFactories:[{name:"subagents",builtin:true,factory:adapter.extension}]});
     await loader.reload();
@@ -103,33 +115,68 @@ test("native child streams, repeated roles and more than four background agents,
     assert.equal(JSON.stringify(pending[7].body.messages).split(SUBAGENT_COMPLETION_HINT).length-1,1);
     pending[7].respond("resumed-answer"); await service.waitForAll();
     assert.equal(service.getRecord(ids[0]).outputFile,file);
+    // Exercise the same release path as the retention sweep without waiting a minute.
+    const retained = service.manager.getRecord(ids[0]);
+    const native = retained.subagentSession;
+    const nativeDispose = native.dispose.bind(native);
+    const disposal = Promise.withResolvers();
+    native.dispose = async () => { await disposal.promise; await nativeDispose(); };
+    const released = retained.releaseSession();
+    assert.equal(service.getRecord(ids[0]).resumeRefusal,"session-released");
+    const execute = (name,id,args) => session.getToolDefinition(name).execute(id,args,new AbortController().signal,
+      undefined,{sessionManager:session.sessionManager});
+    const foreground = execute("subagent","from-disk",{resume:ids[0],prompt:"continue from disk",subagent_type:"general-purpose"});
+    try {
+      await new Promise(resolve=>setTimeout(resolve,25));
+      assert.equal(pending.length,8,"the saved child must wait for native shutdown");
+    } finally { disposal.resolve(); }
+    await released;
+    await waitFor(()=>pending.length===9);
+    assert.match(JSON.stringify(pending[8].body.messages),/resumed-answer/);
+    assert.match(JSON.stringify(pending[8].body.messages),/continue from disk/);
+    assert.ok(pending[8].body.tools.some(tool=>tool.function.name==="ask_parent"));
+    await assert.rejects(execute("subagent","duplicate-from-disk",{resume:ids[0],prompt:"duplicate"}),
+      /子代理正在运行、排队或压缩上下文/);
+    pending[8].respond("foreground disk answer");
+    assert.match((await foreground).content[0].text,/foreground disk answer/);
+    assert.equal(restored.sessionManager.getSessionFile(),file);
+    const background = await execute("subagent","background-from-disk",{
+      resume:ids[0],prompt:"background disk continuation",subagent_type:"general-purpose",run_in_background:true});
+    assert.match(background.content[0].text,/Status: queued/);
+    const timed = await execute("get_subagent_result","poll-disk",{agent_id:ids[0],wait:true,timeout:0.01});
+    assert.match(timed.content[0].text,/Status: (queued|running)/);
+    const awaited = execute("get_subagent_result","collect-disk",{agent_id:ids[0],wait:true,timeout:10});
+    await waitFor(()=>pending.length===10);
+    assert.match(JSON.stringify(pending[9].body.messages),/foreground disk answer/);
+    pending[9].respond("background disk answer");
+    assert.match((await awaited).content[0].text,/background disk answer/);
     const branch=session.sessionManager.getBranch();
     adapter.dispose();
     await session.extensionRunner.emit({type:"session_shutdown"});
     const coldEntries=[];
-    cold=createSubagentExtension({emit:event=>events.push(event),loadPackage:async()=>({getService:()=>undefined,factory:()=>{}}),
-      restoreSession:async(child,context)=>{
-        assert.equal(child.outputFile,file);
-        assert.ok(context.systemPrompt); assert.ok(Array.isArray(context.tools));
-        const childLoader=new Pi.DefaultResourceLoader({cwd:directory,agentDir,settingsManager:settings,noExtensions:true,noSkills:true,noContextFiles:true,systemPrompt:context.systemPrompt});
-        await childLoader.reload();
-        ({session:restored}=await Pi.createAgentSession({cwd:directory,agentDir,modelRuntime,model,settingsManager:settings,resourceLoader:childLoader,
-          sessionManager:Pi.SessionManager.open(file),tools:context.tools}));
-        return restored;
-      }});
-    await cold.extension({events:{on:()=>()=>{}},on(){},appendEntry:(customType,data)=>coldEntries.push({type:"custom",customType,data})});
+    let coldTool;
+    cold=createSubagentExtension({emit:event=>events.push(event),restoreSession:reopen,
+      loadPackage:async()=>({factory:pi=>pi.registerTool({name:"subagent",execute:()=>assert.fail("must restore from disk")})})});
+    await cold.extension({events:{on:()=>()=>{}},on(){},registerTool:tool=>{coldTool=tool;},
+      appendEntry:(customType,data)=>coldEntries.push({type:"custom",customType,data})});
     cold.hydrate(branch);
     await cold.command({action:"watch",id:ids[0]});
     await cold.command({action:"send",id:ids[0],text:"wake-after-restart",requestId:"cold"});
-    await waitFor(()=>pending.length===9);
-    assert.match(JSON.stringify(pending[8].body.messages),/resumed-answer/);
-    assert.match(JSON.stringify(pending[8].body.messages),/wake-after-restart/);
-    assert.equal(JSON.stringify(pending[8].body.messages).split(SUBAGENT_COMPLETION_HINT).length-1,1);
+    await waitFor(()=>pending.length===11);
+    assert.match(JSON.stringify(pending[10].body.messages),/background disk answer/);
+    assert.match(JSON.stringify(pending[10].body.messages),/wake-after-restart/);
+    assert.equal(JSON.stringify(pending[10].body.messages).split(SUBAGENT_COMPLETION_HINT).length-1,1);
     assert.equal(events.filter(e=>e.type==="subagent_event" && e.id===ids[0] && e.event.type==="user_start" && e.event.text==="wake-after-restart").length,1,"cold usage restoration and send must share one observer");
-    pending[8].respond("cold-answer");
+    pending[10].respond("cold-answer");
     await waitFor(()=>events.some(event=>event.subagent?.id===ids[0] && event.subagent.result==="cold-answer"));
     assert.equal(restored.sessionManager.getSessionFile(),file);
     assert.ok(coldEntries.some(entry=>entry.data.tool?.subagent.result==="cold-answer"));
+    const historical = coldTool.execute("historical",{resume:ids[0],prompt:"continue historical file"},
+      new AbortController().signal,undefined,{sessionManager:session.sessionManager});
+    await waitFor(()=>pending.length===12);
+    assert.match(JSON.stringify(pending[11].body.messages),/cold-answer/);
+    pending[11].respond("historical tool answer");
+    assert.match((await historical).content[0].text,/historical tool answer/);
     assert.equal(service.listAgents().length,0,"community shutdown should release all child instances");
   } finally {
     cold?.dispose(); adapter.dispose();

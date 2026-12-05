@@ -10,6 +10,7 @@ DropArea {
     property var internalSession: null
     signal sessionTransferRequested(var row, string projectId, string title)
     signal groupInviteRequested(string identifier)
+    signal folderOpened()
     property string targetProjectId: ""
     property string targetProjectTitle: ""
     function locate(x, y) {
@@ -74,8 +75,8 @@ DropArea {
         }
         if (backend.cowork.active)
             backend.cowork.requestCreate(targetProjectId, drop.urls[0].toString())
-        else
-            backend.dropProjects(JSON.stringify(drop.urls.map(url => url.toString())), targetProjectId)
+        else if (backend.dropProjects(JSON.stringify(drop.urls.map(url => url.toString())), targetProjectId))
+            root.folderOpened()
         drop.accept(Qt.CopyAction)
         clearDrop()
     }
