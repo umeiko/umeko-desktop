@@ -21,6 +21,7 @@ create_user() {
   sudo passwd -d "$user" >/dev/null
   sudo install -d -m 755 -o "$user" -g "$user" \
     "/home/$user/work" "/home/$user/work/sample-sub" "/home/$user/login-bin" "/home/$user/rc-bin"
+  sudo install -d -m 700 -o "$user" -g "$user" "/home/$user/tmp"
   sudo -u "$user" test -w "/home/$user/work"
 }
 
@@ -83,7 +84,7 @@ exit 1
 EOF
 
 make_sshd() {
-  local port="$1" policy="$2" key="$3"
+  local port="$1" policy="$2" key="$3" user
   cat > "$fixture/$port.conf" <<EOF
 Port $port
 ListenAddress 127.0.0.1
@@ -100,6 +101,10 @@ AllowUsers umekobash umekozsh umekosh umekonoise
 AllowTcpForwarding $policy
 Subsystem sftp internal-sftp
 EOF
+  # Keep plugin scratch directories separate for the test accounts.
+  for user in umekobash umekozsh umekosh umekonoise; do
+    printf 'Match User %s\n  SetEnv TMPDIR=/home/%s/tmp\n' "$user" "$user" >> "$fixture/$port.conf"
+  done
   touch "$fixture/$port.log"
   sudo /usr/sbin/sshd -f "$fixture/$port.conf" -E "$fixture/$port.log"
   printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d ' ' -f 1,2 "$fixture/host.pub")" >> "$fixture/known-hosts"
@@ -143,3 +148,6 @@ sed -i '/^Host ci-hostkey-reject$/,+7 s@/known-hosts$@/wrong-hosts@' "$HOME/.ssh
 ssh -o BatchMode=yes ci-bash 'exec /bin/bash -lic "set -e; login_probe; bashrc_probe; conda activate ~/test-env; printf \"%s\\n\" \"\$CONDA_PREFIX\"; module load probe && printf \"%s\\n\" \"\$UMEKO_MODULE_PROBE\""' </dev/null
 ssh -o BatchMode=yes ci-zsh 'exec /usr/bin/zsh -lic "login_probe && zshrc_probe"' </dev/null
 ssh -o BatchMode=yes ci-sh 'exec /bin/sh -lic login_probe' </dev/null
+for host in ci-bash ci-zsh ci-sh ci-noise; do
+  ssh -o BatchMode=yes "$host" 'test "$TMPDIR" = "$HOME/tmp" && test -w "$TMPDIR"' </dev/null
+done

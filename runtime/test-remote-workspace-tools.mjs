@@ -204,7 +204,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
-    assert.match(bashRes.content[0].text, /RAN:\/bin\/bash -pc echo hi@file:\/\/\/\/home\/dev\/app/);
+    assert.equal(bashRes.content[0].text, "RAN:/bin/bash -pc echo hi@file:///home/dev/app\n");
     const userBash = events.get("user_bash")({}, {});
     let captured = "";
     const ubRes = await userBash.operations.exec("pwd", localCwd, { onData: buf => { captured += buf.toString("utf8"); } });
