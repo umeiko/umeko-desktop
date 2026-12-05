@@ -44,6 +44,7 @@ WINDOWS = [
     'tests.test_desktop_plugins.GitDemoTests.test_git_status_diff_stage_unstage_and_history_on_disposable_repository',
     'tests.test_pi.PiTests.test_all_native_tools_and_optional_extensions_reach_model_after_reload_and_resume',
     'tests.test_pi.PiTests.test_cowork_children_share_server_without_parent_mcp_tools',
+    'tests.test_pi.PiTests.test_restored_child_keeps_its_mcp_tools_and_shares_the_connection',
     'tests.test_pi.PiTests.test_desktop_steering_interrupts_shell_and_preserves_followup',
     'tests.test_change_review.ReviewTests.test_empty_unchanged_long_lines_literal_names_and_symlinks',
 ]

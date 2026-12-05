@@ -864,6 +864,63 @@ class PiTests(unittest.TestCase):
         result, = child_results
         self.assertGreater(result["pid"], 0)
 
+    def test_restored_child_keeps_its_mcp_tools_and_shares_the_connection(self):
+        tool = "mcp__fixture__identify"
+        agent = self.path / "agent"
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        }}}), encoding="utf-8")
+        (agent / "agents").mkdir()
+        (agent / "agents/mcp-probe.md").write_text(
+            f"---\ndescription: MCP probe\ntools: [{tool}]\n---\nUse the assigned tool.\n", encoding="utf-8")
+        advertised, results, history = {}, {}, []
+
+        def respond(_model, messages, tools, _tokens):
+            user = str(next(item["content"] for item in reversed(messages) if item["role"] == "user"))
+            last = messages[-1]
+            for stage in ("Initial probe", "Parent probe", "Restored probe"):
+                if stage in user:
+                    advertised[stage] = {item["name"] for item in tools}
+                    if stage == "Restored probe":
+                        history.extend(messages)
+                    if last["role"] == "tool":
+                        results[stage] = last["content"]
+                        return Completion(f"{stage} completed")
+                    return Completion(tool_calls=[{"id": stage.replace(" ", "-"), "name": tool, "arguments": {}}])
+            if last["role"] == "tool":
+                return Completion("Delegated")
+            return Completion(tool_calls=[{"id": "delegate", "name": "subagent", "arguments": {
+                "prompt": "Initial probe", "description": "MCP probe", "subagent_type": "mcp-probe",
+            }}])
+
+        self.response_fn = respond
+        events = self.command({**self.payload, "type": "prompt", "text": "Delegate the MCP probe"})
+        child = next(event["subagent"] for event in events if event.get("subagent", {}).get("status") == "completed")
+        self.assertGreater(json.loads(results["Initial probe"])["pid"], 0)
+        session = next(event["session"]["file"] for event in events if event.get("session", {}).get("file"))
+        self.stop()
+        self.start()
+        self.command({**self.payload, "sessionFile": session})
+        self.command({"type": "prompt", "text": "Parent probe"})
+        self.send({"type": "subagent-open", "command": {
+            "action": "send", "id": child["id"], "text": "Restored probe", "requestId": "restore-mcp-probe",
+        }})
+        deadline = time.monotonic() + 20
+        while True:
+            event = self.events.get(timeout=max(0, deadline - time.monotonic()))
+            restored = event.get("subagent") or {}
+            if (restored.get("id") == child["id"] and restored.get("status") == "completed"
+                    and "Restored probe completed" in restored.get("result", "")):
+                break
+            if event.get("type") == "error" or (event.get("type") == "subagent_command" and not event["ok"]):
+                self.fail(event)
+
+        self.assertIn("Initial probe completed", str(history))
+        self.assertIn(tool, advertised["Restored probe"])
+        self.assertNotIn("mcp__fixture__identify_peer", advertised["Restored probe"])
+        self.assertEqual(json.loads(results["Restored probe"])["pid"], json.loads(results["Parent probe"])["pid"])
+
     def test_cowork_children_share_server_without_parent_mcp_tools(self):
         children = {"Identify worker one": "mcp__fixture__identify",
                     "Identify worker two": "mcp__fixture__identify_peer"}
