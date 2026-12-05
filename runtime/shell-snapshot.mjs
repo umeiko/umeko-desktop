@@ -162,7 +162,8 @@ async function capture(shellName, config, env, cwd, prepareCapture) {
   }
 }
 
-export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bundledBin, bundledNodeDir, cwd = homedir(), prepareCapture }) {
+export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bundledBin, bundledNodeDir,
+  cwd = homedir(), prepareCapture, registerCleanup }) {
   const sessions = new Map();
   const parents = new Map();
   const snapshotOwner = id => parents.get(id) ?? id;
@@ -192,6 +193,12 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
     return pending;
   }
   const current = (id, shellPath) => sessions.get(snapshotOwner(id))?.pending || refresh(id, shellPath);
+  function forget(id) {
+    parents.delete(id);
+    sessions.delete(id);
+  }
+  // Pi also calls resource cleanup when a restored session is disposed directly.
+  registerCleanup?.(forget);
   return {
     invalidate() { for (const session of sessions.values()) session.pending = undefined; },
     begin(id, shellPath) { void current(id, shellPath); },
@@ -199,10 +206,7 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
       const owner = snapshotOwner(parentId);
       if (owner !== id) parents.set(id, owner);
     },
-    forget(id) {
-      parents.delete(id);
-      sessions.delete(id);
-    },
+    forget,
     shellPath(id) { return sessions.get(snapshotOwner(id))?.shellPath; },
     async refresh(id, shellPath) {
       const data = await refresh(id, shellPath);

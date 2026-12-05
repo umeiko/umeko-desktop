@@ -1,5 +1,6 @@
 import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
 // Tools, loop, skill expansion, extension hooks and session trees belong to Pi.
@@ -99,7 +100,7 @@ const remoteToolsApi = {
 };
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
-const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
+const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
   getShellConfig(shellPath) {
     if (windowsSandbox?.enabled) {
       const root = windowsSandbox.gitRoot;
@@ -116,8 +117,6 @@ const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
     return { ...sandboxCommand({ ...command, cwd: workspace, workspace, policy }), cwd: workspace };
   },
 });
-globalThis[Symbol.for("umeko:forget-child-shell-environment")] = ctx =>
-  shellSnapshots.forget(ctx.sessionManager.getSessionId());
 function shellSnapshotExtension(getShellPath) {
   return pi => {
     pi.on("session_start", (_event, ctx) => shellSnapshots.begin(ctx.sessionManager.getSessionId(), getShellPath()));
