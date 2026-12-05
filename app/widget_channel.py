@@ -101,8 +101,18 @@ class WidgetChannel(QObject):
         if not name or not path.is_relative_to(root) or not path.is_file() or path.stat().st_size>65536:raise ValueError('Widget 缺少可读取的 Agent 使用文档，请更新插件包')
         return path
 
+    def direct_tools(self, caller):
+        target = caller or self.b._view
+        by_widget = {}
+        for tool in self.m.widget_tools.active(target):
+            identifier = tool['widget']
+            if self.m.application(identifier) or target is self.b._view:
+                by_widget.setdefault(identifier, []).append(tool['name'])
+        return by_widget
+
     def list(self,active_only=False,caller=None):
         rows=[]
+        direct = self.direct_tools(caller)
         for entry in self.m.rows:
             identifier=entry['id'];application=self.m.application(identifier)
             active=entry['enabled'] and (application or entry['sessionEnabled'] and (caller is None or caller is self.b._view))
@@ -111,7 +121,8 @@ class WidgetChannel(QObject):
             except ValueError:document=''
             rows.append({'id':identifier,'name':entry['name'],'version':entry['version'],'summary':entry.get('summary',''),
                 'lifecycle':entry['lifecycle'],'enabled':entry['enabled'],'active':active,'open':self.m._page==identifier and (caller is None or caller is self.b._view),'running':entry['running'],'starting':entry['starting'],
-                'document':document,'methods':list(entry.get('agent',{}).get('methods',{}))})
+                'document':document,'methods':list(entry.get('agent',{}).get('methods',{})),
+                'directTools':direct.get(identifier, [])})
         return rows
 
     def sdk_path(self):
@@ -132,7 +143,9 @@ class WidgetChannel(QObject):
         if name=='docs':
             entry=self.require(identifier);path=self.document(identifier)
             return {'id':identifier,'summary':entry['summary'],'lifecycle':entry.get('lifecycle','session'),'document':{'path':str(path),'text':path.read_text(encoding='utf-8-sig')},
-                    'methods':entry.get('agent',{}).get('methods',{}),'callOperation':'widgets.call','resultOperation':'widgets.result','updatesOperation':'widgets.messages'}
+                    'methods':entry.get('agent',{}).get('methods',{}),
+                    'directTools':self.direct_tools(target).get(identifier, []),
+                    'callOperation':'widgets.call','resultOperation':'widgets.result','updatesOperation':'widgets.messages'}
         if name=='messages':
             if identifier:self.require(identifier)
             after=args.get('after',0);limit=args.get('limit',50)

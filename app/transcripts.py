@@ -57,6 +57,17 @@ def automatic_vision_view(entry):
             'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
 
 
+def scheduled_wake_view(entry):
+    if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-widget-update':
+        return None
+    details = entry.get('details')
+    prompt = details.get('scheduledWakePrompt') if isinstance(details, dict) else None
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    return {'role': 'user', 'text': prompt, 'scheduledWake': True, 'entryId': entry['id'],
+            'timestamp': entry.get('timestamp')}
+
+
 def background_job_view(entry):
     if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-background-job-result':
         return None
@@ -155,7 +166,19 @@ def present(entries, cwd, active_compactions=()):
     omissions = {e['targetId'] for e in entries if e.get('type') == 'context_edit' and e.get('replacement') is None}
     results = {e["message"].get("toolCallId"): e["message"] for e in entries if e.get("type") == "message" and e.get("message", {}).get("role") == "toolResult"}
     deliveries = [e["data"] for e in entries if e.get("type") == "custom" and e.get("customType") == "umeko-chatbox" and isinstance(e.get("data"), dict) and e["data"].get("version") == 1 and isinstance(e["data"].get("toolCallId"), str) and isinstance(e["data"].get("items"), list)]
+    continuations = {
+        data["toolCallId"]: data["subagentId"].removeprefix("subagent:")
+        for e in entries if e.get("type") == "custom" and e.get("customType") == "umeko-subagent-link"
+        and isinstance(data := e.get("data"), dict) and data.get("version") == 1
+        and isinstance(data.get("toolCallId"), str) and isinstance(data.get("subagentId"), str)
+        and data["subagentId"].startswith("subagent:")
+    }
     for entry in entries:
+        wake = scheduled_wake_view(entry)
+        if wake:
+            messages.append(wake)
+            tree.append({'id': entry['id'], 'role': 'user', 'text': wake['text'][:80]})
+            continue
         operation = automatic_vision_view(entry) or background_job_view(entry)
         if operation:
             messages.append(operation)
@@ -212,6 +235,12 @@ def present(entries, cwd, active_compactions=()):
                     call_rows[call["id"]] = row
                     tool = tool_view(call["id"], call["name"], call.get("arguments", {}), cwd, results.get(call["id"]))
                     if tool["id"] not in results: tool["state"] = "interrupted"
+                    if tool["name"] == "subagent" and (child_id := continuations.get(tool["id"])):
+                        args = tool["arguments"]
+                        tool["subagent"] = {"id": child_id, "resumeCall": True,
+                            "type": args.get("subagent_type") or "general-purpose",
+                            "task": str(args.get("prompt") or "")[:2000],
+                            "status": {"done": "completed", "error": "error"}.get(tool["state"], "stopped")}
                     row["tools"].append(tool)
                     row["tools"].extend({"id":item["toolCallId"], "name":"submit_to_chatbox", "arguments":{}, "path":"", "state":"done", "result":"已提交到聊天框", "media":item["items"][:12]} for item in deliveries if item["toolCallId"].startswith(call["id"] + "/"))
             messages.append(row)
@@ -220,9 +249,7 @@ def present(entries, cwd, active_compactions=()):
     # Pi persists snapshots separately from assistant messages. A continuation
     # updates the original child's row even when it was launched in a later turn.
     children = {}
-    launches = {e['data']['toolCallId'] for e in entries if e.get('type') == 'custom' and
-        e.get('customType') == 'umeko-subagent-link' and isinstance(e.get('data'), dict) and
-        e['data'].get('version') == 1 and isinstance(e['data'].get('toolCallId'), str)}
+    launches = set()
     for data, fallback in subagents:
         snapshot = data["tool"]
         call_id = data.get("toolCallId")
@@ -245,5 +272,7 @@ def present(entries, cwd, active_compactions=()):
             launches.add(call_id)
     for row in messages:
         if "tools" in row:
-            row["tools"] = [tool for tool in row["tools"] if not (tool.get("name") == "subagent" and tool["id"] in launches and tool["id"] not in children)]
+            row["tools"] = [tool for tool in row["tools"] if not (tool.get("name") == "subagent"
+                            and tool["id"] in launches and tool["id"] not in children
+                            and not tool.get("subagent", {}).get("resumeCall"))]
     return [compaction_status(row, active_compactions) for row in messages], tree

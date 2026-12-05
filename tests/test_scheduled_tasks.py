@@ -17,6 +17,23 @@ def stamp(value):
 
 
 class CalendarTests(TestCase):
+    def test_single_timer_resolves_absolute_and_undated_local_times(self):
+        now = int(datetime.fromisoformat('2026-12-05T22:00:00+08:00').timestamp())
+        at = lambda **fields: Schedule.from_dict({'frequency': 'once', **fields},
+            now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(at(delay_value=20, delay_unit='seconds').next_after(now), now + 20)
+        self.assertEqual(at(at='2026-12-06T08:00:00+08:00').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(at='2026-12-06T00:00:00Z').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(day='tomorrow', local_time='08:00').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(local_time='21:00').next_after(now), now + 23 * 3600)
+        self.assertIsNone(at(day='today', local_time='21:00').next_after(now))
+        with self.assertRaisesRegex(ValueError, 'offset'):
+            at(at='2026-12-06T08:00:00')
+        with self.assertRaises(ValueError):
+            at(at='2026-12-06T08:00:00+08:00', local_time='08:00')
+        with self.assertRaises(ValueError):
+            at(day='today', first_date='2026-12-06', local_time='08:00')
+
     def test_relative_oneshot_uses_server_clock_and_never_fires_early(self):
         now = stamp('2026-11-13T09:00:00+00:00')
         for value, unit, seconds in ((5,'minutes',300), (0.5,'hours',1800), (0.25,'days',21600), (0.255,'minutes',16)):

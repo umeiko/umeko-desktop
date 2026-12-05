@@ -36,31 +36,27 @@ No separate session profile or provider key is required. Main-chat timer deliver
 
 ## Agent 自主管理 / Agent API
 
-使用现有 `umeko_desktop` 工具，不添加第二条工具或直接编辑数据库。用下方带 `id: "scheduled-tasks"` 的调用直接读取**本 Widget 的文档**。创建计时器时，收到 `completed` 或 `failed` 就直接读取 `result`，收到 `accepted` 时用 `requestId` 调用 `widgets.result`。
+在启用了定时任务 Widget 的 Pi 会话中，直接调用 `scheduled_task`。调用返回最终结果。新建成功时返回 `task_id`、下次触发时间 `next_at` 以及本地时间标签 `next_label`。倒计时以实际创建时间为起点，最短 15 秒。
 
-Use `umeko_desktop` with the exact `widgets.docs` call below to read **this Widget’s own documentation**. After creating a timer, read `result` directly on `completed` or `failed`. On `accepted`, look up the `requestId` with `widgets.result`. Do not edit the database directly.
-
-启用后，此 Widget 通过 `agent.prompt` 注入简短英文指引，提醒 Agent 按需读取本文档并使用现有 Widget API 设置定时唤醒；停用后不再注入。
-
-When enabled, this Widget contributes a short English `agent.prompt` directing the Agent to these instructions and the existing Widget API for scheduled wake-up tasks. Disabling the Widget removes that guidance.
-
-```json
-{"operation":"widgets.docs","arguments":{"id":"scheduled-tasks"}}
-```
+Call `scheduled_task` directly from a Pi session with Scheduled Tasks enabled. The result includes the timer ID, its next trigger as a Unix timestamp in seconds, and a label in the local time zone.
 
 ### 立即启动一个 5 分钟单次计时 / Start a 5-minute one-shot now
 
-下面是传给 `umeko_desktop` 的完整参数。计时在创建时立即开始，**5 分钟后只发送一次**，不是立即执行消息；不需要模型换算当前日期或时区。`enabled: true` 明确立即启用。
-
-Pass this complete example to `umeko_desktop`. The countdown starts immediately and **fires once after 5 minutes**, rather than sending immediately. No current-date or time-zone calculation is needed.
-
 ```json
-{"operation":"widgets.call","arguments":{"id":"scheduled-tasks","method":"create","arguments":{"name":"Wake up in 5 minutes","message":"Resume the current task and report progress.","enabled":true,"schedule":{"frequency":"once","delay_value":5,"delay_unit":"minutes"}}}}
+{"action":"create","name":"Wake up in 5 minutes","message":"Resume the current task and report progress.","schedule":{"frequency":"once","delay_value":5,"delay_unit":"minutes"}}
 ```
 
-如果回复为 `accepted`，用返回的 `requestId` 查询 `{"operation":"widgets.result","arguments":{"requestId":"<returned requestId>"}}`。成功结果中的 `task_id` 可用于启停、删除和历史查询。倒计时也支持小数 `days`、`hours`、`minutes`，最短 15 秒；不要混用倒计时字段与日期、时间、时区字段。
+倒计时可使用秒、小数天、小时或分钟。到期后，目标会话的用户侧会显示唤醒标记和提示词。Widget 任务列表每秒更新剩余时间。
 
-On `accepted`, query `widgets.result` with the returned `requestId`. A successful result provides the `task_id` for timer management. Countdowns accept decimal `days`, `hours` or `minutes`, with a 15-second minimum. Do not mix countdown and calendar fields.
+Countdowns accept seconds and decimal days, hours or minutes. The target conversation shows the wake-up and its prompt. The timer list displays the remaining time.
+
+### 指定时刻 / Schedule at a specific time
+
+- 完整绝对时间可传 `{"frequency":"once","at":"2026-12-05T21:00:00+08:00"}`。
+- “明早八点”可传 `{"frequency":"once","day":"tomorrow","local_time":"08:00"}`。调度器使用本机时区，或按 `zone` 指定时区。只给 `local_time` 时选择下一次该时刻。明确指定 `day:"today"` 时，已过的时刻会返回错误。
+- 具体日期也可继续使用 `first_date`、`local_time` 和可选的 `zone`。
+
+Provide an ISO 8601 timestamp with an explicit offset in `at`, or a `local_time` with optional `day` (`today`, `tomorrow`, or `next`) and an optional IANA `zone`. Time-only schedules default to the next occurrence in the computer time zone.
 
 ### 模型单次计时槽 / Reusable Agent one-shot slot
 
@@ -70,9 +66,9 @@ On `accepted`, query `widgets.result` with the returned `requestId`. A successfu
 
 An immediately enabled, model-created one-shot is a reusable slot. After it expires and delivery finishes, the next such timer in the same conversation reuses its row, ID and color, while preserving old run snapshots. Reuse happens before the 5-timer quota check. Repeated “wake me later” requests therefore retain one slot. Armed or in-flight timers are preserved; an additional independent timer uses another slot within the same limit. Manual/edited/paused timers, initially disabled timers, recurring timers and unmarked older timers are never replaced. You can delete the slot normally; there is no hidden sixth slot.
 
-公开方法：
+工具的 `action` 参数：
 
-| 方法 | 作用 |
+| Action | 作用 |
 | --- | --- |
 | `targets` | 列出本会话允许的触发对象：`main` 或已关联的 `agent:<id>` |
 | `list` | 本会话主 Agent 定时器与全部全局定时器，含停用项 |
@@ -85,18 +81,10 @@ An immediately enabled, model-created one-shot is a reusable slot. After it expi
 
 ```json
 {
-  "operation": "widgets.call",
-  "arguments": {
-    "id": "scheduled-tasks",
-    "method": "create",
-    "arguments": {
-      "name": "进度检查",
-      "message": "检查当前项目的进度并简要汇报。",
-      "target": "main",
-      "enabled": true,
-      "schedule": {"frequency":"interval", "interval_value":2.5, "interval_unit":"hours"}
-    }
-  }
+  "action": "create",
+  "name": "进度检查",
+  "message": "检查当前项目的进度并简要汇报。",
+  "schedule": {"frequency":"interval", "interval_value":2.5, "interval_unit":"hours"}
 }
 ```
 

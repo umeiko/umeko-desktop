@@ -42,7 +42,7 @@ python -m umeko_plugin_sdk pack my-widget my-widget.zip
 
 在“设置 → Agent → 插件管理”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
 
-所有 Widget 管理和通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
+Widget 管理和通用通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
 
 Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"code"`、`"pet"` 等内置名称，或 `{"path":"assets/icon.svg"}` 使用包内图标。插件管理的“内置图标”可以预览并复制清单配置；SDK 的 `umeko_plugin_sdk/icons.json` 列出全部 21 个选项。未填写时使用通用插件图标。自带图标最多 512 KiB，支持 SVG/PNG/WebP/JPEG。
 
@@ -50,13 +50,15 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 
 ## Agent 如何发现、管理和调用 Widget
 
+Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例如 `"widget_lookup": {"method":"lookup","scope":"session"}` 复用 `agent.methods.lookup` 的说明和参数定义。当前会话启用 Widget 后，Agent 可直接调用该工具并获得实际结果。应用级 Widget 收到原调用会话的身份，切换前台时仍可处理；会话级 Widget 仅处理当前显示会话的调用。内置定时任务工具为 `scheduled_task`。
+
 应用级 Widget 可用 `agent.tools` 把 `agent.methods` 中的公开方法声明为全局智能体的直接工具。每条声明指定 `method` 和 `scope`，名称使用 `widget_` 或 `send_to_` 前缀，例如 `"widget_history": {"method":"history","scope":"binding"}`。选择全局智能体和设置数据权限由 Widget 自己管理，应用级 worker 通过 `widgetTools.bind` 提交当前已授权的智能体 ID 列表。工具调用带有宿主确认的 `request_session.boundAgent`，Widget 应按它限制数据访问。
 
 `scope: "channel"` 的方法只在该 Widget 发起的外部群聊回合内可用。宿主把当前回合 ID 放入 `request_session.channelTurn`，Widget 据此定位自己的来源群。授予或撤销绑定后，宿主在下一回合更新工具列表，并在执行和交付结果时检查权限。此能力要求应用级生命周期和 `sessions.manage`。
 
 用 `im.startShared` 发起的回合会进入绑定智能体的私聊历史。同一智能体在不同群的回合会排队，`im.steer` 继续通过回合 ID 定位追加消息。`scope: "private"` 的工具仅在全局智能体的私聊回合可用，需单独调用 `widgetTools.bind` 并传入 `{"scope":"private","agents":[...]}`。
 
-先调用 `help`，参数 `{"topic":"widget"}`，获取本指南和已激活的 Widget；或调用 `widgets.list`，参数 `{"activeOnly":true}`。列表包含简介、激活/打开状态、文档路径和公开方法名。再调用 `widgets.docs`，参数 `{"id":"目标 ID"}`，获取完整文档与参数 schema。
+直接调用与任务匹配的已注册 Widget 工具。需要发现 Widget 时，可调用 `widgets.list`（`activeOnly:true`）。需要完整用法时，可调用 `widgets.docs`（`{"id":"目标 ID"}`）。两个接口都通过 `directTools` 返回当前调用会话可用的独立工具名。
 
 | 操作 | 参数与含义 |
 | --- | --- |

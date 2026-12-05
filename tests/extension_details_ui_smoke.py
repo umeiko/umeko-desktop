@@ -66,6 +66,7 @@ def snapshot(name):
     target=ROOT/'artifacts/screenshots'/name;target.parent.mkdir(parents=True,exist_ok=True)
     assert window.grabWindow().save(str(target))
 try:
+    assert backend.dismissProviderWelcome()
     assert 'pi-manager' in manager.entries
     assert 'pi-manager' not in manager.workers, 'Widget should start lazily'
     window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(100)
