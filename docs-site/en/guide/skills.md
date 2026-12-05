@@ -32,14 +32,14 @@ Skills live in `<workspace>/.pi/skills/<name>/SKILL.md` and `<agentDir>/skills/<
 
 ## Install and inspect extensions {#install-and-inspect-extensions}
 
-**Widgets → Plugin management** shows installed Pi extensions, their descriptions, tools, homepages and source links, with update checks. Paste `pi install npm:package`, a Git source or a local path to install after host confirmation.
+**Widgets → Tools & MCP** shows installed Pi extensions, their descriptions, tools, homepages and source links, with update checks. Paste `pi install npm:package`, a Git source or a local path to install after host confirmation.
 
 Extensions can be enabled globally, enabled for this conversation or temporarily disabled here. Change tool visibility after tasks and subagents finish; it applies on the next run. Hiding a tool only changes which tools the model sees; plugins and shell commands still run locally with your user permissions, so install only trusted extensions.
 
 ## Connect MCP {#connect-mcp}
 
-1. Open the widget menu at the bottom right of the chat and choose **Plugin management**.
-2. Click **Add MCP** at the top of **Pi capabilities**. Paste the provider's `mcpServers` JSON, a single-server configuration, or a `pi mcp add …` command.
+1. Open the widget menu at the bottom right of the chat and choose **Tools & MCP**.
+2. Click **Add MCP** at the top of the panel. Paste the provider's `mcpServers` JSON, a single-server configuration, or a `pi mcp add …` command.
 3. Select **Global · all projects** or **Current project**. Click **Test** if needed, then select **Add** to save.
 
 The same panel shows the connection status of configured servers. Remote servers may require sign-in. Open a local project to use project scope.

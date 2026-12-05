@@ -155,7 +155,7 @@ try:
     wait(lambda:restored_profile_ready(identifier),'Restored custom profile did not reach the current Widget')
     assert profile()['preset']=='custom'
     assert find('piManagerWidget').property('expandedId')=='', 'Reopening expanded a plugin automatically'
-    icon=next(r for r in manager.rows if r['id']=='pi-manager');assert icon['iconGlyph']=='pi-widget' and not icon.get('iconSource')
+    icon=next(r for r in manager.rows if r['id']=='pi-manager');assert icon['iconGlyph']=='tools' and not icon.get('iconSource')
     output=ROOT/'build/pi-capabilities-ui';output.mkdir(parents=True,exist_ok=True);window.grabWindow().save(str(output/'capabilities.png'))
     assert not warnings,'\n'.join(warnings)
     print('PI_CAPABILITIES_UI_OK: presets, per-plugin child/parent exclusions, restored custom configuration, chat isolation, themed icon')

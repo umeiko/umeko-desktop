@@ -130,11 +130,11 @@ Extension confirmation, selection and input dialogs are supported. Custom termin
 
 ### Extension management and native terminal
 
-Open **Settings → Agent → Pi** for runtime settings, updates and recovery. Use **Plugin management** in the bottom-right widget menu to manage Pi extensions, tools and MCP servers.
+Open **Settings → Agent → Pi** for runtime settings, updates and recovery. Use **Tools & MCP** in the bottom-right widget menu to manage Pi extensions, tools and MCP servers.
 
 **Tools and resources → View tools** opens a settings page with category navigation for native tools, MCP tools, extension tools, Skills, prompt templates and commands. Search names, descriptions and sources, and expand an entry to inspect its description, source and parameter schema. Tool categories and direct/on-demand/hidden status come from the current native registry, including extension overrides of built-in names. Long lists render only visible entries; schemas are formatted when expanded. While a task is running, this page shows its loaded capabilities; configuration changes apply after the task finishes.
 
-Use **Plugin management → Add MCP** to configure servers. See [Connect MCP](../docs-site/en/guide/skills.md#connect-mcp) for the steps.
+Use **Tools & MCP → Add MCP** to configure servers. See [Connect MCP](../docs-site/en/guide/skills.md#connect-mcp) for the steps.
 
 **Install extension** opens an in-app installation dialog. Paste a command such as `pi install npm:billion-context`, or enter an npm/Git/local source directly. Choose **Global** for the selected Pi profile or **Project** for the current project's `.pi/settings.json`; pasted `--local` / `-l` also selects project scope. Only one package source and the optional local flag are accepted. The app runs the embedded version's CLI directly with an argument list. Installation runs in the background, reports its result in the dialog and refreshes the list; close it to let installation continue. An installation times out after three minutes. **View online extensions** opens the official [Pi package catalog](https://pi.dev/packages).
 
@@ -180,7 +180,7 @@ Providers are Python code that runs with your user permissions, so import only t
 
 ### MCP
 
-In the bottom-right widget menu, open **Plugin management → Add MCP** and paste the server JSON. The selected scope determines the destination file.
+In the bottom-right widget menu, open **Tools & MCP → Add MCP** and paste the server JSON. The selected scope determines the destination file.
 
 - Global: `mcp.json` in the Pi agent directory, default `~/.pi/agent`.
 - Project: `<project>/.pi/mcp.json`; same-name project entries override global entries.

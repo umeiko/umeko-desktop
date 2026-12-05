@@ -122,7 +122,7 @@ try:
     assert not manager.enabled('task-records')
     window.grabWindow().save(str(out/'quick-menu.png'))
     backend.setLanguage('en')
-    widget_names = {'global-agents':'Global Agents', 'pi-manager':'Plugin management',
+    widget_names = {'global-agents':'Global Agents', 'pi-manager':'Tools & MCP',
                     'file-tree':'File Manager', 'git-viewer':'Version Control', 'terminal':'Terminal', 'side-chat':'Side chat'}
     for widget, expected in widget_names.items():
         entry = find('openDesktopPlugin_' + widget)
