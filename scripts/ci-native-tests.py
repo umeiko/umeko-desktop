@@ -87,6 +87,7 @@ NODE_HOST = [
 ]
 NODE_WINDOWS = [
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
+    ('shell-snapshot', 'child commands reuse the parent capture across refresh and invalidation'),
     ('windows-command-host', 'Windows command host is shared by nine managers and stopping one leaves the rest alive'),
     ('windows-command-host', 'Windows command host crash reaps all trees and the next launch recreates the host'),
     ('windows-command-host', 'Windows command host isolates environment and unicode cwd and supports independent stdin'),
