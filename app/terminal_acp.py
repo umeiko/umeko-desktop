@@ -15,9 +15,11 @@ MAX_REQUEST = 2 * 1024 * 1024
 
 
 class ACP:
-    def __init__(self):
+    def __init__(self, *, connect_only=False):
+        self.connect_only = connect_only
         self.sessions = {}
         self.turns = {}
+        self.deletions = {}
         self.permissions = {}
         self.sequence = 0
         self.initialized = False
@@ -58,7 +60,7 @@ class ACP:
         identifier = params.get("sessionId", "") if load else ""
         if identifier in self.turns:
             raise ValueError("The session already has an active ACP prompt")
-        client = TerminalClient()
+        client = TerminalClient(start=not self.connect_only)
         try:
             state = client.call("attach", cwd=params["cwd"], session=identifier, protocol="acp")
             if load and Path(state["cwd"]).resolve() != Path(params["cwd"]).resolve():
@@ -97,6 +99,21 @@ class ACP:
         value = options.get(option) if outcome.get("outcome") == "selected" else None
         self.sessions[session].send("answer", approval=request, value=value)
 
+    def _delete_session(self, session, identifier):
+        if not isinstance(session, str) or not session.strip():
+            raise ValueError("sessionId must be a non-empty string")
+        if session in self.turns:
+            raise ValueError("Cancel the active prompt before deleting")
+        if session in self.deletions:
+            raise ValueError("The session is already being deleted")
+        client = TerminalClient(start=not self.connect_only)
+        try:
+            request = client.send("delete-session", session=session)
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+            client.close()
+            raise
+        self.deletions[session] = (client, identifier, request)
+
     def handle(self, request):
         identifier = request.get("id")
         method = request.get("method")
@@ -110,14 +127,14 @@ class ACP:
                 self.respond(identifier, {"protocolVersion": 1, "agentInfo": {
                     "name": "umeko", "title": "Umeko ACP Preview", "version": VERSION},
                     "authMethods": [], "agentCapabilities": {"loadSession": True,
-                    "sessionCapabilities": {"list": {}, "close": {}}}})
+                    "sessionCapabilities": {"list": {}, "close": {}, "delete": {}}}})
                 return
             if not self.initialized:
                 raise ValueError("Initialize ACP first")
             if method in ("session/new", "session/load"):
                 self.respond(identifier, self.open(params, method == "session/load"))
             elif method == "session/list":
-                client = TerminalClient()
+                client = TerminalClient(start=not self.connect_only)
                 try:
                     rows = client.call("sessions")
                 finally:
@@ -149,6 +166,8 @@ class ACP:
                     raise ValueError("Cancel the active prompt before closing")
                 self.sessions.pop(session).close()
                 self.respond(identifier, {})
+            elif method == "session/delete" and identifier is not None:
+                self._delete_session(params["sessionId"], identifier)
             elif method == "session/set_config_option":
                 client = self.sessions[params["sessionId"]]
                 key, value = params["configId"], params["value"]
@@ -206,7 +225,26 @@ class ACP:
         elif kind == "error":
             turn["error"] = event.get("message", "Umeko Pi error")
 
+    def _poll_deletions(self):
+        for session, (client, identifier, request) in tuple(self.deletions.items()):
+            if client.alive:
+                reply = next((row for row in client.read() if row.get("id") == request), None)
+                if reply is None:
+                    continue
+            else:
+                reply = {"error": "Umeko Desktop disconnected during session deletion"}
+            del self.deletions[session]
+            client.close()
+            if "error" in reply:
+                self.error(identifier, reply["error"])
+            else:
+                connection = self.sessions.pop(session, None)
+                if connection:
+                    connection.close()
+                self.respond(identifier, {})
+
     def poll(self):
+        self._poll_deletions()
         for session, client in tuple(self.sessions.items()):
             if not client.alive:
                 turn = self.turns.pop(session, None)
@@ -230,7 +268,7 @@ class ACP:
                         self._permission(session, approval)
 
 
-def run_acp():
+def run_acp(*, connect_only=False):
     requests = Queue(maxsize=32)
 
     def read():
@@ -241,7 +279,7 @@ def run_acp():
         requests.put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    acp = ACP()
+    acp = ACP(connect_only=connect_only)
     try:
         while True:
             try:
@@ -262,4 +300,6 @@ def run_acp():
             acp.poll()
     finally:
         for client in acp.sessions.values():
+            client.close()
+        for client, _, _ in acp.deletions.values():
             client.close()
