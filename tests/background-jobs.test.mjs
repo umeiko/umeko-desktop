@@ -14,16 +14,23 @@ const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
 
 test("child disposal releases jobs without an observed status change", async () => {
-  const jobs = createBackgroundJobsExtension({ removeDirectoryOnShutdown: true });
+  const jobs = createBackgroundJobsExtension();
   const handlers = new Map();
+  const childHooks = new Map();
+  const ctx = { sessionManager: { getSessionId: () => "child" } };
+  jobs.childExtension({ on: (name, handler) => childHooks.set(name, handler), registerTool() {} });
+  childHooks.get("session_start")({}, ctx);
   const adapter = createSubagentExtension({
     emit() {},
     loadPackage: async () => ({ factory() {} }),
-    childSessionFinished: id => jobs.dispose(id),
+    childSessionFinished: id => jobs.dispose(id, { removeDirectory: true }),
   });
   try {
     const child = await jobs.getManager("child");
     const sibling = await jobs.getManager("sibling");
+    const job = await child.start({ command: nodeCommand("console.log('child log')") });
+    await child.wait(job.id);
+    assert.match(await readFile(job.stdoutPath, "utf8"), /child log/);
     await adapter.extension({
       on() {},
       events: {
@@ -33,6 +40,8 @@ test("child disposal releases jobs without an observed status change", async () 
         },
       },
     });
+    // The community package awaits session_shutdown before publishing disposal.
+    await childHooks.get("session_shutdown")({}, ctx);
     await handlers.get("subagents:child:disposed")({ sessionId: "child" });
     await assert.rejects(stat(child.directory), { code: "ENOENT" });
     assert.equal((await stat(sibling.directory)).isDirectory(), true);

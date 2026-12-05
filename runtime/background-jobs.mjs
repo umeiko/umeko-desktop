@@ -337,6 +337,7 @@ const parameters = { type: "object", properties: {
 export function createBackgroundJobsExtension(options = {}) {
   const managers = new Map();
   const closing = new Map();
+  const childSessions = new Set();
   const sessionId = ctx => ctx?.sessionManager?.getSessionId();
   const getManager = async id => {
     if (closing.has(id)) await closing.get(id);
@@ -346,7 +347,7 @@ export function createBackgroundJobsExtension(options = {}) {
     }));
     return managers.get(id);
   };
-  function dispose(id, { removeDirectory = false } = {}) {
+  function dispose(id, { removeDirectory = childSessions.has(id) } = {}) {
     if (closing.has(id)) return closing.get(id);
     const current = managers.get(id);
     if (!current) return;
@@ -356,6 +357,9 @@ export function createBackgroundJobsExtension(options = {}) {
     });
     closing.set(id, release);
     return release;
+  }
+  function disposeChild(id) {
+    if (childSessions.delete(id)) return dispose(id, { removeDirectory: true });
   }
   async function stop(id) {
     const current = managers.get(id);
@@ -405,7 +409,7 @@ export function createBackgroundJobsExtension(options = {}) {
       if (cancelled) await cancelled;
     }
   }
-  function extension(pi) {
+  function extension(pi, child = false) {
     pi.on("tool_call", event => {
       // Pi's native command tools share input.command, including calls made
       // through codemode. Other built-ins are file tools, not shell executors.
@@ -414,8 +418,10 @@ export function createBackgroundJobsExtension(options = {}) {
       const reason = blockedProcessCommand(event.input?.command, name);
       if (reason) return { block: true, reason };
     });
-    pi.on("session_before_switch", (_event, ctx) => dispose(sessionId(ctx)));
-    pi.on("session_shutdown", (_event, ctx) => dispose(sessionId(ctx)));
+    const close = (_event, ctx) => child ? disposeChild(sessionId(ctx)) : dispose(sessionId(ctx));
+    if (child) pi.on("session_start", (_event, ctx) => childSessions.add(sessionId(ctx)));
+    pi.on("session_before_switch", close);
+    pi.on("session_shutdown", close);
     pi.registerTool({ name: "background_job", label: "Background job",
       description: "Manage shell commands in this conversation. Start returns as soon as the command launches. The main desktop session receives a message when a background command ends, so continue other work instead of polling or waiting unless the result is needed immediately. Use the ID returned by bash, PowerShell, or start to read output with byte cursors, write to stdin, wait for exit, or kill the command tree.",
       parameters,
@@ -449,7 +455,7 @@ export function createBackgroundJobsExtension(options = {}) {
     });
   }
   return {
-    extension, dispose, foreground, stop, disposeAll,
+    extension, childExtension: pi => extension(pi, true), dispose, disposeChild, foreground, stop, disposeAll,
     getManager(id) {
       // Callers inspecting a standalone extension can omit the ID when it has
       // one manager. Tool execution itself always uses its own context.
