@@ -988,7 +988,22 @@ async function restoreSubagentSession(child, context, customTools) {
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
-  const tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
+  let tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
+  if (!profile && context) {
+    let mcpTools = context.mcpTools;
+    if (!mcpTools && !tools?.some(name => name.startsWith("mcp__"))) {
+      // 早期会话在 MCP 工具注册前保存权限。用当前配置核对曾成功调用的工具。
+      const used = new Set();
+      for (const entry of manager.getBranch()) {
+        if (entry.type === "message" && entry.message.role === "toolResult" &&
+            !entry.message.isError && entry.message.toolName?.startsWith("mcp__")) {
+          used.add(entry.message.toolName);
+        }
+      }
+      mcpTools = subagents.legacyMcpTools(child.type, cwd, [...used]);
+    }
+    if (mcpTools?.length) tools = [...new Set([...(tools || []), ...mcpTools])];
+  }
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
     extensionFactories: [

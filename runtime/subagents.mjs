@@ -191,7 +191,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   const modelSelections = new Map();
   const pendingSessions = new Set(), observed = new Set();
   const compacting = new Set(), loadingChildren = new Map(), restoredChildren = new Set();
-  let api, getService, timer, unbind = [], watching = "", hook, generation = 0, resumeTools;
+  let api, getService, timer, unbind = [], watching = "", hook, generation = 0, resumeTools, resolveLegacyMcpTools;
   const admissionKey = Symbol.for("umeko:desktop-subagent-admission");
   let admissionHook, admissionLife;
   const waitingActivity = new Map();
@@ -314,6 +314,9 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       sessions.get(id)?.unsubscribe();
       const metadata = {systemPrompt:session.systemPrompt, tools:session.getActiveToolNames(),
         model:session.model?.id,thinkingLevel:session.thinkingLevel,cwd:session.sessionManager.getCwd()};
+      const mcpTools = Array.isArray(options.tools) ? options.tools.filter(name => name.startsWith("mcp__"))
+        : contexts.get(id)?.mcpTools;
+      if (mcpTools) metadata.mcpTools = mcpTools;
       contexts.set(id,metadata);
       api?.appendEntry("umeko-subagent-context",{version:1,id,context:metadata});
       sessions.set(id,{session,queue,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
@@ -761,14 +764,26 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       const service = await jiti.import("@gotgenes/pi-subagents");
       const { AskParentTool } = await jiti.import(fileURLToPath(new URL("session/ask-parent-tool.ts",root)));
       const { NotifyParentTool } = await jiti.import(fileURLToPath(new URL("session/notify-parent-tool.ts",root)));
+      let legacyMcpTools;
+      if (!cowork) {
+        const { loadCustomAgents } = await jiti.import(fileURLToPath(new URL("config/custom-agents.ts", root)));
+        const { expandMcpToolPatterns } = await jiti.import(fileURLToPath(new URL("session/mcp-tool-patterns.ts", root)));
+        legacyMcpTools = (type, cwd, used) => {
+          const agent = loadCustomAgents(cwd).get(type);
+          if (!agent?.enabled) return [];
+          const allowed = new Set(expandMcpToolPatterns(agent.toolNames, used).toolNames);
+          return used.filter(name => allowed.has(name));
+        };
+      }
       const worktreeFactory = worktrees
         ? await jiti.import(fileURLToPath(import.meta.resolve("@gotgenes/pi-subagents-worktrees")), { default: true })
         : undefined;
-      return { factory, worktreeFactory, getService: service.getSubagentsService,
+      return { factory, worktreeFactory, legacyMcpTools, getService: service.getSubagentsService,
         resumeTools:(ask, notify = ask)=>[new AskParentTool(ask).toToolDefinition(),new NotifyParentTool(notify).toToolDefinition()] };
     })();
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
+    resolveLegacyMcpTools = loaded.legacyMcpTools;
     for (const channel of channels) unbind.push(pi.events.on("subagents:" + channel, event => update(channel, event)));
     if (childSessionCreated) unbind.push(pi.events.on("subagents:child:session-created", childSessionCreated));
     unbind.push(pi.events.on("subagents:child:disposed", event => {
@@ -898,5 +913,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
     return counts;
   }
-  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts };
+  function legacyMcpTools(type, cwd, used) {
+    return used.length ? resolveLegacyMcpTools?.(type, cwd, used) || [] : [];
+  }
+  return { extension, dispose, command, hydrate, automaticTool, loadedSessionCounts, legacyMcpTools };
 }

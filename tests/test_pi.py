@@ -898,10 +898,19 @@ class PiTests(unittest.TestCase):
         events = self.command({**self.payload, "type": "prompt", "text": "Delegate the MCP probe"})
         child = next(event["subagent"] for event in events if event.get("subagent", {}).get("status") == "completed")
         self.assertGreater(json.loads(results["Initial probe"])["pid"], 0)
-        session = next(event["session"]["file"] for event in events if event.get("session", {}).get("file"))
+        session = Path(next(event["session"]["file"] for event in events if event.get("session", {}).get("file")))
         self.stop()
+        entries = [json.loads(line) for line in session.read_text(encoding="utf-8").splitlines()]
+        contexts = [entry["data"]["context"] for entry in entries
+                    if entry.get("customType") == "umeko-subagent-context" and entry["data"]["id"] == child["id"]]
+        self.assertEqual(contexts[-1]["mcpTools"], [tool])
+        # 恢复已经发布的版本写出的记录格式。
+        for context in contexts:
+            context.pop("mcpTools", None)
+            context["tools"] = [name for name in context["tools"] if not name.startswith("mcp__")]
+        session.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
         self.start()
-        self.command({**self.payload, "sessionFile": session})
+        self.command({**self.payload, "sessionFile": str(session)})
         self.command({"type": "prompt", "text": "Parent probe"})
         self.send({"type": "subagent-open", "command": {
             "action": "send", "id": child["id"], "text": "Restored probe", "requestId": "restore-mcp-probe",
