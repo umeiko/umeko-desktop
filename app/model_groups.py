@@ -8,7 +8,13 @@ GROUP_PROVIDER = "@umeko-model-group"
 # Physical model aliases cannot contain whitespace.
 GROUP_MODEL = "@umeko/model group"
 GROUP_SELECTION = (GROUP_PROVIDER, GROUP_MODEL)
-MAX_MEMBERS = 16
+MAX_MEMBERS = 64
+GROUP_ROUTING = ("failover", "round-robin")
+
+
+def routing(data):
+    value = data.get("modelGroup", {}).get("routing")
+    return value if value in GROUP_ROUTING else GROUP_ROUTING[0]
 
 
 def model_choices(gateway):
@@ -25,6 +31,13 @@ def select_route(gateway, alias):
     if route is None:
         raise ValueError("请选择已配置的模型或已启用的模型组")
     return route
+
+
+def composer_selection(route, alias, effort):
+    levels = route.get("reasoningLevels", [])
+    return {"alias": alias, "provider": route.get("providerID", ""), "group": route.get("group", False),
+            "levels": levels, "format": route.get("reasoningFormat", "openai"),
+            "effort": reconcile_effort(effort, levels)}
 
 
 def member_key(row):
@@ -75,4 +88,4 @@ def settings(data, *, internal_ready=True):
                and (provider["api"] != "internal" or internal_ready)
                for model in provider["models"]]
     return {"enabled": enabled, "ready": enabled and any(row["available"] for row in members),
-            "members": members, "choices": choices, "limit": MAX_MEMBERS}
+            "members": members, "choices": choices, "limit": MAX_MEMBERS, "routing": routing(data)}

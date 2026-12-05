@@ -134,3 +134,25 @@ class ImWidgetChannelTests(unittest.TestCase):
             self.assertEqual(self.request_channel('status', id=second['id'])['state'], 'running')
             self.assertEqual(self.request_channel('startChannel', **dict(first, id='c' * 32))['state'], 'running')
             self.assertIs(self.service.started[-1][0], first_state)
+
+    def test_shared_groups_queue_on_the_private_record_and_keep_turn_routing(self):
+        record = self.service.records['release']
+        record.messages = [{'role': 'user', 'text': 'Private question'}]
+        common = dict(agent='release', text='Question', sender='Member', timestamp='2026-12-02T12:00:00+08:00')
+        first = dict(id='a' * 32, binding='1' * 32, group='First', prompt='Group-specific hint', **common)
+        second = dict(id='b' * 32, binding='2' * 32, group='Second', prompt='', **common)
+        self.assertEqual(self.request_channel('startShared', **first)['state'], 'running')
+        self.assertEqual(self.request_channel('startShared', **second)['state'], 'busy')
+        self.assertEqual(self.channel.active[record.key].group, 'First')
+        self.assertIs(self.service.started[-1][0], record)
+        self.assertIn('Group-specific hint', self.service.started[-1][1])
+        self.assertFalse(self.channel.channels)
+        record.phase = 'idle'
+        self.channel.observe(record, {'type': 'done'})
+        self.assertTrue(record.stale)
+        self.assertEqual(self.request_channel('startShared', **second)['state'], 'running')
+        self.assertIs(self.service.started[-1][0], record)
+        self.assertEqual(self.channel.active[record.key].group, 'Second')
+        self.assertNotIn('Group-specific hint', self.service.started[-1][1])
+        self.assertEqual(self.request_channel('steer', id=first['id'], inputId='c' * 32, sender='Member',
+                                              text='Late update', timestamp=common['timestamp']), {'state': 'closed'})

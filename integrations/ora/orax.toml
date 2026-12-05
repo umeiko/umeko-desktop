@@ -1,0 +1,10 @@
+resolver = 1
+identifier = "umeiko.umeko"
+kind = "agent"
+title = "Umeko"
+# The release builder sets the version to the accompanying Umeko Desktop version.
+description = "Connect to a running Umeko Desktop on Windows."
+homepage = "https://github.com/umeiko/umeko-desktop"
+
+[artifact]
+target = "x86_64-pc-windows-msvc"

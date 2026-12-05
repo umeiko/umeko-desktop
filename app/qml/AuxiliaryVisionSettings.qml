@@ -44,8 +44,9 @@ Column {
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8; enabled: root.selectedIndex > 0
-                Text { text: I18n.t("提供 analyze_image 工具"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: I18n.t("启用识图工具"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
                 HelpButton { help: I18n.t("将识图工具归入 Umeko Desktop 工具包，允许 Agent 针对图片细节追问。工具也遵循会话的工具开关。") }
+                Text { objectName: "auxiliaryVisionToolName"; text: "analyze_image"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
                 Toggle { objectName: "auxiliaryVisionTool"; checked: root.config.toolEnabled
                     onClicked: { const value = checked; checked = Qt.binding(() => root.config.toolEnabled); backend.saveAuxiliaryVision(JSON.stringify({toolEnabled:value})) } }
             }

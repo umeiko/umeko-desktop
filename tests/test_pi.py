@@ -824,6 +824,100 @@ class PiTests(unittest.TestCase):
         forked = next(e for e in self.command({"type":"fork"}) if e["type"] == "state")
         self.assertEqual(forked["messages"], state["messages"])
 
+    def test_child_calls_mcp_tool_with_a_shortened_native_name(self):
+        server = "integration-fixture-with-a-long-local-mcp-server-identifier"
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {server: {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        }}}), encoding="utf-8")
+        state = next(event for event in self.command(self.payload) if event["type"] == "state")
+        tool, = [item["name"] for item in state["resources"]["toolCatalog"]
+                 if item["owner"] == f"mcp:{server}" and item.get("shortName") == "identify"]
+        self.assertEqual(len(tool), 64)
+        agents = self.path / "agent/agents"
+        agents.mkdir()
+        (agents / "mcp-probe.md").write_text(
+            f"---\ndescription: MCP probe\ntools: [{tool}]\n---\nUse the assigned tool.\n", encoding="utf-8")
+        self.command({"type": "reload"})
+        child_tools, child_results = [], []
+
+        def respond(_model, messages, tools, _tokens):
+            user = next(item["content"] for item in reversed(messages) if item["role"] == "user")
+            last = messages[-1]
+            if "Identify the fixture" in str(user):
+                child_tools.append({item["name"] for item in tools})
+                if last["role"] == "tool":
+                    child_results.append(json.loads(last["content"]))
+                    return Completion("Identified")
+                return Completion(tool_calls=[{"id": "identify", "name": tool, "arguments": {}}])
+            if last["role"] == "tool":
+                return Completion("Probe complete")
+            return Completion(tool_calls=[{"id": "probe", "name": "subagent", "arguments": {
+                "prompt": "Identify the fixture", "description": "MCP probe",
+                "subagent_type": "mcp-probe", "run_in_background": False,
+            }}])
+
+        self.response_fn = respond
+        self.command({"type": "prompt", "text": "Run the MCP probe"})
+        self.assertTrue(child_tools)
+        self.assertIn(tool, child_tools[0])
+        result, = child_results
+        self.assertGreater(result["pid"], 0)
+
+    def test_cowork_children_share_server_without_parent_mcp_tools(self):
+        children = {"Identify worker one": "mcp__fixture__identify",
+                    "Identify worker two": "mcp__fixture__identify_peer"}
+        profiles = {
+            child: {"id": f"mcp-probe-{index}", "name": f"MCP probe {index}", "prompt": "Use the requested tool.",
+                    "context": "empty", "skillPaths": [], "tools": [tool], "toolOwners": {tool: "builtin:mcp"}}
+            for index, (child, tool) in enumerate(children.items())
+        }
+        config = {"allowedTools": ["read"], "toolOwners": {}, "skillPaths": [], "subagents": list(profiles.values())}
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        }}}), encoding="utf-8")
+        responses, advertised = {child: [] for child in children}, {}
+
+        def respond(_model, messages, tools, _tokens):
+            message = next((item["content"] for item in reversed(messages) if item["role"] == "user"), "")
+            if isinstance(message, list):
+                message = "".join(part.get("text", "") for part in message)
+            advertised[message] = {item["name"] for item in tools
+                                   if item["name"].startswith("mcp__") or item["name"] == "read_mcp_resource"}
+            result = messages[-1]
+            if message in children:
+                if result["role"] == "tool":
+                    responses[message].append(result["content"])
+                allowed = children[message]
+                sibling = next(tool for child, tool in children.items() if child != message)
+                calls = [(allowed, {}), (sibling, {}), ("read_mcp_resource", {"server": "fixture", "uri": "fixture://one"})]
+                if len(responses[message]) == len(calls):
+                    return Completion("Identified")
+                index = len(responses[message])
+                name, arguments = calls[index]
+                return Completion(tool_calls=[{"id": f"identify-{index}", "name": name, "arguments": arguments}])
+            if message == "Run children" and result["role"] != "tool":
+                return Completion(tool_calls=[
+                    {"id": f"child-{index}", "name": "subagent", "arguments": {
+                        "prompt": child, "description": child, "subagent_type": profiles[child]["id"],
+                        "run_in_background": False,
+                    }}
+                    for index, child in enumerate(sorted(children))
+                ])
+            return Completion("Probes finished")
+
+        self.response_fn = respond
+        self.command({**self.payload, "type": "prompt", "text": "Run children", "cowork": config})
+        self.assertEqual(advertised["Run children"], set())
+        self.assertEqual({child: advertised[child] for child in children},
+                         {child: {tool} for child, tool in children.items()})
+        self.assertEqual(len({json.loads(results[0])["pid"] for results in responses.values()}), 1)
+        for results in responses.values():
+            self.assertEqual(len(results), 3)
+            for error in results[1:]:
+                self.assertRegex(error.lower(), r"tool.{0,120}(not found|unknown|not available|not registered|does not exist)|unknown tool")
+
     def test_chatbox_tool_rejects_unsupported_urls_or_missing_paths_without_media(self):
         self.command(self.payload)
         self.response_fn = lambda _model,messages,*_: Completion("Invalid files were not delivered") if messages[-1]["role"] == "tool" else Completion(tool_calls=[{"id":"invalid-delivery", "name":"submit_to_chatbox", "arguments":{"items":[{"path":"javascript:alert(1)"}, {"path":"missing.png"}]}}])

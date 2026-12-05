@@ -1,4 +1,6 @@
+import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
 // JSONL presentation adapter for the Pi Coding Agent SDK.
 // Tools, loop, skill expansion, extension hooks and session trees belong to Pi.
@@ -21,14 +23,15 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
+import { loadMcpForContext, mcpEntriesForTools, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
-import { createWidgetMessages, createLoopReview } from "./widget-messages.mjs";
+import { createWidgetMessages, createLoopReview, scheduledWakeView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
-import { blockedToolNames, toolInventory } from "./tool-visibility.mjs";
+import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
@@ -40,7 +43,7 @@ import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
+import { readFileSync, existsSync, statSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
 import { join, resolve, dirname, basename, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -98,7 +101,7 @@ const remoteToolsApi = {
 };
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const bundledNodeDir = fileURLToPath(new URL(process.platform === "win32" ? "../../node" : "../../node/bin", import.meta.url));
-const shellSnapshots = createShellSnapshots({ getPowerShellConfig,
+const shellSnapshots = createShellSnapshots({ getPowerShellConfig, registerCleanup: registerSessionResourceCleanup,
   getShellConfig(shellPath) {
     if (windowsSandbox?.enabled) {
       const root = windowsSandbox.gitRoot;
@@ -131,7 +134,11 @@ const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?
 globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: id => streamMaxRetriesFor(id || selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
 const sideWorker = workerData?.umekoSideChat === true;
-const emit = sideWorker ? event => parentPort.postMessage(event) : event => process.stdout.write(JSON.stringify(event) + "\n");
+const writeEvent = sideWorker ? (event, flushed) => {
+  parentPort.postMessage(event);
+  flushed?.();
+} : desktopEventWriter();
+const emit = event => writeEvent(event);
 const sideContextRequests = new Map();
 const sideChat = createSideChat({ emit, startWorker: (settings, history) => new Worker(new URL(import.meta.url), {
   workerData: {umekoSideChat: true, settings, history},
@@ -216,12 +223,14 @@ function preparedMcpServer(server) {
   }
   return server;
 }
-function createBridgeSandboxMcp(loadConfig, prepare = preparedMcpServer) {
+function createBridgeSandboxMcp(loadConfig) {
   return createWindowsSandboxMcp({
     createExtension: Pi.createMcpExtension,
-    createTransport: (server, work, auth) => createDefaultTransport(prepare(server), work, auth),
+    createTransport: createDefaultTransport,
+    resolveEntry: preparedMcpServer,
+    registerCleanup: registerSessionResourceCleanup,
+    onCleanupError: error => emit({ type: "notice", message: String(error) }),
     async prepareTransport(server, work, auth, signal) {
-      server = prepare(server);
       const { policy } = await waitForWindowsSandbox(signal, { file: server.config.command });
       if (policy?.enabled) {
         const expandHome = value => /^~(?:[\\/]|$)/.test(value) ? join(homedir(), value.slice(2)) : value;
@@ -236,13 +245,20 @@ function createBridgeSandboxMcp(loadConfig, prepare = preparedMcpServer) {
     loadConfig,
   });
 }
+
+function loadSessionMcpConfig(input, ctx, child = false) {
+  const { agentDir } = input;
+  const parentCwd = child ? input.workspace || input.defaultCwd : undefined;
+  return loadMcpForContext(loadMcpConfig, ctx, { agentDir, parentCwd,
+    safeMode: input.agent?.safeMode, trustStore: new Pi.ProjectTrustStore(agentDir) });
+}
+
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
-  const loaded = loadMcpConfig({ agentDir: config.agentDir, cwd: ctx.cwd, projectTrusted: !config?.agent?.safeMode && ctx.isProjectTrusted() });
+  const loaded = loadSessionMcpConfig(config, ctx);
   mcpEntries = loaded.servers;
   setMcpNetwork(mcpEntries);
   return loaded;
 });
-const sandboxMcpAdapters = new Set([sandboxMcp]);
 
 // Pi registers the original server name as a namespace alias even when the
 // exported tool name is shortened or disambiguated.
@@ -255,7 +271,7 @@ function trackMcpTools(extension, cowork = false) {
       const entry = mcpEntries.find(entry => entry.name === server);
       const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
       const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
-      mcpTools.set(tool.name, { owner, exposure: tool.exposure || "direct", shortName });
+      mcpTools.set(tool.name, { server, owner, exposure: tool.exposure || "direct", shortName });
       const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
       return target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
     };
@@ -326,7 +342,15 @@ const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, emit:even
 const subagentAdmission = createSubagentAdmission(emit);
 const gatewayRecovery = createGatewayRecovery(() => closing);
 const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
+  resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
+  childSessionFinished(id) {
+    backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
+      emit({ type: "notice", message: String(error) }));
+  },
+  childSessionCreated({ sessionId, parentSessionId }) {
+    if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
+  },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
@@ -445,7 +469,10 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (owner && cleanup.cleanup !== "done") owner.cleanupFailures.push(cleanup);
   },
 });
-globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.extension;
+globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.childExtension;
+registerSessionResourceCleanup(id => {
+  backgroundJobs.disposeChild(id)?.catch(error => emit({ type: "notice", message: String(error) }));
+});
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
@@ -729,7 +756,14 @@ async function bindSession(session) {
     if (event.type === "queue_update") {
       inputQueue.sync(event.steering, event.followUp);
     }
-    if (event.type === "message_start" && event.message.role === "user") emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+    if (event.type === "message_start") {
+      if (event.message.role === "user")
+        emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
+      else if (event.message.role === "custom") {
+        const wake = scheduledWakeView(event.message);
+        if (wake) emit({type:"scheduled_wake", row:wake});
+      }
+    }
     // Keep the retry indicator visible as "Reconnecting..." while the retry
     // request is in flight, then clear it right before the assistant stream starts.
     if (event.type === "summarization_retry_attempt_start" && retryState.active) {
@@ -826,37 +860,27 @@ function privateMcpEntries(agentDir, cwd) {
   })) };
 }
 
+function scopedMcpFactory(tools, loadConfig, registeredServers) {
+  const selected = new Set(tools);
+  return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers));
+}
+
 function coworkMcpFactory(input, tools, owners, onLoad) {
-  const selected = new Set(tools.filter(name => name.startsWith("mcp__")));
-  return pi => {
-    const filtered = new Proxy(pi, { get(target, key) {
-      if (key === "getMcpServers") return () => [];
-      if (key === "registerTool") return tool => {
-        if (selected.has(tool.name)) target.registerTool(tool.exposure === "hidden" ? tool : { ...tool, exposure: "direct" });
-      };
-      return target[key];
-    } });
-    const loadConfig = ctx => {
-      const ordinary = loadMcpConfig({ agentDir: input.agentDir, cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
-      const scoped = privateMcpEntries(input.cowork.mcpDir, ctx.cwd);
-      const servers = [
-        ...ordinary.servers.filter(entry => [...selected].some(name => {
-          const owner = owners?.[name];
-          if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
-          // Older Cowork profiles did not store ordinary server ownership.
-          return !owner?.startsWith("cowork:mcp:") && name.startsWith(mcpNamespace(entry.name) + "__");
-        })),
-        ...scoped.servers.filter(entry => [...selected].some(name => owners?.[name] === "cowork:mcp:" + entry.displayName)),
-      ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
-      onLoad?.(servers);
-      return { servers, errors: [...ordinary.errors, ...scoped.errors], autoEnableCodemode: false };
-    };
-    if (process.platform !== "win32") return Pi.createMcpExtension({ loadConfig })(filtered);
-    const adapter = createBridgeSandboxMcp(loadConfig);
-    sandboxMcpAdapters.add(adapter);
-    pi.on("session_shutdown", () => sandboxMcpAdapters.delete(adapter));
-    return adapter.extension(filtered);
-  };
+  return scopedMcpFactory(tools, ctx => {
+    const ordinary = loadSessionMcpConfig(input, ctx, !onLoad);
+    const scoped = privateMcpEntries(input.cowork.mcpDir, ctx.cwd);
+    const servers = [
+      ...ordinary.servers.filter(entry => tools.some(name => {
+        const owner = owners?.[name];
+        if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
+        return !owner?.startsWith("cowork:mcp:") && name.startsWith(mcpNamespace(entry.name) + "__");
+      })),
+      ...scoped.servers.filter(entry => tools.some(name => owners?.[name] === "cowork:mcp:" + entry.displayName)),
+    ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
+    onLoad?.(servers);
+    return { servers, errors: [...ordinary.errors, ...scoped.errors],
+      projectTrusted: ordinary.projectTrusted, autoEnableCodemode: false };
+  });
 }
 
 function enableGroupChatTool(session) {
@@ -939,6 +963,9 @@ async function reloadSession(session) {
 async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
+  const cwd = manager.getCwd();
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error("子代理原有的工作目录已不存在。");
   const model = modelRuntime.getModel("umeko", context?.model || runtime.session.model?.id);
   if (!model) throw new Error("原子代理使用的模型已不在供应商配置中。");
   const profile = config.cowork ? coworkSubagentFromPrompt(context?.systemPrompt) : undefined;
@@ -961,7 +988,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
-      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
+      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
       { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
       ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
@@ -988,9 +1015,16 @@ async function restoreSubagentSession(child, context, customTools) {
       ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
-  auxiliaryVision.guardSession(session);
-  await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
-    shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  const id = manager.getSessionId();
+  shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
+  try {
+    auxiliaryVision.guardSession(session);
+    await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
+      shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
+  } catch (error) {
+    await session.dispose();
+    throw error;
+  }
   return session;
 }
 
@@ -998,6 +1032,14 @@ async function init(input) {
   config = input;
   mcpEntries = [];
   mcpTools.clear();
+  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => {
+    const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
+    return scopedMcpFactory(tools, ctx => {
+      if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
+      const loaded = loadSessionMcpConfig(input, ctx, true);
+      return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
+    }, registeredServers);
+  };
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};
@@ -1139,6 +1181,9 @@ async function init(input) {
             {name:"cowork-tools",hidden:true,replaceable:false,factory:pi => coworkTools(pi, sideWorker ? [...coworkToolNames(input), SPEC_MAIN_CHAT] : coworkToolNames(input), webNetwork)},
             {name:"cowork-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
+          ...(!sideWorker && input.boundWidgetTools?.length ? [{
+            name:"widget-tools", builtin:true, replaceable:false, factory:pi => umekoControl.widgetToolsExtension(pi),
+          }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
               petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
@@ -1180,7 +1225,7 @@ async function init(input) {
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
-          { name: "tool-search", builtin: true, replaceable: true, factory: Pi.createToolSearchExtension() },
+          { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
@@ -1281,7 +1326,7 @@ async function state() {
   const compactions = new Map();
   const candidates = branch.flatMap(e => {
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
-    if (automaticVisionView(e) || backgroundResultView(e)) return [e];
+    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && scheduledWakeView(e))) return [e];
     if (e.type !== "custom" || e.customType !== "umeko-compaction" || ![1, 2].includes(e.data?.version)) return [];
     if (e.data.version === 1) return [e];
     if (compactions.has(e.data.eventId)) {
@@ -1298,6 +1343,8 @@ async function state() {
   const messages = projectSubagents(branch, selected.map(e => {
     if (e.customType === AUTO_VISION_ENTRY) return automaticVisionView(e);
     if (e.customType === backgroundResultType) return backgroundResultView(e);
+    if (e.type === "custom_message")
+      return {...scheduledWakeView(e), entryId:e.id, timestamp:e.timestamp};
     if (e.type === "custom") return { role: "assistant", text: e.data.version === 1 ? compactionText(e.data) : "", customType: e.customType,
       compaction: e.data, entryId: e.id, timestamp: e.timestamp };
     const message = e.message;
@@ -1333,7 +1380,7 @@ async function state() {
   const file = manager.getSessionFile();
   emit({ type: "state", session: { id: manager.getSessionId(), file: file && existsSync(file) ? file : undefined,
     title: manager.getSessionName() || messages.find(m => m.role === "user")?.text.slice(0, 28) || "新会话", workspace: manager.getCwd() },
-    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities(),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
@@ -1468,7 +1515,7 @@ function stopRun() {
     if (!idle) {
       // Keep the cancelled session sealed. A fresh bridge can resume the saved
       // transcript when the user submits a new prompt.
-      process.stdout.write(JSON.stringify(payload) + "\n", () => process.exit(2));
+      writeEvent(payload, () => process.exit(2));
     } else emit(payload);
   });
   return stopWork;
@@ -1538,6 +1585,10 @@ async function execute(input) {
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
+  if (input.type === "system_subagent_counts") {
+    emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
+    return;
+  }
   if (input.type === "im-steer") {
     const report = accepted => emit({type: "im_steered", turn: input.turn, messageId: input.messageId, accepted});
     if (!executing || !input.turn || input.turn !== currentRun?.imTurn || currentRun.cancelled) report(false);
@@ -1599,9 +1650,7 @@ async function execute(input) {
       shellSnapshots.invalidate();
     }
     if (["enabled", "allowNetwork", "elevated"].some(key => previous?.[key] !== windowsSandbox?.[key])) {
-      for (const adapter of sandboxMcpAdapters) {
-        void adapter.invalidate().catch(error => emit({ type: "notice", message: error.message }));
-      }
+      void sandboxMcp.invalidate().catch(error => emit({ type: "notice", message: error.message }));
     }
     return;
   }

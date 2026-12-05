@@ -19,6 +19,7 @@ function checkTextFiles(t, executable, legacy) {
   const utf8 = Buffer.from(text, "utf8");
   const bom = Buffer.from("\uFEFF", "utf8");
   const gbk = Buffer.from("d6d0cec40d0a", "hex");
+  const appended = "追加é\r\n";
   const unicode = Buffer.from("\uFEFF" + text, "utf16le");
   writeFileSync(join(cwd, "receive.cjs"), "process.stdin.pipe(process.stdout);");
   writeFileSync(join(cwd, "original-utf8.txt"), utf8);
@@ -43,8 +44,10 @@ Add-Content -LiteralPath '追加新建.txt' -Value '中文'
 '中文' >> 'redirect-bomless.txt'
 '中文' | Out-File -LiteralPath 'append-utf8.txt' -Append
 '中文' | Out-File -LiteralPath 'append-new.txt' -Append
-'${legacy ? "中文" : "added"}' >> 'redirect-gbk.txt'
-Add-Content -LiteralPath 'original-gbk.txt' -Value 'added'
+'${appended.trimEnd()}' >> 'redirect-gbk.txt'
+Add-Content -LiteralPath 'original-gbk.txt' -Value '${appended.trimEnd()}'
+$nativeEncoding = ${legacy ? "[Text.Encoding]::Default" : "[System.Text.CodePagesEncodingProvider]::Instance.GetEncoding(0)"}
+[IO.File]::WriteAllBytes((Join-Path $PWD 'append-system-encoding.bin'), $nativeEncoding.GetBytes('${appended.trimEnd()}' + [Environment]::NewLine))
 Add-Content -LiteralPath 'original-unicode.txt' -Value '中文'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
@@ -74,9 +77,10 @@ ${legacy ? "" : "'中文' | Out-File -LiteralPath '代码页.txt' -Encoding 936"
   }
   assert.deepEqual(readFileSync(join(cwd, "redirect-bomless.txt")), Buffer.concat([utf8, utf8]));
   assert.deepEqual(readFileSync(join(cwd, "original-utf8.txt")), Buffer.from(text.repeat(3)));
-  const ascii = Buffer.from("added\r\n");
-  assert.deepEqual(readFileSync(join(cwd, "original-gbk.txt")), Buffer.concat([gbk, ascii]));
-  assert.deepEqual(readFileSync(join(cwd, "redirect-gbk.txt")), Buffer.concat([gbk, legacy ? utf8 : ascii]));
+  const systemBytes = readFileSync(join(cwd, "append-system-encoding.bin"));
+  const appendedUtf8 = Buffer.from(appended, "utf8");
+  assert.deepEqual(readFileSync(join(cwd, "original-gbk.txt")), Buffer.concat([gbk, systemBytes]));
+  assert.deepEqual(readFileSync(join(cwd, "redirect-gbk.txt")), Buffer.concat([gbk, legacy ? appendedUtf8 : systemBytes]));
   const unicodePair = Buffer.concat([unicode, Buffer.from(text, "utf16le")]);
   assert.deepEqual(readFileSync(join(cwd, "original-unicode.txt")), unicodePair);
   assert.deepEqual(readFileSync(join(cwd, "out-file-unicode.txt")), unicodePair);

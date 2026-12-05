@@ -54,12 +54,17 @@ class Schedule:
         except (InvalidOperation, TypeError):
             raise ValueError('Invalid schedule timestamp') from None
 
-    def interval_us(self):
+    @staticmethod
+    def duration_us(value, unit, *, countdown=False):
         units = {'days': 86400, 'hours': 3600, 'minutes': 60}
+        if countdown:
+            units['seconds'] = 1
         try:
-            if self.interval_unit not in units or isinstance(self.interval_value, bool):
-                raise ValueError('Interval units must be days, hours or minutes')
-            seconds = Decimal(str(self.interval_value)) * units[self.interval_unit]
+            if unit not in units:
+                raise ValueError('Use a duration unit of ' + ', '.join(units))
+            if isinstance(value, bool):
+                raise ValueError('Duration must be a number')
+            seconds = Decimal(str(value)) * units[unit]
             if not seconds.is_finite() or seconds < 15:
                 raise ValueError('触发间隔不能小于 15 秒 / Minimum interval is 15 seconds')
             if seconds > 253402300799:
@@ -67,6 +72,9 @@ class Schedule:
             return int((seconds * 1000000).to_integral_value(rounding=ROUND_CEILING))
         except (InvalidOperation, TypeError):
             raise ValueError('Interval must be a finite decimal number') from None
+
+    def interval_us(self):
+        return self.duration_us(self.interval_value, self.interval_unit)
 
     def next_after(self, timestamp: int) -> int | None:
         if self.frequency == 'interval':
@@ -107,21 +115,55 @@ class Schedule:
                 'local_time': self.local_time.isoformat(), 'zone': self.zone}
 
     @classmethod
-    def from_dict(cls, values: dict, *, now=None) -> Schedule:
-        if values.get('frequency') == 'interval':
+    def from_dict(cls, values: dict, *, now=None, system_zone='UTC') -> Schedule:
+        frequency = values['frequency']
+        if frequency == 'interval':
+            if {'at', 'day'} & values.keys():
+                raise ValueError('Use an interval and unit for a recurring timer')
             return cls('interval', interval_value=values['interval_value'], interval_unit=values['interval_unit'],
                        anchor_at=now if now is not None else values.get('anchor_at'))
-        if values.get('frequency') == 'once' and {'delay_value', 'delay_unit'} & values.keys():
+        if frequency == 'once' and {'delay_value', 'delay_unit'} & values.keys():
             if now is None or set(values) != {'frequency', 'delay_value', 'delay_unit'}:
                 raise ValueError('Use either a countdown or a calendar date, not both')
-            delay = cls('interval', interval_value=values['delay_value'], interval_unit=values['delay_unit'])
+            delay = cls.duration_us(values['delay_value'], values['delay_unit'], countdown=True)
             # Round up to the next second so decimal countdowns never fire early.
-            due = (cls.timestamp_us(now) + delay.interval_us() + 999999) // 1000000
+            due = (cls.timestamp_us(now) + delay + 999999) // 1000000
             cls.timestamp_us(due)
             instant = datetime.fromtimestamp(due, timezone.utc)
-            return cls('once', instant.date(), instant.time().replace(tzinfo=None), 'UTC')
-        return cls(values['frequency'], date.fromisoformat(values['first_date']),
-                   time.fromisoformat(values['local_time']), values['zone'])
+            return cls('once', instant.date(), instant.time(), 'UTC')
+        if frequency == 'once' and 'at' in values:
+            if set(values) != {'frequency', 'at'}:
+                raise ValueError('Provide only at when using an absolute timestamp')
+            stamp = values['at']
+            if not isinstance(stamp, str) or 'T' not in stamp:
+                raise ValueError('Use ISO 8601 for at, with an explicit UTC offset')
+            instant = datetime.fromisoformat(stamp[:-1] + '+00:00' if stamp.endswith('Z') else stamp)
+            if instant.utcoffset() is None:
+                raise ValueError('Include a UTC offset or Z in at')
+            instant = instant.astimezone(timezone.utc)
+            if instant.microsecond:
+                instant = (instant + timedelta(seconds=1)).replace(microsecond=0)
+            cls.timestamp_us(instant.timestamp())
+            return cls('once', instant.date(), instant.time(), 'UTC')
+
+        zone = values.get('zone', system_zone)
+        clock = time.fromisoformat(values['local_time'])
+        if frequency != 'once' or 'first_date' in values:
+            if 'day' in values:
+                raise ValueError('Choose either day or first_date')
+            return cls(frequency, date.fromisoformat(values['first_date']), clock, zone)
+
+        day = values.get('day', 'next')
+        if now is None or day not in ('today', 'tomorrow', 'next'):
+            raise ValueError('Use today, tomorrow or next for a local time')
+        local_day = datetime.fromtimestamp(now, ZoneInfo(zone)).date()
+        if day == 'tomorrow':
+            local_day += timedelta(days=1)
+        schedule = cls('once', local_day, clock, zone)
+        if day == 'next' and schedule.next_after(now) is None:
+            schedule = cls('once', local_day + timedelta(days=1), clock, zone)
+        return schedule
+
 
 
 class ScheduledTasks:

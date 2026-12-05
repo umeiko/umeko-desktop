@@ -166,20 +166,20 @@ class ScheduledTaskPluginTests(unittest.TestCase):
         return dict(name='Wake up', message='Resume work', enabled=True,
             schedule={'frequency':'once', 'delay_value':5, 'delay_unit':'minutes'}, **extra)
 
-    def test_injected_example_arms_now_and_reuses_only_finished_slot_at_quota(self):
+    def test_direct_tool_arms_now_and_reuses_only_finished_slot_at_quota(self):
         self.stop_scheduler()
         manifest = validate(ROOT/'umeko-plugins/scheduled-tasks')[0]
-        text = manifest['agent']['prompt']
-        calls = [json.JSONDecoder().raw_decode(part)[0] for part in text.split('umeko_desktop(')[1:]]
-        self.assertEqual(calls[0], {'operation':'widgets.docs','arguments':{'id':'scheduled-tasks'}})
-        example = calls[1]
-        self.assertEqual((example['operation'], example['arguments']['id']), ('widgets.call', 'scheduled-tasks'))
-        args = example['arguments']['arguments']
-        self.assertEqual(args['schedule'], {'frequency':'once','delay_value':5,'delay_unit':'minutes'})
+        self.assertEqual(manifest['agent']['tools']['scheduled_task'], {'method':'manage','scope':'session'})
+        args = {'action':'create', **self.countdown()}
         now = self.plugin.now()
         with patch.object(self.plugin, 'now', return_value=now):
             for _ in range(4):self.create()
-            key = self.call(example['arguments']['method'], args)['task_id']
+            result = self.call('manage', args)
+        key = result['task_id']
+        self.assertEqual(result['next_at'], now + 300)
+        self.assertTrue(result['next_label'])
+        with self.assertRaises(PluginError):
+            self.call('manage', {'action':'delete'})
         original = next(row for row in self.call('list', {})['tasks'] if row['id']==key)
         self.assertEqual((original['enabled'], original['next_at'], original['model_oneshot']), (1, now+300, 1))
         run, = self.plugin.store.claim_due(now+300, eligible_since=now)

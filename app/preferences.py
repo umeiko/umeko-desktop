@@ -400,6 +400,12 @@ class PreferencesMixin:
             update_retries=True,
         )
 
+    @Slot(str, result="QVariantMap")
+    def providerNetworkConfig(self, identifier):
+        provider = self.gateway.provider(identifier) or {}
+        return {key: provider[key] for key in ("name", "proxy", "streamIdleTimeoutMs",
+                "streamMaxRetries", "requestMaxRetries") if key in provider}
+
     @Slot(str, str, str, str, result=bool)
     def setProviderTimeouts(self, identifier, stream_idle_timeout_sec, stream_max_retries, request_max_retries):
         proxy = (self.gateway.provider(identifier) or {}).get('proxy', {})

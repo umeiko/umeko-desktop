@@ -21,9 +21,10 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.19/Umeko-0.7.19-windows-x64-d676915.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.19/Umeko-0.7.19-macos-arm64-d676915.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.19/Umeko-0.7.19-linux-x64-d676915.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-windows-x64-a968129.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-arm64-a968129.dmg)
+[![macOS Intel DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-x64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-x64-a968129.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-linux-x64-a968129.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -102,10 +103,16 @@ Pi 的网络类扩展需要联网。在 **设置 → Agent → Pi** 中可设置
 
 更新下载并校验通过后，独立的八奈见安装器会停止所有 Agent、安装新版本并重新启动 Umeko。见[更新与恢复](docs/updating.md)。
 
+## 多模态模型设置
+
+打开 **设置 → 账号与供应商 → 多模态模型选项**。图像理解可以使用聊天供应商的视觉模型，也可以单独配置辅助视觉。图像生成、语音生成、语音转写和视频生成各有自己的默认模型，可添加兼容 API 或导入支持对应能力的供应商 ZIP。
+
+在 **语音转写** 页选择 **语音转文字** 模型，再按需从已配置的聊天模型中选一个做 **文本纠错**。开启 **语音输入** 后，可点聊天输入框里的麦克风开始和停止，或在应用前台按住右 Alt（macOS 上为右 Option）说话。转写会进入可编辑的草稿，选配的纠错模型在录音结束后处理文字。见[多模态模型选项](docs-site/guide/providers.md#multimodal-models)。
+
 ## 扩展你的工作方式
 
 - **桌面小宠物：** 官方 Widget 默认显示并保持置顶。可拖动、点击互动、用右键菜单调整大小，或在 **设置 → Agent → 插件管理 → 桌面小宠物** 中导入 WebP / GIF / PNG 或多动作形象 ZIP。Agent 通过 [Widget 接口](runtime/umeko-docs/widget-plugins.md) 管理它。
-- **配置 Agent：** 在 **设置 → Agent → Pi** 管理扩展、MCP 与工具，粘贴 `pi install npm:<package>` 安装扩展，或在本机终端打开内嵌 Pi。
+- **配置 Agent。** 打开右下角的 Widget 菜单并选择 **工具与MCP**，可管理 Pi 扩展和工具，也可用 **添加 MCP** 连接服务器。内嵌 Pi 终端可在 **设置 → Agent → Pi** 中打开。[连接 MCP](docs-site/guide/skills.md#connect-mcp)
 - **接入账号服务：** 用 [umeko-provider-sdk](provider_dev/README.md) 开发供应商 ZIP，也可以把[开发 Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) 交给 AI。登录实现独立放在插件中。
 - **连接其他客户端：** 在 **API 代理服务** 中配置模型映射、创建 API Key 并启动服务。别名按[供应商二级菜单组织，Base URL 自动生成](docs/api-proxy-menus.md)。
 - **制作自己的主题：** 外观设置可导入、更新、切换和删除 JSON 配色主题，也能一键复制完整制作提示词；参见[主题格式与示例](docs/themes.md)。回复末尾的小八奈见支持点击、长按和连击彩蛋。
@@ -137,16 +144,27 @@ bash Start-Umeko.sh
 
 ## CLI 实验版
 
-带 CLI 的桌面包可在「设置 → Agent → Umeko Desktop」一键配置 PATH。Windows 使用 `Umeko-cli`，macOS 和 Linux 使用 `umeko`。[打包版 PATH 配置与 ACP 接入](runtime/umeko-docs/cli-acp.md)
+安装桌面包后，在 **设置 → Agent → Umeko Desktop → 命令行与 ACP** 点击 **配置 CLI 到 PATH**。关闭并重新打开终端，到项目目录运行对应命令。
 
-从源码运行 `./setup.sh` 后，将仓库目录加入 PATH。在目标工作目录执行 `umeko` 即可聊天，`umeko desktop` 打开桌面窗口。两者共用同一个 Umeko 配置和会话。
+| 平台 | CLI 启动器 | 打开聊天 | 打开桌面 |
+| --- | --- | --- | --- |
+| Windows | 与 `Umeko.exe` 同目录的 `Umeko-cli.exe` | `Umeko-cli.exe` | `Umeko-cli.exe desktop` |
+| macOS | `Umeko.app/Contents/Resources/umeko` | `umeko` | `umeko desktop` |
+| Linux | 与桌面程序 `Umeko` 同目录的 `umeko` | `umeko` | `umeko desktop` |
+
+终端和桌面共用同一个 Umeko 配置和会话。后续示例使用 `umeko`，Windows 请换成 `Umeko-cli.exe`。见[安装截图与各平台命令](docs-site/guide/cli-acp.md#add-cli-to-path)和[源码启动方式](runtime/umeko-docs/cli-acp.md#从源码启动-cli)。
 
 - `umeko session list` 列出会话，`umeko chat --resume <id>` 继续会话。
 - 生成期间，`Enter` 排队，`Ctrl+S` 优先介入，`Ctrl+Q` 保持排队，`Ctrl+C` 停止本轮。`Ctrl+B` 展开只读子智能体状态。
 - 输入 `/` 可选择 `/models` 或 `/compact [说明]`。`/models` 支持搜索模型，按方向键选择模型与思考强度，并提供新增常见、自定义 API 或 ZIP 供应商的入口。ZIP 导入后的登录在桌面端完成。`/compact` 在忙碌时排队。
 - 普通滚轮浏览终端滚动历史。`PgUp` 进入历史视图，`Ctrl+End` 返回最新输出，`Ctrl+O` 展开思考和工具详情。
 - `umeko provider install <plugin.zip>` 导入供应商 ZIP 并返回账号 ID。用 `umeko provider config <id> <config.json>` 更新插件配置。普通供应商用 `umeko provider save <config.json>`，配置包含 `name`、`api`、`baseUrl`、`keyEnv` 以及 `models`（每项为 `upstream` 和 `alias`）。`keyEnv` 引用调用端的环境变量。
-- ACP 编辑器可以配置该可执行文件并传入 `acp` 参数。预览版使用 stdio 和文本提示，`mcpServers` 使用空数组。
+
+## ACP 接入（实验版）
+
+支持 Agent Client Protocol 的编辑器可以把 Umeko 注册为本地 Agent。将命令设为 `umeko` 或 Windows 的 `Umeko-cli.exe` 的绝对路径，参数填 `["acp"]`。编辑器通过 stdio 连接，复用同一用户配置里的 Pi 会话和模型供应商。
+
+当前支持创建、列出与恢复会话、流式文本对话、取消本轮、模型与思考强度切换。工作目录使用绝对路径，恢复时使用会话原有目录，`mcpServers` 传空数组。见[接入步骤和配置示例](docs-site/guide/cli-acp.md#acp)。
 
 ## 致谢
 

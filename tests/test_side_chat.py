@@ -27,7 +27,6 @@ class Host(QObject):
         self._pool = SimpleNamespace(records={self._view.key: self._view}, trim=Mock())
         self.transcripts = TranscriptRepository(self.directory / "index")
         self.language = "zh"
-        self.sessionBackend = "pi"
         self._chat_visible = True
         self._closing = False
         self._write_pi = Mock()

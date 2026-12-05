@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from .npm_config import npm_overrides
+from .pi_output import OUTPUT_FAILURE, PiOutput
 from .subagent_admission import SubagentAdmission
 
 
@@ -50,6 +51,8 @@ class SessionState:
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
+    history_only: bool = False
+    history_only: bool = False
     cowork: str = ""
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
     id: str = ""
@@ -167,6 +170,10 @@ class PiSessionPool(QObject):
         self._command_host_directory = None
         self._command_host_auth = secrets.token_hex(32)
         self._command_log_profile = Path(command_log_profile).resolve() if command_log_profile else None
+        self._spool_timer = QTimer(self)
+        self._spool_timer.setInterval(25)
+        self._spool_timer.timeout.connect(self._pump_spools)
+        self._spools = OrderedDict()
 
     def query_catalog(self, record, kind, callback, **arguments):
         """Read the owning live Pi without changing its turn, model or busy state."""
@@ -288,8 +295,9 @@ class PiSessionPool(QObject):
         if self._command_log_profile is not None:
             environment.insert("UMEKO_COMMAND_HOST_LOG_PROFILE", str(self._command_log_profile))
 
-    def start(self, record, program, bridge, payload):
+    def start(self, record, program, bridge, payload, *, spool_events=False):
         from .windows_job import manage_qprocess
+        output = PiOutput(record) if spool_events else None
         process = manage_qprocess(QProcess(self))
         record.process, record.buffer, record.ready = process, b"", False
         record.crashed = False
@@ -299,6 +307,7 @@ class PiSessionPool(QObject):
             if key.upper() in ("NODE_OPTIONS", "NODE_PATH") or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN")):
                 environment.remove(key)
         environment.remove("PI_OFFLINE")
+        environment.remove("UMEKO_PI_OUTPUT_DIR")
         for key, value in npm_overrides(payload.get("agent") or {}).items():
             for existing in environment.keys():
                 if existing.lower() == key: environment.remove(existing)
@@ -313,36 +322,92 @@ class PiSessionPool(QObject):
             if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
         self._configure_command_host(environment)
+        if output:
+            environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
+            process.setStandardOutputFile(QProcess.nullDevice())
+            self._spools[process] = output
+        else:
+            process.readyReadStandardOutput.connect(lambda: self._read(record, process))
+        process.setStandardErrorFile(QProcess.nullDevice())
         process.setProcessEnvironment(environment)
         process.setProgram(program)
         process.setArguments([str(bridge)])
         if payload.get("agent", {}).get("automaticWorktrees"):
             process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
         process.started.connect(lambda: self.write(record, payload) if record.process is process else None)
-        process.readyReadStandardOutput.connect(lambda: self._read(record, process))
-        process.readyReadStandardError.connect(lambda: process.readAllStandardError())
-        process.finished.connect(lambda *_: self._finished(record, process))
+        process.finished.connect(lambda code, _: self._finished(record, process, code))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
         process.start()
+        if self._spools and not self._spool_timer.isActive():
+            self._spool_timer.start()
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
         if record.process is not process or self.closing:
             return
-        record.buffer += bytes(process.readAllStandardOutput())
-        while b"\n" in record.buffer:
-            line, record.buffer = record.buffer.split(b"\n", 1)
+        self._consume(record, process, bytes(process.readAllStandardOutput()))
+
+    def _consume(self, record, process, data):
+        *lines, record.buffer = (record.buffer + data).split(b"\n")
+        self._dispatch(record, process, lines)
+
+    def _dispatch(self, record, process, lines):
+        for line in lines:
+            if record.process is not process or self.closing:
+                return
             try:
                 event = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
                 continue
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'subagent_admission':
-                if process not in self._admission_broken:
+                if process not in self._admission_broken and process.state() != QProcess.NotRunning:
                     self.subagent_admission.event(process, event)
             else:
                 self.event.emit(record, event)
+
+    def _pump_spools(self):
+        # Rotate through live workers so a busy session cannot starve the others.
+        deadline = time.monotonic() + .008
+        for process in tuple(self._spools):
+            output = self._spools.get(process)
+            if output is None:
+                continue
+            self._spools.move_to_end(process)
+            self._read_spool(output, process)
+            if time.monotonic() >= deadline:
+                break
+        if not self._spools:
+            self._spool_timer.stop()
+
+    def _read_spool(self, output, process):
+        record = output.record
+        if self.closing or record.process is not process:
+            if output.exit_code is not None:
+                self._finish_record(record, process)
+            return
+        try:
+            progress = bool(output.pending) or output.fill()
+        except OSError:
+            output.read_failed = True
+            if output.exit_code is None and process.state() != QProcess.NotRunning:
+                process.kill()
+            else:
+                self._finish_record(record, process, "无法读取 Pi 输出暂存，内核已停止。")
+            return
+        if progress:
+            self._dispatch(record, process, output.take())
+        elif output.exit_code is not None:
+            message = "Pi 输出暂存已满或无法写入，内核已停止。" if output.exit_code == OUTPUT_FAILURE else ""
+            self._finish_record(record, process, message)
+
+    def _cleanup_spool(self, process):
+        output = self._spools.pop(process, None)
+        if output:
+            output.close()
 
     def _error(self, record, process, error):
         if error == QProcess.WriteError:
@@ -352,20 +417,33 @@ class PiSessionPool(QObject):
             self._admission_broken.discard(process)
             record.process = None
             record.crashed = True
+            self._cleanup_spool(process)
             self.event.emit(record, {"type": "exit", "message": "Pi 内核启动失败，请检查 Node.js 和内核设置"})
             process.deleteLater()
 
-    def _finished(self, record, process):
-        if record.process is process:
-            self._read(record, process)
-            self._cancel_catalogs(record)
-            record.process = None
-            if not self.closing:
-                record.crashed = True
-                self.event.emit(record, {"type": "exit"})
+    def _finished(self, record, process, code=0):
         self.subagent_admission.owner_exited(process)
         self._admission_broken.discard(process)
+        output = self._spools.get(process)
+        if output and record.process is process and not self.closing and not output.read_failed:
+            # The OS child has exited. Deliver the tail across timer ticks
+            # before emitting the session's exit event.
+            output.exit_code = code
+            return
+        if not output:
+            self._read(record, process)
+        message = "无法读取 Pi 输出暂存，内核已停止。" if output and output.read_failed else ""
+        self._finish_record(record, process, message)
+
+    def _finish_record(self, record, process, message=""):
+        if record.process is process:
+            self._cancel_catalogs(record)
+            record.process, record.buffer = None, b""
+            if not self.closing:
+                record.crashed = True
+                self.event.emit(record, {"type": "exit", **({"message": message} if message else {})})
         self.retiring.discard(process)
+        self._cleanup_spool(process)
         process.deleteLater()
 
     def retire(self, record):
@@ -410,7 +488,7 @@ class PiSessionPool(QObject):
     def _clear_body(self, record):
         """Release a replayable body for its byte budget or explicit removal."""
         self._evict(record)
-        if not record.file:
+        if not (record.file or record.history_only):
             return  # Unsaved messages are authoritative, not a replayable cache.
         self.bodyDiscarded.emit(record.key)
         record.messages, record.history, record.tree = [], [], []
@@ -441,7 +519,8 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             if total <= self.body_limit:
                 break
-            if record is self.current or record.terminal_clients or self.protected(record) or not record.file or not record.loaded:
+            if (record is self.current or record.terminal_clients or self.protected(record)
+                    or not (record.file or record.history_only) or not record.loaded):
                 continue
             released = record.body_bytes
             self._clear_body(record)
@@ -458,6 +537,7 @@ class PiSessionPool(QObject):
         if self.closing:
             return
         self.closing = True
+        self._spool_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():
             self._cancel_catalogs(record)
@@ -474,6 +554,9 @@ class PiSessionPool(QObject):
             if process.state() != QProcess.NotRunning:
                 process.kill()
                 process.waitForFinished(5000)
+        for process in tuple(self._spools):
+            if process.state() == QProcess.NotRunning:
+                self._cleanup_spool(process)
         if self._command_host is not None:
             self._command_host.closeWriteChannel()
             if self._command_host.state() != QProcess.NotRunning and not self._command_host.waitForFinished(800):

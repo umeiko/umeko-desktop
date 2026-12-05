@@ -51,6 +51,7 @@ def click(name,button=Qt.LeftButton):
     QTest.qWait(80)
 
 try:
+    assert backend.dismissProviderWelcome()
     window.resize(1440,960);backend.setWorkspace(QUrl.fromLocalFile(str(workspace)).toString());QTest.qWait(100)
     assert not manager.enabled('change-review')
     manager.setEnabled('change-review',True)
