@@ -9,13 +9,15 @@ import json
 import shutil
 import sys
 import threading
+import time
 import types
 import uuid
 from urllib.parse import quote, quote_plus, unquote
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot, QStandardPaths
+from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property, QSortFilterProxyModel,
+                            QStandardPaths, Qt, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices
 
 from umeko_provider_sdk import Provider, ProviderContext, ProviderError, request_scope
@@ -38,22 +40,35 @@ class ProtectedSecrets:
         self.path = Path(path)
         self.lock = threading.RLock()
         self.account = "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()
+        self._cache = None
+        self._stamp = None
+        self._redactions = {}
 
     def _read(self):
-        return json.loads(protect(self.path.read_text(encoding="utf-8"), True)) if self.path.exists() else {}
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            stamp = None
+        else:
+            stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        if self._cache is None or stamp != self._stamp:
+            self._cache = json.loads(protect(self.path.read_text(encoding="utf-8"), True)) if stamp else {}
+            self._stamp = stamp
+            self._redactions.clear()
+        return self._cache
 
     def get(self, name, default=None):
         with self.lock: return copy.deepcopy(self._read().get(name, default))
 
     def set(self, name, value):
         with self.lock:
-            data = self._read()
+            data = dict(self._read())
             data[name] = value
             self._write(data)
 
     def delete(self, name):
         with self.lock:
-            data = self._read()
+            data = dict(self._read())
             data.pop(name, None)
             self._write(data)
 
@@ -65,12 +80,105 @@ class ProtectedSecrets:
     def _write(self, data):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
+        # The system keyring may already have the new value if the final write
+        # fails. Do not serve the old value from memory after a write attempt.
+        self._cache = None
+        self._redactions.clear()
         temp.write_text(protect(json.dumps(data, ensure_ascii=False), account=self.account), encoding="utf-8")
         temp.replace(self.path)
+
+    @staticmethod
+    def variants(value):
+        if isinstance(value, dict):
+            value = value.values()
+        elif isinstance(value, str):
+            return {value, quote(value, safe=""), quote_plus(value)} if len(value) >= 3 else set()
+        elif not isinstance(value, list):
+            return set()
+        return {variant for item in value for variant in ProtectedSecrets.variants(item)}
+
+    def redactions(self, public_fields):
+        with self.lock:
+            values = self._read()
+            if public_fields not in self._redactions:
+                protected = {key: value for key, value in values.items() if key != "credentials"}
+                credentials = values.get("credentials", {})
+                protected["credentials"] = ({k: v for k, v in credentials.items() if k not in public_fields}
+                                            if isinstance(credentials, dict) else credentials)
+                self._redactions[public_fields] = frozenset(self.variants(protected))
+            return self._redactions[public_fields]
+
+
+class ProviderAccountModel(QAbstractListModel):
+    AccountRole = Qt.UserRole + 1
+    SearchRole = Qt.UserRole + 2
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+        self.indices = {}
+
+    def roleNames(self):
+        return {self.AccountRole: b"account", self.SearchRole: b"searchText"}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        row = self.rows[index.row()]
+        if role == self.AccountRole:
+            return row
+        if role == self.SearchRole:
+            return " ".join(row[key] for key in ("name", "pluginId", "accountLabel"))
+        return None
+
+    def sync(self, rows):
+        identifiers = {row["id"] for row in rows}
+        for index in range(len(self.rows) - 1, -1, -1):
+            if self.rows[index]["id"] not in identifiers:
+                self.beginRemoveRows(QModelIndex(), index, index)
+                self.rows.pop(index)
+                self.endRemoveRows()
+        indices = {row["id"]: index for index, row in enumerate(self.rows)}
+        # Account creation appends and deletion preserves order. Reset only if
+        # an external settings load actually reorders the existing accounts.
+        if list(indices) != [row["id"] for row in rows if row["id"] in indices]:
+            self.beginResetModel()
+            self.rows = list(rows)
+            self.endResetModel()
+        else:
+            for index, row in enumerate(rows):
+                if index >= len(self.rows) or self.rows[index]["id"] != row["id"]:
+                    self.beginInsertRows(QModelIndex(), index, index)
+                    self.rows.insert(index, row)
+                    self.endInsertRows()
+                else:
+                    self._update(index, row)
+        self.indices = {row["id"]: index for index, row in enumerate(self.rows)}
+
+    def update_activity(self, provider_id, activity):
+        index = self.indices.get(provider_id)
+        if index is not None:
+            self._update(index, {**self.rows[index], **activity})
+
+    def _update(self, index, row):
+        previous = self.rows[index]
+        if row == previous:
+            return
+        roles = [self.AccountRole]
+        if any(row[key] != previous[key] for key in ("name", "pluginId", "accountLabel")):
+            roles.append(self.SearchRole)
+        self.rows[index] = row
+        changed = self.index(index, 0)
+        self.dataChanged.emit(changed, changed, roles)
 
 
 class ProviderPlugins(QObject):
     changed = Signal()
+    accountActivityChanged = Signal(str)
+    accountDetailsChanged = Signal(str)
     finished = Signal(str, object)
     progress = Signal(str, object, object)
     refreshReady = Signal(str)
@@ -83,6 +191,14 @@ class ProviderPlugins(QObject):
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.clients, self.leases, self.busy, self.status = {}, {}, set(), {}
+        self._metadata_lock = threading.Lock()
+        self._manifest_cache, self._secret_stores = {}, {}
+        self._client_locks = {}
+        self._chat_accounts = ProviderAccountModel(self)
+        self._filtered_accounts = QSortFilterProxyModel(self)
+        self._filtered_accounts.setSourceModel(self._chat_accounts)
+        self._filtered_accounts.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self._filtered_accounts.setFilterRole(ProviderAccountModel.SearchRole)
         self._import_error = {}
         self._client_tokens, self._pending_refresh = {}, {}
         self._login_cancels = {}
@@ -96,6 +212,9 @@ class ProviderPlugins(QObject):
         self.bundle_errors = self.bundled.sync()
         self._recover_speech_catalogs()
         preserve_legacy_speech_voice(self.c.store.data)
+        self._distinguish_accounts()
+        self._sync_chat_accounts()
+        self.changed.connect(self._sync_chat_accounts)
 
     def _recover_speech_catalogs(self):
         """Fill catalogs for accounts imported before speechVoices was stored."""
@@ -146,6 +265,16 @@ class ProviderPlugins(QObject):
         path = self._package_path(record)
         return path, validate_folder(path)
 
+    def _manifest(self, record):
+        path = self._package_path(record)
+        with self._metadata_lock:
+            manifest = self._manifest_cache.get(path)
+        if manifest is None:
+            _, (manifest, _, _) = self._package(record)
+            with self._metadata_lock:
+                self._manifest_cache[path] = manifest
+        return manifest
+
     def require_package(self, plugin_id, version):
         message = ("参数 plugin 需要已安装的插件包 ID（package ID），不能使用供应商/账号 ID 或 ZIP 文件名；"
                    "参数 version 需要该包的已安装版本。请通过 plugins.list 查看 packages[].id 和 packages[].version；"
@@ -168,12 +297,17 @@ class ProviderPlugins(QObject):
     @Property("QVariantList", notify=changed)
     def packages(self):
         rows = []
+        accounts_by_package = {}
+        for account in self.c.store.data["providers"]:
+            if account.get("api") == "plugin":
+                key = account.get("pluginId"), account.get("pluginVersion")
+                accounts_by_package.setdefault(key, []).append(account)
         for path in sorted((self.root / "packages").glob("*/*")):
             if not path.is_dir() or path.is_symlink() or path.parent.is_symlink(): continue
             record = {"pluginId": path.parent.name, "pluginVersion": path.name}
             try: self._package_path(record)
             except ProviderError: continue
-            accounts = self._accounts(path.parent.name, path.name)
+            accounts = accounts_by_package.get((path.parent.name, path.name), ())
             row = {"id": path.parent.name, "version": path.name, "name": path.parent.name,
                    "description": "", "accountCount": len(accounts), "valid": False,
                    "generationCapabilities": list(dict.fromkeys(
@@ -181,7 +315,7 @@ class ProviderPlugins(QObject):
                    "busy": any(p["id"] in self.busy or self.leases.get(p["id"], 0)
                                or self.c._models_busy(p["id"]) for p in accounts)}
             try:
-                manifest, _, _ = validate_folder(path)
+                manifest = self._manifest(record)
                 row.update(name=manifest["name"], description=manifest["description"], valid=True,
                            generationCapabilities=manifest["generationCapabilities"])
             except (OSError, ValueError, RuntimeError): pass
@@ -189,9 +323,30 @@ class ProviderPlugins(QObject):
         return rows
 
     @staticmethod
-    def _new_account(manifest):
+    def _available_account_name(name, taken):
+        suffix = 2
+        candidate = name
+        while candidate.casefold() in taken:
+            candidate = f"{name} · {suffix}"
+            suffix += 1
+        return candidate
+
+    def _distinguish_accounts(self):
+        names = {}
+        for record in self.c.store.data["providers"]:
+            if record["api"] == "plugin":
+                taken = names.setdefault(record.get("pluginId"), set())
+                record["name"] = self._available_account_name(record.get("name") or record.get("pluginId", record["id"]), taken)
+                taken.add(record["name"].casefold())
+
+    def _create_account(self, manifest):
+        names = {p["name"].casefold() for p in self.c.store.data["providers"] if p.get("pluginId") == manifest["id"]}
+        return self._new_account(manifest, self._available_account_name(manifest["name"], names))
+
+    @staticmethod
+    def _new_account(manifest, name=None):
         capabilities = list(manifest.get("generationCapabilities", []))
-        return {"id": uuid.uuid4().hex, "api": "plugin", "name": manifest["name"],
+        return {"id": uuid.uuid4().hex, "api": "plugin", "name": name or manifest["name"],
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
@@ -204,20 +359,22 @@ class ProviderPlugins(QObject):
         try:
             with self.lock:
                 self.require_package(plugin_id, version)
-                _, (manifest, _, _) = self._package({"pluginId": plugin_id, "pluginVersion": version})
+                manifest = self._manifest({"pluginId": plugin_id, "pluginVersion": version})
                 previous = self.c.store.data["providers"]
-                self.c.store.data["providers"] = previous + [self._new_account(manifest)]
+                self.c.store.data["providers"] = previous + [self._create_account(manifest)]
                 try: self.c.store.save()
                 except Exception:
                     self.c.store.data["providers"] = previous
                     raise
-                self._notify(save=False)
+                self._notify(save=False, restart=False)
             return True
         except (ProviderError, OSError, ValueError) as exc:
             self.c.toast.emit(str(exc))
             return False
 
     def _forget_package(self, path):
+        with self._metadata_lock:
+            self._manifest_cache.pop(path, None)
         namespace = "_umeko_provider_" + hashlib.sha256(str(path).encode()).hexdigest()[:24]
         for name in list(sys.modules):
             if name == namespace or name.startswith(namespace + "."):
@@ -234,6 +391,8 @@ class ProviderPlugins(QObject):
         retired = self.root / "retired" / uuid.uuid4().hex
         retired.parent.mkdir(parents=True, exist_ok=True)
         path.rename(retired)
+        with self._metadata_lock:
+            self._manifest_cache.pop(path, None)
         return retired
 
     def _clean_retired(self, path):
@@ -244,13 +403,20 @@ class ProviderPlugins(QObject):
     def _secrets(self, provider_id):
         # IDs are generated by the host; never use an arbitrary caller path.
         self._record(provider_id)
-        return ProtectedSecrets(self.root / "secrets" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".dat"))
+        with self._metadata_lock:
+            if provider_id not in self._secret_stores:
+                path = self.root / "secrets" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".dat")
+                self._secret_stores[provider_id] = ProtectedSecrets(path)
+            return self._secret_stores[provider_id]
 
     def _config_path(self, provider_id):
         return self.root / "config" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".json")
 
     def _client(self, provider_id):
         with self.lock:
+            self._record(provider_id)
+            lock = self._client_locks.setdefault(provider_id, threading.Lock())
+        with lock:
             if self.closed: raise ProviderError("应用正在关闭")
             if provider_id in self.clients: return self.clients[provider_id]
             record = self._record(provider_id)
@@ -261,12 +427,13 @@ class ProviderPlugins(QObject):
             state_dir = self.root / "state" / hashlib.sha256(provider_id.encode()).hexdigest()
             state_dir.mkdir(parents=True, exist_ok=True)
             namespace = "_umeko_provider_" + hashlib.sha256(str(path).encode()).hexdigest()[:24]
-            if namespace not in sys.modules:
-                module = types.ModuleType(namespace)
-                module.__path__ = [str(path)]
-                sys.modules[namespace] = module
-            vendor = path / "vendor"
-            if vendor.is_dir() and str(vendor) not in sys.path: sys.path.append(str(vendor))
+            with self.lock:
+                if namespace not in sys.modules:
+                    module = types.ModuleType(namespace)
+                    module.__path__ = [str(path)]
+                    sys.modules[namespace] = module
+                vendor = path / "vendor"
+                if vendor.is_dir() and str(vendor) not in sys.path: sys.path.append(str(vendor))
             entry, factory = manifest["entrypoint"].split(":")
             token = object()
             self._client_tokens[provider_id] = token
@@ -283,8 +450,12 @@ class ProviderPlugins(QObject):
             except ImportError:
                 raise ProviderError("供应商依赖缺失，请让插件作者将依赖放入包内 vendor 目录") from None
             if not isinstance(client, Provider): raise ProviderError("供应商实现必须继承 umeko_provider_sdk.Provider")
-            self.clients[provider_id] = client
-            return client
+            with self.lock:
+                if not self.closed:
+                    self.clients[provider_id] = client
+                    return client
+            client.close()
+            raise ProviderError("应用正在关闭")
 
     @contextmanager
     def _lease(self, provider_id, management=False):
@@ -363,9 +534,9 @@ class ProviderPlugins(QObject):
         client = self.clients.pop(provider_id, None)
         if client: client.close()
 
-    def _notify(self, save=True):
+    def _notify(self, save=True, restart=True):
         if save: self.c.store.save()
-        self.c._restart_pi()
+        if restart: self.c._restart_pi()
         self.changed.emit()
         self.c.changed.emit()
 
@@ -393,16 +564,13 @@ class ProviderPlugins(QObject):
     def _public_message(self, provider_id, value, sensitive=None, *, limit=2000):
         if not isinstance(value, str) or len(value) > 65536:
             raise ProviderError("供应商卡片信息无效")
-        secrets = set()
-        def collect(secret):
-            if isinstance(secret, dict):
-                for item in secret.values(): collect(item)
-            elif isinstance(secret, list):
-                for item in secret: collect(item)
-            elif isinstance(secret, str) and len(secret) >= 3:
-                secrets.update((secret, quote(secret, safe=""), quote_plus(secret)))
-        collect(self._secrets(provider_id)._read())
-        collect(sensitive)
+        record = self._record(provider_id)
+        try:
+            fields = self._manifest(record).get("auth", {}).get("fields", ())
+        except (OSError, ValueError, RuntimeError):
+            fields = ()
+        public = frozenset(field["key"] for field in fields if field.get("secret") is False)
+        secrets = self._secrets(provider_id).redactions(public) | ProtectedSecrets.variants(sensitive)
         # Replace before truncating: a long credential must not leave a visible prefix.
         for secret in sorted(secrets, key=len, reverse=True): value = value.replace(secret, "***")
         return value[:limit]
@@ -470,8 +638,10 @@ class ProviderPlugins(QObject):
         if self.closed or self._client_tokens.get(provider_id) is not token: return
         try:
             public = self._card_result(provider_id, event)
-            if public["message"]: self.status[provider_id] = public["message"]
-            self.changed.emit()
+            if public["message"]:
+                self.status[provider_id] = public["message"]
+                self._emit_activity(provider_id)
+            self.accountDetailsChanged.emit(provider_id)
             if public["refreshModels"]:
                 self._pending_refresh[provider_id] = public["message"]
                 self._drain_refresh(provider_id)
@@ -490,6 +660,75 @@ class ProviderPlugins(QObject):
     def _drain_pending_refresh(self):
         if self.closed: return
         for provider_id in list(self._pending_refresh): self._drain_refresh(provider_id)
+
+    def _activity(self, record):
+        identifier = record["id"]
+        cancel = self._login_cancels.get(identifier)
+        return {"busy": identifier in self.busy,
+                "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
+                "loginCancellable": cancel is not None and not cancel.is_set()}
+
+    def _sync_chat_accounts(self):
+        self._chat_accounts.sync([
+            {"id": p["id"], "name": p["name"], "pluginId": p.get("pluginId", ""),
+             "accountLabel": p.get("accountLabel", ""), **self._activity(p)}
+            for p in self.c.store.data["providers"]
+            if p["api"] == "plugin" and (not is_generation_plugin(p) or is_embedding_plugin(p))
+        ])
+
+    def _emit_activity(self, provider_id):
+        activity = self.accountActivity(provider_id)
+        if activity:
+            self._chat_accounts.update_activity(provider_id, activity)
+            self.accountActivityChanged.emit(provider_id)
+
+    @Slot(str, result="QVariantMap")
+    def accountActivity(self, provider_id):
+        try:
+            return self._activity(self._record(provider_id))
+        except ProviderError:
+            return {}
+
+    @Property(QObject, constant=True)
+    def chatAccounts(self):
+        return self._chat_accounts
+
+    @Property(int, notify=changed)
+    def chatAccountCount(self):
+        return self._chat_accounts.rowCount()
+
+    @Property(QObject, constant=True)
+    def filteredChatAccounts(self):
+        return self._filtered_accounts
+
+    @Slot(str)
+    def filterChatAccounts(self, query):
+        self._filtered_accounts.setFilterFixedString(query.strip())
+
+    @Slot(str, str, result=bool)
+    def renameAccount(self, provider_id, name):
+        try:
+            record = self._record(provider_id)
+            name = name.strip()
+            if not name or len(name) > 100 or any(ord(char) < 32 for char in name):
+                raise ProviderError("账号名称无效")
+            if name == record["name"]:
+                return True
+            if any(p["id"] != provider_id and p.get("pluginId") == record["pluginId"]
+                   and p["name"].casefold() == name.casefold() for p in self.c.store.data["providers"]):
+                raise ProviderError("账号名称已存在")
+            previous = record["name"]
+            record["name"] = name
+            try:
+                self.c.store.save()
+            except (OSError, RuntimeError):
+                record["name"] = previous
+                raise
+            self._notify(save=False, restart=False)
+            return True
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.c.toast.emit(str(exc))
+            return False
 
     @Property("QVariantList", notify=changed)
     def rows(self):
@@ -517,14 +756,12 @@ class ProviderPlugins(QObject):
         identifier = record["id"]
         row = {"id": identifier, "name": record["name"], "version": record["pluginVersion"], "description": "",
                "models": copy.deepcopy(record["models"]), "fields": [], "cardFields": [], "cardActions": [],
-               "cardStatus": "", "busy": identifier in self.busy,
-               "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
-               "loginCancellable": identifier in self._login_cancels and not self._login_cancels[identifier].is_set()}
+               "cardStatus": "", **self._activity(record)}
         if is_generation_plugin(record) and not is_embedding_plugin(record):
             row["generationModels"] = {kind: provider_models(record, kind)
                                        for kind in record.get("generationCapabilities", [])}
         try:
-            _, (manifest, _, _) = self._package(record)
+            manifest = self._manifest(record)
             row["description"] = manifest.get("description", "")
             row["cardFields"] = self._card_fields(identifier)
             row["cardActions"] = self._card_actions(identifier)
@@ -558,8 +795,14 @@ class ProviderPlugins(QObject):
                         result = function(client)
                     else:
                         previous = client.context.report_status
-                        client.context.report_status = lambda message: self.loginProgress.emit(
-                            provider_id, cancel, self._public_message(provider_id, message, sensitive))
+                        last_report = float("-inf")
+                        def report(message):
+                            nonlocal last_report
+                            now = time.monotonic()
+                            if now - last_report >= 0.1 and not cancelled():
+                                last_report = now
+                                self.loginProgress.emit(provider_id, cancel, self._public_message(provider_id, message, sensitive))
+                        client.context.report_status = report
                         try:
                             with request_scope(cancel):
                                 result = {} if cancelled() else function(client)
@@ -581,7 +824,7 @@ class ProviderPlugins(QObject):
     def _login_progress(self, provider_id, cancel, message):
         if self.closed or self._login_cancels.get(provider_id) is not cancel or cancel.is_set(): return
         self.status[provider_id] = message
-        self.changed.emit()
+        self._emit_activity(provider_id)
 
     @Slot(str, result=bool)
     def cancelLogin(self, provider_id):
@@ -596,23 +839,27 @@ class ProviderPlugins(QObject):
     def importZip(self, url):
         return bool(self._import_zip(url))
 
-    @Slot(str, result=bool)
-    def importChatZip(self, url):
-        return bool(self._import_zip(url, chat_only=True))
+    @Slot(str, result=str)
+    @Slot(str, bool, result=str)
+    def importChatZip(self, url, allow_embedding=True):
+        return self._import_zip(url, chat_only=True, allow_embedding=allow_embedding)
 
     @Slot(str, str, result=str)
     def importGenerationZip(self, url, kind):
         return self._import_zip(url, kind)
 
-    def _import_zip(self, url, kind=None, *, chat_only=False):
+    def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
             manifest, _, _ = unpack_package(path, staging)
-            if chat_only and manifest['generationCapabilities'] not in ([], ['embedding']):
-                raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
+            if chat_only and manifest['generationCapabilities']:
+                if not allow_embedding:
+                    raise ProviderError("请选择支持聊天的供应商 ZIP")
+                if manifest['generationCapabilities'] != ['embedding']:
+                    raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
                 raise ProviderError("这个 ZIP 不支持当前的多模态类型")
             destination = self.root / "packages" / manifest["id"] / manifest["version"]
@@ -629,7 +876,7 @@ class ProviderPlugins(QObject):
                     if installed:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         staging.rename(destination)
-                    record = self._new_account(manifest)
+                    record = self._create_account(manifest)
                     self.c.store.data["providers"] = previous + [record]
                     self.c.store.save()
                 except Exception:
@@ -637,7 +884,7 @@ class ProviderPlugins(QObject):
                     if installed and destination.exists() and not staging.exists():
                         destination.rename(staging)
                     raise
-                self._notify(save=False)
+                self._notify(save=False, restart=False)
             if kind is None and is_generation_plugin(record) and not is_embedding_plugin(record):
                 self.c.toast.emit("供应商已导入，请在对应的多模态设置中登录并刷新模型")
             else:
@@ -657,7 +904,7 @@ class ProviderPlugins(QObject):
     @Slot(str, str, result=bool)
     def login(self, provider_id, raw):
         try:
-            _, (manifest, _, _) = self._package(self._record(provider_id))
+            manifest = self._manifest(self._record(provider_id))
             submitted = json.loads(raw)
             saved = self._secrets(provider_id).get("credentials", {})
             fields = manifest.get("auth", {}).get("fields", [])
@@ -812,8 +1059,9 @@ class ProviderPlugins(QObject):
             if "models" in result:
                 self.repair_selection(provider_id)
                 self._notify()
-                if not is_generation_plugin(record) and hasattr(self.c, '_reasoning_discovery'):
-                    self.c._reasoning_discovery.refresh(provider_id)
+                if (not is_generation_plugin(record) and self.c.store.data.get("selectedProvider") == provider_id
+                        and hasattr(self.c, '_reasoning_discovery')):
+                    self.c._reasoning_discovery.ensure(provider_id, self.c.store.data["selectedModel"])
             else: self.changed.emit()
             if result.get("url"): QDesktopServices.openUrl(QUrl(self._public_url(provider_id, result["url"])))
             self.c.toast.emit(result.get("message") or ("供应商操作已完成" if payload["action"] == "card-action" else "可用模型已更新"))
@@ -950,6 +1198,9 @@ class ProviderPlugins(QObject):
                     data.update(selection)
                     raise
                 secrets.clear()
+                with self._metadata_lock:
+                    self._secret_stores.pop(provider_id, None)
+                self._client_locks.pop(provider_id, None)
                 self.status.pop(provider_id, None)
                 self.leases.pop(provider_id, None)
                 self._notify(save=False)
@@ -985,9 +1236,13 @@ class ProviderPlugins(QObject):
                     raise
                 self._forget_package(path)
                 for vault in secrets: vault.clear()
-                for account in accounts:
-                    self.status.pop(account["id"], None)
-                    self.leases.pop(account["id"], None)
+                with self._metadata_lock:
+                    for account in accounts:
+                        identifier = account["id"]
+                        self._secret_stores.pop(identifier, None)
+                        self._client_locks.pop(identifier, None)
+                        self.status.pop(identifier, None)
+                        self.leases.pop(identifier, None)
                 self._clean_retired(retired)
                 self._notify(save=False)
             self.c.toast.emit("插件已卸载，可以重新安装")
@@ -1026,3 +1281,6 @@ class ProviderPlugins(QObject):
             for cancel in self._login_cancels.values(): cancel.set()
             for client in self.clients.values(): client.close()
             self.clients.clear()
+            with self._metadata_lock:
+                self._secret_stores.clear()
+                self._manifest_cache.clear()

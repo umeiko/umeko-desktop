@@ -66,6 +66,19 @@ def checked_git_bash(folder, report):
     return checked_asset(folder, name, digest, component['size'])
 
 
+def checked_ora_plugin(folder, report):
+    plugin = report.get('oraPlugin')
+    if plugin is None:
+        return []
+    version = report['build']['version']
+    name = f'umeiko.umeko-{version}-x86_64-pc-windows-msvc.orax'
+    require(report['platform'] == 'windows-x64' and plugin['name'] == name
+            and re.fullmatch(r'[0-9a-f]{64}', plugin['sha256'])
+            and type(plugin['size']) is int and plugin['size'] > 0,
+            'Invalid Windows Ora plugin artifact')
+    return checked_asset(folder, name, plugin['sha256'], plugin['size'])
+
+
 def collect_assets(incoming, output, platforms, commit):
     require(bool(platforms) and len(platforms) == len(set(platforms))
             and set(platforms) <= PLATFORMS.keys(), 'Invalid selected platforms')
@@ -95,6 +108,7 @@ def collect_assets(incoming, output, platforms, commit):
                 'Unexpected archive name')
         assets = checked_asset(folder, report['archive'], report['sha256'])
         assets += checked_git_bash(folder, report)
+        assets += checked_ora_plugin(folder, report)
         if platform.startswith('macos-'):
             disk = report['diskImage']
             require(disk['name'] == report['archive'].removesuffix('.zip') + '.dmg',

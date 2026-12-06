@@ -42,13 +42,15 @@ python -m umeko_plugin_sdk pack my-widget my-widget.zip
 
 在“设置 → Agent → 插件管理”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
 
-所有 Widget 管理和通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
+Widget 管理和通用通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
 
-Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"code"`、`"pet"` 等内置名称，或 `{"path":"assets/icon.svg"}` 使用包内图标。插件管理的“内置图标”可以预览并复制清单配置；SDK 的 `umeko_plugin_sdk/icons.json` 列出全部 21 个选项。未填写时使用通用插件图标。自带图标最多 512 KiB，支持 SVG/PNG/WebP/JPEG。
+Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"code"`、`"pet"` 等内置名称，或 `{"path":"assets/icon.svg"}` 使用包内图标。插件管理的“内置图标”可以预览并复制清单配置；SDK 的 `umeko_plugin_sdk/icons.json` 列出所有选项。未填写时使用通用插件图标。自带图标最多 512 KiB，支持 SVG/PNG/WebP/JPEG。
 
 清单可选 `agent.prompt`：简短的静态提示词（UTF-8，最多 8 KiB）。缺省、空串或全空白不注入，旧包保持现状；不会自动注入简介或完整文档。仅在 Widget 全局启用且在发起请求的聊天中激活时注入；应用级 Widget 在全局启用时注入，页面是否打开不影响它。配置变化在下一次请求生效，来源可在「系统提示词 → Widgets → Widget 名称 → 提示词」中查看和管理。文本是字面值，不做模板、文件或环境变量展开。开发时只放必要的触发与用法提示，完整说明仍放在 `agent.document`。
 
 ## Agent 如何发现、管理和调用 Widget
+
+Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例如 `"widget_lookup": {"method":"lookup","scope":"session"}` 复用 `agent.methods.lookup` 的说明和参数定义。当前会话启用 Widget 后，Agent 可直接调用该工具并获得实际结果。应用级 Widget 收到原调用会话的身份，切换前台时仍可处理；会话级 Widget 仅处理当前显示会话的调用。内置定时任务工具为 `scheduled_task`。
 
 应用级 Widget 可用 `agent.tools` 把 `agent.methods` 中的公开方法声明为全局智能体的直接工具。每条声明指定 `method` 和 `scope`，名称使用 `widget_` 或 `send_to_` 前缀，例如 `"widget_history": {"method":"history","scope":"binding"}`。选择全局智能体和设置数据权限由 Widget 自己管理，应用级 worker 通过 `widgetTools.bind` 提交当前已授权的智能体 ID 列表。工具调用带有宿主确认的 `request_session.boundAgent`，Widget 应按它限制数据访问。
 
@@ -56,7 +58,7 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 
 用 `im.startShared` 发起的回合会进入绑定智能体的私聊历史。同一智能体在不同群的回合会排队，`im.steer` 继续通过回合 ID 定位追加消息。`scope: "private"` 的工具仅在全局智能体的私聊回合可用，需单独调用 `widgetTools.bind` 并传入 `{"scope":"private","agents":[...]}`。
 
-先调用 `help`，参数 `{"topic":"widget"}`，获取本指南和已激活的 Widget；或调用 `widgets.list`，参数 `{"activeOnly":true}`。列表包含简介、激活/打开状态、文档路径和公开方法名。再调用 `widgets.docs`，参数 `{"id":"目标 ID"}`，获取完整文档与参数 schema。
+直接调用与任务匹配的已注册 Widget 工具。需要发现 Widget 时，可调用 `widgets.list`（`activeOnly:true`）。需要完整用法时，可调用 `widgets.docs`（`{"id":"目标 ID"}`）。两个接口都通过 `directTools` 返回当前调用会话可用的独立工具名。
 
 | 操作 | 参数与含义 |
 | --- | --- |
@@ -176,7 +178,7 @@ Agent 可调用插件公开方法传入结构化数据。插件通过 `context.p
 
 `reasoningEffort` 是可选的思考档位。配置值优先；未配置时继承 `ui.reasoningEffort`，两者均未配置时使用 `off`。通用值为 `off`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`，也可填写所选模型直接支持的自定义档位；其他值会报错。宿主按所选模型支持的档位对齐：`off` 或模型直接支持的值保持不变；其他通用值选择最接近的受支持通用档位，距离相同时选择较低档位；没有可匹配档位时使用 `off`。因此，配置的档位不一定是模型最终使用的档位。配置列表每行也返回 `reasoningEffort`；未配置时返回空字符串，表示继承桌面默认。
 
-已有配置可在应用运行时修改，无需退出应用：用户在“设置 → Agent → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel`（仅 Python 版）修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
+已有配置可在应用运行时修改，无需退出应用：用户在“设置 → Agent → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel` 修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
 
 ```json
 {"operation":"pluginSessions.setModel","arguments":{"plugin":"session-task-service","profile":"tasks","model":"test-model","provider":"Test provider","reasoningEffort":"high"}}

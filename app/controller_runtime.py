@@ -277,6 +277,7 @@ class PiControllerMixin:
             skillsEnabled=self._desktop_plugins.skills_enabled(record),
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
+            boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
@@ -320,7 +321,6 @@ class PiControllerMixin:
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
                 reminderBinding=service.m.reminders.binding_for(record),
-                boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
@@ -330,7 +330,8 @@ class PiControllerMixin:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
-        self._pool.start(record, node_executable(), bridge, payload)
+        self._pool.start(record, node_executable(), bridge, payload,
+                         spool_events=bridge.with_name("desktop-output.mjs").is_file())
 
     def _write_first_warm_command(self, record, payload):
         action = payload['type']
@@ -339,10 +340,12 @@ class PiControllerMixin:
         self._pool.write(record, payload)
 
     def _command_pi(self, action, record=None, **values):
-        if (record or self._view).id in self._session_files.pending:
+        record = record or self._view
+        if getattr(record, "history_only", False):
+            return False
+        if record.id in self._session_files.pending:
             self.toast.emit('会话数据正在删除，请稍后再试')
             return False
-        record = record or self._view
         if not record.global_agent:
             self._repair_model_group_selection(record)
         from .plugin_sessions import apply_session_policy
@@ -412,6 +415,10 @@ class PiControllerMixin:
         text = text.strip()
         attachments = record.attachments if terminal_record is None else []
         self._last_send_error = ""
+        if getattr(record, "history_only", False):
+            self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
+            self.toast.emit(self._last_send_error)
+            return False
         if self._kernel_busy:
             self._last_send_error = "Pi 内核检查或更新正在进行；完成后即可再次发送消息。"
             self.toast.emit(self._last_send_error)
@@ -496,7 +503,7 @@ class PiControllerMixin:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
-            self._save_session(record)
+            self._save_session()
             self.transcriptChanged.emit()
             return True
         if record.task_attempt:
@@ -677,6 +684,9 @@ class PiControllerMixin:
             self._clear_dangerous_approval(record.id)
             self.store.save()
             return
+        if kind == "subagent_usage":
+            self._subagents.handle(record, event)
+            return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
             self._subagents.handle(record, event)
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
@@ -758,6 +768,13 @@ class PiControllerMixin:
             record.messages[-1][field] = record.messages[-1].get(field, "") + event["text"]
             record.tail_characters += len(event['text'])
             transcript = True
+        elif kind == "scheduled_wake":
+            row = event.get("row", {})
+            if isinstance(row.get("text"), str) and row["text"].strip():
+                record.messages.append({"role": "user", "text": row["text"], "scheduledWake": True,
+                                        "timestamp": row.get("timestamp")})
+                record.tail_characters += len(row["text"])
+                transcript = True
         elif kind == "user_start":
             if (start := _clear_network_activity(record)) is not None:
                 dirty, transcript = min(dirty, start), True
@@ -868,7 +885,8 @@ class PiControllerMixin:
             if record.preparing_tools:
                 record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
             if isinstance(event.get("subagent"), dict):
-                self._subagents.merge(record, event["subagent"])
+                if not event["subagent"].get("resumeCall"):
+                    self._subagents.merge(record, event["subagent"])
                 previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.

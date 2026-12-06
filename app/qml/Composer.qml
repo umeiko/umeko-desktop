@@ -14,18 +14,14 @@ Item {
     readonly property var attachmentItems: backend ? backend.attachments : []
     height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
+    property bool modelChooserVisible: false
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
-    property string voicePrefix: ""
-    property string voiceSuffix: ""
-    property string voiceUtteranceId: ""
-    property string voiceCommittedText: ""
-    property bool voiceUpdating: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
-        && !(backend.voiceInput && backend.voiceInput.active)
+        && !voiceButton.activeHere
         && !prompt.inputMethodComposing && backend.desktopSettings.composerSuggestions === true
     readonly property string suggestedQuestion: wantsSuggestion ? backend.composerAssist.suggestion : ""
     property var historyItems: []
@@ -40,7 +36,7 @@ Item {
         historyDraft = ""
     }
     function recallHistory(direction) {
-        if (launchMode || (backend.voiceInput && backend.voiceInput.active)
+        if (launchMode || voiceButton.activeHere
                 || prompt.selectionStart !== prompt.selectionEnd) return false
         if (historyIndex === -1) {
             if (direction > 0 || prompt.cursorRectangle.y > prompt.positionToRectangle(0).y + 1)
@@ -68,6 +64,21 @@ Item {
     function focusInput() { prompt.forceActiveFocus() }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
+    function draftVoiceSetup() {
+        const repository = "https://github.com/Haidass/Haidass_rs"
+        const download = repository + "/releases/download/umeko-all-in-one-packages/umeko-asr.zip"
+        resetHistory()
+        setText([
+            I18n.t("请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。"),
+            I18n.t("All-in-One 下载：%1").arg(download),
+            I18n.t("SHA-256 校验文件：%1").arg(download + ".sha256"),
+            I18n.t("引擎仓库：%1").arg(repository),
+            I18n.t("桌面端仓库：%1").arg("https://github.com/umeiko/umeko-desktop"),
+            "",
+            I18n.t("先用 umeko_desktop 的 help（topic 为 generation）查看部署说明。下载并校验完整包，解压到本机长期保留的目录。用 plugins.list 检查现有账号，需要时通过 plugins.import 导入包内 Provider ZIP。"),
+            I18n.t("用 plugins.login 配置 model_directory 和 engine_path，分别指向解压后的权重目录和当前平台的引擎文件。用 generation.configure 选择账号和 haidass-asr-zh-en，开启 transcription.voiceInputEnabled，再用 generation.get 核对。")
+        ].join("\n"))
+    }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
         if (launchMode) {
@@ -85,48 +96,8 @@ Item {
         const accepted = steering ? backend.steer(text) : backend.send(text)
         if (accepted) messageSent()
     }
-    function applyVoiceText(value) {
-        voiceUpdating = true
-        prompt.text = voicePrefix + value + voiceSuffix
-        prompt.cursorPosition = voicePrefix.length + value.length
-        voiceUpdating = false
-    }
     Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
-    Connections {
-        target: backend ? backend.voiceInput : null
-        enabled: root.visible && !root.launchMode
-        function onSessionStarted() {
-            const start = Math.min(prompt.selectionStart, prompt.selectionEnd)
-            const end = Math.max(prompt.selectionStart, prompt.selectionEnd)
-            root.voicePrefix = prompt.text.slice(0, start)
-            root.voiceSuffix = prompt.text.slice(end)
-            root.voiceUtteranceId = ""
-            root.voiceCommittedText = ""
-            prompt.forceActiveFocus()
-        }
-        function onLiveTextUpdated(text) {
-            root.applyVoiceText(text)
-        }
-        function onFinalTextReady(text, utteranceId) {
-            root.voiceUtteranceId = utteranceId
-            root.voiceCommittedText = text
-            root.applyVoiceText(text)
-            prompt.forceActiveFocus()
-        }
-        function onCorrectedTextReady(text, utteranceId) {
-            if (!utteranceId || utteranceId !== root.voiceUtteranceId) return
-            if (prompt.text !== root.voicePrefix + root.voiceCommittedText + root.voiceSuffix) return
-            root.voiceCommittedText = text
-            root.applyVoiceText(text)
-        }
-        function onSessionCancelled() {
-            root.applyVoiceText("")
-            root.voiceUtteranceId = ""
-            root.voiceCommittedText = ""
-        }
-    }
-    onVisibleChanged: if (!visible && !launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -143,8 +114,7 @@ Item {
     QueuedMessages {
         id: queued
         width: parent.width
-        primaryActionVisible: backend.sessionBackend !== "dsh"
-        messageHoverHint: primaryActionVisible ? I18n.t("Ctrl+S直接插入") : ""
+        messageHoverHint: I18n.t("Ctrl+S直接插入")
     }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
@@ -160,6 +130,7 @@ Item {
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
+                pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
                 placeholderText: root.suggestedQuestion ? root.suggestedQuestion
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
@@ -170,9 +141,8 @@ Item {
                 font.family: Theme.fontFamily
                 background: null
                 onTextChanged: {
-                    if (!root.recallingHistory) root.resetHistory()
+                    if (!root.recallingHistory && !voiceButton.writing) root.resetHistory()
                     root.slashDismissed = false
-                    if (!root.voiceUpdating) root.voiceUtteranceId = ""
                     backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
@@ -204,7 +174,7 @@ Item {
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
             readonly property bool compactControls: width < Theme.control(330)
-            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.naturalWidth : Theme.control(96)
+            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.minimumWidth : Theme.control(96)
             // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
             readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
                 : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
@@ -240,23 +210,26 @@ Item {
                     visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
-                    readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
+                    readonly property string fullText: (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
                     hint: fullText + "\n" + (backend.dangerousAllowed ? I18n.t("本会话已允许全部危险操作，可在菜单中撤销。") : I18n.t("工具执行权限"))
-                    onClicked: permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    onClicked: {
+                        if (permissionMenu.visible) permissionMenu.close()
+                        else permissionMenu.openAt(Qt.point(0, -permissionMenu.implicitHeight - 8))
+                    }
                     FloatingMenu {
                         id: permissionMenu; objectName: "composerPermissionMenu"
                         parent: permissionButton
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                         onHeightChanged: if (visible) {
                             requestedPosition = Qt.point(0, -height - 8)
                             y = requestedPosition.y
                             Qt.callLater(fitToWindow)
                         }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
-                        ContextAction { visible: backend.sessionBackend === "dsh"; text: I18n.t("仅支持本次允许或拒绝"); enabled: false }
+                        ContextAction { text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
+                        ContextAction { text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
                         MenuSeparator { visible: backend.dangerousAllowed; height: visible ? implicitHeight : 0 }
                         ContextAction {
                             objectName: "revokeDangerousApproval"
@@ -282,6 +255,7 @@ Item {
                 onClicked: root.modelConfigured ? root.chooseCapability() : root.configureProvider()
             }
             ModelSelectorButton {
+                chooserVisible: root.modelChooserVisible
                 id: modelButton
                 visible: !root.launchMode
                 compact: footer.compactControls
@@ -306,45 +280,19 @@ Item {
                     id: statusText; objectName: "composerStatus"
                     readonly property real availableWidth: footer.trailingBudget - sendButton.width - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: backend.voiceInput && backend.voiceInput.statusText ? I18n.t(backend.voiceInput.statusText)
+                    text: voiceButton.activeHere ? I18n.t(voiceButton.voice.statusText)
                         : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
-                    color: backend.voiceInput && backend.voiceInput.listening ? "#dc2626" : Theme.muted
+                    color: voiceButton.listening ? "#dc2626" : Theme.muted
                     anchors.verticalCenter: parent.verticalCenter
                 }
-                Rectangle {
-                    id: voiceButton; objectName: "voiceInputButton"
-                    visible: !root.launchMode && !!backend && !!backend.voiceInput && backend.voiceInput.enabled
-                    readonly property bool listening: visible && backend.voiceInput.listening
-                    readonly property bool processing: visible && backend.voiceInput.processing
-                    Accessible.role: Accessible.Button
-                    Accessible.name: listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
-                    Accessible.onPressAction: { if (!processing) backend.voiceInput.toggleClick() }
-                    width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
-                    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
-                    border.width: listening ? 0 : 1
-                    border.color: Theme.line
-                    opacity: processing ? 0.6 : 1
-                    Behavior on color { ColorAnimation { duration: 150 } }
-                    scale: voiceArea.pressed ? 0.92 : listening ? (1.0 + Math.min(0.08, backend.voiceInput.audioLevel * 0.08)) : 1
-                    Behavior on scale { NumberAnimation { duration: 90 } }
-                    Glyph {
-                        objectName: "voiceGlyph"
-                        anchors.centerIn: parent
-                        name: voiceButton.listening ? "stop" : "mic"
-                        color: voiceButton.listening ? "#ffffff" : Theme.ink
-                        width: Theme.icon(17); height: Theme.icon(17)
-                    }
-                    MouseArea {
-                        id: voiceArea; objectName: "voiceInputArea"
-                        anchors.fill: parent; enabled: !voiceButton.processing
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: backend.voiceInput.toggleClick()
-                    }
-                    HoverTip { active: voiceArea.containsMouse; text: voiceButton.Accessible.name }
+                VoiceInputButton {
+                    id: voiceButton
+                    visible: !root.launchMode && !!voice
+                    editor: prompt
+                    onSetupRequested: root.draftVoiceSetup()
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"

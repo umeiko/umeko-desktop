@@ -7,6 +7,14 @@ def release(tag, identifier=1, **changes):
 
 
 class ReleaseRetentionTests(unittest.TestCase):
+    def test_milestone_with_optional_components_keeps_older_releases(self):
+        current = {**release("v0.8.0", 2), "assets": [{}] * 23}
+        rows = [release("v0.7.20"), current]
+        calls = []
+        self.assertEqual(prune_releases("umeiko/umeko-desktop", "v0.8.0",
+                                       lambda _: rows, lambda *args: calls.append(args)), [])
+        self.assertEqual(calls, [])
+
     def test_three_platform_patch_preserves_latest_stable_intel_download(self):
         older = release("v0.7.9", 9)
         intel = release("v0.7.10", 10)

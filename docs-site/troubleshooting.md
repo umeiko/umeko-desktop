@@ -32,7 +32,7 @@ Fcitx5 与中文引擎需要在当前桌面会话中运行。安装包自带与�
 
 Linux 需要当前登录会话中已解锁的 Secret Service / KWallet，macOS 需要可访问的登录钥匙串。应用提示不可用时，检查桌面密钥服务是否运行，并留意系统弹窗。Umeko 只把 Key 保存在系统安全存储中，因此需要这项服务可用。
 
-换电脑或换系统后请重新登录。Python 版与 C++ 版各用自己的配置目录。
+换电脑或换系统后请重新登录。
 
 ## 扩展使内核无法启动 {#an-extension-prevents-kernel-startup}
 
@@ -48,7 +48,6 @@ Linux 需要当前登录会话中已解锁的 Secret Service / KWallet，macOS �
 
 *截图为 main 的源码演示；你的安装版会显示自己的版本、构建与来源信息。*
 
-- [Python / Qt 问题反馈](https://github.com/umeiko/umeko-desktop/issues/new)
-- [C++ / Qt 问题反馈](https://github.com/umeiko/umeko-desktop-cpp/issues/new)
+[提交 Umeko Desktop 问题](https://github.com/umeiko/umeko-desktop/issues/new)
 
 请附上版本与提交号、系统及架构、稳定复现步骤、预期和实际结果、截图或短视频，以及必要的错误详情。Linux 界面问题请补充桌面环境和 X11 / Wayland。公开提交前，删除密钥、Cookie、私人对话和项目内容。

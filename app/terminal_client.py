@@ -33,7 +33,7 @@ class TerminalClient:
 
         if not connect(200):
             if not start:
-                raise OSError("The Umeko terminal host is not available")
+                raise OSError("The Umeko terminal host is not available. Open Umeko Desktop with the same profile and retry.")
             executable = Path(sys.executable)
             environment = os.environ.copy()
             command = [str(executable)]
@@ -105,6 +105,7 @@ def parser():
     chat.add_argument("--model", metavar="ALIAS")
     chat.add_argument("--effort", metavar="LEVEL")
     sub.add_parser("desktop", help="Open the Umeko Desktop window")
+    sub.add_parser("models", help="List model aliases from the running Umeko Desktop as JSON")
     sessions = sub.add_parser("session", help="List or resume a native Umeko session")
     session = sessions.add_subparsers(dest="action", required=True)
     session.add_parser("list")
@@ -124,7 +125,8 @@ def parser():
         arguments.add_argument("file", metavar="CONFIG.json")
     provider.add_parser("refresh").add_argument("provider")
     provider.add_parser("save").add_argument("file", metavar="CONFIG.json")
-    sub.add_parser("acp", help="Start the experimental ACP stdio adapter")
+    acp = sub.add_parser("acp", help="Start the experimental ACP stdio adapter")
+    acp.add_argument("--connect-only", action="store_true", help="Only connect to an already running Umeko Desktop")
     return result
 
 
@@ -173,11 +175,11 @@ def main(argv):
                 stream.reconfigure(encoding="utf-8")
         if args.command == "acp":
             from .terminal_acp import run_acp
-            return run_acp()
+            return run_acp(connect_only=args.connect_only)
         interactive = args.command == "chat" or (args.command == "session" and args.action == "resume")
         if interactive and not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise ValueError("umeko chat needs an interactive terminal")
-        client = TerminalClient()
+        client = TerminalClient(start=args.command != "models")
         try:
             if interactive:
                 state = client.call("attach", cwd=getattr(args, "cwd", os.getcwd()), session=getattr(args, "resume", None), protocol="tui")
@@ -195,6 +197,8 @@ def main(argv):
                 return 0
             if args.command == "provider":
                 result = _provider_command(client, args)
+            elif args.command == "models":
+                result = [row["model"] for row in client.call("models")]
             elif args.action == "compact":
                 state = client.call("attach", session=args.resume)
                 client.call("compact", text=args.instructions)

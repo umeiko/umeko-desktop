@@ -98,7 +98,7 @@ See the official [Fcitx setup guide](https://fcitx-im.org/wiki/Setup_Fcitx_5) an
 - Archive moves chats or projects into the archive and supports restoration. Delete permanently erases managed transcripts, attachment copies, child histories and caches after confirmation. Project deletion includes archived chats and preserves the working directory and source files. Stop running tasks first. Chats hidden by older project removal are available in the archive.
 - Drag the sidebar's right edge to adjust its width. The header's sidebar button or **Ctrl+B** collapses and restores it. Width and collapsed state survive restarts; smaller windows temporarily limit the visible width to preserve space for the conversation and settings, without forgetting your preferred size. Dragging updates the layout immediately and saves only when released.
 - Conversations run independently. An eight-entry LRU cache keeps recent Pi processes; running processes always stay alive. Native history appears before a cold kernel finishes loading.
-- In the Python edition, file-backed histories of 256 KiB or more load around the saved reading position. The current visible range is prepared first, with a small buffer above and below it; a spinner marks missing content. History Markdown is prepared in a background worker and cached independently of the text controls. Rapid jumps supersede obsolete requests. Reading positions persist across restarts, and loading adjacent content keeps the current message anchored. The first visit may build a disposable local index of the complete transcript; subsequent visits reuse it. The native transcript and Agent context remain complete.
+- File-backed histories of 256 KiB or more load around the saved reading position. The current visible range is prepared first, with a small buffer above and below it; a spinner marks missing content. History Markdown is prepared in a background worker and cached independently of the text controls. Rapid jumps supersede obsolete requests. Reading positions persist across restarts, and loading adjacent content keeps the current message anchored. The first visit may build a disposable local index of the complete transcript; subsequent visits reuse it. The native transcript and Agent context remain complete.
 - If a saved conversation references a removed provider or model, reopening it uses the current available selection (or the first available model). With no configured models, history remains readable. Failed kernel initialization is discarded before retrying, so later messages receive the full connection configuration. Existing transcript entries are preserved.
 - Spinners mark running work; green dots mark completed, unread conversations. Drafts, attachments and reading positions are retained per conversation.
 - A small ring beside the model selector shows the current conversation's context usage from Pi's native statistics. Hover for the estimated token count and window size; right after compaction, or when Pi has no statistics yet, the ring shows usage as unknown until Pi updates it.
@@ -130,11 +130,11 @@ Extension confirmation, selection and input dialogs are supported. Custom termin
 
 ### Extension management and native terminal
 
-Open **Settings → Agent** and select the **Pi** card to enter its configuration. Native capabilities, extensions, MCP, runtime settings, updates and recovery are collected here.
+Open **Settings → Agent → Pi** for runtime settings, updates and recovery. Use **Tools & MCP** in the bottom-right widget menu to manage Pi extensions, tools and MCP servers.
 
 **Tools and resources → View tools** opens a settings page with category navigation for native tools, MCP tools, extension tools, Skills, prompt templates and commands. Search names, descriptions and sources, and expand an entry to inspect its description, source and parameter schema. Tool categories and direct/on-demand/hidden status come from the current native registry, including extension overrides of built-in names. Long lists render only visible entries; schemas are formatted when expanded. While a task is running, this page shows its loaded capabilities; configuration changes apply after the task finishes.
 
-**MCP** has its own configuration card alongside **Pi extensions**. Its controls are active while the native `builtin:mcp` extension is enabled; disabling it keeps both the saved configuration and the open editor draft. Re-enable it in **Pi extensions** to configure servers again.
+Use **Tools & MCP → Add MCP** to configure servers. See [Connect MCP](../docs-site/en/guide/skills.md#connect-mcp) for the steps.
 
 **Install extension** opens an in-app installation dialog. Paste a command such as `pi install npm:billion-context`, or enter an npm/Git/local source directly. Choose **Global** for the selected Pi profile or **Project** for the current project's `.pi/settings.json`; pasted `--local` / `-l` also selects project scope. Only one package source and the optional local flag are accepted. The app runs the embedded version's CLI directly with an argument list. Installation runs in the background, reports its result in the dialog and refreshes the list; close it to let installation continue. An installation times out after three minutes. **View online extensions** opens the official [Pi package catalog](https://pi.dev/packages).
 
@@ -180,7 +180,7 @@ Providers are Python code that runs with your user permissions, so import only t
 
 ### MCP
 
-Paste JSON into either scope:
+In the bottom-right widget menu, open **Tools & MCP → Add MCP** and paste the server JSON. The selected scope determines the destination file.
 
 - Global: `mcp.json` in the Pi agent directory, default `~/.pi/agent`.
 - Project: `<project>/.pi/mcp.json`; same-name project entries override global entries.

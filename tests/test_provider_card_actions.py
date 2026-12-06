@@ -74,8 +74,8 @@ class ProviderCardActionTests(unittest.TestCase):
         self.manager = ProviderPlugins(self.host)
         self.addCleanup(self.manager.close)
         self.provider_id = "fixture-account"
-        self.secrets = Secrets()
-        self.manager._secrets = lambda _id: self.secrets
+        self.secrets = self.manager._secrets(self.provider_id)
+        self.secrets.set("session", {"access_token": SECRET})
         self.manager._package = lambda _record: (self.path, ({
             "entrypoint": "fixture.py:create_provider", "auth": {"fields": []},
         }, {}, {"type": "object"}))
@@ -213,7 +213,7 @@ class ProviderCardActionTests(unittest.TestCase):
         self.assertEqual(self.manager.rows[0]["status"], "Saved ***")
         self.assertIn("Saved ***", self.notices)
         self.assertNotIn(secret[:100], json.dumps(self.notices) + json.dumps(self.manager.rows))
-        self.assertNotIn("extra", self.secrets.values)
+        self.assertIsNone(self.secrets.get("extra"))
 
     def test_worker_errors_redact_nested_extra_fields_and_encoded_credentials(self):
         client = self.activate()

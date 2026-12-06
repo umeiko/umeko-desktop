@@ -14,9 +14,9 @@ Column {
     property bool adding: false
     spacing: 18
 
-    function save(enabled, rows) {
+    function save(enabled, rows, routing = group.routing) {
         return backend.saveModelGroup(enabled, JSON.stringify(rows.map(row =>
-            ({provider: row.provider, model: row.model, effort: row.effort}))))
+            ({provider: row.provider, model: row.model, effort: row.effort}))), routing)
     }
     function move(index, offset) {
         const rows = members.slice()
@@ -74,10 +74,32 @@ Column {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Text {
+                    text: I18n.t("调度策略"); color: Theme.ink; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible)
+                }
+                Item { Layout.fillWidth: true }
+                Picker {
+                    objectName: "modelGroupRouting"
+                    model: [I18n.t("按顺序故障转移"), I18n.t("轮询")]
+                    currentIndex: root.group.routing === "round-robin" ? 1 : 0
+                    Accessible.name: I18n.t("调度策略")
+                    onActivated: index => {
+                        root.save(root.group.enabled, root.members, index === 1 ? "round-robin" : "failover")
+                        currentIndex = Qt.binding(() => root.group.routing === "round-robin" ? 1 : 0)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text {
                     text: I18n.t("模型顺序"); color: Theme.ink; font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold
                 }
-                HelpButton { help: I18n.t("从上到下尝试模型。遇到网络故障、限流或额度用尽时，本轮上下文会发送给组内的下一个可用模型。") }
+                HelpButton {
+                    help: root.group.routing === "round-robin"
+                        ? I18n.t("每个请求轮换首选模型。遇到网络故障、限流或额度用尽时，仍会尝试组内下一个可用模型。")
+                        : I18n.t("从上到下尝试模型。遇到网络故障、限流或额度用尽时，本轮上下文会发送给组内的下一个可用模型。")
+                }
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     objectName: "addModelGroupMember"; text: I18n.t("添加模型"); glyph: "plus"
