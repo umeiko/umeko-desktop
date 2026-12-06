@@ -4,6 +4,7 @@ import { extname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { Type } from "typebox";
 import { sandboxFailure } from "./windows-sandbox.mjs";
+import { readStudyPdfText, registerStudyPdfOcr } from "./study-pdf.mjs";
 
 const execute = promisify(execFile);
 const pathParameter = Type.String({minLength: 1, maxLength: 4096});
@@ -71,7 +72,7 @@ async function run(command, args, signal, setupHint, cwd, prepareCommand) {
   }
 }
 
-export function registerCoworkLocalTools(pi, allowed, prepareCommand) {
+export function registerCoworkLocalTools(pi, allowed, prepareCommand, options = {}) {
   if (allowed.has("ocr_image")) {
     pi.registerTool({name: "ocr_image", label: "提取图片文字", exposure: "direct", annotations: {readOnlyHint: true},
       description: "Extract text from a local image using Apple Vision on macOS or Tesseract elsewhere. Use an explicitly attached image. Languages is an optional Tesseract language list, such as chi_sim+eng.",
@@ -87,23 +88,24 @@ export function registerCoworkLocalTools(pi, allowed, prepareCommand) {
   }
   if (allowed.has("read_pdf_text")) {
     pi.registerTool({name: "read_pdf_text", label: "读取 PDF 文字", exposure: "direct", annotations: {readOnlyHint: true},
-      description: "Extract a range of text pages from a local PDF using PDFKit on macOS or Poppler elsewhere. Start at page 1. Scanned pages may need OCR.",
+      description: "Extract text from selected pages of a local PDF. Page numbering starts at 1. If the result is empty or garbled, use ocr_pdf when available.",
       parameters: Type.Object({path: pathParameter, start_page: Type.Optional(Type.Integer({minimum: 1, maximum: 100000})),
         pages: Type.Optional(Type.Integer({minimum: 1, maximum: 8}))}),
       async execute(_id, {path, start_page = 1, pages = 4}, signal, _update, ctx) {
         const file = await sourceFile(path, ctx.cwd, PDF_FORMATS);
-        let text;
-        if (process.platform === "darwin") {
-          text = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", PDF_SCRIPT, file, String(start_page), String(pages)],
-            signal, "Use the PDF Skill if PDFKit is unavailable.", ctx.cwd, prepareCommand);
-        } else {
-          const output = await run("pdftotext", ["-layout", "-f", String(start_page), "-l", String(start_page + pages - 1), file, "-"],
-            signal, "Install Poppler or use the PDF Skill.", ctx.cwd, prepareCommand);
-          text = output.split("\f").filter((page, index, all) => page.trim() || index < all.length - 1)
-            .map((page, index) => "--- Page " + (start_page + index) + " ---\n" + page.trim()).join("\n\n");
-        }
+        const study = options.pdfWorker?.length && options.referenceDir;
+        const nativeText = async () => {
+          if (process.platform === "darwin") return run("/usr/bin/osascript", ["-l", "JavaScript", "-e", PDF_SCRIPT, file, String(start_page), String(pages)],
+              signal, "Use the PDF Skill if PDFKit is unavailable.", ctx.cwd, prepareCommand);
+          const output = await run("pdftotext", [study ? "-raw" : "-layout", "-enc", "UTF-8", "-f", String(start_page), "-l", String(start_page + pages - 1), file, "-"],
+              signal, "Install Poppler or use the PDF Skill.", ctx.cwd, prepareCommand);
+          return output.split("\f").filter((page, index, all) => page.trim() || index < all.length - 1)
+              .map((page, index) => "--- Page " + (start_page + index) + " ---\n" + page.trim()).join("\n\n");
+        };
+        const text = study ? await readStudyPdfText(file, start_page, pages, options, ctx.cwd, signal, nativeText) : await nativeText();
         return {content: [{type: "text", text: text.slice(0, 28000) || "No extractable text found."}]};
       },
     });
   }
+  if (allowed.has("ocr_pdf")) registerStudyPdfOcr(pi, options, (path, cwd) => sourceFile(path, cwd, PDF_FORMATS));
 }

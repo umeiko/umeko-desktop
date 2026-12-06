@@ -4,6 +4,7 @@
 TOOL_LABELS = {
     'web_search': ('网页搜索', 'Web search'),
     'web_fetch': ('网页读取', 'Read web pages'),
+    'web_download_pdf': ('下载论文 PDF', 'Download research PDFs'),
     'read': ('文件读取', 'Read files'),
     'find': ('查找文件', 'Find files'),
     'grep': ('搜索内容', 'Search files'),
@@ -12,6 +13,7 @@ TOOL_LABELS = {
     'powershell': ('PowerShell', 'PowerShell'),
     'ocr_image': ('图片文字识别', 'Image OCR'),
     'read_pdf_text': ('PDF 文字提取', 'Extract PDF text'),
+    'ocr_pdf': ('PDF OCR', 'PDF OCR'),
     'analyze_image': ('辅助视觉', 'Auxiliary vision'),
     'image_gen': ('图像生成', 'Image generation'),
     'video_gen': ('视频生成', 'Video generation'),
@@ -19,6 +21,9 @@ TOOL_LABELS = {
 }
 
 SKILL_LABELS = {
+    'study-buddy-artifacts': ('学习助手产物', 'Study Buddy artifacts', 'Umeko Desktop'),
+    'study-buddy-mindmap': ('学习助手思维导图', 'Study Buddy mind maps', 'Umeko Desktop'),
+    'study-buddy-research': ('学习助手深度研究', 'Study Buddy deep research', 'Umeko Desktop'),
     'local-image-ocr': ('本地图像 OCR', 'Local image OCR', 'Umeko'),
     'evidence-citations': ('来源与引文', 'Grounded citations', 'Nous Research · grounded-citations'),
     'office-artifacts': ('Microsoft Office', 'Microsoft Office', 'Nous Research · microsoft-office'),
@@ -64,11 +69,12 @@ BUILTINS = [
            ('直接描述工作目标，无需先选角色。', 'Describe your task without choosing a role first.'),
            'Complete the explicitly requested work using the selected folder and attachments. Preserve source files unless the user asks for changes. Deliver requested output files with submit_to_chatbox.',
            [], ('read', 'find', 'grep', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
-    recipe('study', 'bulb', 'sage', ('Study Buddy', 'Study Buddy'),
+    recipe('study', 'bulb', 'sage', ('学习助手', 'Study Buddy'),
            ('拆解难点，陪你练习和复盘。', 'Work through tricky concepts and check your understanding.'),
-           'Tutor with worked examples and short recall exercises. Start with the learner’s goal. Offer hints before revealing answers when practicing. Cite retrieved sources for factual research.',
+           'Tutor with worked examples and short recall exercises. Start with the learner’s goal. Offer hints before revealing answers when practicing. Cite retrieved sources for factual research. Use read_pdf_text first and ocr_pdf for unreadable or scanned pages when needed. If OCR is unavailable, say which pages could not be read and ask the user to configure Auxiliary vision in Settings → Multimodal.',
            [('用例子讲懂一个概念', 'Teach me a concept with an example'), ('根据我的笔记出三道练习题', 'Make three practice questions from my notes')],
-           ('read', 'web_search', 'web_fetch'), ('evidence-citations',), 'files'),
+           ('read', 'write', 'read_pdf_text', 'ocr_pdf', 'web_search', 'web_fetch', 'web_download_pdf'),
+           ('evidence-citations', 'study-buddy-artifacts', 'study-buddy-mindmap', 'study-buddy-research'), 'files'),
     recipe('office', 'file', 'blue', ('文档生成', 'Office creator'),
            ('制作 Word 文档、Excel 表格和 PowerPoint 演示。', 'Create Word documents, Excel workbooks and PowerPoint decks.'),
            'Use the Microsoft Office Skill to create real .docx, .xlsx, or .pptx deliverables. Infer the requested output format, inspect attachments as needed, check the finished artifact and deliver it with submit_to_chatbox.',

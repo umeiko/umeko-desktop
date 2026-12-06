@@ -60,7 +60,11 @@ def settle_sidebar():
 def resize_sidebar(delta, collapse=False, via_narrow=False):
     settle_sidebar()
     handle = find("sidebarResizeHandle")
-    start = handle.mapToScene(QPointF(handle.width() / 2, 210)).toPoint()
+    start = handle.mapToScene(QPointF(2, 210)).toPoint()
+    QTest.mouseMove(window, start + QPoint(40, 0))
+    QTest.mouseMove(window, start)
+    QTest.qWait(30)
+    assert handle.property('containsMouse')
     initial = find('sidebar').width()
     with patch.object(backend.store, "save", wraps=backend.store.save) as save:
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
