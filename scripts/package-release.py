@@ -18,6 +18,7 @@ from app.project_info import VERSION
 from app.sandbox_git_bash import COMPONENT_MANIFEST, component_metadata
 from macos_dmg import create_dmg
 from package_size import write_report, markdown
+from ora_plugin import build_ora_plugin
 
 
 def verify_macos_update(archive, bundle, build, checksum):
@@ -76,6 +77,7 @@ def main():
         archive = Path(str(base) + ".zip")
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(ROOT / "dist/Umeko.app"), str(archive)], check=True)
     elif sys.platform == "win32":
+        report["oraPlugin"] = build_ora_plugin(output, VERSION)
         manifest = ROOT / "dist/Umeko/_internal/runtime" / COMPONENT_MANIFEST
         if manifest.is_file():
             component = component_metadata(manifest)

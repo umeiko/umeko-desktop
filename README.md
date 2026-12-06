@@ -21,9 +21,10 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-windows-x64-a3eb2dc.zip)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-macos-arm64-a3eb2dc.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.7.20/Umeko-0.7.20-linux-x64-a3eb2dc.tar.gz)
+[![Windows x64 ZIP](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-windows-x64-a968129.zip)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-arm64-a968129.dmg)
+[![macOS Intel DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-x64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-macos-x64-a968129.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.8.0/Umeko-0.8.0-linux-x64-a968129.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
@@ -102,10 +103,16 @@ Pi web extensions use the network. Set an npm mirror, an optional `.npmrc` and a
 
 After an update downloads and passes verification, the separate Yanami installer stops all agents, installs the new version and restarts Umeko. See [Updates and recovery](docs/updating.md).
 
+## Multimodal models
+
+Open **Settings → Accounts & Providers → Multimodal model options**. Image understanding uses a vision-capable chat model or a separately configured auxiliary vision model. Image generation, speech generation, speech transcription and video generation each have a default model. Add a compatible API provider or import a provider ZIP that supports that capability.
+
+In **Speech transcription**, choose a **Speech to text** model and optionally select a configured chat model for **Text correction**. Turn on **Enable voice input**, then click the composer microphone or hold Right Alt (Right Option on macOS) while Umeko is in the foreground. Transcription fills an editable draft. The optional correction model processes the text after recording ends. See [Multimodal model options](docs-site/en/guide/providers.md#multimodal-models).
+
 ## Make it yours
 
 - **Keep a desktop companion:** the official desktop-pet Widget loads with its window hidden. Turn it on under **Settings → Agent → Plugin management → Desktop pet**. It follows task activity at a gentle pace, supports drag/click/right-click interactions, and accepts your own WebP/GIF/PNG or multi-action appearance ZIP. Agents manage it through the [Widget interface](runtime/umeko-docs/widget-plugins.md).
-- **Extend the agent:** open **Settings → Agent → Pi** to manage extensions, MCP and tools, install a package such as `pi install npm:<package>`, or open the embedded Pi in a terminal.
+- **Extend the agent.** Open the widget menu at the bottom right and select **Tools & MCP** to manage Pi extensions and tools. Use **Add MCP** there to connect a server. The embedded Pi terminal is available in **Settings → Agent → Pi**. [Connect MCP](docs-site/en/guide/skills.md#connect-mcp)
 - **Connect an account service:** build a provider ZIP with [umeko-provider-sdk](provider_dev/README.md). The [developer Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) guides an AI through the same public interface; login implementations live in plugins.
 - **Use Umeko as a gateway:** enable **Settings → API Proxy Service**, configure model aliases and create an API key for your other clients. Aliases are organized in [provider submenus with automatic Base URLs](docs/api-proxy-menus.md).
 - **Make your own theme:** custom color themes are portable JSON files. Import, update or delete them under **Settings → Appearance**, and copy a complete creation prompt from the same page. See the [theme format and example](docs/themes.md). Reply mascots react to taps, click combos and holds.
@@ -134,6 +141,29 @@ bash Start-Umeko.sh
 Install Rust 1.88 or later for packaging, then build with `./build.ps1` on Windows or `bash build.sh` on macOS/Linux. CI builds each platform on its native runner and checks the packaged app before uploading it.
 
 [Build and platform details](docs/user-guide.md#build) · [Tests](docs/user-guide.md#validation) · [CI packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
+
+## CLI (experimental)
+
+In the packaged app, open **Settings → Agent → Umeko Desktop → CLI and ACP** and click **Add CLI to PATH**. Close and reopen your terminal, then run the command for your platform in your project directory.
+
+| Platform | CLI launcher | Start a chat | Open the desktop |
+| --- | --- | --- | --- |
+| Windows | `Umeko-cli.exe` next to `Umeko.exe` | `Umeko-cli.exe` | `Umeko-cli.exe desktop` |
+| macOS | `Umeko.app/Contents/Resources/umeko` | `umeko` | `umeko desktop` |
+| Linux | `umeko` next to the `Umeko` desktop executable | `umeko` | `umeko desktop` |
+
+The terminal and desktop share the same profile, providers and Pi sessions. On Windows, substitute `Umeko-cli.exe` for `umeko` in the examples below. See [the setup screenshot and platform commands](docs-site/en/guide/cli-acp.md#add-cli-to-path).
+
+- Run `umeko session list` to find a session, then `umeko chat --resume <id>` to continue it.
+- Use `/models` to choose a model and thinking level or add a provider. Use `/compact [instructions]` to request context compaction.
+- Press **Enter** to queue a follow-up, **Ctrl+S** to steer running work, and **Ctrl+B** to view subagent status.
+- Use `umeko provider save <config.json>` for API providers and `umeko provider install <plugin.zip>` for provider plugins. See [CLI commands and provider configuration](docs-site/en/guide/cli-acp.md#cli).
+
+## ACP integration (experimental)
+
+Register Umeko as a local Agent in an editor that supports Agent Client Protocol. Set the command to the absolute path to `umeko` or `Umeko-cli.exe` on Windows and use `["acp"]` as the argument list. The editor connects over stdio and uses the Pi sessions and providers from the same Umeko profile.
+
+The adapter can create, list and resume sessions, stream text turns, cancel a turn, and switch models and thinking levels. Use an absolute working directory, match the saved directory when resuming, and pass an empty `mcpServers` array. See [ACP setup and example configuration](docs-site/en/guide/cli-acp.md#acp).
 
 ## Credits
 

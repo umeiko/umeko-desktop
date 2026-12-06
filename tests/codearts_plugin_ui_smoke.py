@@ -5,7 +5,6 @@ All profiles, Downloads and CLI state are disposable; no model calls are made.
 """
 from __future__ import annotations
 
-import copy
 from contextlib import nullcontext
 import importlib
 import json
@@ -157,29 +156,18 @@ class FakeLegacy:
         self.raw = None
 
 
-class FakeSecrets:
-    """Confine non-Windows smoke storage to memory, without OS keyring IO.
-
-    Windows keeps actual DPAPI for this flow. --memory-secrets also exercises
-    the Linux fixture path on a Windows development machine.
-    """
+def memory_protector():
+    """Exercise ProtectedSecrets with a private memory-only credential backend."""
     values = {}
 
-    def __init__(self, path):
-        self.path = Path(path)
+    def protect(value, decrypt=False, account=""):
+        if decrypt:
+            return values[value]
+        key = "fixture:" + account
+        values[key] = value
+        return key
 
-    def _read(self):
-        return copy.deepcopy(self.values.get(self.path, {}))
-
-    def get(self, name, default=None):
-        return self._read().get(name, default)
-
-    def set(self, name, value):
-        self.values.setdefault(self.path, {})[name] = copy.deepcopy(value)
-
-    def clear(self, keep_credentials=False):
-        credentials = self.get("credentials") if keep_credentials else None
-        self.values[self.path] = {"credentials": credentials} if credentials else {}
+    return protect
 
 
 def main():
@@ -191,7 +179,7 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     active, report, opened, calls, guards = None, {}, [], [], []
     memory_secrets = os.name != "nt" or "--memory-secrets" in sys.argv
-    secrets_guard = (patch("app.provider_plugins.ProtectedSecrets", FakeSecrets)
+    secrets_guard = (patch("app.provider_plugins.protect", side_effect=memory_protector())
                      if memory_secrets else nullcontext())
     with tempfile.TemporaryDirectory(prefix="codearts-f8-ui-", dir=base) as temporary:
         work = Path(temporary)
@@ -302,7 +290,6 @@ def main():
                 active.close()
             for guard in reversed(guards):
                 guard.stop()
-            FakeSecrets.values.clear()
     report.update(profilesCleaned=not work.exists(), temporaryBytesAfterCleanup=0)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

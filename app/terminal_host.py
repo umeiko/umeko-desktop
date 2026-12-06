@@ -9,6 +9,7 @@ import uuid
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QLocalServer
 
+from .legacy_history import is_history_only
 from .model_groups import GROUP_PROVIDER
 from .terminal_ipc import MAX_FRAME, encode, endpoint, frames
 from .terminal_transcript import TranscriptFeed
@@ -119,6 +120,9 @@ class TerminalHost(QObject):
         try:
             for request in frames(socket):
                 try:
+                    if request.get("op") == "delete-session":
+                        self._delete_session(socket, request)
+                        continue
                     result = self._handle(socket, request)
                     self._write(socket, {"id": request.get("id"), "result": result})
                 except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
@@ -183,13 +187,33 @@ class TerminalHost(QObject):
                     self.controller.transcriptChanged.emit()
         self._dirty(record)
 
+    def _delete_session(self, socket, request):
+        identifier = request["session"]
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ValueError("sessionId must be a non-empty string")
+        controller = self.controller
+        files = controller._session_files
+        if identifier in files.pending:
+            raise ValueError("The session already has a pending file operation")
+        saved = next((row for row in controller._sessions if row["id"] == identifier), None)
+        metadata = controller.store.data["sessionMeta"].get(identifier, {})
+        if metadata.get("pluginSession") or (saved and (is_history_only(saved) or saved.get("cowork"))):
+            raise ValueError("Only regular Umeko Pi sessions can be deleted through ACP")
+
+        def complete(error):
+            if socket in self.peers:
+                reply = {"error": error} if error is not None else {"result": {}}
+                self._write(socket, {"id": request.get("id"), **reply})
+
+        files.delete_session(identifier, complete)
+
     def _attach(self, socket, workspace, identifier, protocol):
         c = self.controller
         if identifier:
             saved = next((row for row in c._sessions if row["id"] == identifier), None)
             meta = c.store.data["sessionMeta"].get(identifier, {})
             record = c._pool.find(identifier)
-            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and saved.get("backend") == "dsh"):
+            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and is_history_only(saved)):
                 raise ValueError("No matching Umeko Pi session")
             if identifier in c._session_files.pending or identifier in c._session_files.deleted:
                 raise ValueError("The session is being removed")
@@ -491,7 +515,7 @@ class TerminalHost(QObject):
             return self._attach(socket, request.get("cwd", ""), request.get("session", ""), request.get("protocol"))
         if operation == "sessions":
             return [{key: row.get(key, "") for key in ("id", "title", "workspace", "model")}
-                    for row in c._sessions if row.get("backend") != "dsh"
+                    for row in c._sessions if not is_history_only(row)
                     and not c.store.data["sessionMeta"].get(row["id"], {}).get("pluginSession")]
         if operation == "models":
             return self._models()
@@ -500,6 +524,8 @@ class TerminalHost(QObject):
         record = self.peers[socket]
         if record is None:
             raise ValueError("Attach a session first")
+        if record.id in c._session_files.pending or record.id in c._session_files.deleted:
+            raise ValueError("The session is being removed")
         if operation == "state":
             return self._state(record, include_messages=socket not in self.tui_peers)
         if operation == "transcript" and socket in self.tui_peers:

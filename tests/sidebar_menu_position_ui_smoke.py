@@ -55,11 +55,17 @@ def evaluate(code):
     result=expression.evaluate()
     assert not expression.hasError(),expression.error().toString()
     return result[0]
+def separated(left, right):
+    left_edge = left.mapToScene(left.boundingRect().topRight()).x()
+    right_edge = right.mapToScene(right.boundingRect().topLeft()).x()
+    assert left_edge <= right_edge + 0.5, (left.objectName(), right.objectName(), left_edge, right_edge)
+
 try:
     QTest.qWait(650)
     workspace=str(Path(os.environ['UMEKO_DATA_DIR'])/'workspace');Path(workspace).mkdir()
     project=backend._ensure_project(workspace)
     backend._sessions=[{'id':f'menu-session-{i}','title':f'Context menu fixture {i:02d}','file':'','workspace':workspace} for i in range(30)]
+    backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}}
     backend._activate(backend._new_view(workspace))
     wait(lambda:find('sidebarRow_menu-session-0') is not None,'session row')
     session=window.findChild(QObject,'sessionContextMenu');project_menu=window.findChild(QObject,'projectContextMenu')
@@ -71,6 +77,17 @@ try:
     # Repositioning must also survive larger text and translated action labels.
     backend.setFontScale(2);backend.setLanguage('en');QTest.qWait(100)
     point=right_click('sidebarRow_menu-session-0');verify(session,point,False);close(session)
+    for width in (200, 240):
+        assert backend.saveSidebarLayout(width, False)
+        for language in ('zh', 'en'):
+            backend.setLanguage(language);QTest.qWait(150)
+            separated(find('sidebarSectionLabel'), find('workspaceGroupChatButton'))
+            separated(find('workspaceGroupChatButton'), find('archivedViewButton'))
+            separated(find('sidebarGlyph_'+project['id']), find('sidebarTitle_'+project['id']))
+            separated(find('sidebarTitle_'+project['id']), find('newProjectSession_'+project['id']))
+            status = find('sessionStatus_menu-session-0')
+            assert status.isVisible() and status.property('iconOnly')
+            separated(find('sidebarTitle_menu-session-0'), status)
     backend.setFontScale(1);backend.setLanguage('zh');QTest.qWait(100)
     find('projectList').positionViewAtEnd();QTest.qWait(100)
     point=right_click('sidebarRow_menu-session-29');verify(session,point,False);close(session)
