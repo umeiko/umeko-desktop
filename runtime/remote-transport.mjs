@@ -367,6 +367,7 @@ function attachSessionStream(child, socket, marker) {
   socket.once("close", () => child.kill());
   child.once("error", () => socket.destroy());
   child.once("close", () => socket.destroy());
+  child.stdin.on("error", () => socket.destroy());
   child.stdout.on("data", handleSetup);
   socket.pipe(child.stdin);
 }

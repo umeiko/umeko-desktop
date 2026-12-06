@@ -22,6 +22,7 @@ legacy="$fixture/bash-4.2"
 "$legacy/bash" --version | sed -n '1p'
 ln -s "$(command -v nc)" "$fixture/netcat/nc"
 ln -s "$(command -v cat)" "$fixture/netcat/cat"
+ln -s /bin/sh "$fixture/netcat/sh"
 
 port=30489
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"

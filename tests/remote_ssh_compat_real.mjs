@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { WebSocketServer } from "../runtime/node_modules/ws/wrapper.mjs";
@@ -16,7 +16,7 @@ function localBridge(path) {
   let child, exited;
   const output = [];
   connection._spawn = args => {
-    child = spawn("/bin/sh", ["-c", args.at(-1)], { env: { ...process.env, PATH: path }, detached: true });
+    child = spawn("/bin/sh", ["-c", "exec " + args.at(-1)], { env: { ...process.env, PATH: path }, detached: true });
     exited = once(child, "exit");
     child.stdout.on("data", bytes => output.push(bytes));
     child.stderr.on("data", bytes => process.stderr.write(bytes));
@@ -25,9 +25,14 @@ function localBridge(path) {
   return {
     connection, output,
     async ended() {
-      const [code] = await Promise.race([exited, delay(5000, undefined, { ref: false }).then(() => { throw Error("bridge did not exit"); })]);
-      assert.throws(() => process.kill(-child.pid, 0), { code: "ESRCH" });
-      return code;
+      const deadline = Date.now() + 5000;
+      await Promise.race([exited, delay(5000, undefined, { ref: false }).then(() => { throw Error("bridge did not exit"); })]);
+      while (Date.now() < deadline) {
+        try { process.kill(-child.pid, 0); }
+        catch (error) { if (error.code === "ESRCH") return; throw error; }
+        await delay(20);
+      }
+      assert.fail(`bridge process group ${child.pid} survived its SSH session`);
     },
     close() {
       connection.close();
@@ -69,7 +74,6 @@ for (const side of ["server", "client"]) {
 }
 
 test("netcat bridge marks readiness only after a real peer replies", { skip: !netcat, timeout: 15_000 }, async () => {
-  await checkBridge(netcat, "server");
   const unused = createServer();
   unused.listen(0, "127.0.0.1");
   await once(unused, "listening");
@@ -77,11 +81,19 @@ test("netcat bridge marks readiness only after a real peer replies", { skip: !ne
   unused.close();
   await once(unused, "close");
   const bridge = localBridge(netcat);
+  bridge.connection._openSocket = port => new Promise((_, reject) => {
+    // Observe the remote preamble without writing to a pipe that's closing.
+    const client = connect(port, "127.0.0.1");
+    client.on("data", () => {});
+    client.once("error", reject);
+    client.once("close", () => reject(new Error("bridge closed without a listener")));
+  });
   try {
     await assert.rejects(bridge.connection._openSessionSocket(listener(port)));
     await bridge.ended();
     assert.equal(Buffer.concat(bridge.output).length, 0);
   } finally { bridge.close(); }
+  await checkBridge(netcat, "server");
 });
 
 test("OpenSSH 8.x connects to a no-forwarding sshd and the official executor", {
