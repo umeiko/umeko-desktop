@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runRemoteProcess } from "./remote-process.mjs";
 import { Type } from "typebox";
 import { createRemoteCommands } from "./remote-command.mjs";
 import { createRemoteFiles } from "./remote-files.mjs";
@@ -71,117 +72,7 @@ function powershellUtf8Argv(script) {
   return ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(full, "utf16le").toString("base64")];
 }
 
-export async function runRemoteProcess(connection, platform, {
-  argv,
-  cwd,
-  env = {},
-  timeoutMs,
-  maxOutputBytes = 4 * 1024 * 1024,
-  onData,
-  signal,
-} = {}) {
-  signal?.throwIfAborted();
-  const info = typeof connection.waitForReady === "function"
-    ? await connection.waitForReady(signal)
-    : await connection.ready();
-  const effectivePlatform = platform || (String(info.platformOs || "").toLowerCase() === "windows" ? "windows" : "linux");
-  const home = nativePathFromUri(info.userHomeDir || info.cwd, effectivePlatform);
-  const resolvedCwd = resolveRemoteWorkspacePath(nativePathFromUri(info.cwd || info.userHomeDir, effectivePlatform), cwd || ".", {
-    platform: effectivePlatform,
-    homeDir: home,
-  });
-  const processId = `umeko-proc-${randomUUID()}`;
-  const cleanEnv = {};
-  for (const [k, v] of Object.entries(env || {})) {
-    if (typeof v === "string") cleanEnv[k] = v;
-  }
-  await connection.rpc("process/start", {
-    processId,
-    argv,
-    cwd: remotePathToUri(resolvedCwd, effectivePlatform),
-    envPolicy: { inherit: "all", ignoreDefaultExcludes: false, exclude: [], set: cleanEnv, includeOnly: [] },
-    env: cleanEnv,
-    tty: false,
-    pipeStdin: false,
-    arg0: null,
-  }, { signal, retry: false });
-
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const combinedChunks = [];
-  let totalBytes = 0;
-  let truncated = false;
-  let afterSeq = null;
-  let exited = false;
-  let exitCode = null;
-  let failure = null;
-  let timedOut = false;
-  let aborted = false;
-  const deadline = timeoutMs && timeoutMs > 0 ? Date.now() + timeoutMs : null;
-
-  const terminate = () => connection.rpc("process/terminate", { processId }, { retry: false }).catch(() => {});
-  const onAbort = () => { aborted = true; void terminate(); };
-  signal?.addEventListener("abort", onAbort, { once: true });
-
-  try {
-    while (!exited) {
-      if (signal?.aborted) {
-        aborted = true;
-        await terminate();
-        break;
-      }
-      const remaining = deadline !== null ? deadline - Date.now() : 500;
-      if (deadline !== null && remaining <= 0) {
-        timedOut = true;
-        await terminate();
-        break;
-      }
-      const waitMs = Math.max(20, Math.min(500, remaining));
-      const page = await connection.rpc("process/read", {
-        processId,
-        afterSeq,
-        maxBytes: 65536,
-        waitMs,
-      }, { signal });
-      afterSeq = page.nextSeq ?? afterSeq;
-      for (const item of page.chunks || []) {
-        const buf = Buffer.from(item.chunk, "base64");
-        if (!buf.length) continue;
-        onData?.(buf, item.stream);
-        if (totalBytes < maxOutputBytes) {
-          const slice = buf.length + totalBytes > maxOutputBytes ? buf.subarray(0, maxOutputBytes - totalBytes) : buf;
-          totalBytes += slice.length;
-          if (slice.length < buf.length) truncated = true;
-          if (item.stream === "stderr") stderrChunks.push(slice);
-          else stdoutChunks.push(slice);
-          combinedChunks.push(slice);
-        } else {
-          truncated = true;
-        }
-      }
-      if (page.failure) failure = page.failure;
-      if (page.exited || page.closed) {
-        exited = true;
-        exitCode = page.exitCode ?? (failure ? 1 : 0);
-      }
-    }
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-  }
-
-  return {
-    stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-    stderr: Buffer.concat(stderrChunks).toString("utf8"),
-    combined: Buffer.concat(combinedChunks).toString("utf8"),
-    stdoutBytes: Buffer.concat(stdoutChunks),
-    stderrBytes: Buffer.concat(stderrChunks),
-    exitCode,
-    failure,
-    timedOut,
-    aborted,
-    truncated,
-  };
-}
+export { runRemoteProcess };
 
 /**
  * List available drive roots on a Windows remote (e.g. C:\, D:\).
@@ -458,6 +349,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       }
       if (args.op === "exec") {
         let argv = Array.isArray(args.argv) && args.argv.length ? args.argv.map(String) : null;
+        const login = argv ? "env" : "shell";
         if (!argv) {
           if (typeof args.command !== "string" || !args.command.trim()) {
             return { ok: false, error: "workspace exec requires argv or command." };
@@ -466,6 +358,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         }
         const result = await runRemoteProcess(entry.connection, entry.platform, {
           argv,
+          login,
           cwd: baseCwd,
           env: args.env || {},
           timeoutMs: Number(args.timeoutMs) || 120_000,

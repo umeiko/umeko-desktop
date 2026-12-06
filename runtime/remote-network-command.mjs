@@ -73,20 +73,21 @@ fi
 /** Prepare the exec-server shell form used by remote workspace bash and !.
  * Streaming, timeout and cancellation remain with the caller.
  */
-export function prepareRemoteShellProcess(params, port, windows) {
-  if (!port || params?.env?.UMEKO_REMOTE_HTTP_PROXY || !Array.isArray(params?.argv)) return params;
+export function prepareRemoteShellProcess(params, port, windows, shellSetup = "") {
+  const useProxy = port && !params?.env?.UMEKO_REMOTE_HTTP_PROXY;
+  if ((!useProxy && !shellSetup) || !Array.isArray(params?.argv)) return params;
   const [shell] = params.argv;
   const powershell = ["powershell", "pwsh"].includes(shellName(shell));
   if (!powershell && !bourneShell(shell)) return params;
   const commandIndex = params.argv.findIndex((arg, index) => index > 0 &&
-    (powershell ? /^-(?:EncodedCommand|Command)$/i.test(arg) : ["-c", "-lc"].includes(arg)));
+    (powershell ? /^-(?:EncodedCommand|Command)$/i.test(arg) : ["-c", "-lc", "-pc", "-fc"].includes(arg)));
   if (commandIndex < 0 || typeof params.argv[commandIndex + 1] !== "string") return params;
   const argv = [...params.argv];
   const encoded = powershell && /^-EncodedCommand$/i.test(argv[commandIndex]);
   const command = encoded ? Buffer.from(argv[commandIndex + 1], "base64").toString("utf16le") : argv[commandIndex + 1];
-  const script = commandProxySetup(powershell, shell) + command;
+  const script = shellSetup + (useProxy ? commandProxySetup(powershell, shell) : "") + command;
   argv[commandIndex + 1] = encoded ? Buffer.from(script, "utf16le").toString("base64") : script;
-  return { ...params, argv, env: { ...params.env, ...commandProxyEnvironment(port, windows, shell) } };
+  return useProxy ? { ...params, argv, env: { ...params.env, ...commandProxyEnvironment(port, windows, shell) } } : { ...params, argv };
 }
 
 // POSIX sh requires function names to be shell identifiers, so apt-get needs
