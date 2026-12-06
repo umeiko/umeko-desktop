@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: root
+    objectName: "coworkHome"
     required property var service
     signal createRequested(string typeId)
     signal editTypeRequested(string typeId)
@@ -37,10 +38,7 @@ Rectangle {
         return count
     }
 
-    // Block clicks from passing through to the underlying chat canvas.
-    MouseArea { anchors.fill: parent }
-
-    // Subtle top ambient gradient wash so the empty state feels calm and crafted.
+    // Carry the banner accent into the page background.
     Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
@@ -54,6 +52,7 @@ Rectangle {
 
     ScrollView {
         id: scroller
+        objectName: "coworkHomeScroll"
         anchors.fill: parent
         clip: true
         contentWidth: availableWidth
@@ -65,7 +64,7 @@ Rectangle {
 
             ColumnLayout {
                 id: container
-                readonly property real maxContentWidth: Math.min(940, Math.max(360, parent.width - 56))
+                readonly property real maxContentWidth: Math.min(940, Math.max(0, parent.width - 56))
                 width: maxContentWidth
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
@@ -156,26 +155,14 @@ Rectangle {
                             }
                         }
 
-                        RowLayout {
+                        ActionButton {
+                            objectName: "coworkHomeNewType"
                             Layout.alignment: heroCard.width >= 640 ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
-                            spacing: 8
-
-                            ActionButton {
-                                objectName: "coworkEmptyNewType"
-                                glyph: "sliders"
-                                text: root.tr("新建大类", "New type")
-                                implicitHeight: Theme.control(38)
-                                onClicked: root.editTypeRequested("")
-                            }
-
-                            ActionButton {
-                                objectName: "coworkEmptyCreate"
-                                primary: true
-                                glyph: "plus"
-                                text: root.tr("新建 Coworker", "New coworker")
-                                implicitHeight: Theme.control(38)
-                                onClicked: root.createRequested("")
-                            }
+                            primary: true
+                            glyph: "plus"
+                            text: root.tr("新建 Coworker", "New coworker")
+                            implicitHeight: Theme.control(38)
+                            onClicked: root.editTypeRequested("")
                         }
                     }
                 }
@@ -217,6 +204,7 @@ Rectangle {
                         Item { Layout.fillWidth: true }
 
                         Text {
+                            visible: container.width > 460
                             text: root.tr("点击卡片继续协作", "Click a card to jump back in")
                             color: Theme.muted
                             font.family: Theme.fontFamily
@@ -237,20 +225,23 @@ Rectangle {
                                 id: instanceCard
                                 required property var modelData
                                 readonly property var tone: root.tonePalette(modelData.tone)
+                                readonly property bool highlighted: instanceAction.hovered || instanceAction.activeFocus
                                 objectName: "coworkInstanceCard_" + modelData.id
                                 width: instanceFlow.cardWidth
                                 height: Math.max(76, Math.round(76 * Math.max(1, Theme.fontScale)))
                                 radius: 13
-                                color: instanceMouse.containsMouse ? (Theme.dark ? Qt.lighter(Theme.surface, 1.07) : Theme.hover) : Theme.surface
-                                border.color: instanceMouse.containsMouse ? tone.border : Theme.line
+                                color: highlighted ? (Theme.dark ? Qt.lighter(Theme.surface, 1.07) : Theme.hover) : Theme.surface
+                                border.color: highlighted ? tone.border : Theme.line
                                 Behavior on color { ColorAnimation { duration: 130 } }
                                 Behavior on border.color { ColorAnimation { duration: 130 } }
 
-                                MouseArea {
-                                    id: instanceMouse
+                                AbstractButton {
+                                    id: instanceAction
                                     anchors.fill: parent
                                     hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.name: instanceCard.modelData.name
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     onClicked: root.openInstanceRequested(instanceCard.modelData.id)
                                 }
 
@@ -313,13 +304,13 @@ Rectangle {
                                         name: "arrow-right"
                                         width: Theme.icon(15)
                                         height: Theme.icon(15)
-                                        color: instanceMouse.containsMouse ? instanceCard.tone.fg : Theme.muted
-                                        opacity: instanceMouse.containsMouse ? 1 : 0.55
+                                        color: instanceCard.highlighted ? instanceCard.tone.fg : Theme.muted
+                                        opacity: instanceCard.highlighted ? 1 : 0.55
                                     }
                                 }
 
                                 HoverTip {
-                                    active: instanceMouse.containsMouse && !!instanceCard.modelData.workspace
+                                    active: instanceAction.hovered && !!instanceCard.modelData.workspace
                                     text: instanceCard.modelData.workspace || ""
                                 }
                             }
@@ -364,6 +355,7 @@ Rectangle {
                         Item { Layout.fillWidth: true }
 
                         Text {
+                            visible: container.width > 460
                             text: root.tr("选择角色卡片即可快速创建实例", "Choose a role card to create an instance")
                             color: Theme.muted
                             font.family: Theme.fontFamily
@@ -386,7 +378,7 @@ Rectangle {
                                 required property var modelData
                                 readonly property var tone: root.tonePalette(modelData.tone)
                                 readonly property int activeInstances: root.instanceCount(modelData.id)
-                                readonly property bool cardHovered: cardMouse.containsMouse || editTypeButton.hovered
+                                readonly property bool cardHovered: cardAction.hovered || cardAction.activeFocus || editTypeButton.hovered
                                 objectName: "coworkCard_" + modelData.id
                                 width: catalogFlow.cardWidth
                                 height: catalogFlow.cardHeight
@@ -408,11 +400,13 @@ Rectangle {
                                     Behavior on opacity { NumberAnimation { duration: 150 } }
                                 }
 
-                                MouseArea {
-                                    id: cardMouse
+                                AbstractButton {
+                                    id: cardAction
                                     anchors.fill: parent
                                     hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.name: root.tr("创建实例：", "Create instance: ") + typeCard.modelData.name
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     onClicked: root.createRequested(typeCard.modelData.id)
                                 }
 
@@ -514,7 +508,7 @@ Rectangle {
                                             implicitWidth: 30
                                             implicitHeight: 30
                                             opacity: typeCard.cardHovered ? 1 : 0.45
-                                            hint: root.tr("配置 Coworker 大类", "Configure Coworker type")
+                                            hint: root.tr("配置 Coworker", "Configure Coworker")
                                             Accessible.name: hint
                                             onClicked: root.editTypeRequested(typeCard.modelData.id)
                                             Behavior on opacity { NumberAnimation { duration: 140 } }
@@ -583,69 +577,6 @@ Rectangle {
                             }
                         }
 
-                        // Create custom Coworker type card
-                        Rectangle {
-                            id: customCard
-                            objectName: "coworkCardNewType"
-                            width: catalogFlow.cardWidth
-                            height: catalogFlow.cardHeight
-                            radius: 14
-                            color: customMouse.containsMouse ? Theme.accentBg : Qt.alpha(Theme.surface, Theme.dark ? 0.55 : 0.72)
-                            border.color: customMouse.containsMouse ? Theme.accent : Theme.line
-                            Behavior on color { ColorAnimation { duration: 140 } }
-                            Behavior on border.color { ColorAnimation { duration: 140 } }
-
-                            MouseArea {
-                                id: customMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.editTypeRequested("")
-                            }
-
-                            ColumnLayout {
-                                anchors.centerIn: parent
-                                width: parent.width - 36
-                                spacing: 10
-
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredWidth: 42
-                                    Layout.preferredHeight: 42
-                                    radius: 21
-                                    color: customMouse.containsMouse ? Theme.accent : Theme.accentBg
-                                    Behavior on color { ColorAnimation { duration: 140 } }
-                                    Glyph {
-                                        anchors.centerIn: parent
-                                        name: "plus"
-                                        width: Theme.icon(19)
-                                        height: Theme.icon(19)
-                                        color: customMouse.containsMouse ? Theme.buttonText : Theme.accent
-                                    }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: root.tr("自定义 Coworker", "Custom Coworker")
-                                    color: Theme.ink
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(14)
-                                    font.weight: Font.DemiBold
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: root.tr("自由组合系统提示词、Tools、Skills 与子智能体池", "Combine custom prompts, Tools, Skills and subagents")
-                                    color: Theme.muted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(11)
-                                    lineHeight: 1.4
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
                     }
                 }
             }

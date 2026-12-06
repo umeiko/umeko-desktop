@@ -5,6 +5,9 @@ import json
 import secrets
 import subprocess
 import sys
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 from urllib.parse import quote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 
@@ -18,6 +21,7 @@ from .storage import protect
 
 _DEFAULTS = {'mode': 'system', 'proxy': '', 'caFile': '', 'username': '', 'credential': ''}
 _PROXY_SCHEMES = {'http', 'https', 'socks5', 'socks5h'}
+_PDF_ROUTES = {'proxy-ip', 'proxy-dns', 'direct'}
 
 
 def _endpoint(value, schemes):
@@ -97,6 +101,8 @@ class CoworkWeb(QObject):
         self._probe_result = {}
         self._saved = self._preferences(self.b.store.data.get('coworkWebNetwork', {}))
         self._secrets = {}
+        self._pdf_routes = OrderedDict()
+        self._pdf_routes_lock = Lock()
         self.b.jobDone.connect(self._finished)
         self.b.private_server.cowork_web_route = self.route
 
@@ -169,6 +175,26 @@ class CoworkWeb(QObject):
         self.changed.emit()
         return True
 
+    def _pdf_route_preference(self, body, target, proxy, ca_file):
+        # Bound hints by origin and the current route settings. The cache is shared
+        # by Study Buddy sessions for the lifetime of this desktop process.
+        now = monotonic()
+        key = str(hash((target.scheme, target.hostname, target.port, proxy, ca_file)))
+        kind = body.get('pdfRoute')
+        with self._pdf_routes_lock:
+            if isinstance(kind, str) and kind in _PDF_ROUTES and body.get('pdfRouteKey') == key:
+                self._pdf_routes[key] = kind, now + 900
+                self._pdf_routes.move_to_end(key)
+                if len(self._pdf_routes) > 96:
+                    self._pdf_routes.popitem(last=False)
+            saved = self._pdf_routes.get(key)
+            if saved and saved[1] <= now:
+                del self._pdf_routes[key]
+                saved = None
+            if saved:
+                self._pdf_routes.move_to_end(key)
+        return {'pdfRouteKey': key, 'preferredPdfRoute': saved[0] if saved else ''}
+
     def route(self, body):
         if not isinstance(body, dict) or not isinstance(body.get('scope'), str):
             return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Invalid Cowork network scope'}
@@ -182,7 +208,7 @@ class CoworkWeb(QObject):
             return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Cowork network scope is unavailable'}
         try:
             url = body.get('url')
-            _target(url)
+            target = _target(url)
             mode = value['mode']
             route = ''
             if mode == 'system':
@@ -194,8 +220,11 @@ class CoworkWeb(QObject):
                         self._secrets = {credential: protect(credential, True)}
                     password = self._secrets[credential]
                 route = _add_credentials(value['proxy'], value['username'], password)
-            return {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode,
-                    'proxyDns': mode != 'direct' and value['proxyDns']}
+            result = {'ok': True, 'proxy': route, 'caFile': value['caFile'], 'mode': mode,
+                      'proxyDns': mode != 'direct' and value['proxyDns']}
+            if mode == 'system' and route and token == self.scope and 'pdfRoute' in body:
+                result.update(self._pdf_route_preference(body, target, route, value['caFile']))
+            return result
         except (ValueError, OSError, RuntimeError):
             # Proxy URLs and credentials may be embedded in native errors.
             return {'ok': False, 'code': 'PROXY_CONFIG', 'message': 'Unable to resolve the configured proxy. Check the system proxy, PAC and credentials.'}

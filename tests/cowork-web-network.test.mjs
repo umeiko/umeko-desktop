@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { desktopWebRoute, downloadCoworkPage, probeCoworkWeb } from "../runtime/cowork-tools.mjs";
+import { desktopWebRoute, downloadCoworkPage, downloadResearchPdf, probeCoworkWeb } from "../runtime/cowork-tools.mjs";
 
 const fixture = new URL("fixtures/cowork-tls/", import.meta.url);
 const caFile = fileURLToPath(new URL("ca.pem", fixture));
@@ -27,6 +29,77 @@ async function listen(t, server) {
   }));
   return server.address().port;
 }
+
+test("research downloads a real PDF to its own directory and keeps existing reference files", async t => {
+  const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, {"Content-Type": "application/pdf"});
+    res.end(req.url === "/paper.pdf" ? bytes : "<!doctype html><title>Not a PDF</title>");
+  });
+  const port = await listen(t, server);
+  const proxy = http.createServer();
+  proxy.on("connect", (_, socket) => {
+    const upstream = net.connect(port, "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on("close", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  const proxyPort = await listen(t, proxy);
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "study-pdf-")));
+  t.after(() => rm(folder, {recursive: true}));
+  const resolveRoute = async () => ({proxy: `http://127.0.0.1:${proxyPort}`});
+  const lookupHost = async () => [{address: "192.168.44.7", family: 4}];
+  const options = {resolveRoute, lookupHost};
+  const first = await downloadResearchPdf("http://papers.test/paper.pdf", "Paper / 研究", folder, options);
+  assert.deepEqual(await readFile(first.path), bytes);
+  assert.deepEqual(await downloadResearchPdf("http://papers.test/paper.pdf", "Paper / 研究", folder, options), first);
+  await assert.rejects(downloadResearchPdf("http://papers.test/fake.pdf", "Fake", folder, options), {code: "NOT_PDF"});
+  assert.equal((await readdir(folder)).length, 1);
+});
+
+test("research retries system-proxy routes and prefers the last verified route", async t => {
+  const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+  const target = https.createServer({key, cert}, (req, res) => {
+    res.writeHead(200, {"Content-Type":"application/pdf"});
+    res.end(req.url === "/paper.pdf" ? bytes : "<html>Not a PDF</html>");
+  });
+  const targetPort = await listen(t, target);
+  const proxy = http.createServer();
+  const tunnels = [];
+  proxy.on("connect", (req, socket) => {
+    tunnels.push(req.url);
+    if (req.url.startsWith("192.168.")) return socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    const upstream = net.connect(targetPort, "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on("close", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  const proxyPort = await listen(t, proxy);
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "study-pdf-routes-")));
+  t.after(() => rm(folder, {recursive:true}));
+  let preferredPdfRoute = "";
+  const saved = [];
+  const resolveRoute = async (_url, _signal, request) => {
+    if (request.pdfRouteKey) {
+      preferredPdfRoute = request.pdfRoute;
+      saved.push(preferredPdfRoute);
+    }
+    return {proxy:`http://127.0.0.1:${proxyPort}`, mode:"system", caFile, pdfRouteKey:"key", preferredPdfRoute};
+  };
+  const options = {resolveRoute, lookupHost:async () => [{address:"192.168.44.7", family:4}]};
+  const url = `https://wiki.cowork.test:${targetPort}`;
+  await downloadResearchPdf(url + "/paper.pdf", "Paper", folder, options);
+  assert.deepEqual(tunnels, [`192.168.44.7:${targetPort}`, `wiki.cowork.test:${targetPort}`]);
+  await downloadResearchPdf(url + "/paper.pdf", "Paper", folder, options);
+  assert.deepEqual(tunnels.slice(2), [`wiki.cowork.test:${targetPort}`]);
+  assert.deepEqual(saved, ["proxy-dns", "proxy-dns"]);
+  await assert.rejects(downloadResearchPdf(url + "/fake.pdf", "Fake", folder, options), {code:"NOT_PDF"});
+  assert.equal(saved.length, 2, "HTML should never update the cached route");
+});
 
 test("Cowork fetches intranet sites without an allowlist and verifies the TLS host through a proxy", async t => {
   const headers = [], tunnels = [], routes = [];
@@ -89,7 +162,8 @@ test("Cowork fetches intranet sites without an allowlist and verifies the TLS ho
   await assert.rejects(downloadCoworkPage(url.origin + "/downgrade", options), {code:"TLS_DOWNGRADE"});
   await assert.rejects(downloadCoworkPage(url.origin + "/reserved", options), {code:"ADDRESS_DENIED"});
 
-  const fakeDns = async () => [{address:"198.18.0.22",family:4},{address:"::ffff:0:c612:16",family:6}];
+  const fakeDns = async () => [{address:"198.18.0.22",family:4},{address:"::ffff:0:c612:16",family:6},
+    {address:"2001:2::a4",family:6}];
   const fallback = {...options, lookupHost:fakeDns, steps:[],
     resolveRoute:async requested => ({...await options.resolveRoute(requested), proxyDns:true})};
   assert.equal((await downloadCoworkPage(url.origin + "/page", fallback)).body, "Enterprise notes");

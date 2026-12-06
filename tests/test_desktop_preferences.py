@@ -80,7 +80,7 @@ class DesktopPreferencesTests(unittest.TestCase):
     def test_defaults_normalization_and_pre_application_read(self):
         self.assertEqual(normalize(None), DEFAULTS)
         self.assertEqual(normalize({'autoOpenSubmissions':1,'webDisplay':[],'chatWidthHints':0,
-                                    'disableDxgiVblankThread':'true'}), DEFAULTS)
+                                    'disableDxgiVblankThread':'true','showVoiceInputButton':0}), DEFAULTS)
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             self.assertEqual(startup_settings(), DEFAULTS)
             store = Store(Path(temp))
@@ -90,11 +90,13 @@ class DesktopPreferencesTests(unittest.TestCase):
             self.assertEqual(startup_settings(), expected)
             self.assertEqual(Store(Path(temp)).data['desktop'], expected)
             store.data['desktop']['composerSuggestions'] = False
+            store.data['desktop']['showVoiceInputButton'] = False
             store.save()
             self.assertFalse(Store(Path(temp)).data['desktop']['composerSuggestions'])
+            self.assertFalse(startup_settings()['showVoiceInputButton'])
         for value in ([], {'unknown':True}, {'autoOpenSubmissions':'false'}, {'webDisplay':'unsafe'},
                       {'chatWidthHints':'false'}, {'chatWidthHints':0}, {'disableDxgiVblankThread':1},
-                      {'composerSuggestions': 'false'}):
+                      {'composerSuggestions': 'false'}, {'showVoiceInputButton': 'false'}):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_patch(value)
 
     def test_graphics_compatibility_applies_from_saved_settings_on_windows_startup(self):
