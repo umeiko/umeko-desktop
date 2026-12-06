@@ -11,7 +11,7 @@ from http.cookies import SimpleCookie
 from . import ProviderError
 from .errors import format_http_error, safe_text
 from .compatibility import compatible_open
-from .network import CancellableHTTPHandler, CancellableHTTPSHandler, proxy_handler, tls_context, trace, TracedResponse, secret_values
+from .network import CancellableHTTPHandler, CancellableHTTPSHandler, RequestCancelled, proxy_handler, tls_context, trace, TracedResponse, secret_values
 
 
 def response_cookies(headers):
@@ -116,6 +116,8 @@ class HttpSession:
                 error.close()
             raise ProviderError(format_http_error(error.code, record['response']['body'], error.headers,
                                                  request_secrets)) from None
+        except RequestCancelled:
+            raise
         except OSError as error:
             record['exception'] = traceback.format_exc()
             if isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError):

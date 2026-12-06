@@ -425,7 +425,12 @@ class Gateway:
 
     @staticmethod
     def _completion(events):
-        data = collect_openai(events)
+        iterator = iter(events)
+        try:
+            data = collect_openai(iterator)
+        finally:
+            if hasattr(iterator, "close"):
+                iterator.close()
         msg, usage = data["choices"][0]["message"], data.get("usage", {})
         calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")

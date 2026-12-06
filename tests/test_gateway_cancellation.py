@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from app.gateway import Gateway, LocalServer
 from app.model_groups import GROUP_MODEL
+from umeko_provider_sdk import ProviderError
 from umeko_provider_sdk.http import HttpSession
 from umeko_provider_sdk.streaming import response_events
 
@@ -18,7 +19,7 @@ from umeko_provider_sdk.streaming import response_events
 class GatewayCancellationTests(unittest.TestCase):
     def cancel_request(self, api, phase, *, group=False, stream=True):
         ready, disconnected = threading.Event(), threading.Event()
-        calls = []
+        calls, plugin_retries = [], []
         events = {
             "openai": [{"choices": [{"delta": {"content": "started"}}]}],
             "responses": [{"type": "response.output_text.delta", "delta": "started"}],
@@ -66,8 +67,16 @@ class GatewayCancellationTests(unittest.TestCase):
             session = HttpSession([base], environment_proxy=False)
 
             def plugin_events(_, model, messages, tools, max_tokens, parameters):
-                with session.request(base + "/chat/completions", method="POST",
-                                     data={"model": model, "messages": messages}) as response:
+                def open_response():
+                    return session.request(base + "/chat/completions", method="POST",
+                                           data={"model": model, "messages": messages})
+
+                try:
+                    response = open_response()
+                except ProviderError:
+                    plugin_retries.append(model)
+                    response = open_response()
+                with response:
                     yield from response_events(response)
 
             gateway = Gateway(SimpleNamespace(directory=Path(directory), data=settings), None,
@@ -95,6 +104,7 @@ class GatewayCancellationTests(unittest.TestCase):
                     server.close()
                     failure.assert_not_called()
                     self.assertEqual(calls, ["primary"])
+                    self.assertEqual(plugin_retries, [])
             finally:
                 server.close()
                 upstream.shutdown()
@@ -109,3 +119,19 @@ class GatewayCancellationTests(unittest.TestCase):
     def test_group_and_nonstream_cancel(self):
         self.cancel_request("openai", "body", group=True)
         self.cancel_request("openai", "headers", stream=False)
+
+    def test_nonstream_completion_closes_suspended_events_on_error(self):
+        closed = []
+
+        def events():
+            try:
+                yield {"error": {"message": "fixture failure"}}
+                self.fail("Collection must stop at the error event")
+            finally:
+                closed.append(True)
+
+        iterator = events()
+        self.addCleanup(iterator.close)
+        with self.assertRaisesRegex(ValueError, "fixture failure"):
+            Gateway._completion(iterator)
+        self.assertEqual(closed, [True])
