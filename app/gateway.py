@@ -438,20 +438,30 @@ class Gateway:
                                   if key != '_umeko_anthropic_prompt'}}
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
+                image_session = (parameters or {}).get('_umeko_image_session')
+                anthropic_prompt = (parameters or {}).get('_umeko_anthropic_prompt', {})
+                native_messages = anthropic_prompt.get('messages') if image_session and p['api'] == 'anthropic' else None
+
                 def open_events(projected):
                     extra = {}
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
                         extra["first_packet_timeout"] = first_packet_timeout
-                    transport = self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra)
+                    outbound_parameters = parameters
+                    if native_messages is not None:
+                        if projected is not native_messages:
+                            outbound_parameters = {**parameters, '_umeko_anthropic_prompt': {
+                                **anthropic_prompt, 'messages': projected}}
+                        projected = messages
+                    transport = self._events(alias, projected, tools, max_tokens, provider_id, outbound_parameters, **extra)
                     for event in normalize_openai_events(transport):
                         if event.get('error'):
                             raise ValueError(json.dumps(event, ensure_ascii=False))
                         yield event
-                image_session = (parameters or {}).get('_umeko_image_session')
                 if image_session:
-                    yield from self.context_images.events(image_session, messages, records, open_events)
+                    image_messages = native_messages if native_messages is not None else messages
+                    yield from self.context_images.events(image_session, image_messages, records, open_events)
                 else:
                     yield from open_events(messages)
             self.diagnostics.compatibility(p, request, records)

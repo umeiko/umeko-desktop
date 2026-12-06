@@ -28,18 +28,29 @@ def _blocks(content):
     return content or []
 
 
-def anthropic_cache_blocks(body):
+def _anthropic_top_level_blocks(body):
     yield from body.get("tools") or []
     yield from _blocks(body.get("system"))
     for message in body.get("messages", []):
         yield from _blocks(message.get("content"))
 
 
+def _with_tool_result_blocks(blocks):
+    for block in blocks:
+        yield block
+        if block.get("type") == "tool_result":
+            yield from _with_tool_result_blocks(_blocks(block.get("content")))
+
+
+def anthropic_cache_blocks(body):
+    yield from _with_tool_result_blocks(_anthropic_top_level_blocks(body))
+
+
 def add_anthropic_cache_control(body):
     if "cache_control" in body:
         return False
-    blocks = list(anthropic_cache_blocks(body))
-    if sum(block.get("cache_control") is not None for block in blocks) >= 4:
+    blocks = list(_anthropic_top_level_blocks(body))
+    if sum(block.get("cache_control") is not None for block in _with_tool_result_blocks(blocks)) >= 4:
         return False
     last = next((block for block in reversed(blocks)
                  if block.get("type") not in ("thinking", "redacted_thinking")
@@ -73,6 +84,16 @@ def openai_usage_to_anthropic(usage):
     return result
 
 
+_ANTHROPIC_COUNTERS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def _merge_cumulative_usage(usage, latest, fields):
+    for key in fields:
+        value = latest.get(key)
+        if isinstance(value, (int, float)):
+            usage[key] = max(value, usage.get(key, value))
+
+
 def anthropic_events_to_openai(events):
     yield from normalize_openai_events(_anthropic_events_to_openai(events))
 
@@ -86,7 +107,7 @@ def _anthropic_events_to_openai(events):
             raise upstream_error(event)
         delta = {}
         if kind == "message_start":
-            usage.update(event["message"].get("usage") or {})
+            _merge_cumulative_usage(usage, event["message"].get("usage") or {}, _ANTHROPIC_COUNTERS)
             delta = {"role": "assistant"}
         elif kind == "content_block_start" and event["content_block"]["type"] == "tool_use":
             block = event["content_block"]
@@ -107,7 +128,7 @@ def _anthropic_events_to_openai(events):
             reason = event["delta"].get("stop_reason")
             if reason or finish is None:
                 finish = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls"}.get(reason, "stop")
-            usage.update({k: v for k, v in (event.get("usage") or {}).items() if v is not None})
+            _merge_cumulative_usage(usage, event.get("usage") or {}, _ANTHROPIC_COUNTERS)
         elif kind == "message_stop":
             break
         elif event.get("content") is not None:
@@ -132,9 +153,11 @@ def _anthropic_events_to_openai(events):
 def openai_events_to_anthropic(events, model, message_id):
     yield {"type": "message_start", "message": {"id": message_id, "type": "message", "role": "assistant", "model": model, "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}}
     blocks, tools, next_index, text_index, thinking_index = [], {}, 0, None, None
-    finish, usage = "end_turn", {}
+    finish, usage, cache_details = "end_turn", {}, {}
     for event in normalize_openai_events(events):
-        usage.update(event.get("usage") or {})
+        latest = event.get("usage") or {}
+        _merge_cumulative_usage(usage, latest, ("prompt_tokens", "completion_tokens"))
+        _merge_cumulative_usage(cache_details, latest.get("prompt_tokens_details") or {}, ("cached_tokens", "cache_write_tokens"))
         for choice in event.get("choices", []):
             delta = choice.get("delta") or choice.get("message") or {}
             thinking = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("reasoning_text")
@@ -160,5 +183,6 @@ def openai_events_to_anthropic(events, model, message_id):
                 finish = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}.get(choice["finish_reason"], "end_turn")
     for index in blocks:
         yield {"type": "content_block_stop", "index": index}
-    yield {"type": "message_delta", "delta": {"stop_reason": finish, "stop_sequence": None}, "usage": openai_usage_to_anthropic(usage)}
+    yield {"type": "message_delta", "delta": {"stop_reason": finish, "stop_sequence": None},
+           "usage": openai_usage_to_anthropic({**usage, "prompt_tokens_details": cache_details})}
     yield {"type": "message_stop"}
