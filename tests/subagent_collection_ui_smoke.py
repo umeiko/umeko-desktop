@@ -165,6 +165,13 @@ try:
     assert grid.property("count") == 80
     assert grid.property("columns") >= 2
     assert grid.property("contentHeight") > grid.height()
+    matrix_tile = find("matrixSubagent_collection-0")
+    matrix_title = matrix_tile.findChild(QObject, "subagentTitle_collection-0")
+    assert matrix_title is not None
+    backend.subagents.merge(record, {"id": "collection-0", "status": "completed"})
+    wait(lambda: "已完成" in matrix_title.property("text"), "Matrix tile did not update its status")
+    assert find("matrixSubagent_collection-0") == matrix_tile
+    backend.subagents.merge(record, {"id": "collection-0", "status": "running"})
     click("subagentGroupCard")
     wait(lambda: not matrix.property("visible"), "Second click did not close the matrix")
     click("subagentGroupCard")

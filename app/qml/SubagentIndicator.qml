@@ -34,9 +34,11 @@ ActionButton {
                 ScrollBar.vertical: ScrollBar {}
                 delegate: SubagentTile {
                     required property QtObject agentEntry
-                    objectName: "activeSubagent_" + agent.id
-                    width: list.width; height: Theme.control(74); agent: agentEntry.fields; showStatus: true
-                    onActivated: { menu.close(); backend.subagents.open(agent.id) }
+                    objectName: "activeSubagent_" + (agent?.id || "")
+                    width: list.width; height: Theme.control(74)
+                    agent: agentEntry ? agentEntry.fields : ({})
+                    showStatus: true
+                    onActivated: if (agent?.id) { menu.close(); backend.subagents.open(agent.id) }
                 }
             }
         }
