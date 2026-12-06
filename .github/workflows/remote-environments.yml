@@ -19,6 +19,9 @@ on:
       - 'umeko-plugins/**'
       - 'tests/remote_environments_real.py'
       - 'tests/remote_workdir_real.py'
+      - 'tests/remote_login_probe.mjs'
+      - 'tests/remote_ssh_compat_real.mjs'
+      - 'scripts/ci-ssh-*.bash'
       - 'tests/fixtures/remote_ssh_shim.py'
       - 'main.py'
       - '.github/workflows/remote-environments.yml'
@@ -33,6 +36,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  old-openssh:
+    name: OpenSSH 8.x and Bash 4.2 compatibility
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+      - name: Install the runtime and isolated SSH dependencies
+        run: |
+          npm ci --prefix runtime --ignore-scripts
+          sudo apt-get update
+          sudo apt-get install -y openssh-server netcat-openbsd
+      - name: Exercise the actual SSH client, Bash build, and official executor
+        run: bash scripts/ci-ssh-compat.bash
   linux-real-ssh:
     name: Linux musl exec-server and real SSH
     runs-on: ubuntu-24.04

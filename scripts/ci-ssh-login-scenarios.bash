@@ -40,6 +40,12 @@ open_tunnel ci-remote-forward 30483 30981 || result=1
 open_tunnel ci-key-restricted 30484 30981 || result=1
 
 assets="$PWD/runtime/releases/coding-1.5.2/remote-exec-assets"
+getconf ARG_MAX
+for test_case in 'ci-bash umekobash' 'ci-timeout umekotimeout' 'ci-noise-success umekosuccess'; do
+  read -r host user <<<"$test_case"
+  node tests/remote_login_probe.mjs "$assets" "$host" "/home/$user" |
+    tee "$RUNNER_TEMP/ssh-login/$host-capture.log" || result=1
+done
 for policy in ci-bash ci-no-forward; do
   node tests/remote_ssh_recovery_real.mjs "$policy" /home/umekobash "$RUNNER_TEMP/recovery-$policy" "$assets" |
     tee "$RUNNER_TEMP/ssh-login/recovery-$policy.log" || result=1
@@ -72,4 +78,26 @@ run_case ci-key-restricted umekobash ''
 .venv/bin/python tests/remote_environments_real.py --source --host ci-noise --platform linux \
   --run-dir "$RUNNER_TEMP/ci-noise-files" --remote-root /home/umekonoise/work \
   --payload-mib 50 --long-seconds 45 --outage-seconds 30 || result=1
+
+for host in ci-no-forward ci-remote-forward ci-key-restricted; do
+  .venv/bin/python tests/remote_environments_real.py --source --host "$host" --platform linux \
+    --run-dir "$RUNNER_TEMP/$host-files" --remote-root /home/umekobash/work \
+    --payload-mib 50 --long-seconds 45 --outage-seconds 30 || result=1
+done
+
+# Install into the independent test account after its other login scenarios.
+installer="$fixture/nvm-install.sh"
+curl --fail --location --silent --show-error \
+  https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh --output "$installer"
+chmod a+r "$installer"
+version="$(node --version)"
+node_root="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
+sudo -H -u umekobash mkdir -p /home/umekobash/.nvm
+sudo -H -u umekobash env METHOD=script PROFILE=/home/umekobash/.bashrc NVM_DIR=/home/umekobash/.nvm bash "$installer"
+versions=/home/umekobash/.nvm/versions/node
+sudo -H -u umekobash mkdir -p "$versions"
+sudo -H -u umekobash ln -s "$node_root" "$versions/$version"
+ssh -o BatchMode=yes ci-bash "exec /bin/bash -lic 'nvm use --silent $version && node --version'" </dev/null
+node tests/remote_login_probe.mjs "$assets" ci-bash /home/umekobash "$version" |
+  tee "$RUNNER_TEMP/ssh-login/nvm-functions.log" || result=1
 exit "$result"

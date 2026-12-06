@@ -257,14 +257,14 @@ function watchLocalForward(localPort, remotePort) {
   return {
     feed(data) {
       if (settled !== undefined) return;
-      const lines = (partial + data).split("\n");
+      const lines = (partial + data).split(/\r?\n/);
       partial = lines.pop().slice(-8192);
       for (const line of lines) {
         if (line.includes(request)) {
           waitingForChannel = true;
           continue;
         }
-        const opened = /^debug1: channel (\d+): new direct-tcpip\b/.exec(line);
+        const opened = /^debug1: channel (\d+): new (?:\[direct-tcpip\]|direct-tcpip \[direct-tcpip\])(?:\s|$)/.exec(line);
         if (waitingForChannel && opened) {
           channel = opened[1];
           waitingForChannel = false;
@@ -305,19 +305,42 @@ function sshSessionScript(platform, port, marker) {
   ].join("\n");
   const script = [
     'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit',
+    'reader= writer= stopped=',
+    'stop_copies() {',
+    '  local pid',
+    '  for pid in "$reader" "$writer"; do',
+    '    [ -z "$pid" ] || kill "$pid" 2>/dev/null || :',
+    '  done',
+    '}',
+    'trap \'stopped=1; stop_copies\' USR1 HUP INT TERM',
+    'trap \'trap "" USR1; stop_copies; wait 2>/dev/null || :\' EXIT',
+    'copy_stream() {',
+    '  local child= interrupted=',
+    '  trap \'interrupted=1; [ -z "$child" ] || kill "$child" 2>/dev/null || :\' TERM',
+    '  cat <&0 &',
+    '  child=$!',
+    '  [ -z "$interrupted" ] || kill "$child" 2>/dev/null || :',
+    '  wait "$child" || :',
+    '  if [ -n "$interrupted" ]; then',
+    '    wait "$child" 2>/dev/null || :',
+    '  else',
+    '    kill -USR1 "$$" 2>/dev/null || :',
+    '  fi',
+    '}',
     'printf "%s\\n" "$2"',
     "exec 4<&0",
-    "cat <&3 &",
+    "copy_stream <&3 &",
     "reader=$!",
-    "cat <&4 >&3 &",
+    "copy_stream <&4 >&3 &",
     "writer=$!",
-    'trap \'kill "$reader" "$writer" 2>/dev/null || true\' EXIT',
-    'wait -n "$reader" "$writer"',
+    '[ -n "$stopped" ] || wait || :',
   ].join("\n");
   return [
     "if command -v bash >/dev/null 2>&1; then exec bash -pc " + quoteSh(script) + " sh " + port + " " + quoteSh(marker) + "; fi",
-    "printf '%s\\n' " + quoteSh(marker),
-    "exec nc 127.0.0.1 " + port,
+    // Netcat has no portable connected signal. Its first line is the
+    // WebSocket server's HTTP status line, which must be forwarded verbatim.
+    "nc 127.0.0.1 " + port + ' | { IFS= read -r status || exit 1; printf "%s\\n%s\\n" ' +
+      quoteSh(marker) + ' "$status"; exec cat; }',
   ].join("\n");
 }
 
@@ -382,6 +405,8 @@ export class RemoteConnection {
   }
 
   async setNetworkMode(mode, signal) {
+    signal?.throwIfAborted();
+    if (this.useSshSession && mode === "on") return serverNetwork(reverseForwardDenied);
     if (this.networkMode !== mode) {
       this.networkMode = mode;
       this.refreshNetwork();
@@ -610,6 +635,7 @@ rm -f ${quoteSh(temporary)}`;
       child.stderr.on("data", data => {
         if (this.tunnel === child) this.tunnelDiagnostics = (this.tunnelDiagnostics + data).slice(-8192);
       });
+      child.once("exit", () => { if (this.tunnel === child) { this.tunnel = null; this._lost(); } });
       attachSessionStream(child, socket, marker);
     });
     try {

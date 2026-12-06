@@ -389,7 +389,11 @@ class WorkdirAcceptance:
                 ('conda', 'conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"', '/home/umekobash/test-env'),
                 ('lmod', 'module load probe && printf "%s\\n" "$UMEKO_MODULE_PROBE"', 'module_loaded'),
             ],
-            'zsh': [('zprofile', 'login_probe', 'login_probe'), ('zshrc', 'zshrc_probe', 'zshrc_probe')],
+            'zsh': [
+                ('zprofile', 'login_probe', 'login_probe'),
+                ('zshrc', 'zshrc_probe', 'zshrc_probe'),
+                ('conda', 'conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"', '/home/umekozsh/test-env'),
+            ],
             'sh': [('profile', 'login_probe', 'login_probe')],
             'noise': [('startup', 'pwd; printf "clean_stdout\\n"; exit 7', 'clean_stdout')],
         }

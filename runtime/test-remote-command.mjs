@@ -58,7 +58,7 @@ const connection = {
       }
       case 'fs/close': await handles.get(params.handleId).close(); handles.delete(params.handleId); return {};
       case 'process/start': {
-        if (params.argv[0] === '/usr/bin/timeout') {
+        if (params.argv.slice(1, 4).join(' ') === '-i -l -c') {
           loginCaptures.add(params.processId);
           return { processId: params.processId };
         }
@@ -91,7 +91,7 @@ const connection = {
           bootstrapReads++;
           if (bootstrapReads === 1) return { chunks: [{ seq: 0, stream: 'stderr', chunk: Buffer.from('loader diagnostic 8009001d').toString('base64') }], nextSeq: 0, exited: false, exitCode: null };
           assert.equal(params.afterSeq, 0);
-          return { chunks: [], nextSeq: 0, exited: true, exitCode: 1 };
+          return { chunks: [], nextSeq: 0, exited: true, closed: true, exitCode: 1 };
         }
         return { chunks: [], exited: false, exitCode: null };
       }
@@ -233,7 +233,7 @@ console.log(JSON.stringify({ test: 'early launcher stderr then nonzero exit', re
         files.set(uri + '/output', Buffer.from(text)); files.set(uri + '/exit', Buffer.from('0'));
         return {};
       }
-      if (method === 'process/read') return { chunks: [], exited: true, exitCode: 0 };
+      if (method === 'process/read') return { chunks: [], exited: true, closed: true, exitCode: 0 };
       if (method === 'fs/readFile') {
         if (!files.has(params.path)) throw new Error('ENOENT');
         return { dataBase64: files.get(params.path).toString('base64') };

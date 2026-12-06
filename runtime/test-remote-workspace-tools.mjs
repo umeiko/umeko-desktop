@@ -100,7 +100,7 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
         return {};
       }
       if (method === "process/start") {
-        if (params.argv[0] === "/usr/bin/timeout") return { processId: params.processId };
+        if (params.argv.slice(1, 4).join(" ") === "-i -l -c") return { processId: params.processId };
         processCalls.push(params);
         const result = processHandler
           ? await processHandler(params)
@@ -118,7 +118,7 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
           if (proc.stdout) chunks.push({ stream: "stdout", chunk: Buffer.from(proc.stdout, "utf8").toString("base64"), seq: 1 });
           if (proc.stderr) chunks.push({ stream: "stderr", chunk: Buffer.from(proc.stderr, "utf8").toString("base64"), seq: 2 });
         }
-        return { chunks, nextSeq: 3, exited: true, exitCode: proc.exitCode ?? 0 };
+        return { chunks, nextSeq: 3, exited: true, closed: true, exitCode: proc.exitCode ?? 0 };
       }
       if (method === "process/terminate") return {};
       throw new Error(`Unexpected RPC: ${method}`);

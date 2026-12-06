@@ -3,6 +3,12 @@ import { nativePathFromUri, remotePathToUri, resolveRemoteWorkspacePath } from "
 
 const loginEnvironments = new WeakMap();
 const shellLocalVariables = /^(?:PWD|OLDPWD|SHLVL|_|BASH_ENV|ENV|BASH_FUNC_.*|UMEKO_REMOTE_HTTP_PROXY|UMEKO_LOGIN_FUNCTIONS_\d+)$/;
+const loginCaptureTimeoutMs = 10_000;
+const outputDrainTimeoutMs = 10_000;
+const outputReadWaitMs = 500;
+const loginFunctionLimitBytes = 256 * 1024;
+const linuxMinArgumentBytes = 128 * 1024;
+const argumentReserveBytes = 32 * 1024;
 
 export function remoteLoginShell(info) {
   const reported = typeof info.shell === "string" ? info.shell : info.shell?.path;
@@ -15,34 +21,44 @@ async function captureLogin(connection, info, shell) {
   const boundary = randomUUID();
   const marker = label => "\0" + boundary + "-" + label + "\0";
   const emit = label => "command printf '\\0%s\\0' '" + boundary + "-" + label + "'";
-  const captureFunctions = shell.endsWith("/bash")
-    ? "{ builtin declare -f; command printf 'builtin '; builtin shopt -p extglob || :; }"
-    : shell.endsWith("/zsh") ? "builtin functions" : ":";
+  const bash = shell.endsWith("/bash");
+  const functionsCommand = bash ? "builtin declare -f" : shell.endsWith("/zsh") ? "builtin functions" : ":";
   const capture = [
     emit("environment") + " && command -p env -0 || exit",
-    emit("functions") + " && " + captureFunctions + " || exit",
+    emit("functions"),
+    `command -p getconf ARG_MAX 2>/dev/null || command printf '%s\\n' ${linuxMinArgumentBytes}`,
+    ...(bash ? ["builtin shopt -p extglob || :"] : []),
+    `${functionsCommand} | command -p head -c ${loginFunctionLimitBytes + 1} || :`,
     emit("end"),
   ].join("\n");
   const result = await runRemoteProcess(connection, "linux", {
-    argv: ["/usr/bin/timeout", "--signal=KILL", "10s", shell, "-i", "-l", "-c", capture],
+    argv: [shell, "-i", "-l", "-c", capture],
     cwd: nativePathFromUri(info.userHomeDir || info.cwd, "linux"),
-    timeoutMs: 10_000,
-    drain: true,
+    timeoutMs: loginCaptureTimeoutMs,
+    retryRead: false,
   });
   const start = marker("environment"), middle = marker("functions"), end = marker("end");
   const first = result.stdout.indexOf(start);
   const second = result.stdout.indexOf(middle, first + start.length);
   const last = result.stdout.indexOf(end, second + middle.length);
   if (first < 0 || second < 0 || last < 0 || result.truncated || result.timedOut) return null;
+  const exported = result.stdout.slice(first + start.length, second);
   const env = Object.create(null);
-  for (const entry of result.stdout.slice(first + start.length, second).split("\0")) {
+  for (const entry of exported.split("\0")) {
     const equal = entry.indexOf("=");
     if (equal <= 0) continue;
     const name = entry.slice(0, equal);
     if (!shellLocalVariables.test(name)) env[name] = entry.slice(equal + 1);
   }
-  const functions = result.stdout.slice(second + middle.length, last);
-  return { env, functions };
+  let functions = result.stdout.slice(second + middle.length, last);
+  const newline = functions.indexOf("\n");
+  const argMax = Number(functions.slice(0, newline)) || linuxMinArgumentBytes;
+  functions = functions.slice(newline + 1);
+  const extglob = bash && functions.startsWith("shopt -s extglob\n");
+  if (bash) functions = functions.replace(/^shopt -[su] extglob\n/, "");
+  const environmentBudget = argMax - Buffer.byteLength(exported) - argumentReserveBytes;
+  if (Buffer.byteLength(functions) > Math.min(loginFunctionLimitBytes, environmentBudget)) functions = "";
+  return { env, functions, extglob };
 }
 
 export async function remoteLoginEnvironment(connection, info, signal) {
@@ -51,10 +67,12 @@ export async function remoteLoginEnvironment(connection, info, signal) {
   signal?.throwIfAborted();
   let saved = loginEnvironments.get(connection);
   if (!saved || saved.generation !== connection.sessionGeneration) {
-    saved = {
-      generation: connection.sessionGeneration,
-      promise: captureLogin(connection, info, shell).catch(() => null),
-    };
+    const entry = { generation: connection.sessionGeneration };
+    entry.promise = captureLogin(connection, info, shell).catch(() => {
+      if (loginEnvironments.get(connection) === entry) loginEnvironments.delete(connection);
+      return null;
+    });
+    saved = entry;
     loginEnvironments.set(connection, saved);
   }
   if (!signal) return saved.promise;
@@ -88,9 +106,10 @@ export function restoreShellFunctions(shell, login, env) {
     env[name] = values.slice(offset, offset + 15_000).join("");
   }
   // Completion functions can contain extended glob patterns. Enable the parser
-  // for their definitions; the final shopt line restores the captured setting.
+  // for their definitions, then restore the setting even if eval fails.
   return setup + (bash ? "builtin shopt -s extglob\n" : "") + 'eval "unset ' + names.join(" ") + '\n' +
-    names.map(name => "$" + "{" + name + "}").join("") + '" >/dev/null 2>&1\n';
+    names.map(name => "$" + "{" + name + "}").join("") + '" >/dev/null 2>&1 || :\n' +
+    (bash && !login.extglob ? "builtin shopt -u extglob\n" : "");
 }
 
 export async function runRemoteProcess(connection, platform, {
@@ -102,7 +121,7 @@ export async function runRemoteProcess(connection, platform, {
   onData,
   signal,
   login,
-  drain = false,
+  retryRead = true,
 } = {}) {
   signal?.throwIfAborted();
   const info = typeof connection.waitForReady === "function"
@@ -130,7 +149,7 @@ export async function runRemoteProcess(connection, platform, {
     processId,
     argv,
     cwd: remotePathToUri(resolvedCwd, effectivePlatform),
-    envPolicy: { inherit: "all", ignoreDefaultExcludes: false, exclude: [], set: cleanEnv, includeOnly: [] },
+    envPolicy: { inherit: "all", ignoreDefaultExcludes: false, exclude: [], set: {}, includeOnly: [] },
     env: cleanEnv,
     tty: false,
     pipeStdin: false,
@@ -143,37 +162,42 @@ export async function runRemoteProcess(connection, platform, {
   let totalBytes = 0;
   let truncated = false;
   let afterSeq = null;
-  let exited = false;
+  let closed = false;
+  let drainDeadline = Infinity;
   let exitCode = null;
   let failure = null;
   let timedOut = false;
   let aborted = false;
-  const deadline = timeoutMs && timeoutMs > 0 ? Date.now() + timeoutMs : null;
-
-  const terminate = () => connection.rpc("process/terminate", { processId }, { retry: false }).catch(() => {});
-  const onAbort = () => { aborted = true; void terminate(); };
-  signal?.addEventListener("abort", onAbort, { once: true });
-
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : Infinity;
+  const terminate = () => connection.rpc("process/terminate", { processId }, {
+    retry: false, wait: false, signal: AbortSignal.timeout(outputReadWaitMs),
+  }).catch(() => {});
+  let terminateProcess = false;
   try {
-    while (!exited) {
+    for (;;) {
       if (signal?.aborted) {
         aborted = true;
-        await terminate();
+        terminateProcess = true;
         break;
       }
-      const remaining = deadline !== null ? deadline - Date.now() : 500;
-      if (deadline !== null && remaining <= 0) {
-        timedOut = true;
-        await terminate();
+      const remaining = closed ? Infinity : Math.min(deadline, drainDeadline) - Date.now();
+      if (remaining <= 0) {
+        timedOut = deadline <= drainDeadline;
+        if (!timedOut) truncated = true;
+        terminateProcess = true;
         break;
       }
-      const waitMs = Math.max(20, Math.min(500, remaining));
-      const page = await connection.rpc("process/read", {
-        processId,
-        afterSeq,
-        maxBytes: 65536,
-        waitMs,
-      }, { signal });
+      const waitMs = Math.min(outputReadWaitMs, remaining);
+      const readTimeout = Number.isFinite(remaining) ? AbortSignal.timeout(remaining) : null;
+      const readSignal = signal && readTimeout ? AbortSignal.any([signal, readTimeout]) : readTimeout || signal;
+      let page;
+      try {
+        page = await connection.rpc("process/read", { processId, afterSeq, maxBytes: 65536, waitMs },
+          { signal: readSignal, retry: retryRead });
+      } catch (error) {
+        if (signal?.aborted || readTimeout?.aborted) continue;
+        throw error;
+      }
       for (const item of page.chunks || []) {
         // The executor returns the next sequence to allocate; afterSeq is
         // exclusive, so acknowledge only the last chunk actually consumed.
@@ -193,13 +217,17 @@ export async function runRemoteProcess(connection, platform, {
         }
       }
       if (page.failure) failure = page.failure;
-      if (drain ? page.closed && !page.chunks?.length : page.exited || page.closed) {
-        exited = true;
-        exitCode = page.exitCode ?? (failure ? 1 : 0);
+      if (page.exited || page.closed) {
+        exitCode = page.exitCode ?? exitCode ?? (failure ? 1 : 0);
+        if (drainDeadline === Infinity) drainDeadline = Date.now() + outputDrainTimeoutMs;
+      }
+      if (page.closed) {
+        closed = true;
+        if (!page.chunks?.length) break;
       }
     }
   } finally {
-    signal?.removeEventListener("abort", onAbort);
+    if (terminateProcess) await terminate();
   }
 
   return {
