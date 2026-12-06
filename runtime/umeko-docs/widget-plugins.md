@@ -126,7 +126,7 @@ def create_plugin(context):
 2. Umeko 验证插件权限、激活状态和会话归属，先保存消息记录，再通过已有 Pi 进程通道推送具名的 `umeko-widget-update` 自定义消息。
 3. Agent 正在运行时使用 Pi 原生 `steer`，在下一个安全处理节点送达，正在执行的命令和已发出的模型请求照常进行。空闲时默认触发新回合。`wake=False` 只注入上下文，不主动触发新回合。
 4. 消息进入 Agent 上下文后回传 `delivered`；此前可为 `pending`、`sending`、`queued`，失败为 `failed`。Python 的 `Plugin.on_event("agent.delivery", data)` 可收到回执。`delivered` 表示消息已送到，业务处理结果以方法返回或插件约定的协议为准。
-5. 主 Agent 无需轮询就会收到推送；之后可用 `widgets.messages` 按 `nextCursor` 增量查询，也可用 `widgets.result.updates` 一并读取请求结果和运行期间的通知。
+5. 主 Agent 无需轮询就会收到推送。可用 `widgets.messages` 按 `nextCursor` 增量查询。`widgets.call` 直接返回 `completed` 或 `failed` 时，回复中的 `updates` 已包含本次请求的更新。收到 `accepted` 时，可用 `widgets.result` 一并读取请求结果和 `updates`。
 
 应用级后台任务应在开始时保存 `target = context.capture_session()`，完成后使用 `context.notify_agent(..., session=target)`。调用中的 `context.request_session`、`request_id` 和 `call_source` 为线程隔离的请求上下文，额外线程需要显式传入保存的值。应用级通知需要指定目标，或能通过原请求 ID 关联到目标，否则会被拒绝。目标在捕获时确定，用户切到其他聊天时保持不变；原聊天已加载时可唤醒其后台 Agent，未加载时等待它再次加载。聊天的工作区改变后，旧目标会收到失败回执，此时需要在新目标重新发起。
 

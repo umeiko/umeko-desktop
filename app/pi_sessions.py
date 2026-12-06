@@ -154,6 +154,7 @@ class SessionState:
 class PiSessionPool(QObject):
     event = Signal(object, object)
     bodyDiscarded = Signal(str)
+    recordRetiring = Signal(str)
 
     def __init__(self, parent=None, limit=3, body_limit=32 * 1024 * 1024, *, command_log_profile=None):
         super().__init__(parent)
@@ -448,6 +449,7 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        self.recordRetiring.emit(record.key)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False

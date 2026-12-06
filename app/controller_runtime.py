@@ -1158,8 +1158,8 @@ class PiControllerMixin:
                 record.projection_dirty_from = min(start, previous) if previous is not None else start
                 if record is self._view:
                     self.transcriptChanged.emit()
+            self._desktop_plugins.bridge.discard_call_replies(record.key)
             self._pool.write(record, {"type": "abort"})
-            self._desktop_plugins.bridge.release_call_replies(record.key)
             record.approval = {}
             self.approvalChanged.emit()
             self.chatChanged.emit()

@@ -8,7 +8,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'plugin-runtime'))
 from umeko_plugin_sdk import Context, PluginError
 from umeko_plugin_sdk.packages import install, validate
-from PySide6.QtCore import QObject, Signal, QCoreApplication, QUrl
+from PySide6.QtCore import QObject, Signal, QCoreApplication, QTimer, QUrl
+from PySide6.QtTest import QTest
 from app.desktop_plugins import DesktopPlugins
 
 class Pool(QObject):
@@ -430,7 +431,7 @@ def create_plugin(context):return Fixture(context)
                     'requestId': actual['requestId']}})
                 self.assertEqual({**actual, 'operation': 'widgets.result'}, polled)
 
-    def test_widget_call_reply_deadline_and_batch(self):
+    def test_widget_call_reply_event_order_and_batch(self):
         control = self.desktop_control()
         channel = self.manager.bridge
         replies = []
@@ -439,47 +440,40 @@ def create_plugin(context):return Fixture(context)
         successful = {'ok': True, 'result': {'entries': []}}
         with patch.object(self.manager, 'call_for', side_effect=['response-first', 'timer-first', 'batch']):
             for token, timer_first in [('response-first', False), ('timer-first', True)]:
-                self.assertIsNone(control.execute(call, self.host._view, reply=replies.append))
-                _, accepted, _, timer, deadline = channel.call_replies[token]
-                self.assertEqual(timer.interval(), 1000)
-                deadline.setRemainingTime(0)
-                if timer_first:
+                with self.subTest(token=token):
+                    timers = set(channel.findChildren(QTimer))
+                    self.assertIsNone(control.execute(call, self.host._view, reply=replies.append))
+                    timer, = set(channel.findChildren(QTimer)) - timers
+                    self.assertEqual(timer.interval(), 1000)
+                    if timer_first:
+                        timer.timeout.emit()
+                    else:
+                        # Let the cap pass without dispatching the timer event yet.
+                        QTest.qSleep(1020)
+                    self.manager.response.emit(token, successful)
                     timer.timeout.emit()
-                self.manager.response.emit(token, successful)
-                timer.timeout.emit()
-                self.assertEqual(replies, [{'ok': True, 'operation': 'widgets.call', **accepted}])
-                self.assertEqual(channel.calls[token]['status'], 'completed')
-                replies.clear()
+                    actual, = replies
+                    replies.clear()
+                    result = control.execute({'operation': 'widgets.result',
+                                              'arguments': {'requestId': token}}, self.host._view)
+                    self.assertEqual(result['status'], 'completed')
+                    if timer_first:
+                        self.assertEqual(actual, {'ok': True, 'operation': 'widgets.call', 'status': 'accepted',
+                                                  'requestId': token, 'jobId': result['jobId'],
+                                                  'resultOperation': 'widgets.result'})
+                    else:
+                        self.assertEqual({**actual, 'operation': 'widgets.result'}, result)
 
+            timers = set(channel.findChildren(QTimer))
             batch = control.execute({'operation': 'batch', 'arguments': {'operations': [call]}},
                                     self.host._view, reply=replies.append)
             self.assertEqual(batch['results'][0]['status'], 'accepted')
             self.assertEqual(batch['results'][0]['requestId'], 'batch')
             self.assertEqual(channel.call_replies, {})
             self.assertEqual(replies, [])
+            self.assertEqual(set(channel.findChildren(QTimer)), timers)
 
-    def test_widget_call_uses_response_arrival_before_finishing_the_job(self):
-        control = self.desktop_control()
-        replies = []
-        call = {'operation': 'widgets.call', 'arguments': {
-            'id': 'file-tree', 'method': 'list', 'arguments': {'path': '.'}}}
-        clock = [99]
-        finish = control._finish
-
-        def finish_at_deadline(job, result):
-            clock[0] = 100
-            finish(job, result)
-
-        with patch.object(self.manager, 'call_for', return_value='widget-request'), \
-                patch('app.widget_channel.QDeadlineTimer') as deadline, \
-                patch.object(control, '_finish', side_effect=finish_at_deadline):
-            deadline.return_value.deadlineNSecs.return_value = 100
-            deadline.current.side_effect = lambda *_: SimpleNamespace(deadlineNSecs=lambda stamp=clock[0]: stamp)
-            self.assertIsNone(control.execute(call, self.host._view, reply=replies.append))
-            self.manager.response.emit('widget-request', {'ok': True, 'result': {'entries': []}})
-        self.assertEqual([reply['status'] for reply in replies], ['completed'])
-
-    def test_widget_call_releases_original_session_once(self):
+    def test_widget_call_preserves_background_reply_when_another_session_exits(self):
         control = self.desktop_control()
         channel = self.manager.bridge
         first = self.host._view
@@ -488,14 +482,9 @@ def create_plugin(context):return Fixture(context)
         self.host._pool.records[second.key] = second
         replies = []
         call = {'operation': 'widgets.call', 'arguments': {'id': 'scheduled-tasks', 'method': 'list'}}
-        with patch.object(self.manager, 'call_for', side_effect=['stopped', 'background', 'exited']):
+        with patch.object(self.manager, 'call_for', side_effect=['background', 'exited']):
             self.assertIsNone(control.execute(call, first, reply=replies.append))
-            self.assertEqual(channel.call_replies['stopped'][3].interval(), 10000)
-            channel.release_call_replies(first.key)
-            self.manager.response.emit('stopped', {'ok': True})
-            self.assertEqual([(result['requestId'], result['status']) for result in replies],
-                             [('stopped', 'accepted')])
-            self.assertIsNone(control.execute(call, first, reply=replies.append))
+            self.assertEqual(channel.call_replies['background'][3].interval(), 10000)
             self.host._view = second
             self.host.viewChanged.emit()
             self.assertIsNone(control.execute(call, second, reply=replies.append))
@@ -503,7 +492,7 @@ def create_plugin(context):return Fixture(context)
             self.manager.response.emit('background', {'ok': True})
             self.manager.response.emit('exited', {'ok': False, 'error': 'late'})
             self.assertEqual([(result['requestId'], result['status']) for result in replies],
-                             [('stopped', 'accepted'), ('exited', 'accepted'), ('background', 'completed')])
+                             [('background', 'completed')])
             self.assertEqual(channel.call_replies, {})
 
     def test_widget_call_reports_session_worker_stop_to_original_caller(self):

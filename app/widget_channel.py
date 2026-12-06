@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy, hashlib, json, os, re, time
 from collections import OrderedDict, deque
 from pathlib import Path
-from PySide6.QtCore import QDeadlineTimer, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 
 
 WIDGET_REPLY_WAIT_MS = 10_000
@@ -190,8 +190,7 @@ class WidgetChannel(QObject):
             timer = QTimer(self)
             timer.setSingleShot(True)
             timer.setTimerType(Qt.TimerType.PreciseTimer)
-            deadline = QDeadlineTimer(wait_ms, Qt.TimerType.PreciseTimer)
-            self.call_replies[token] = (reply, accepted, state, timer, deadline)
+            self.call_replies[token] = (reply, accepted, state, timer)
             timer.timeout.connect(lambda: self.finish_call_reply(token))
             timer.start(wait_ms)
             return None
@@ -228,29 +227,34 @@ class WidgetChannel(QObject):
         updates = [row for row in state['messages'] if row['requestId'] == request and row['widgetId'] == item['id']]
         return copy.deepcopy({**fields, 'requestId': request, 'updates': updates})
 
-    def finish_call_reply(self, request, *, arrived=None):
+    def take_call_reply(self, request):
         pending = self.call_replies.pop(request, None)
-        if pending is None:
-            return
-        reply, accepted, state, timer, deadline = pending
-        timer.stop()
-        timer.deleteLater()
-        in_time = arrived is not None and arrived.deadlineNSecs() < deadline.deadlineNSecs()
-        reply(self.call_result(request, state) if in_time else accepted)
+        if pending is not None:
+            _, _, _, timer = pending
+            timer.stop()
+            timer.deleteLater()
+        return pending
 
-    def release_call_replies(self, session_key):
+    def finish_call_reply(self, request):
+        pending = self.take_call_reply(request)
+        if pending is not None:
+            reply, accepted, state, _ = pending
+            # The first callback dispatched by Qt consumes the pending reply.
+            ready = self.calls[request]['status'] != 'running'
+            reply(self.call_result(request, state) if ready else accepted)
+
+    def discard_call_replies(self, session_key=None):
         for request in list(self.call_replies):
-            if self.calls[request]['token'] == session_key:
-                self.finish_call_reply(request)
+            if session_key is None or self.calls[request]['token'] == session_key:
+                self.take_call_reply(request)
 
     def response(self,request,value):
         item=self.calls.get(request)
         if not item or item['status']!='running':return
-        arrived = QDeadlineTimer.current(Qt.TimerType.PreciseTimer) if request in self.call_replies else None
         if len(json.dumps(value,ensure_ascii=False).encode('utf-8'))>524288:value={'ok':False,'error':'Widget 返回超过 512 KiB，请通过工作区文件提供大型结果'}
         item.update(status='completed' if value.get('ok') else 'failed',result=copy.deepcopy(value))
         item['control']._finish(item['jobId'],copy.deepcopy(value))
-        self.finish_call_reply(request, arrived=arrived)
+        self.finish_call_reply(request)
 
     def managed(self,token,value):
         pending=self.management.pop(token,None)
@@ -349,7 +353,7 @@ class WidgetChannel(QObject):
     def pi_event(self,record,event):
         if self.m.closed:return
         if event.get('type') == 'exit':
-            self.release_call_replies(record.key)
+            self.discard_call_replies(record.key)
         self.m.review_event(record,event)
         state=self.states.get(record.key)
         if not state or record.key!=state['token']:return
