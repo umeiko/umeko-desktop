@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from .cowork_catalog import BUILTINS, CONTEXT_GUIDANCE, CONTEXTS, LEGACY_SKILLS, SKILL_LABELS, SUBAGENT_POOL, TOOL_LABELS
+from .cowork_study import CoworkStudy, study_folder
 from .cowork_web import CoworkWeb
 from .generation import generation_config
 from .npm_config import npm_environment
@@ -86,6 +87,7 @@ class Cowork(QObject):
         self._error = ''
         self._web = CoworkWeb(self)
         self._load()
+        self._study = CoworkStudy(self)
         backend._pool.event.connect(self._observe)
         backend.jobDone.connect(self._complete_resource_job)
         backend.desktopSettingsChanged.connect(self._preferences_changed)
@@ -107,6 +109,9 @@ class Cowork(QObject):
                 for values in saved['types'][:MAX_INSTANCES + len(BUILTINS)]:
                     row = self._read_category(values)
                     if row:
+                        if (row['id'] == 'study' and saved.get('studyPdfOcr') is not True and
+                                'read_pdf_text' in row['tools'] and 'ocr_pdf' not in row['tools']):
+                            row['tools'].append('ocr_pdf')
                         self.categories[row['id']] = row
                 for values in saved.get('instances', [])[:MAX_INSTANCES]:
                     self._read_instance(values)
@@ -134,8 +139,14 @@ class Cowork(QObject):
         return None
 
     @staticmethod
-    def _instance(identifier, type_id, name, workspace):
-        return {'id': identifier, 'typeId': type_id, 'name': name, 'workspace': workspace}
+    def _instance(identifier, type_id, name, workspace, study_directory=''):
+        row = {'id': identifier, 'typeId': type_id, 'name': name, 'workspace': workspace}
+        if type_id == 'study':
+            default = study_folder(name[0], identifier)
+            row['studyFolder'] = study_directory if (
+                isinstance(study_directory, str) and study_folder(study_directory.rsplit('-', 1)[0], identifier) == study_directory
+            ) else default
+        return row
 
     def _read_instance(self, values):
         if not isinstance(values, dict):
@@ -145,7 +156,7 @@ class Cowork(QObject):
         if (isinstance(identifier, str) and (identifier in self.defaults or PROFILE_ID.fullmatch(identifier))
                 and isinstance(type_id, str) and type_id in self.categories and isinstance(name, str)
                 and 0 < len(name) <= 60 and isinstance(workspace, str) and (not workspace or Path(workspace).is_absolute())):
-            self.profiles[identifier] = self._instance(identifier, type_id, (name, name), workspace)
+            self.profiles[identifier] = self._instance(identifier, type_id, (name, name), workspace, values.get('studyFolder'))
 
     def _migrate_roles(self, values):
         legacy = [(raw, row) for raw in values[:MAX_CUSTOM + len(BUILTINS)] if (row := self._read_category(raw))]
@@ -215,7 +226,8 @@ class Cowork(QObject):
                  for key, row in self.categories.items() if row is not self.defaults.get(key)]
         instances = [{**row, 'name': self._local(row['name'])} for row in self.profiles.values()]
         temporary = self.registry.with_suffix('.tmp')
-        temporary.write_text(json.dumps({'types': types, 'instances': instances}, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporary.write_text(json.dumps({'types': types, 'instances': instances, 'studyPdfOcr': True},
+                                        ensure_ascii=False, indent=2), encoding='utf-8')
         temporary.replace(self.registry)
 
     def _local(self, pair):
@@ -300,6 +312,10 @@ class Cowork(QObject):
     @Property(QObject, constant=True)
     def webNetwork(self):
         return self._web
+
+    @Property(QObject, constant=True)
+    def study(self):
+        return self._study
 
     @Property(str, notify=changed)
     def activeRole(self):
@@ -473,9 +489,14 @@ class Cowork(QObject):
         folder = (Path(path).name or path) if path else ''
         if not role['workspace'] and path == str(self.default_workspace(role['id'])):
             folder = self._local(('默认目录', 'Default folder'))
-        return {'cowork': True, 'typeId': role['typeId'], 'instanceId': role['id'],
-                'instanceName': self._local(role['name']), 'title': title, 'path': path,
-                'displayTitle': f'{folder} @ {title}' if folder else title}
+        instance_name = self._local(role['name'])
+        row = {'cowork': True, 'typeId': role['typeId'], 'instanceId': role['id'],
+               'instanceName': instance_name, 'title': title, 'path': path,
+               'displayTitle': f'{folder} @ {title}' if folder else title}
+        if role['typeId'] == 'study':
+            study_name = self._local(('学习助手', 'Study Buddy'))
+            row.update(glyph='bulb', studyLabel=study_name if instance_name == study_name else f'{study_name} · {instance_name}')
+        return row
 
     def _category(self, record):
         return self.categories[self.profiles[record.cowork]['typeId']]
@@ -611,9 +632,10 @@ class Cowork(QObject):
             return self._local(('工作目录不存在，请重新选择', 'Choose an existing working folder'))
         if any(other != identifier and row['typeId'] == type_id and row['workspace'] == workspace
                and self._local(row['name']).casefold() == name.casefold() for other, row in self.profiles.items()):
-            return self._local(('此大类在此目录已有同名实例', 'This type already has an instance with that name in this folder'))
+            return self._local(('此 Coworker 在该目录已有同名实例', 'This Coworker already has an instance with that name in this folder'))
         identifier = identifier or self.newRoleId()
-        self.profiles[identifier] = self._instance(identifier, type_id, (name, name), workspace)
+        self.profiles[identifier] = self._instance(identifier, type_id, (name, name), workspace,
+                                                   existing.get('studyFolder', '') if existing else '')
         try:
             self._save()
         except OSError as error:
@@ -1254,7 +1276,7 @@ class Cowork(QObject):
             identifier = values.get('id') or 'custom-' + uuid.uuid4().hex
             previous = self.categories.get(identifier)
             if not previous and (not PROFILE_ID.fullmatch(identifier) or len(self.categories) - len(BUILTINS) >= MAX_CUSTOM):
-                raise ValueError('无法再添加 Coworker 大类 / The Coworker type limit has been reached')
+                raise ValueError('已达到 Coworker 数量上限 / The Coworker limit has been reached')
             category = self._category_profile(identifier, values)
             self._save_category(category)
             self._error = ''
@@ -1354,6 +1376,7 @@ class Cowork(QObject):
     def runtime_config(self, record, agent):
         row = self._category(record)
         tools = row['tools']
+        study_reference = self._study.reference_directory(record)
         owners = row.get('toolOwners', {})
         guidance = (f"You are {self._local(row['name'])}, an Umeko Cowork assistant. "
                     f"{CONTEXT_GUIDANCE[row['context']]} Keep generated files in the selected working directory. "
@@ -1369,6 +1392,8 @@ class Cowork(QObject):
                                                ordinary='builtin:mcp' in mcp_owners) if mcp_owners and not agent.get('safeMode') else {}
         return dict(cowork={'allowedTools': tools, 'toolOwners': owners, 'skillPaths': self.skill_paths(record),
                             'subagents': subagents, 'mcpDir': str(mcp_dir) if mcp_dir else '',
+                            'studyReferenceDir': study_reference,
+                            'studyPdfWorker': self._study.pdf_worker_command() if study_reference else [],
                             'webScope': self._web.scope},
                     systemPromptEnabled=False, widgetPrompts=[], mcpEnv=environments, dangerousAllowed=False,
                     generation=generation_config(self.b.store.data),
@@ -1389,3 +1414,4 @@ class Cowork(QObject):
 
     def close(self):
         self._skill_job = self._import_job = ''
+        self._study.close()

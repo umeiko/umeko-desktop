@@ -1,4 +1,4 @@
-"""Sidebar motion must not repeatedly reflow long, even folded, thinking."""
+"""Sidebar and Widget motion must not repeatedly reflow an active transcript."""
 import json
 import os
 import sys
@@ -77,9 +77,10 @@ with tempfile.TemporaryDirectory(prefix='umeko-sidebar-animation-') as directory
     def invoke(item, method):
         assert QMetaObject.invokeMethod(item, method, Qt.DirectConnection), method
 
-    def settle():
+    def settle(animation=None):
+        animation = motion if animation is None else animation
         deadline = time.monotonic() + 15
-        while motion.property('moving'):
+        while animation.property('moving'):
             assert time.monotonic() < deadline, 'Sidebar did not settle'
             QTest.qWait(1)
         QTest.qWait(100)
@@ -167,6 +168,63 @@ with tempfile.TemporaryDirectory(prefix='umeko-sidebar-animation-') as directory
         QTest.qWait(40)
         settle()
         assert conversation.width() > previous + 40
+
+        record = backend._view
+        record.id = 'widget-finished-turn'
+        record.action = 'prompt'
+        record.prompt_started = time.monotonic() - 1
+        backend._finish_turn(record)
+        backend.chatChanged.emit()
+        invoke(conversation, 'jumpToLatest')
+        deadline = time.monotonic() + 15
+        while conversation.property('restoring') or not conversation.property('nearBottom'):
+            assert time.monotonic() < deadline, 'Completed response did not follow the tail'
+            QTest.qWait(10)
+        status = find('turnStatus')
+        assert status.isVisible() and status.property('state') == 'finished'
+
+        widget = find('webPane')
+        widget_motion = find('webPaneMotion')
+        widget_reflows = []
+        def on_widget_reflow():
+            if widget_motion.property('moving'):
+                widget_reflows.append(conversation.width())
+
+        conversation.widthChanged.connect(on_widget_reflow)
+        for tail in (True, False):
+            if not tail:
+                moved = QQmlExpression(qmlContext(conversation), conversation, 'scrollBy(-210)')
+                moved.evaluate()
+                assert not moved.hasError(), moved.error().toString()
+                QTest.qWait(150)
+            assert conversation.property('followTail') == tail
+            anchor = backend.scrollAnchor
+            widths.clear()
+            initial = conversation.width()
+            assert backend.desktopPlugins.openPage('file-tree')
+            assert widget_motion.property('moving')
+            settle(widget_motion)
+            assert not widget_reflows, ('Transcript reflowed during Widget motion', len(widget_reflows))
+            assert 0 < len(widths) <= 2, ('Widget conversation reflows', len(widths))
+            assert conversation.width() < initial - 60
+            assert conversation.property('followTail') == tail
+            if tail:
+                assert conversation.property('nearBottom')
+            else:
+                assert backend.scrollAnchor == anchor, ('Widget disturbed the reading anchor', anchor, backend.scrollAnchor)
+            invoke(widget, 'dismiss')
+            settle(widget_motion)
+            assert not widget_reflows
+            assert abs(conversation.width() - initial) < .1
+        assert backend.desktopPlugins.openPage('file-tree')
+        deadline = time.monotonic() + 15
+        while widget.width() < 24:
+            assert time.monotonic() < deadline, 'Widget did not start opening'
+            QTest.qWait(1)
+        assert widget_motion.property('moving')
+        invoke(widget, 'dismiss')
+        settle(widget_motion)
+        assert not widget_reflows and abs(conversation.width() - initial) < .1
         assert not warnings, '\n'.join(warnings)
         print('SIDEBAR_ANIMATION_UI_OK', flush=True)
     finally:

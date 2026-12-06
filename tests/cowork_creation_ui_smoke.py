@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Qt
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from app.pi_runtime import node_executable
@@ -76,17 +76,6 @@ def test():
         def choose_folder(folder):
             expression(f'chooseFolder({json.dumps(folder.as_uri())})', 'coworkSessionDialog')
 
-        def choose_template(template, folder):
-            menu = find('coworkTemplateChoice')
-            index = next(index for index, row in enumerate(cowork.templates) if row['id'] == template)
-            menu.setProperty('currentIndex', index)
-            assert QMetaObject.invokeMethod(menu, 'activated', Qt.DirectConnection, Q_ARG(int, index))
-            default_workspace = str((base / 'profile/workspace').resolve())
-            assert find('coworkInstanceWorkspace').property('text') == default_workspace
-            assert find('coworkInstanceConfirm').isEnabled()
-            choose_folder(folder)
-            wait(lambda: find('coworkInstanceConfirm').isEnabled(), 'required workspace')
-
         try:
             QTest.qWait(450)
             assert not find('openCoworkButton').isVisible()
@@ -114,34 +103,33 @@ def test():
             ]
             click('openCoworkButton')
             assert cowork.active and not cowork.activeRole and cowork.rows == []
-            assert find('coworkEmptyState').isVisible()
-            click('coworkAdvancedRoles')
-            assert find('coworkEmptyCreate').isVisible() and find('coworkEmptyCreate').isEnabled()
+            assert find('coworkHome').isVisible() and not find('promptInput').isVisible()
+            assert find('coworkHomeNewType').isEnabled()
             assert find('coworkCard_study').isVisible() and find('coworkCard_office').isVisible()
-            assert find('coworkCardNewType').isVisible()
+            assert not find('coworkCardNewType') and not find('coworkEmptyNewType')
             click('coworkCard_office')
             default_workspace = str((base / 'profile/workspace').resolve())
             assert find('coworkInstanceTitle').property('text') == '文档生成'
             assert find('coworkInstanceWorkspace').property('text') == default_workspace
             assert find('coworkInstanceConfirm').isEnabled()
             click('coworkInstanceCancel')
-            click('coworkEmptyCreate')
-            choose_template('study', workspace)
-            assert find('coworkInstanceTitle').property('text') == 'Study Buddy'
+            click('coworkCard_study')
+            assert find('coworkInstanceTitle').property('text') == '学习助手'
+            choose_folder(workspace)
             click('coworkInstanceConfirm')
             identifier = cowork.activeRole
             assert identifier.startswith('custom-')
             assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier]
             assert cowork.role['workspace'] == str(workspace)
-            assert cowork.rows[0]['title'] == cowork.rows[1]['title'] == 'Study Buddy'
-            assert 'path' not in cowork.rows[0] and cowork.rows[1]['displayTitle'] == 'folder-a @ Study Buddy'
+            assert cowork.rows[0]['title'] == cowork.rows[1]['title'] == '学习助手'
+            assert 'path' not in cowork.rows[0] and cowork.rows[1]['displayTitle'] == 'folder-a @ 学习助手'
             assert cowork.rows[1]['kind'] == 'coworkDraft'
             assert not find('newProjectSession_' + identifier).isVisible()
             assert not find('openWorkspacePickerButton').isVisible() and not find('createCoworkerButton')
             click('coworkGroupRolesButton')
             assert find('editCoworkType_study').property('glyph') == 'settings'
             click('editCoworkType_study')
-            assert find('coworkNameField').property('text') == 'Study Buddy'
+            assert find('coworkNameField').property('text') == '学习助手'
             assert not find('coworkWebTab')
             click('coworkToolsTab')
             assert find('coworkToolsTab').property('text').startswith('Tools')
@@ -233,11 +221,11 @@ def test():
             assert cowork.role['toolOwners'][mcp_option] == child['toolOwners'][child_mcp_option] == 'cowork:mcp:notes'
             click('newCoworkInstance_study')
             assert not find('coworkTemplateChoice').isVisible()
-            assert find('coworkInstanceTitle').property('text') == 'Study Buddy'
+            assert find('coworkInstanceTitle').property('text') == '学习助手'
             choose_folder(second)
             click('coworkInstanceConfirm')
             other = cowork.activeRole
-            assert other != identifier and cowork.role['name'] == 'Study Buddy'
+            assert other != identifier and cowork.role['name'] == '学习助手'
             assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier, other]
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             click('toggleCoworkType_study')
@@ -264,7 +252,7 @@ def test():
             assert [row['displayTitle'] for row in cowork.rows if row['kind'] == 'session'] == ['folder-b @ 资料复核']
             assert not any(row['id'] == identifier for row in cowork.rows)
             context('preview-task', 'coworkContextClone')
-            assert find('coworkInstanceTitle').property('text') == 'Study Buddy 副本'
+            assert find('coworkInstanceTitle').property('text') == '学习助手 副本'
             assert find('coworkInstanceWorkspace').property('text') == str(workspace)
             click('coworkInstanceConfirm')
             clone = cowork.activeRole
@@ -299,20 +287,21 @@ def test():
             assert any(row['id'] == 'cowork-type:study' for row in cowork.rows)
 
             click('newChatButton')
-            click('coworkAdvancedRoles')
-            click('coworkEmptyCreate')
-            click('coworkCreateType')
+            click('coworkHomeNewType')
             find('coworkNameField').setProperty('text', '资料归纳')
             click('coworkSaveRole')
-            assert find('coworkInstanceTitle').property('text') == '资料归纳'
+            assert not cowork.activeRole
+            assert not find('coworkInstanceTitle') or not find('coworkInstanceTitle').isVisible()
             assert not any(row['title'] == '资料归纳' for row in cowork.rows)
-            click('coworkInstanceCancel')
-            assert any(row['label'] == '资料归纳' for row in cowork.templates)
-            wait(lambda: find('coworkEmptyState') and find('coworkEmptyState').isVisible(), 'return to cowork overview')
-            if not find('coworkInstanceCard_' + identifier):
-                click('coworkAdvancedRoles')
+            custom_type = next(row['id'] for row in cowork.templates if row['label'] == '资料归纳')
+            wait(lambda: find('coworkHome') and find('coworkHome').isVisible(), 'return to cowork overview')
             assert find('coworkInstanceCard_' + identifier).isVisible()
-            assert find('coworkCard_' + cowork.templates[-1]['id']).isVisible()
+            scroller = find('coworkHomeScroll').property('contentItem')
+            scroller.setProperty('contentY', scroller.property('contentHeight') - scroller.height())
+            click('coworkCard_' + custom_type)
+            assert find('coworkInstanceTitle').property('text') == '资料归纳'
+            click('coworkInstanceCancel')
+            scroller.setProperty('contentY', 0)
             click('coworkInstanceCard_' + identifier)
             wait(lambda: cowork.activeRole == identifier, 'open instance from overview')
             click('openCoworkButton')
