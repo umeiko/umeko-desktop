@@ -9,9 +9,11 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 
 from app.chat_model import ChatModel
 from app.pi_sessions import SessionState
+from app.subagent_roster import ENTRY_ROLE, SubagentRoster
 from app.subagents import Subagents
 from app.transcript_index import TranscriptRepository
 
@@ -46,6 +48,36 @@ class SubagentPaneTests(unittest.TestCase):
         self.hub.close()
         self.directory.cleanup()
 
+    def test_continuous_progress_does_not_restart_notification_timer(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0]["activity"]))
+        events = 48
+        for start in range(0, events, 4):
+            for index in range(start, start + 4):
+                self.hub.merge(record, {"id": "child", "activity": index})
+            QTest.qWait(5)
+        self.assertGreaterEqual(len(updates), 2)
+        self.assertEqual(self.hub._change_timer.interval(), 16)
+        QTest.qWait(35)
+        self.assertGreaterEqual(events, 10)
+        self.assertLess(len(updates), events // 2)
+        self.assertEqual(updates[-1], events - 1)
+
+    def test_status_flushes_pending_progress_synchronously(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0].copy()))
+        self.hub.merge(record, {"id": "child", "activity": "最新进度"})
+        self.host.changed.emit()
+        self.assertEqual(updates, [])
+        self.hub.merge(record, {"id": "child", "status": "completed"})
+        self.assertEqual([(row["status"], row["activity"]) for row in updates], [("completed", "最新进度")])
+        QTest.qWait(35)
+        self.assertEqual(len(updates), 1)
+
     def test_file_watermark_replays_live_prefix_and_deltas_once(self):
         import json
         record = self.host._view
@@ -68,6 +100,154 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual([m['text'] for m in self.hub.messages],['task','prefix suffix'])
         self.assertEqual(self.hub.messageCount,2)
         self.assertFalse(record.messages)
+
+    def test_roster_updates_existing_name_when_avatar_is_reused(self):
+        from PySide6.QtCore import QPersistentModelIndex
+
+        record = self.host._view
+        self.hub.merge(record, {"id": "one", "status": "running", "avatarSlot": 0})
+        roster = self.hub.activeModel.sourceModel()
+        old_index = QPersistentModelIndex(roster.index(0, 0))
+        entry = self.hub.rowForId("one")
+        updated = []
+        counts = []
+        roster.dataChanged.connect(lambda first, last, _: updated.append((first.row(), last.row())))
+        self.hub.activeCountChanged.connect(lambda: counts.append(self.hub.activeCount))
+        self.hub.merge(record, {"id": "two", "status": "running", "avatarSlot": 0})
+        self.assertEqual(updated, [(0, 0)])
+        self.assertIs(entry, self.hub.rowForId("one"))
+        self.assertTrue(old_index.isValid())
+        self.assertEqual(entry.fields["name"], self.host.characterNames[0] + " · 1")
+        self.assertEqual(self.hub.rowForId("two").fields["name"], self.host.characterNames[0] + " · 2")
+        self.assertEqual(counts, [2])
+
+        updated.clear()
+        self.hub.merge(record, {"id": "two", "activity": "继续读文件"})
+        QTest.qWait(35)
+        self.assertEqual(updated, [(1, 1)])
+        self.assertEqual(counts, [2])
+        self.hub.merge(record, {"id": "one", "status": "completed"})
+        self.assertEqual(counts, [2, 1])
+        self.assertIs(self.hub.firstActive, self.hub.rowForId("two"))
+
+        self.host._view = SessionState(id="other")
+        self.host.viewChanged.emit()
+        self.assertFalse(old_index.isValid())
+        self.assertIsNone(self.hub.rowForId("one"))
+        self.assertEqual(counts, [2, 1, 0])
+
+    def test_roster_reorders_inserts_and_removes_without_replacing_existing_entries(self):
+        roster = SubagentRoster(self.hub)
+        def rows(*identifiers):
+            return {identifier: {"id": identifier, "active": True} for identifier in identifiers}
+        roster.sync(rows("one", "two", "three"))
+        one, three = roster.entry("one"), roster.entry("three")
+        moves, inserts, removals = [], [], []
+        roster.rowsMoved.connect(lambda *_: moves.append(True))
+        roster.rowsInserted.connect(lambda *_: inserts.append(True))
+        roster.rowsRemoved.connect(lambda *_: removals.append(True))
+        roster.sync(rows("three", "new", "one"))
+        entries = [roster.data(roster.index(row), ENTRY_ROLE) for row in range(roster.rowCount())]
+        self.assertEqual([entry.fields["id"] for entry in entries], ["three", "new", "one"])
+        self.assertIs(entries[0], three)
+        self.assertIs(entries[2], one)
+        self.assertIsNone(roster.entry("two"))
+        self.assertEqual((len(moves), len(inserts), len(removals)), (1, 1, 1))
+
+    def test_roster_is_ready_when_the_first_view_already_has_children(self):
+        record = self.host._view
+        record.subagents["active"] = {"id": "active", "status": "running"}
+        second_hub = Subagents(self.host)
+        self.addCleanup(second_hub.close)
+        self.assertEqual(second_hub.activeCount, 1)
+        self.assertIs(second_hub.firstActive, second_hub.rowForId("active"))
+
+    def test_forget_hides_current_roster_before_the_session_data_is_removed(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        counts, first = [], []
+        self.hub.activeCountChanged.connect(lambda: counts.append(self.hub.activeCount))
+        self.hub.firstActiveChanged.connect(lambda: first.append(self.hub.firstActive))
+        self.hub.forget([record])
+        self.assertTrue(record.subagents)
+        self.assertTrue(self.host.store.data["sessionMeta"][record.id]["subagents"])
+        self.assertEqual(self.hub.activeCount, 0)
+        self.assertIsNone(self.hub.rowForId("child"))
+        self.assertEqual(self.hub.agents, [])
+        self.assertEqual(counts, [0])
+        self.assertEqual(first, [None])
+        self.hub.merge(record, {"id": "child", "activity": "最新进度"})
+        QTest.qWait(35)
+        self.assertEqual(self.hub.activeCount, 0)
+        self.hub.restore_forgotten_view([record])
+        self.assertEqual(self.hub.activeCount, 1)
+        self.assertEqual(self.hub.rowForId("child").fields["activity"], "最新进度")
+
+    def test_closed_hub_leaves_the_notification_timer_inactive(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        self.hub.merge(record, {"id": "child", "activity": "待发布"})
+        self.assertTrue(self.hub._change_timer.isActive())
+        self.hub.close()
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(True))
+        self.host.characterNames = ["甲", "乙", "丙", "丁"]
+        self.host.changed.emit()
+        self.host.viewChanged.emit()
+        self.hub._notify_changed()
+        self.hub._notify_changed(immediate=True)
+        self.hub._emit_changed()
+        self.assertFalse(self.hub._change_timer.isActive())
+        QTest.qWait(25)
+        self.assertEqual(updates, [])
+
+    def test_roster_recovers_when_a_dirty_entry_or_record_row_disappears(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "one", "status": "running"})
+        self.hub.merge(record, {"id": "two", "status": "running"})
+        self.hub.merge(record, {"id": "one", "activity": "准备结果"})
+        self.hub._roster.sync({"two": self.hub.rowForId("two").fields})
+        QTest.qWait(35)
+        self.assertEqual(self.hub.rowForId("one").fields["activity"], "准备结果")
+        self.hub.merge(record, {"id": "one", "activity": "已读文件"})
+        del record.subagents["one"]
+        QTest.qWait(35)
+        self.assertIsNone(self.hub.rowForId("one"))
+        self.assertEqual(self.hub.activeCount, 1)
+        self.hub.merge(record, {"id": "two", "activity": "继续检查"})
+        QTest.qWait(35)
+        self.assertEqual(self.hub.rowForId("two").fields["activity"], "继续检查")
+
+    def test_pane_updates_model_and_busy_state_without_refreshing_for_activity(self):
+        record = self.host._view
+        routes = [{"id": "first", "providerID": "provider"}, {"id": "second", "providerID": "provider"}]
+        self.host.gateway = SimpleNamespace(models=lambda: routes)
+        self.hub.merge(record, {"id": "child", "status": "running", "modelAlias": "first"})
+        self.hub.open("child")
+        self.assertTrue(self.hub.presentation.busy)
+        changes, selections = [], []
+        self.hub.presentation.chatChanged.connect(lambda: changes.append(self.hub.presentation.busy))
+        self.hub.modelSelectionChanged.connect(lambda: selections.append(self.hub.modelSelection.copy()))
+        self.hub.merge(record, {"id": "child", "activity": "读文件"})
+        QTest.qWait(35)
+        self.assertEqual(changes, [])
+        self.assertEqual(selections, [])
+        self.hub.merge(record, {"id": "child", "modelAlias": "second"})
+        self.assertEqual(self.hub.modelSelection["alias"], "second")
+        routes[1]["providerID"] = "updated"
+        self.host.changed.emit()
+        self.assertEqual(self.hub.modelSelection["provider"], "provider")
+        QTest.qWait(35)
+        self.assertEqual(self.hub.modelSelection["provider"], "updated")
+        self.assertEqual(len(selections), 2)
+        self.assertEqual(changes, [])
+        self.hub.merge(record, {"id": "child", "status": "completed"})
+        self.assertEqual(changes, [False])
+        self.hub.presentation.status = "正在压缩上下文"
+        self.hub._refresh_presentation_state()
+        self.hub.presentation.status = ""
+        self.hub._refresh_presentation_state()
+        self.assertEqual(changes, [False, True, False])
 
     def test_live_child_failure_keeps_request_details_with_partial_or_empty_output(self):
         failure = 'Provider failed [Umeko:12345678-1234-1234-1234-123456789abc]'

@@ -183,14 +183,14 @@ class SessionFiles(QObject):
     def deleteSession(self, identifier):
         self.delete_session(identifier)
 
-    def delete_session(self, identifier, finished=None):
+    def delete_session(self, identifier, finished=None, *, replace_current=None):
         session = next((dict(s) for s in self.b._sessions if s['id'] == identifier), None)
         if session is None and finished is not None:
             record = self.b._pool.find(identifier)
             if record is not None and record.terminal_owned:
                 session = {'id': identifier, 'file': record.file}
         if session is not None:
-            self._delete([session], '', finished=finished)
+            self._delete([session], '', finished=finished, replace_current=replace_current)
         elif finished is not None:
             finished(None)
 
@@ -211,7 +211,7 @@ class SessionFiles(QObject):
             sessions = [dict(row) for row in self.b._sessions if row.get('cowork') == identifier]
             self._delete(sessions, '', identifier)
 
-    def _delete(self, sessions, project_id, cowork_id='', *, finished=None):
+    def _delete(self, sessions, project_id, cowork_id='', *, finished=None, replace_current=None):
         reject = finished if finished is not None else self.b.toast.emit
         if self.busy:
             reject('请等待当前会话文件操作完成'); return
@@ -249,7 +249,7 @@ class SessionFiles(QObject):
                                 if b._ungrouped_import(row['id'], default_workspace, row.get('workspace')))
                 payload['excludedSessionIds'] = sorted(excluded)
         self._job = (payload, {'project': project_id, 'cowork': cowork_id,
-                               'records': records, 'finished': finished})
+                               'records': records, 'finished': finished, 'replace_current': replace_current})
         def work():
             from .side_chat import side_chat_file
             for session in sessions:
@@ -281,6 +281,8 @@ class SessionFiles(QObject):
         if not result['ok']:
             title = {'move': '无法移动会话', 'clone': '无法克隆会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
+            if operation == 'delete':
+                b._subagents.restore_forgotten_view(context['records'])
             self.fail(title, [{'error': str(result['value'])}])
             b.chatChanged.emit()
             if finished is not None:
@@ -339,7 +341,9 @@ class SessionFiles(QObject):
             if clear_current and (not cowork or value['errors']):
                 if b._view.id in ids: b._view.id = ''
                 if project_id: b.store.data.update(activeProject='', workspace='')
-                b._clear_current()
+                (context.get('replace_current') or b._clear_current)()
+            elif value['errors']:
+                b._subagents.restore_forgotten_view(record for record in context['records'] if record.id not in ids)
             b.store.save()
             b.store.save_sessions(b._sessions)
             b._task_records.changed.emit()
