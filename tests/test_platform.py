@@ -2,13 +2,20 @@ import tempfile
 import hashlib
 import json
 import os
+import socket
+import threading
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from app.platform_support import configure_input_method, configure_qml_gc, data_directory, legacy_data_directory, migrate_profile
 from app.storage import Store, keyring_protect
+from umeko_provider_sdk import ProviderError, request_scope
+from umeko_provider_sdk.http import HttpSession
+from umeko_provider_sdk.network import RequestCancellation, RequestCancelled, network_scope
 
 
 class PlatformTests(unittest.TestCase):
@@ -135,3 +142,140 @@ class PlatformTests(unittest.TestCase):
         custom = {"QV4_GC_TIMELIMIT": "5"}
         configure_qml_gc(custom)
         self.assertEqual(custom["QV4_GC_TIMELIMIT"], "5")
+
+
+class PluginHttpCancellationTests(unittest.TestCase):
+    def run_custom_request(self, phase, *, peer_closes=False):
+        ready, disconnected = threading.Event(), threading.Event()
+        finish_response = threading.Event()
+        cancelled = RequestCancellation()
+        calls, records, responses, retries, errors = [], [], [], [], []
+        prefix, body = b"fixture ", b"fixture failure"
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                calls.append(self.path)
+                if phase == "headers":
+                    ready.set()
+                else:
+                    self.send_response(500)
+                    if phase in ("fixed_length", "complete"):
+                        self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body if phase == "complete" else prefix)
+                    if phase == "complete":
+                        return
+                    if peer_closes and finish_response.wait(5):
+                        self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(5)
+                try:
+                    if not self.connection.recv(1):
+                        disconnected.set()
+                except ConnectionError:
+                    disconnected.set()
+                except TimeoutError:
+                    pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+            server = threading.Thread(target=upstream.serve_forever, daemon=True)
+            server.start()
+            base = f"http://127.0.0.1:{upstream.server_port}"
+            session = HttpSession([base], environment_proxy=False)
+            open_request = session.opener.open
+
+            def observe_error_response(*args, **kwargs):
+                try:
+                    return open_request(*args, **kwargs)
+                except HTTPError as error:
+                    responses.append(error.fp)
+                    if phase != "complete":
+                        read = error.read
+
+                        def read_body():
+                            first = read(len(prefix))
+                            ready.set()
+                            return first + read()
+
+                        error.read = read_body
+                    raise
+
+            def send():
+                with session.request(base + "/api/stream", timeout=60) as response:
+                    return response.read()
+
+            def plugin():
+                try:
+                    return send()
+                except ProviderError as error:
+                    retries.append(error)
+                    return send()
+
+            def request():
+                with request_scope(cancelled), network_scope(records=records):
+                    try:
+                        if phase == "complete":
+                            send()
+                        else:
+                            plugin()
+                    except Exception as error:
+                        errors.append(error)
+
+            worker = threading.Thread(target=request, daemon=True)
+            try:
+                with patch.object(session.opener, "open", side_effect=observe_error_response):
+                    worker.start()
+                    try:
+                        if phase != "complete":
+                            self.assertTrue(ready.wait(3), "request did not reach its cancellation point")
+                            if peer_closes:
+                                # A peer FIN can unblock the read before the local socket shutdown.
+                                threading.Event.set(cancelled)
+                                finish_response.set()
+                            else:
+                                cancelled.set()
+                            self.assertTrue(disconnected.wait(2), "upstream did not observe cancellation")
+                        worker.join(5)
+                        self.assertFalse(worker.is_alive(), "plugin request did not exit")
+                    finally:
+                        if worker.is_alive():
+                            cancelled.set()
+                            worker.join(5)
+            finally:
+                upstream.shutdown()
+                server.join()
+
+        self.assertEqual(calls, ["/api/stream"])
+        self.assertEqual([response.isclosed() for response in responses], [] if phase == "headers" else [True])
+        return errors, retries, records
+
+    def assert_custom_request_cancelled(self, phase, *, peer_closes=False):
+        errors, retries, records = self.run_custom_request(phase, peer_closes=peer_closes)
+        self.assertEqual({
+            "exception_types": [type(error).__name__ for error in errors],
+            "provider_error_retries": [str(error) for error in retries],
+            "recorded_exceptions": [record["exception"].splitlines()[-1] for record in records if "exception" in record],
+        }, {"exception_types": [RequestCancelled.__name__], "provider_error_retries": [], "recorded_exceptions": []})
+        self.assertEqual(len(records), 1)
+
+    def test_custom_plugin_route_cancels_before_headers(self):
+        self.assert_custom_request_cancelled("headers")
+
+    def test_custom_plugin_route_cancels_reading_close_delimited_http_error(self):
+        for peer_closes in (False, True):
+            with self.subTest(peer_closes=peer_closes):
+                self.assert_custom_request_cancelled("close_delimited", peer_closes=peer_closes)
+
+    def test_custom_plugin_route_cancels_reading_fixed_length_http_error(self):
+        for peer_closes in (False, True):
+            with self.subTest(peer_closes=peer_closes):
+                self.assert_custom_request_cancelled("fixed_length", peer_closes=peer_closes)
+
+    def test_custom_plugin_route_preserves_uncancelled_http_error(self):
+        errors, retries, records = self.run_custom_request("complete")
+        self.assertEqual([type(error) for error in errors], [ProviderError])
+        self.assertEqual(str(errors[0]), "供应商返回 HTTP 500：fixture failure（提示：供应商服务端错误）")
+        self.assertEqual(retries, [])
+        self.assertEqual([record["response"]["status"] for record in records], [500])
