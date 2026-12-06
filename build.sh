@@ -52,7 +52,7 @@ fi
     --add-data 'runtime/generation.mjs:runtime' --add-data 'runtime/http-retry-boundary.mjs:runtime' \
     --add-data 'runtime/mcp-connection-pool.mjs:runtime' --add-data 'runtime/recent-images.mjs:runtime' \
     --add-data 'runtime/side-chat.mjs:runtime' --add-data 'runtime/system-prompt.mjs:runtime' \
-    --add-data 'runtime/windows-sandbox-mcp.mjs:runtime' \
+    --add-data 'runtime/windows-sandbox-mcp.mjs:runtime' --add-data 'runtime/study-pdf.mjs:runtime' \
     --add-data 'build/build-info.json:.' --add-data 'build/provider-resources:provider-resources' --add-data 'THIRD_PARTY_NOTICES.md:.' --add-data 'licenses:licenses' main.py
 .venv/bin/python - "$output" "$bundle_output" <<'PY'
 from pathlib import Path

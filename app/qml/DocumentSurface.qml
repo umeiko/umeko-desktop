@@ -4,8 +4,11 @@ import Umeko.Text 1.0
 
 Item {
     id: root
-    readonly property var state: backend.documentPreview.state
+    property var preview: backend.documentPreview
+    property bool webviewAvailable: backend.webviewAvailable
+    readonly property var state: preview.state
     property bool browserAllowed: false
+    property bool showBrowserNavigation: false
     property bool browserReady: false
     readonly property string previewUrl: state.previewUrl || ""
     readonly property bool browserMode: state.fileType === "html" && state.mode === "rendered" && previewUrl.length > 0
@@ -60,7 +63,7 @@ Item {
         anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;anchors.top:notices.bottom;anchors.topMargin:4
         active:!!root.state.chunked && !root.state.busy && !root.state.error
         visible:active
-        source:active ? "PagedDocument.qml" : ""
+        sourceComponent: PagedDocument { preview: root.preview }
     }
     Loader {
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -110,15 +113,26 @@ Item {
         }
     }
     Timer { interval: 0; running: root.browserMode && root.browserAllowed && !root.browserReady; onTriggered: root.browserReady = true }
+    WebNavigation {
+        id: browserNavigation
+        x: 9; y: 4
+        visible: root.showBrowserNavigation && root.browserMode
+        browser: browserLoader.item
+    }
     Loader {
-        id: browser; objectName: "htmlPreviewBrowser"
+        id: browserLoader; objectName: "htmlPreviewBrowser"
         anchors.fill: parent; anchors.margins: 8
-        active: backend.webviewAvailable && root.browserMode && root.browserAllowed && root.browserReady
+        anchors.topMargin: browserNavigation.visible ? browserNavigation.y + browserNavigation.height + 4 : 8
+        // Keep the native web surface clear of the macOS window resize grips.
+        anchors.rightMargin: Qt.platform.os === "osx" ? 10 : 8
+        anchors.bottomMargin: Qt.platform.os === "osx" ? 10 : 8
+        active: root.webviewAvailable && root.browserMode && root.browserReady
+                && (root.browserAllowed || root.showBrowserNavigation)
         visible: root.browserAllowed && (!item || !item.errorMessage)
         source: active ? "WebSurface.qml" : ""
-        onLoaded: item.url = root.previewUrl
+        onLoaded: { item.followLinksInPlace = root.showBrowserNavigation; item.url = root.previewUrl }
     }
-    Text { font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width-40; visible: root.browserMode && (browser.status === Loader.Error || !!browser.item && !!browser.item.errorMessage); text: I18n.t("网页加载失败") + "\n" + I18n.t("可以切换到源码查看文件"); color: Theme.muted; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.font(12, visible) }
+    Text { font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width-40; visible: root.browserMode && (browserLoader.status === Loader.Error || !!browserLoader.item && !!browserLoader.item.errorMessage); text: I18n.t("网页加载失败") + (root.showBrowserNavigation ? "" : "\n" + I18n.t("可以切换到源码查看文件")); color: Theme.muted; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.font(12, visible) }
     BusyIndicator { anchors.centerIn: parent; visible: !!root.state.busy; running: visible; width: 30; height: 30 }
     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width - 40; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; visible: !!root.state.error; text: I18n.t(root.state.error || ""); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
 }
