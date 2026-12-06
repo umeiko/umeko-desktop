@@ -15,8 +15,10 @@ Rectangle {
     readonly property bool subagentInputFocused: !!agentSurface.item && agentSurface.item.inputFocused
     signal sideConfigureProvider()
     signal sideConfigureVoiceInput()
+    signal studyAttachFile(string path)
     readonly property bool sideInputFocused: !!sideSurface.item && sideSurface.item.inputFocused
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
+                                               || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
     property string previewWidget: ""
     property var previewConversation: null
@@ -30,6 +32,7 @@ Rectangle {
     clip: true
     // Opened by fresh Agent deliveries or an explicit click on a delivered URL card.
     function previewOrigin(conversation) {
+        if (mode === "study") return {mode: "study"}
         if (mode === "side" && conversation === backend.sideChat.conversation) return {mode: "side"}
         if (mode === "subagent" && conversation === backend.subagents.conversation) return {mode: "subagent", id: backend.subagents.selected.id}
         return null
@@ -68,11 +71,22 @@ Rectangle {
         previewConversation = null
         if (agent?.mode === "side") backend.sideChat.open()
         else if (agent?.mode === "subagent" && agent.id) backend.subagents.open(agent.id)
+        else if (agent?.mode === "study" && backend.cowork.study.instanceId) showStudyBuddy()
         else if (source && backend.desktopPlugins.page.id === source) { backend.documentPreview.cancel(); mode = "plugin"; previewWidget = "" }
         else dismiss()
     }
     function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
     function showPlugin() { previewWidget = ""; previewConversation = null; if (mode === "subagent") backend.subagents.closeView(); if (mode === "side") backend.sideChat.closeView(); address.focus = false; backend.documentPreview.cancel(); mode = "plugin"; opened = true }
+    function showStudyBuddy() {
+        if (opened && mode === "study") return
+        backend.desktopPlugins.closePage()
+        if (mode === "subagent") backend.subagents.closeView()
+        if (mode === "side") backend.sideChat.closeView()
+        address.focus = false
+        backend.documentPreview.cancel()
+        previewWidget = ""; previewConversation = null
+        mode = "study"; opened = true
+    }
     // Side questions replace any other pane content; a subagent keeps running
     // and can be opened again from its usual entry.
     function focusSideInput() { if (mode === "side" && opened && sideSurface.item) sideSurface.item.focusInput() }
@@ -89,7 +103,7 @@ Rectangle {
     Rectangle { width: 1; height: parent.height; color: Theme.line }
     Item {
         id: heading
-        visible: pane.mode !== "subagent" && pane.mode !== "side"
+        visible: pane.mode !== "subagent" && pane.mode !== "side" && pane.mode !== "study"
         width: parent.width; height: Theme.control(pane.mode === "plugin" ? 35 : 44)
         WidgetIcon {objectName:"webPaneWidgetIcon";visible:pane.mode==="plugin";plugin:backend.desktopPlugins.page;x:16;anchors.verticalCenter:parent.verticalCenter;width:Theme.icon(15);height:width}
         ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || !!pane.previewConversation;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.previewConversation ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
@@ -100,9 +114,7 @@ Rectangle {
     Row {
         id: toolbar
         x: 9; y: heading.height; spacing: 3; height: pane.mode === "web" ? Theme.control(42) : 0; visible: pane.mode === "web"
-        ActionButton { objectName: "webBackButton"; width: Theme.control(29); height: Theme.control(30); quiet: true; glyph: "arrow-left"; enabled: !!surface.item && surface.item.canGoBack; hint: I18n.t("后退"); onClicked: surface.item.goBack() }
-        ActionButton { objectName: "webForwardButton"; width: Theme.control(29); height: Theme.control(30); quiet: true; glyph: "arrow-right"; enabled: !!surface.item && surface.item.canGoForward; hint: I18n.t("前进"); onClicked: surface.item.goForward() }
-        ActionButton { objectName: "webReloadButton"; width: Theme.control(29); height: Theme.control(30); quiet: true; glyph: "refresh-cw"; enabled: !!surface.item; hint: I18n.t("刷新"); onClicked: { surface.item.errorMessage = ""; surface.item.reload() } }
+        WebNavigation { browser: surface.item }
         TextField { font.family: Theme.fontFamily;
             id: address; objectName: "webAddress"
             width: Math.max(80, pane.width - toolbar.x * 2 - Theme.control(96)); height: Theme.control(30)
@@ -143,7 +155,7 @@ Rectangle {
             ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.openChatboxPath(pane.documentPath, false) }
         }
     }
-    Rectangle { x: 1; y: toolbar.y + toolbar.height; width: parent.width - 1; height: 1; color: Theme.line; visible: pane.mode !== "subagent" && pane.mode !== "side" }
+    Rectangle { x: 1; y: toolbar.y + toolbar.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible }
     Rectangle { x: 1; y: toolbar.y + toolbar.height; height: 2; color: Theme.accent; width: surface.item ? (parent.width - 1) * surface.item.loadProgress / 100 : 0; visible: !!surface.item && surface.item.loading }
     // WebView2 must be initialized in a visible, settled native window.
     // Retain the page through later resizes and temporary overlay blocking.
@@ -200,6 +212,15 @@ Rectangle {
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "plugin" })
     }
     Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin") { pane.opened = false } } }
+    Loader {
+        id: studySurface
+        x: 1; y: 0; width: Math.max(0, pane.preferredWidth - 1); height: parent.height
+        active: pane.opened && pane.mode === "study"
+        sourceComponent: StudyBuddyPane {
+            browserAllowed: pane.live
+            onAttachFileRequested: path => pane.studyAttachFile(path)
+        }
+    }
     Loader {
         id: agentSurface; objectName: "subagentSurfaceLoader"
         x: 1; y: 0; width: Math.max(0,pane.preferredWidth-1); height: parent.height

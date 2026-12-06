@@ -137,7 +137,7 @@ export function createRemoteWorkspaceExtension({
   }
 
   async function remoteShellExec(shellKind, command, cwd, { onData, signal, timeout }, ctx) {
-    const { entry, platform, remoteRoot, homeDir, info } = await resolveContext(signal, ctx);
+    const { entry, platform, remoteRoot, homeDir } = await resolveContext(signal, ctx);
     const targetCwd = cwd ? mapRemotePath(cwd, { remoteRoot, platform, homeDir }) : remoteRoot;
     let argv;
     if (shellKind === "powershell") {
@@ -148,12 +148,11 @@ export function createRemoteWorkspaceExtension({
       const gitBash = await detectWindowsBash(entry, signal);
       argv = gitBash ? [gitBash, "-c", command] : powershellUtf8Argv(command);
     } else {
-      const detected = typeof info.shell === "string" ? info.shell : info.shell?.path;
-      const posixShell = detected && /(?:^|\/)(?:bash|zsh|sh)$/.test(detected) ? detected : "/bin/sh";
-      argv = [posixShell, "-c", command];
+      argv = ["/bin/sh", "-c", command];
     }
     const result = await runRemoteProcess(entry.connection, platform, {
       argv,
+      login: shellKind === "powershell" ? "env" : "shell",
       cwd: targetCwd,
       timeoutMs: timeout ? timeout * 1000 : undefined,
       onData: chunk => onData?.(chunk),
@@ -490,6 +489,7 @@ export function createRemoteWorkspaceExtension({
         try {
           const rgRun = await runRemoteProcess(remote.entry.connection, remote.platform, {
             argv: ["rg", ...rgArgs],
+            login: "env",
             cwd: isDirectory ? target : remoteDirname(target, remote.platform),
             timeoutMs: 60_000,
             signal,
@@ -540,6 +540,7 @@ export function createRemoteWorkspaceExtension({
           try {
             const grepRun = await runRemoteProcess(remote.entry.connection, remote.platform, {
               argv: ["grep", ...grepArgs],
+              login: "env",
               cwd: isDirectory ? target : remoteDirname(target, remote.platform),
               timeoutMs: 60_000,
               signal,
