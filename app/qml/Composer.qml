@@ -14,18 +14,14 @@ Item {
     readonly property var attachmentItems: backend ? backend.attachments : []
     height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
+    property bool modelChooserVisible: false
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
-    property string voicePrefix: ""
-    property string voiceSuffix: ""
-    property string voiceUtteranceId: ""
-    property string voiceCommittedText: ""
-    property bool voiceUpdating: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
-        && !(backend.voiceInput && backend.voiceInput.active)
+        && !voiceButton.activeHere
         && !prompt.inputMethodComposing && backend.desktopSettings.composerSuggestions === true
     readonly property string suggestedQuestion: wantsSuggestion ? backend.composerAssist.suggestion : ""
     property var historyItems: []
@@ -40,7 +36,7 @@ Item {
         historyDraft = ""
     }
     function recallHistory(direction) {
-        if (launchMode || (backend.voiceInput && backend.voiceInput.active)
+        if (launchMode || voiceButton.activeHere
                 || prompt.selectionStart !== prompt.selectionEnd) return false
         if (historyIndex === -1) {
             if (direction > 0 || prompt.cursorRectangle.y > prompt.positionToRectangle(0).y + 1)
@@ -100,53 +96,8 @@ Item {
         const accepted = steering ? backend.steer(text) : backend.send(text)
         if (accepted) messageSent()
     }
-    function applyVoiceText(value) {
-        voiceUpdating = true
-        prompt.text = voicePrefix + value + voiceSuffix
-        prompt.cursorPosition = voicePrefix.length + value.length
-        voiceUpdating = false
-    }
     Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
-    Connections {
-        target: backend ? backend.voiceInput : null
-        enabled: root.visible && !root.launchMode
-        function onSessionStarted() {
-            const start = Math.min(prompt.selectionStart, prompt.selectionEnd)
-            const end = Math.max(prompt.selectionStart, prompt.selectionEnd)
-            root.voicePrefix = prompt.text.slice(0, start)
-            root.voiceSuffix = prompt.text.slice(end)
-            root.voiceUtteranceId = ""
-            root.voiceCommittedText = ""
-            prompt.forceActiveFocus()
-        }
-        function onLiveTextUpdated(text) {
-            root.applyVoiceText(text)
-        }
-        function onFinalTextReady(text, utteranceId) {
-            root.voiceUtteranceId = utteranceId
-            root.voiceCommittedText = text
-            root.applyVoiceText(text)
-            prompt.forceActiveFocus()
-        }
-        function onCorrectedTextReady(text, utteranceId) {
-            if (!utteranceId || utteranceId !== root.voiceUtteranceId) return
-            if (prompt.text !== root.voicePrefix + root.voiceCommittedText + root.voiceSuffix) return
-            root.voiceCommittedText = text
-            root.applyVoiceText(text)
-        }
-        function onSessionCancelled() {
-            root.applyVoiceText("")
-            root.voiceUtteranceId = ""
-            root.voiceCommittedText = ""
-        }
-    }
-    onVisibleChanged: {
-        if (!visible) {
-            voiceSetupPopup.close()
-            if (!launchMode && backend && backend.voiceInput) backend.voiceInput.cancel()
-        }
-    }
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
         id: slashMenu
@@ -163,8 +114,7 @@ Item {
     QueuedMessages {
         id: queued
         width: parent.width
-        primaryActionVisible: backend.sessionBackend !== "dsh"
-        messageHoverHint: primaryActionVisible ? I18n.t("Ctrl+S直接插入") : ""
+        messageHoverHint: I18n.t("Ctrl+S直接插入")
     }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
@@ -191,9 +141,8 @@ Item {
                 font.family: Theme.fontFamily
                 background: null
                 onTextChanged: {
-                    if (!root.recallingHistory) root.resetHistory()
+                    if (!root.recallingHistory && !voiceButton.writing) root.resetHistory()
                     root.slashDismissed = false
-                    if (!root.voiceUpdating) root.voiceUtteranceId = ""
                     backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
@@ -225,7 +174,7 @@ Item {
             x: 14; width: parent.width - 28; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
             readonly property real gap: 8
             readonly property bool compactControls: width < Theme.control(330)
-            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.naturalWidth : Theme.control(96)
+            readonly property real minimumModelWidth: root.launchMode ? 0 : compactControls ? modelButton.minimumWidth : Theme.control(96)
             // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
             readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
                 : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
@@ -261,7 +210,7 @@ Item {
                     visible: !root.launchMode;
                     id: permissionButton; objectName: "composerPermissionStatus"
                     glyph: "lock"; quiet: true; height: Theme.control(31)
-                    readonly property string fullText: backend.sessionBackend === "dsh" ? I18n.t("单次审批") : (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
+                    readonly property string fullText: (backend.config.agent.toolPermissionMode === "ask" ? I18n.t("询问") : I18n.t("自动")) + (backend.dangerousAllowed ? " · " + I18n.t("本会话已授权") : "")
                     text: footer.permissionTextVisible ? fullText : ""
                     width: footer.permissionTextVisible ? implicitWidth : footer.utilityButtonWidth
                     Accessible.name: fullText
@@ -279,9 +228,8 @@ Item {
                             y = requestedPosition.y
                             Qt.callLater(fitToWindow)
                         }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
-                        ContextAction { visible: backend.sessionBackend !== "dsh"; text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
-                        ContextAction { visible: backend.sessionBackend === "dsh"; text: I18n.t("仅支持本次允许或拒绝"); enabled: false }
+                        ContextAction { text: I18n.t("自动"); glyph: backend.config.agent.toolPermissionMode === "auto" ? "check" : ""; onTriggered: backend.setToolPermissionMode("auto") }
+                        ContextAction { text: I18n.t("询问"); glyph: backend.config.agent.toolPermissionMode === "ask" ? "check" : ""; onTriggered: backend.setToolPermissionMode("ask") }
                         MenuSeparator { visible: backend.dangerousAllowed; height: visible ? implicitHeight : 0 }
                         ContextAction {
                             objectName: "revokeDangerousApproval"
@@ -307,6 +255,7 @@ Item {
                 onClicked: root.modelConfigured ? root.chooseCapability() : root.configureProvider()
             }
             ModelSelectorButton {
+                chooserVisible: root.modelChooserVisible
                 id: modelButton
                 visible: !root.launchMode
                 compact: footer.compactControls
@@ -331,90 +280,19 @@ Item {
                     id: statusText; objectName: "composerStatus"
                     readonly property real availableWidth: footer.trailingBudget - sendButton.width - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
-                    text: backend.voiceInput && backend.voiceInput.statusText ? I18n.t(backend.voiceInput.statusText)
+                    text: voiceButton.activeHere ? I18n.t(voiceButton.voice.statusText)
                         : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
                     visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
-                    color: backend.voiceInput && backend.voiceInput.listening ? "#dc2626" : Theme.muted
+                    color: voiceButton.listening ? "#dc2626" : Theme.muted
                     anchors.verticalCenter: parent.verticalCenter
                 }
-                Rectangle {
-                    id: voiceButton; objectName: "voiceInputButton"
-                    visible: !root.launchMode && !!backend && !!backend.voiceInput
-                    readonly property bool available: visible && backend.voiceInput.enabled
-                    readonly property bool listening: available && backend.voiceInput.listening
-                    readonly property bool processing: available && backend.voiceInput.processing
-                    function activate() {
-                        if (processing) return
-                        if (available) backend.voiceInput.toggleClick()
-                        else if (voiceSetupPopup.opened) voiceSetupPopup.close()
-                        else voiceSetupPopup.open()
-                    }
-                    onAvailableChanged: if (available) voiceSetupPopup.close()
-                    Accessible.role: Accessible.Button
-                    Accessible.name: !available ? I18n.t("语音输入引擎当前不可用")
-                        : listening ? I18n.t("停止语音输入") : processing ? I18n.t("正在完成转写…") : I18n.t("语音输入（点击开始/停止，前台按住右 Alt 说话）")
-                    Accessible.onPressAction: activate()
-                    width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
-                    color: listening ? "#dc2626" : voiceArea.containsMouse ? Theme.hover : Theme.accentBg
-                    border.width: listening ? 0 : 1
-                    border.color: Theme.line
-                    opacity: processing ? 0.6 : 1
-                    Behavior on color { ColorAnimation { duration: 150 } }
-                    scale: voiceArea.pressed ? 0.92 : listening ? (1.0 + Math.min(0.08, backend.voiceInput.audioLevel * 0.08)) : 1
-                    Behavior on scale { NumberAnimation { duration: 90 } }
-                    Glyph {
-                        objectName: "voiceGlyph"
-                        anchors.centerIn: parent
-                        name: voiceButton.listening ? "stop" : "mic"
-                        color: voiceButton.listening ? "#ffffff" : voiceButton.available ? Theme.ink : Theme.muted
-                        width: Theme.icon(17); height: Theme.icon(17)
-                    }
-                    Rectangle {
-                        objectName: "voiceUnavailableBadge"
-                        visible: !voiceButton.available
-                        anchors.right: parent.right; anchors.bottom: parent.bottom
-                        anchors.margins: Theme.control(3)
-                        width: Theme.icon(11); height: width; radius: width / 2
-                        color: Theme.surface; border.color: Theme.muted
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: parent.width - 3; height: 1
-                            rotation: -45; color: Theme.muted
-                        }
-                    }
-                    MouseArea {
-                        id: voiceArea; objectName: "voiceInputArea"
-                        anchors.fill: parent; enabled: !voiceButton.processing
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: voiceButton.activate()
-                    }
-                    HoverTip { active: voiceArea.containsMouse && voiceButton.available; text: voiceButton.Accessible.name }
-                    Popup {
-                        id: voiceSetupPopup; objectName: "voiceSetupPopup"
-                        x: voiceButton.width - width; y: -height - 8
-                        margins: 12; padding: 12; focus: true
-                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-                        background: Rectangle { radius: 10; color: Theme.surface; border.color: Theme.line }
-                        contentItem: ColumnLayout {
-                            spacing: 10
-                            Text {
-                                text: I18n.t("语音输入引擎当前不可用")
-                                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                            }
-                            ActionButton {
-                                objectName: "draftVoiceSetup"
-                                text: I18n.t("让 Umeko 帮你部署")
-                                primary: true
-                                onClicked: {
-                                    voiceSetupPopup.close()
-                                    root.draftVoiceSetup()
-                                }
-                            }
-                        }
-                    }
+                VoiceInputButton {
+                    id: voiceButton
+                    visible: !root.launchMode && !!voice
+                    editor: prompt
+                    onSetupRequested: root.draftVoiceSetup()
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"

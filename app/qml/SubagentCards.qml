@@ -38,7 +38,10 @@ Column {
             property var original: root.agents[index] || ({})
             objectName: "subagentCard_" + original.id
             SubagentLookup { id: liveTile; snapshot: original }
-            width: Math.min(root.width, Theme.control(300)); agent: liveTile.agent
+            width: Math.min(root.width, Theme.control(300))
+            agent: liveTile.entry && original.resumeCall
+                ? Object.assign({}, liveTile.agent, {task: original.task || liveTile.agent.task, resumeCall: true})
+                : liveTile.agent
             selectionController: root.selectionController
             onActivated: backend.subagents.open(original.id)
         }

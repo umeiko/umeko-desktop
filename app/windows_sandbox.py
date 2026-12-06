@@ -26,7 +26,6 @@ RETRY_INTERVALS_MS = (1000, 3000, 10000, 30000)
 MISSING_ERROR = "Windows 沙箱组件缺失。请重新安装完整的 Windows 版本。"
 SETUP_ERROR = "未完成管理员级隔离安装。请在 Windows 提示中允许安装，或稍后重试。"
 SAVE_ERROR = "无法保存沙箱设置。请检查用户数据目录是否可写，然后重试。"
-AGENT_BUSY = "另一个 Agent 正在执行任务。请等任务结束后再开启沙箱。"
 ERROR_MESSAGES = {
     ARCHIVE_MISSING: "The sandbox Git Bash component is unavailable for this build. Use the PowerShell tool.",
     ARCHIVE_INVALID: "The sandbox Git Bash archive is damaged. Use PowerShell or try again.",
@@ -34,7 +33,6 @@ ERROR_MESSAGES = {
     MISSING_ERROR: "Windows sandbox components are missing. Reinstall the complete Windows package.",
     SETUP_ERROR: "Administrator isolation setup did not finish. Allow installation at the Windows prompt or try again later.",
     SAVE_ERROR: "Could not save the sandbox settings. Check that your user data folder is writable, then try again.",
-    AGENT_BUSY: "Another Agent is running a task. Wait for it to finish before turning on the sandbox.",
 }
 log = logging.getLogger(__name__)
 
@@ -127,10 +125,6 @@ class WindowsSandbox(QObject):
         payload = {"type": "windows_sandbox", "policy": self.policy()}
         for record in tuple(self.backend._pool.records.values()):
             if record.process is not None:
-                if getattr(record, "backend", "pi") == "dsh":
-                    if payload["policy"]["enabled"]:
-                        self.backend._pool.retire(record)
-                    continue
                 self.backend._pool.write(record, payload)
         self.changed.emit()
 
@@ -138,9 +132,6 @@ class WindowsSandbox(QObject):
         if not self._supported:
             raise ValueError("The Windows command sandbox is only available on Windows")
         if enabled:
-            if any(getattr(record, "backend", "pi") == "dsh" and record.busy
-                   for record in self.backend._pool.records.values()):
-                self._configuration_error(AGENT_BUSY)
             if not self.launcher.is_file():
                 self._configuration_error(MISSING_ERROR)
             try:

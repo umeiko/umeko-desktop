@@ -104,6 +104,8 @@ try:
                  "task": task, "activity": "检查文件\n准备结果", "outputFile": str(native)}
         backend.subagents.merge(record, child)
         tools.append({"id": "subagent:" + child["id"], "name": "subagent", "state": "running", "arguments": {}, "subagent": child})
+    continuation = "继续检查余下的文件。"
+    tools[0]["subagent"] = {**tools[0]["subagent"], "resumeCall": True, "task": continuation}
 
     def render(count):
         record.messages = [{"role": "assistant", "text": "已安排子智能体。", "tools": tools[:count]}]
@@ -131,10 +133,13 @@ try:
     compact_summaries()
     first_card = find("subagentCard_collection-0")
     first_title = find("subagentTitle_collection-0")
+    first_summary = find("subagentSummary_collection-0")
     old_title = first_title.property("text")
+    assert "继续子代理" in old_title and first_summary.property("text") == continuation
     backend.subagents.merge(record, {"id": "collection-0", "profileName": "代码检查"})
     wait(lambda: first_title.property("text") != old_title, "History card did not receive its row update")
-    assert "代码检查" in first_title.property("text")
+    assert all(label in first_title.property("text") for label in ("代码检查", "继续子代理"))
+    assert first_summary.property("text") == continuation
     assert find("subagentCard_collection-0") == first_card
     render(80)
     assert find("subagentGroupCard").isVisible()
@@ -210,7 +215,8 @@ try:
             assert not backend.attachments
             assert len(backend.subagents.context["attachments"]) == 1
             if i == 0:
-                click("sendSubagentButton")
+                assert find("sendSubagentButton").property("glyph") == "stop"
+                QTest.keyClick(window, Qt.Key_Return)
                 payload = command.call_args.kwargs["command"]
                 assert payload["id"] == "collection-0" and str(attachment.resolve()) in payload["text"]
                 backend.subagents.handle(record, {"type": "subagent_command", "requestId": payload["requestId"], "ok": True})

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { importSession, deleteSession, execute } from '../runtime/session-files.mjs';
 
 const stamp = '2026-11-12T12:00:00Z';
@@ -104,6 +106,40 @@ test('project deletion discovers owned sessions missing from the UI index and pr
   assert.ok(await fs.stat(other)); await assert.rejects(fs.stat(hidden));
 });
 
+test('the session helper deletes chats and projects through a macOS bundle runtime link', async t => {
+  const f = await fixture(t);
+  const workspace = join(f.profile, 'workspace');
+  const frameworks = join(f.root, 'Umeko.app', 'Contents', 'Frameworks');
+  await fs.mkdir(workspace);
+  await fs.mkdir(frameworks, { recursive: true });
+  const runtime = join(frameworks, 'runtime');
+  await fs.symlink(fileURLToPath(new URL('../runtime/', import.meta.url)), runtime, 'junction');
+
+  const single = await importSession({ ...f, cwd: workspace });
+  const project = await importSession({ ...f, cwd: workspace });
+  const other = await importSession(f);
+  const keep = join(workspace, 'keep.txt');
+  await fs.writeFile(keep, 'project file');
+
+  const run = input => JSON.parse(execFileSync(process.execPath, [join(runtime, 'session-files.mjs')], {
+    input: JSON.stringify({ operation: 'delete', profile: f.profile, ...input }),
+    encoding: 'utf8',
+    timeout: 10000,
+  }));
+  for (const [input, session] of [
+    [{ sessions: [single] }, single],
+    [{ workspace, sessions: [] }, project],
+  ]) {
+    const result = run(input);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.deleted.map(row => row.id), [session.id]);
+    await assert.rejects(fs.stat(session.file), { code: 'ENOENT' });
+  }
+  assert.equal(await fs.readFile(keep, 'utf8'), 'project file');
+  assert.ok(await fs.stat(other.file));
+});
+
 test('deleting a Coworker removes unindexed chats only from that instance', async t => {
   const f = await fixture(t);
   const victim = join(f.profile, 'cowork/sessions/study');
@@ -155,13 +191,18 @@ test('duplicate native IDs never discard the failed catalog entry', async t => {
   assert.equal(result.errors[0].id, good.id); assert.equal(await fs.readFile(f.source, 'utf8'), encode([header, entry()]));
 });
 
-test('DSH deletion drains the owned transcript and isolated home without needing a catalog file path', async t => {
+test('deleting retired history only removes its owned display snapshot', async t => {
   const f = await fixture(t), home = join(f.profile, 'dsh/profiles/dsh-a');
   const file = join(f.profile, 'dsh/transcripts/dsh-a.json');
   await fs.mkdir(home, { recursive: true }); await fs.mkdir(join(f.profile, 'dsh/transcripts'));
   await fs.writeFile(join(home, 'private.json'), '{}'); await fs.writeFile(file, '{}');
-  await deleteSession({ ...f, session: { id: 'dsh-a', backend: 'dsh', dshHome: home } });
-  await assert.rejects(fs.stat(file)); await assert.rejects(fs.stat(home));
+  const session = { id: 'dsh-a', backend: 'dsh', dshHome: home, file: f.source };
+  const source = await fs.readFile(f.source);
+  await deleteSession({ ...f, session });
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(join(home, 'private.json'), 'utf8'), '{}');
+  assert.deepEqual(await fs.readFile(f.source), source);
+  await assert.rejects(deleteSession({ ...f, session: { ...session, id: '../outside' } }), /会话编号无效/);
 });
 
 test('context edits must contain valid replacement content', async t => {

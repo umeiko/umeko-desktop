@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
 
 from .chat_model import ChatModel
+from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
 from .subagent_roster import ENTRY_ROLE, ActiveSubagentRoster, SubagentRoster
 from .transcripts import preview, tool_view
@@ -224,6 +225,40 @@ class Subagents(QObject):
             return entry.fields
         return self._projection(self.owner).get(self.selected_id, {}) if self.owner else {}
 
+    @Property("QVariantMap", notify=changed)
+    def modelSelection(self):
+        row = self._rows(self.owner).get(self.selected_id, {}) if self.owner else {}
+        alias = row.get("modelAlias", "")
+        route = {}
+        if alias:
+            try:
+                route = select_route(self.controller.gateway, alias)
+            except ValueError:
+                pass
+        return composer_selection(route, alias, row.get("modelEffort", "off"))
+
+    @Slot(str, str)
+    def selectModel(self, provider, alias):
+        try:
+            route = select_route(self.controller.gateway, alias)
+        except ValueError:
+            self.controller.toast.emit("请选择可用模型")
+            return
+        if route.get("providerID") == provider and alias != GROUP_MODEL:
+            selection = composer_selection(route, alias, self.modelSelection["effort"])
+            self._set_model(selection["alias"], selection["effort"])
+
+    @Slot(str)
+    def setReasoningEffort(self, effort):
+        selection = self.modelSelection
+        if selection["provider"] and not selection["group"] and effort in ("off", *selection["levels"]):
+            self._set_model(selection["alias"], effort)
+
+    def _set_model(self, alias, effort):
+        if self.owner and self.selected_id:
+            self._command(self.owner, {"action": "set-model", "id": self.selected_id, "model": alias,
+                                       "effort": effort, "requestId": uuid.uuid4().hex})
+
     @Property("QVariantMap", notify=contextChanged)
     def context(self):
         key = (self.owner.key, self.selected_id) if self.owner else None
@@ -273,7 +308,8 @@ class Subagents(QObject):
         rows[row["id"]] = current
         self._projection_cache.pop(record.key, None)
         record.subagents_active = any(r.get("status") in ACTIVE for r in rows.values())
-        signature = lambda value: (value.get("status"), value.get("outputFile"), value.get("avatarSlot"))
+        signature = lambda value: tuple(value.get(key) for key in
+            ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
         signature_changed = signature(old) != signature(current)
         if signature_changed and record.id:
             # Persist compact pointers, not partial messages or large results.
@@ -334,6 +370,9 @@ class Subagents(QObject):
     @Slot()
     def closeView(self):
         if self.owner:
+            voice = getattr(self.controller, "voiceInput", None)
+            if voice is not None:
+                voice.cancelDestination("subagent")
             self._deferred[self.owner.key] = [command for command in self._deferred.get(self.owner.key, []) if command.get("action") != "watch"]
         if self.owner and self.owner.process:
             self.controller._write_pi({"type": "subagent-command", "action": "unwatch"}, self.owner)
@@ -497,6 +536,11 @@ class Subagents(QObject):
             self.contextChanged.emit()
         elif record is self.owner and event.get("id") == self.selected_id:
             if kind == "subagent_usage":
+                choice = event.get("selection") or {}
+                row = self._rows(record).get(self.selected_id, {})
+                alias, effort = choice.get("model"), choice.get("effort", "off")
+                if alias and (alias, effort) != (row.get("modelAlias"), row.get("modelEffort")):
+                    self.merge(record, {"id": self.selected_id, "modelAlias": alias, "modelEffort": effort})
                 self.presentation.usage = event.get("usage", {})
                 self.presentation.available = bool(event.get("compactAvailable"))
                 self.presentation.busy_value = bool(event.get("busy"))

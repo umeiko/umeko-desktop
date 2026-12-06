@@ -211,8 +211,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth:true
             SmallButton {objectName:"piManagerBack";visible:!!root.selected;text:root.t("‹ 返回","‹ Back");onClicked:root.back()}
-            IconImage {visible:!root.selected;source:"assets/pi.svg";color:root.sdk.colors.muted;sourceSize:Qt.size(48,48);Layout.preferredWidth:24;Layout.preferredHeight:24}
-            Text {Layout.fillWidth:true;text:root.selected ? "" : root.t("Pi 能力","Pi capabilities");textFormat:Text.PlainText;elide:Text.ElideRight;color:root.sdk.colors.ink;font.pixelSize:16*root.sdk.scale;font.bold:true}
+            Item {Layout.fillWidth:true}
             SmallButton {objectName:"piManagerCancelInstall";visible:root.jobOperation==="pi.install" && !!root.job;enabled:root.canCancel;text:root.t("取消安装","Cancel install");onClicked:{root.canCancel=false;root.request("pi.cancel",{id:root.job})}}
             SmallButton {objectName:"piManagerAddMcp";visible:!root.selected && !root.readOnly;enabled:!root.working;text:root.t("添加 MCP", "Add MCP");onClicked:mcpDialog.open()}
             SmallButton {objectName:"piManagerInstall";visible:!root.selected && !root.readOnly;iconName:"add";text:"";ToolTip.text:root.t("安装插件","Install extension");enabled:!root.working;onClicked:install.open()}

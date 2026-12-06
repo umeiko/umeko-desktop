@@ -61,6 +61,7 @@ smokes=(
   tests/side_chat_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
+  tests/activity_fold_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py
   tests/video_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
@@ -76,6 +77,7 @@ smokes=(
   tests/sidebar_animation_ui_smoke.py
   tests/extension_details_ui_smoke.py
   tests/provider_popup_ui_smoke.py
+  tests/provider_welcome_ui_smoke.py
   tests/model_reasoning_ui_smoke.py
   tests/reasoning_auto_ui_smoke.py
   tests/reasoning_detection_ui_smoke.py

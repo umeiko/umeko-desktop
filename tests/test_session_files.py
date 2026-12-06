@@ -16,6 +16,8 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from app.controller import Controller
 from app.storage import Store
+from app.terminal_client import TerminalClient
+from app.terminal_host import TerminalHost
 
 _APP = None
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +87,33 @@ class SessionFilesTests(unittest.TestCase):
         self.assertFalse(self.files.busy);self.assertEqual(len(self.b._sessions),2)
         self.assertTrue(Path(a['file']).exists());self.assertTrue(Path(b['file']).exists())
         live.subagents_active=False
+
+    def test_terminal_delete_checks_activity_and_removes_only_the_requested_session(self):
+        target = self.session('target')
+        other = self.session('other')
+        live = self.b._new_view(str(self.workspace))
+        live.id = target['id']
+        live.subagents_active = True
+        self.b._pool.touch(live)
+        host = TerminalHost(self.b)
+        self.addCleanup(host.close)
+        client = TerminalClient(start=False)
+        self.addCleanup(client.close)
+
+        try:
+            with self.assertRaises(ValueError):
+                client.call('delete-session', session=target['id'])
+            self.assertTrue(Path(target['file']).is_file())
+        finally:
+            live.subagents_active = False
+
+        self.assertEqual(client.call('delete-session', session=target['id']), {})
+        self.assertFalse(Path(target['file']).exists())
+        self.assertTrue(Path(other['file']).is_file())
+        self.assertEqual([row['id'] for row in client.call('sessions')], ['other'])
+        with self.assertRaisesRegex(ValueError, 'No matching Umeko Pi session'):
+            client.call('attach', cwd=str(self.workspace), session=target['id'], protocol='acp')
+        self.assertEqual(client.call('delete-session', session=target['id']), {})
 
     def test_failed_deletion_keeps_the_project_and_failed_session_reachable(self):
         row=self.session('external');external=self.workspace/'external.jsonl';external.write_text('user source file');row['file']=str(external)

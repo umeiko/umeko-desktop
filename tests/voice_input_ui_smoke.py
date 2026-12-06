@@ -1,4 +1,4 @@
-"""End-to-end QML UI smoke test for Voice Input (settings toggle, composer mic click-toggle, Right-Alt hold)."""
+"""End-to-end QML voice input for settings, main chat and side chat."""
 from __future__ import annotations
 
 import array
@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QTimer, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from app.integration import Completion
@@ -151,6 +151,24 @@ def main():
             assert "umeko-asr.zip.sha256" in draft and "https://github.com/umeiko/umeko-desktop" in draft
             assert "generation.configure" in draft and "transcription.voiceInputEnabled" in draft
             assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
+            backend.sideChat.open()
+            side_pane = find(window, "webPane")
+            until(lambda: side_pane.property("opened") and not side_pane.property("moving"))
+            side_mic = find(window, "sideVoiceInputArea")
+            assert find(window, "sideVoiceUnavailableBadge").isVisible()
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             side_mic.mapToScene(side_mic.boundingRect().center()).toPoint())
+            side_setup = find(window, "sideVoiceSettings")
+            until(side_setup.isVisible)
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             side_setup.mapToScene(side_setup.boundingRect().center()).toPoint())
+            until(lambda: window.property("page") == "settings" and
+                  find(window, "transcriptionVoiceInputToggle").isVisible())
+            window.setProperty("page", "chat")
+            if side_pane.property("opened"):
+                assert QMetaObject.invokeMethod(find(window, "closeSidePaneButton"), "clicked")
+            until(lambda: not side_pane.property("opened"))
+            assert prompt.property("text") == draft
             prompt.setProperty("text", "")
             # Configure a chat LLM for optional correction + a plugin transcription model
             assert backend.saveProvider("", "Chat LLM", "openai", "http://127.0.0.1:9/v1", "sk-test", "gpt-test")
@@ -252,6 +270,93 @@ def main():
                 release = right_alt_event(QEvent.Type.KeyRelease)
                 assert hk.eventFilter(app, release) is True
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "右Alt语音测试完成")
+
+            backend.sideChat.open()
+            until(lambda: find(window, "sidePromptInput").hasActiveFocus() if find(window, "webPane").property("opened") else False)
+            pane = find(window, "webPane")
+            until(lambda: not pane.property("moving"))
+            side_prompt = find(window, "sidePromptInput")
+            side_mic = find(window, "sideVoiceInputArea")
+
+            def click_side_mic():
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                                 side_mic.mapToScene(side_mic.boundingRect().center()).toPoint())
+
+            prompt.setProperty("text", "主会话草稿")
+            side_prompt.setProperty("text", "侧边草稿：替换这里")
+            side_prompt.select(len("侧边草稿："), len("侧边草稿：替换这里"))
+            side_stream = FakeStream(["侧边识别"], "侧边识别完成")
+
+            @contextmanager
+            def fake_side_stream(provider_id, model, params):
+                yield side_stream
+
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_side_stream), \
+                    patch.object(backend.gateway, "complete", return_value=Completion(text="侧边识别完成。")):
+                click_side_mic()
+                until(lambda: backend.voiceInput.listening and backend.voiceInput.destination == "side")
+                assert find(window, "sideVoiceGlyph").property("name") == "stop"
+                assert find(window, "voiceGlyph").property("name") == "mic"
+                prompt.forceActiveFocus()
+                mics[-1].feed(tone_pcm16())
+                until(lambda: side_prompt.property("text") == "侧边草稿：侧边识别")
+                assert prompt.property("text") == "主会话草稿"
+                snap(window, ART_DIR / "umeko_side_voice_recording.png")
+                click_side_mic()
+                until(lambda: not backend.voiceInput.active and side_prompt.property("text") == "侧边草稿：侧边识别完成。")
+                assert backend.sideChat.state["draft"] == "侧边草稿：侧边识别完成。"
+                assert prompt.property("text") == "主会话草稿"
+                assert not backend.sideChat.state["count"] and not backend.busy
+
+            side_stream = FakeStream(["临时识别"], "收起后不应插入")
+            side_prompt.setProperty("text", "保留侧边草稿")
+            side_prompt.setProperty("cursorPosition", len("保留侧边草稿"))
+            side_prompt.forceActiveFocus()
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_side_stream), \
+                    patch.object(hk, "_is_foreground_chat", return_value=True), \
+                    patch("app.voice_input._windows_right_alt_down", return_value=True):
+                assert hk.eventFilter(app, right_alt_event(QEvent.Type.KeyPress))
+                until(lambda: backend.voiceInput.listening and backend.voiceInput.destination == "side")
+                mics[-1].feed(tone_pcm16())
+                until(lambda: side_prompt.property("text") == "保留侧边草稿临时识别")
+                assert QMetaObject.invokeMethod(find(window, "closeSidePaneButton"), "clicked")
+                until(lambda: not backend.voiceInput.active and not pane.property("opened"))
+                assert backend.sideChat.state["draft"] == "保留侧边草稿"
+                assert prompt.property("text") == "主会话草稿"
+                hk.eventFilter(app, right_alt_event(QEvent.Type.KeyRelease))
+
+            backend.sideChat.open()
+            until(lambda: pane.property("opened") and not pane.property("moving"))
+            side_prompt = find(window, "sidePromptInput")
+            side_prompt.setProperty("text", "原会话侧边草稿")
+            original = backend._view
+            next_view = backend._new_view()
+            next_view.draft = "另一会话主草稿"
+            backend.sideChat._state(next_view).draft = "另一会话侧边草稿"
+            side_stream = FakeStream(["切换前的转写"], "不应写入新会话")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_side_stream):
+                backend.voiceInput.toggleClick("side")
+                until(lambda: backend.voiceInput.listening)
+                mics[-1].feed(tone_pcm16())
+                until(lambda: "切换前的转写" in side_prompt.property("text"))
+                backend._activate(next_view)
+                until(lambda: not backend.voiceInput.active and not pane.property("opened"))
+                assert prompt.property("text") == "另一会话主草稿"
+                assert backend.sideChat.state["draft"] == "另一会话侧边草稿"
+                assert backend.sideChat._state(original).draft == "原会话侧边草稿"
+
+            backend._activate(original)
+            backend.sideChat.open()
+            window.setProperty("webPreferredWidth", 320)
+            backend.setFontScale(2.)
+            until(lambda: not pane.property("moving"))
+            model_row = find(window, "sideModelControls")
+            send_row = find(window, "sideSendControls")
+            assert model_row.y() + model_row.height() <= send_row.y() + .5
+            mic = find(window, "sideVoiceInputButton")
+            composer = find(window, "sideComposer")
+            assert mic.mapToItem(composer, QPointF(mic.width(), 0)).x() <= composer.width()
+            assert find(window, "sideModelSelector").width() > 0
 
             print("VOICE_INPUT_UI_SMOKE_OK")
         finally:

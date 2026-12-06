@@ -15,12 +15,28 @@
 {"operation":"sessions.get","arguments":{"id":"会话ID"}}
 {"operation":"mcp.get","arguments":{"scope":"global"}}
 {"operation":"status.get"}
+{"operation":"system.get","arguments":{}}
 {"operation":"operations.list","arguments":{"prefix":"providers."}}
 ```
 
 `operations.list` 按需提供实际可用的写操作、参数类型和默认值，需要时再查，无需一次读入所有文档。会话列表每次最多 200 条，只返回元数据。已保存的密码、令牌和认证头在配置查询中显示为脱敏值。
 
 用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取如何选择已安装 Provider 的模型并开启多模态工具或语音输入。用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取桌面开关和对应字段。
+
+### 本机系统信息
+
+`system.get` 在会话内单独调用，始终查询本机 Umeko，包含连接到远程工作区时的调用。输出仅包含进程与会话标识、计数、资源用量和版本。需要会话标题时调用 `sessions.get`。侧聊、Widget 和 `batch` 没有独立回复通道，因此返回错误。
+
+- `instances` 含 `piProcesses`、`globalAgents`、`commandHosts`、`terminalHosts`、`widgetHosts`、`scheduledTaskHosts`、`mcpServers`、`backgroundCommands`、`commandProcesses`、`otherChildProcesses`。全局智能体只算入 `globalAgents`。
+- `processes` 的每行含 `pid`、`executableName`、`role`、`workingSetBytes`、`privateBytes`、`cpuPercentOfMachine`、`cpuTimeMs`。Pi 行还含 `sessionId`、`sessionKind`、`busy`、`subagentsByStatus`、`subagentsLoadedByStatus`、`subagentsLoadedInMemory`、`subagentsMemoryQueryUnavailable`。两组状态键为 `running`、`queued`、`completed`、`error`、`stopped`，已结束且在内存中的总数由后三项相加。两秒内未收到 Pi 回执时，内存计数是 `null`，不可用标志为 `true`。
+- `memory` 含 `sampledAtUnixMs`、`machineTotalBytes`、`machineAvailableBytes`、`machineUsedPercent`、`umekoWorkingSetBytes`、`umekoPrivateBytes`。私有字节只在 Windows 读取。工作集包括共享物理页。
+- `cpu` 的 `windowStartUnixMs`、`windowEndUnixMs` 表示一秒采样窗，`logicalCores` 是逻辑核心数。`cpuPercentOfMachine` 以整机 CPU 为 100%，`cpuTimeMs` 是进程累计消耗的 CPU 时间。
+- `storage` 含 `measuredAtUnixMs`、`totalBytes`、`fileCount`、`diskFreeBytes`、`skippedEntries`、`cacheHit`、`complete` 和 `limitReached`。数据目录的 `categories` 为 `conversationRecords`、`diagnostics`、`logs`、`backgroundJobLogs`、`runtimeCaches`、`pluginsAndExtensions`、`temporary`、`other`。目录外的 `outsideDataDirectory` 为 `piAgent`、`backgroundJobLogs`、`temporary`。每类含 `bytes` 和 `files`。达到 `time` 或 `entryCount` 限制时，`complete` 为 `false`，大小和数量是当时已扫描的部分。
+- `umekoVersion`、`piVersion`、`osVersion` 是版本，`umekoUptimeMs`、`osUptimeMs` 是运行时长。返回都带 `ok` 和 `operation`，采集失败或满 30 秒时带 `error` 及已完成的部分。
+
+遍历上限为 20 秒或 200,000 个目录项。完成的遍历结果可在 60 秒内复用。字段及单位见[操作与参数参考](operations.md#systemget)。
+
+### 请求状态
 
 返回 `ok:false` 表示失败，按 `error` 处理并如实告诉用户。同步完成的操作返回 `status:"applied"`。后台工作返回 `status:"accepted"` 和 `jobId`，表示已经开始。修改使用中的供应商、模型、会话或内核时返回 `status:"queued"` 和 `jobId`，相关任务空闲后自动执行。
 

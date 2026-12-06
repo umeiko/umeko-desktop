@@ -1,0 +1,16 @@
+{
+  "version": "5",
+  "specifiers": {
+    "jsr:@ora-space/plugin-sdk@0.12.0": "0.12.0"
+  },
+  "jsr": {
+    "@ora-space/plugin-sdk@0.12.0": {
+      "integrity": "9f0c983d9596ca306fd46eaf7461678af9f7352a7e302d7e6ec5726b26e71369"
+    }
+  },
+  "workspace": {
+    "dependencies": [
+      "jsr:@ora-space/plugin-sdk@0.12.0"
+    ]
+  }
+}

@@ -19,7 +19,7 @@ export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
   topics:{plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. First call umeko_desktop operation help to discover its documentation. Discover enabled Widgets with widgets.list (activeOnly true) and read widgets.docs before using them. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use umeko_desktop help for desktop management you need to look up. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],
@@ -73,8 +73,8 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         },
       });
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
-      if (globalCoordinator) for (const tool of getBoundWidgetTools()) {
+    widgetToolsExtension(pi) {
+      for (const tool of getBoundWidgetTools()) {
         pi.registerTool({
           name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters, exposure: 'direct',
           execute: async (_id, args, signal) => {
@@ -83,6 +83,8 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           },
         });
       }
+    },
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
       if (globalCoordinator) pi.registerTool({
         name: REPLY_TO_GROUPCHAT, label: '回复群聊', exposure: 'direct',
         description: 'Post one visible reply to the group chat during a tagged (from group chat) turn. Provide text, local attachments in items, or both. Attach files from your working directory or from the current group message. Images display inline. Address one recipient, default user, or use the listed member ID for a handoff. Never address everyone. Replies to the user end the chain. A teammate already invited to the same user message will not be woken again.',
@@ -140,11 +142,14 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
-        description: 'Inspect and configure this running Umeko desktop. Start with help for documentation; widgets.list and widgets.docs discover enabled Widgets and their interfaces. Queued or accepted operations are not completed.' +
+        description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help to look up desktop operations, and widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
         execute: async (id, params, signal, onUpdate, ctx) => {
           const args = params.arguments || {};
+          if (getBoundWidgetTools().some(tool => tool.name === params.operation) && pi.getActiveTools().includes(params.operation)) {
+            return {content: [{type: 'text', text: `Call ${params.operation} directly with its published parameters.`}], isError: true};
+          }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
           const weakening = current?.enabled && operations.some(item => item?.operation === 'settings.setWindowsSandbox' &&
@@ -189,6 +194,8 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
             } catch (error) {
               result = {ok: false, error: error.message};
             }
+          } else if (params.operation === 'system.get') {
+            result = await this.request(params.operation, args, signal);
           } else result = await (remoteOperation?.(params.operation, args, signal, onUpdate) ?? this.request(params.operation, args, signal));
           return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.ok === false };
         },

@@ -1,0 +1,12 @@
+{
+  "imports": {
+    "@ora-space/plugin-sdk": "jsr:@ora-space/plugin-sdk@0.12.0"
+  },
+  "tasks": {
+    "check": "deno fmt --check main.ts deno.json README.md && deno lint main.ts && deno check --frozen main.ts"
+  },
+  "compilerOptions": {
+    "strict": true,
+    "lib": ["deno.ns", "dom", "esnext"]
+  }
+}

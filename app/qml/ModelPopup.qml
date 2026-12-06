@@ -8,25 +8,31 @@ AnchoredPidPopup {
     objectName: "modelPopup"
     property real heightLimit: 470
     property var sideChat: null
-    readonly property var sideModel: sideChat ? sideChat.state.model : null
-    readonly property string selectedProvider: sideModel ? sideModel.provider : backend.config.selectedProvider
-    readonly property string selectedModel: sideModel ? sideModel.alias : backend.config.selectedModel
-    readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected === true
-    readonly property string currentEffort: sideModel ? sideModel.effort : backend.reasoningEffort
-    function setEffort(value) { (sideChat || backend).setReasoningEffort(value) }
-    readonly property bool useDshModels: !sideChat && backend.sessionBackend === "dsh" && backend.dshOwnConfig === true
-    readonly property bool hasDshPath: backend.dshRuntime ? String(backend.dshRuntime.path || backend.dshRuntime.resolvedPath || "").trim().length > 0 : false
+    property var scopedModel: null
+    property bool allowModelGroup: true
+    signal modelRequested(string provider, string alias)
+    signal effortRequested(string effort)
+    signal groupRequested()
+    readonly property var selection: sideChat ? sideChat.state.model : scopedModel
+    readonly property string selectedProvider: selection ? selection.provider : backend.config.selectedProvider
+    readonly property string selectedModel: selection ? selection.alias : backend.config.selectedModel
+    readonly property bool groupSelected: selection ? !!selection.group : backend.modelGroupSelected === true
+    readonly property string currentEffort: selection ? selection.effort : backend.reasoningEffort
+    function setEffort(value) {
+        if (scopedModel !== null) effortRequested(value)
+        else (sideChat || backend).setReasoningEffort(value)
+    }
     readonly property var reasoningSettings: {
         backend.reasoningDetectionState
         return typeof backend.modelReasoningSettings === "function"
             ? backend.modelReasoningSettings(root.selectedProvider || "", root.selectedModel || "") || ({}) : ({})
     }
     readonly property var formatDetection: reasoningSettings.reasoningFormatDetection || ({})
-    readonly property bool offUnsupported: (sideChat ? formatDetection.offSupported : backend.reasoningOffSupported) === false
-        && (useDshModels || formatDetection.onObserved === true)
-    readonly property bool defaultReasoning: !useDshModels && reasoningSettings.reasoningFormatAuto !== false
+    readonly property bool offUnsupported: (selection ? formatDetection.offSupported : backend.reasoningOffSupported) === false
+        && formatDetection.onObserved === true
+    readonly property bool defaultReasoning: reasoningSettings.reasoningFormatAuto !== false
         && !offUnsupported && formatDetection.offVerified !== true
-    readonly property bool switchOnly: !useDshModels && Reasoning.isSwitchOnly(reasoningSettings.reasoningFormat)
+    readonly property bool switchOnly: Reasoning.isSwitchOnly(reasoningSettings.reasoningFormat)
     function effortLabel(value) {
         if (value === "off") return defaultReasoning ? I18n.t("默认") : I18n.reasoningLabel("关闭")
         return switchOnly ? I18n.reasoningLabel("开启") : Reasoning.label(value)
@@ -43,21 +49,18 @@ AnchoredPidPopup {
             : format.verified === true ? I18n.t("开关已确认") : I18n.t("开关效果未能确认")
         return levelText + " · " + formatText
     }
-    readonly property bool showBackendChoices: !sideChat && (hasDshPath || backend.sessionBackend === "dsh")
     fullWidth: 365
     fullHeight: Math.max(220, Math.min(470, heightLimit, modelList.contentHeight
-        + (root.groupSelected ? 185 : 270)
-        - (showBackendChoices ? 0 : piChoice.implicitHeight + popupLayout.spacing)
+        + (root.groupSelected ? 137 : 222)
         + (effectHint.visible ? effectHint.implicitHeight + reasoningControls.spacing + 3 : 0)
-        + (offNote.visible ? offNote.implicitHeight + reasoningControls.spacing + 3 : 0)
-        + (ownModelsHint.visible ? ownModelsHint.implicitHeight + 10 : 0)))
+        + (offNote.visible ? offNote.implicitHeight + reasoningControls.spacing + 3 : 0)))
     signal configure()
     signal dismissed()
     onAboutToShow: modelSearch.clear()
     onAboutToHide: { focus = false; dismissed() }
     onOpened: {
         modelSearch.forceActiveFocus()
-        if (!sideChat && backend.sessionBackend !== "dsh" && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
+        if (!selection && typeof backend.ensureReasoningDetection === "function") backend.ensureReasoningDetection()
     }
     onClosed: dismissed()
     component ModelChoice: Rectangle {
@@ -101,26 +104,10 @@ AnchoredPidPopup {
         id: popupLayout
         width: root.expandedWidth - root.padding * 2; height: root.expandedHeight - root.padding * 2; spacing: 10
         opacity: root.contentOpacity
-        RowLayout {
-            visible: root.showBackendChoices
-            Layout.fillWidth: true
-            Text { visible: backend.sessionBackend !== "pi"; text: I18n.t("会话后端"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
-            Item { Layout.fillWidth: true }
-            BackendChoice { id: piChoice; objectName: "choosePiBackend"; text: "Pi Coding Agent"; artwork: "../icons/pi.svg"; selected: backend.sessionBackend === "pi"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("pi") }
-            BackendChoice { objectName: "chooseDshBackend"; text: "DeepSeek Harness"; artwork: "../icons/dsh.svg"; monochrome: true; experimental: true; selected: backend.sessionBackend === "dsh"; enabled: backend.canChooseBackend === true; onClicked: backend.setSessionBackend("dsh") }
-        }
         InputField { id: modelSearch; objectName: "modelSearch"; Layout.fillWidth: true; placeholderText: I18n.t("搜索供应商或模型…"); height: 39 }
-        Text {
-            id: ownModelsHint; objectName: "dshOwnModelsHint"
-            Layout.fillWidth: true; wrapMode: Text.Wrap
-            visible: root.useDshModels && modelList.count === 0
-            text: I18n.t("连接 dsh 后显示其 ACP profile 的模型")
-            textFormat: Text.PlainText; color: Theme.muted
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
-        }
         ListView {
             id: modelList; objectName: "modelOptionsList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 9
-            model: root.useDshModels ? backend.dshModelProviders : backend.config.providers.filter(p =>
+            model: backend.config.providers.filter(p =>
                 !p.generationOnly && !["image", "speech", "video", "transcription"].includes(p.api))
             ScrollBar.vertical: ScrollBar {}
             delegate: Column {
@@ -135,14 +122,14 @@ AnchoredPidPopup {
                         objectName: "modelOption_" + provider.id + "_" + modelData.alias
                         width: modelList.width
                         title: modelData.alias
-                        subtitle: root.useDshModels ? "" : modelData.upstream
+                        subtitle: modelData.upstream
                         matches: (provider.name + " " + title + " " + subtitle).toLowerCase().includes(modelSearch.text.toLowerCase())
-                        selected: root.useDshModels ? backend.dshCurrentModelValue === modelData.value : !root.groupSelected && root.selectedProvider === provider.id && root.selectedModel === modelData.alias
+                        selected: !root.groupSelected && root.selectedProvider === provider.id && root.selectedModel === modelData.alias
                         onChosen: {
-                            const controller = root.sideChat || backend, providerId = provider.id, alias = modelData.alias, nativeValue = modelData.value, useDshModels = root.useDshModels
+                            const providerId = provider.id, alias = modelData.alias
                             root.close()
-                            if (useDshModels) controller.selectDshModel(nativeValue)
-                            else controller.selectModel(providerId, alias)
+                            if (root.scopedModel !== null) root.modelRequested(providerId, alias)
+                            else (root.sideChat || backend).selectModel(providerId, alias)
                         }
                     }
                 }
@@ -151,10 +138,16 @@ AnchoredPidPopup {
                 objectName: "modelGroupOption"
                 width: modelList.width
                 title: I18n.t(root.sideChat ? "使用主会话模型" : "模型组")
-                matches: root.sideChat ? !!root.sideModel.overridden : backend.sessionBackend === "pi" && backend.modelGroupReady === true &&
-                         (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
+                matches: root.sideChat ? !!root.selection.overridden : root.allowModelGroup
+                    && backend.modelGroupReady === true
+                    && (title + " 模型组 Model group").toLowerCase().includes(modelSearch.text.trim().toLowerCase())
                 selected: !root.sideChat && root.groupSelected
-                onChosen: { root.close(); if (root.sideChat) root.sideChat.inheritModel(); else backend.selectModelGroup() }
+                onChosen: {
+                    root.close()
+                    if (root.sideChat) root.sideChat.inheritModel()
+                    else if (root.scopedModel !== null) root.groupRequested()
+                    else backend.selectModelGroup()
+                }
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
@@ -164,7 +157,7 @@ AnchoredPidPopup {
             visible: !root.groupSelected
             Layout.fillWidth: true; spacing: 3
             // Effective levels; detection results can replace them while the popup is open.
-            readonly property var levels: { backend.reasoningDetectionState; let values = ["off"]; for (const level of (root.sideModel ? root.sideModel.levels : backend.reasoningLevels)) values.push(level); return values }
+            readonly property var levels: ["off", ...(root.selection ? root.selection.levels || [] : backend.reasoningLevels)]
             RowLayout {
                 Layout.fillWidth: true
                 Text { text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
@@ -185,7 +178,7 @@ AnchoredPidPopup {
                 readonly property real handleCenter: leftPadding + handle.width / 2 + visualPosition * travel
                 from: 0; to: Math.max(1, reasoningControls.levels.length - 1)
                 stepSize: 1; snapMode: Slider.SnapAlways
-                enabled: reasoningControls.levels.length > 1 && (backend.sessionBackend !== "dsh" || !backend.busy)
+                enabled: reasoningControls.levels.length > 1
                 value: Math.max(0, reasoningControls.levels.indexOf(root.currentEffort))
                 Accessible.name: I18n.t("思考强度")
                 onMoved: root.setEffort(reasoningControls.levels[Math.round(value)])
@@ -242,7 +235,7 @@ AnchoredPidPopup {
             }
             Text {
                 id: effectHint; objectName: "reasoningEffectHint"
-                visible: !root.useDshModels && text !== ""
+                visible: text !== ""
                 text: root.reasoningEffectHint; textFormat: Text.PlainText
                 Layout.fillWidth: true; Layout.topMargin: 3; wrapMode: Text.Wrap
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
@@ -257,7 +250,6 @@ AnchoredPidPopup {
         }
         ActionButton {
             id: manageProviders; objectName: "manageProvidersButton"
-            visible: !root.useDshModels
             text: I18n.t("管理供应商与模型"); quiet: true; Layout.fillWidth: true
             contentItem: Item {
                 Row {

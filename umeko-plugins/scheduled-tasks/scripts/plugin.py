@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from datetime import datetime
 import json
+from pathlib import Path
 from queue import Empty, Queue
 import sqlite3
 from threading import Thread
@@ -10,10 +11,18 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from PySide6.QtCore import QLockFile
 from umeko_plugin_sdk import Plugin, PluginError
+from umeko_plugin_sdk.packages import validate_config
 from .scheduled_tasks import Schedule, ScheduledTasks
 
 POLL_SECONDS = 1
 MAX_POLL_GAP_SECONDS = 10
+DIRECT_ACTIONS = frozenset(('targets', 'list', 'create', 'enable', 'disable', 'delete', 'history'))
+METHODS = json.loads((Path(__file__).resolve().parents[1] /
+                      'manifest.json').read_text(encoding='utf-8'))['agent']['methods']
+
+
+def next_label(due):
+    return datetime.fromtimestamp(due).astimezone().strftime('%Y-%m-%d %H:%M:%S %Z') if due is not None else ''
 
 
 class ScheduledTasksPlugin(Plugin):
@@ -51,6 +60,13 @@ class ScheduledTasksPlugin(Plugin):
             raise PluginError(str(error)) from error
 
     def _handle(self, method, args):
+        if method == 'manage':
+            action = args.get('action')
+            if not isinstance(action, str) or action not in DIRECT_ACTIONS:
+                raise ValueError('Unknown scheduled task action')
+            args = {key: value for key, value in args.items() if key != 'action'}
+            validate_config(args, METHODS[action]['parameters'])
+            method = action
         session = self.context.request_session or self.context.session
         owner, source = self.store.bind_session(session)
         self._targets(session=session)
@@ -67,7 +83,7 @@ class ScheduledTasksPlugin(Plugin):
             tasks = scoped_tasks
             for task in tasks:
                 due = task['next_at']
-                task['next_label'] = datetime.fromtimestamp(due).astimezone().strftime('%Y-%m-%d %H:%M:%S %Z') if due is not None else ''
+                task['next_label'] = next_label(due)
                 task['global'] = task['target'].startswith('agent:')
                 task['target_missing'] = task['global'] and task['target'] not in global_targets
                 task['target_name'] = global_targets.get(task['target'], '无 / None') if task['global'] else next((row['name'] for row in targets if row['id'] == task['target']), '')
@@ -86,7 +102,8 @@ class ScheduledTasksPlugin(Plugin):
             if args['schedule'].get('frequency') not in ('once', 'interval'):
                 raise ValueError('Only once and interval timers can be created')
             now = self.now()
-            schedule = Schedule.from_dict(args['schedule'], now=now)
+            schedule = Schedule.from_dict(args['schedule'], now=now,
+                                          system_zone=session.get('timerTimeZone') or 'UTC')
             enabled = args.get('enabled', True)
             if type(enabled) is not bool:raise ValueError('Enabled must be true or false')
             previous = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None) if task_id else None
@@ -97,9 +114,12 @@ class ScheduledTasksPlugin(Plugin):
                 raise ValueError('悬浮小助手只能为自己设置计时器 / Pet timer target must be itself')
             if shared:
                 owner, source = previous['owner'], previous['source']
-            return {'task_id': self.store.save(task_id=task_id, name=name, message=message,
+            identifier = self.store.save(task_id=task_id, name=name, message=message,
                 schedule=schedule, enabled=enabled, now=now, owner=owner, source=source, target=target,
-                model_oneshot=method == 'create' and schedule.frequency == 'once' and enabled)}
+                model_oneshot=method == 'create' and schedule.frequency == 'once' and enabled)
+            due = schedule.next_after(now) if enabled else None
+            return {'task_id': identifier, 'next_at': due, 'next_label': next_label(due),
+                    'time_zone': session.get('timerTimeZone', '')}
         if method in ('enable', 'disable', 'set_enabled'):
             enabled = args.get('enabled') if method == 'set_enabled' else method == 'enable'
             if type(enabled) is not bool:raise ValueError('Enabled must be true or false')
