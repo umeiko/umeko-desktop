@@ -14,6 +14,72 @@ import { createSubagentExtension } from "../runtime/subagents.mjs";
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
 
+test("Windows command pages preserve a complete GB18030 character on both streams", { skip: process.platform !== "win32" }, async () => {
+  const jobs = await createJobManager();
+  try {
+    for (const boundary of [20_000, 65_536]) {
+      for (const bytesBeforeBoundary of [1, 2, 3]) {
+        const padding = boundary - bytesBeforeBoundary - 2;
+        const command = "const bytes = Buffer.concat([" +
+          "Buffer.from('d6d0', 'hex'), Buffer.alloc(" + padding + ", 97), Buffer.from('95328236cec4', 'hex')]);" +
+          "process.stdout.write(bytes); process.stderr.write(bytes);";
+        const expected = "中" + "a".repeat(padding) + "𠀀文";
+        for (const { shellName, outputEncoding } of [
+          { shellName: "powershell", outputEncoding: "gbk" },
+          { shellName: "powershell" },
+          { shellName: "bash" },
+        ]) {
+          const job = await jobs.start({ command, shellName, outputEncoding,
+            shellConfig: { shell: process.execPath, args: ["-e"] } });
+          assert.equal((await jobs.wait(job.id)).exitCode, 0);
+          const first = await jobs.read(job.id, { maxBytes: boundary });
+          assert.equal(first.stdoutOffset, boundary - bytesBeforeBoundary);
+          assert.equal(first.stderrOffset, first.stdoutOffset);
+          const rest = await jobs.read(job.id, { stdoutOffset: first.stdoutOffset, stderrOffset: first.stderrOffset });
+          assert.equal(first.stdout + rest.stdout, expected);
+          assert.equal(first.stderr + rest.stderr, expected);
+          assert.equal(rest.hasMore, false);
+        }
+      }
+    }
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
+test("Windows command output keeps UTF-8 fallback and honors explicit GBK", { skip: process.platform !== "win32" }, async () => {
+  const jobs = await createJobManager();
+  const utf8 = Buffer.from("e4b8ade69687ffe6b58be8af95c061", "hex");
+  const gbk = Buffer.from("d6d0".repeat(12_000) + "ff" + "cec4".repeat(12_000), "hex");
+  try {
+    for (const [bytes, outputEncoding, expected] of [
+      [utf8, undefined, "中文�测试�a"],
+      [gbk, undefined, "中".repeat(10_000) + gbk.subarray(20_000).toString("utf8")],
+      [gbk, "gbk", "中".repeat(12_000) + "�" + "文".repeat(12_000)],
+    ]) {
+      const expression = bytes === gbk ? "'d6d0'.repeat(12000) + 'ff' + 'cec4'.repeat(12000)" : JSON.stringify(bytes.toString("hex"));
+      const command = "const bytes = Buffer.from(" + expression + ", 'hex');" +
+        "process.stdout.write(bytes); process.stderr.write(bytes);";
+      const job = await jobs.start({ command,
+        shellName: "powershell", outputEncoding, shellConfig: { shell: process.execPath, args: ["-e"] } });
+      assert.equal((await jobs.wait(job.id)).exitCode, 0);
+      const first = await jobs.read(job.id, { maxBytes: 20_000 });
+      const rest = await jobs.read(job.id, { stdoutOffset: first.stdoutOffset, stderrOffset: first.stderrOffset });
+      assert.equal(first.stdout + rest.stdout, expected);
+      assert.equal(first.stderr + rest.stderr, expected);
+      assert.equal(rest.stdoutOffset, bytes.length);
+      assert.equal(rest.stderrOffset, bytes.length);
+      assert.equal(rest.hasMore, false);
+      assert.deepEqual(await readFile(job.stdoutPath), bytes);
+      assert.deepEqual(await readFile(job.stderrPath), bytes);
+    }
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("child disposal stops a running job and removes its populated log directory", async () => {
   const jobs = createBackgroundJobsExtension();
   const handlers = new Map();
