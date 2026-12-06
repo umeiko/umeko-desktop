@@ -316,10 +316,11 @@ ApplicationWindow {
         subagentMatrix.close()
         page = "chat"
         backend.cowork.toggle()
-        Qt.callLater(composer.focusInput)
+        Qt.callLater(window.focusWorkArea)
     }
-    function editCoworkType(id, folder) {
+    function editCoworkType(id, folder, createInstance) {
         coworkEditorLoader.pendingFolder = folder || ""
+        coworkEditorLoader.createInstanceAfterSave = !!createInstance
         coworkEditorLoader.active = true
         coworkEditorLoader.item.begin(id)
     }
@@ -331,19 +332,31 @@ ApplicationWindow {
         coworkSessionLoader.active = true
         coworkSessionLoader.item.beginInstance("", "", id, action)
     }
-    property bool coworkLibraryVisible: false
     property bool coworkRoleGroups: false
-    function closeCoworkLibrary() { coworkLibraryVisible = false; Qt.callLater(composer.focusInput) }
     readonly property bool coworkEmpty: backend.cowork.active && !backend.cowork.activeRole
-    onCoworkEmptyChanged: if (!coworkEmpty) coworkLibraryVisible = false
+    readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
+    property string studySidebarInstance: ""
+    property bool studySidebarExpanded: true
+    function syncStudySidebar() {
+        const instance = backend.cowork.study.instanceId
+        if (studySidebarInstance !== instance) {
+            studySidebarInstance = instance
+            studySidebarExpanded = true
+        }
+        if (instance && studySidebarExpanded && page === "chat") webPane.showStudyBuddy()
+    }
+    function focusWorkArea() {
+        if (page !== "chat" || coworkSessionLoader.item?.visible || coworkEditorLoader.item?.visible) return
+        if (coworkEmpty) coworkHomeLoader.item?.forceActiveFocus()
+        else composer.focusInput()
+    }
     function startChat() {
         cancelSidebarSelection()
         if (backend.cowork.active) {
             searchVisible = false
             page = "chat"
-            coworkLibraryVisible = false
             backend.cowork.showOverview()
-            Qt.callLater(composer.focusInput)
+            Qt.callLater(window.focusWorkArea)
         } else {
             workspacePicker.openForConversation()
         }
@@ -380,11 +393,13 @@ ApplicationWindow {
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
         else backend.openChatboxPath(item.path, false)
     }
-    Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible) { backend.activateChatWindow(); composer.focusInput() } }
-    readonly property bool conversationVisible: page === "chat" && visible && visibility !== Window.Minimized && active
-    onPageChanged: if (page !== "chat") {
-        cancelSidebarSelection()
-        webPane.dismiss()
+    Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
+    readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active
+    onPageChanged: {
+        if (page !== "chat") {
+            cancelSidebarSelection()
+            webPane.dismiss()
+        } else syncStudySidebar()
     }
     onConversationVisibleChanged: backend.setConversationVisible(conversationVisible)
     Component.onCompleted: {
@@ -414,7 +429,11 @@ ApplicationWindow {
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
-        function onViewChanged() { window.avatarChatKey = String(Math.random()); if (backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss() }
+        function onViewChanged() {
+            window.avatarChatKey = String(Math.random())
+            window.syncStudySidebar()
+            if ((!window.studyBuddyActive || !window.studySidebarExpanded) && backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss()
+        }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
         function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
         function onDocumentRequested(path, title, kind) { window.previewChatDocument({path:path, title:title, kind:kind}) }
@@ -429,7 +448,7 @@ ApplicationWindow {
         sourceComponent: CoworkSessionDialog {
             parent: Overlay.overlay
             service: backend.cowork
-            onNewTypeRequested: folder => window.editCoworkType("", folder)
+            onNewTypeRequested: folder => window.editCoworkType("", folder, true)
             onConfigured: {
                 window.page = "chat"
                 Qt.callLater(composer.focusInput)
@@ -440,12 +459,13 @@ ApplicationWindow {
     Loader {
         id: coworkEditorLoader
         property string pendingFolder: ""
+        property bool createInstanceAfterSave: false
         active: false
         sourceComponent: CoworkEditor {
             parent: Overlay.overlay
             service: backend.cowork
             onSaved: (identifier, created) => {
-                if (created) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
+                if (created && coworkEditorLoader.createInstanceAfterSave) window.createCoworker(identifier, coworkEditorLoader.pendingFolder)
             }
             onClosed: Qt.callLater(() => { if (coworkEditorLoader.item && !coworkEditorLoader.item.visible) coworkEditorLoader.active = false })
         }
@@ -463,19 +483,9 @@ ApplicationWindow {
         id: coworkLauncher
         parent: Overlay.overlay
         service: backend.cowork
-        onAbilityChosen: identifier => {
-            if (!window.coworkEmpty) backend.cowork.showOverview()
-            backend.cowork.selectLaunchType(identifier)
-            Qt.callLater(composer.focusInput)
-        }
+        onAbilityChosen: identifier => window.createCoworker(identifier, "")
         onSessionChosen: row => window.selectSidebar(row)
-        onClosed: if (window.page === "chat" && !window.sidebarSwitching) Qt.callLater(composer.focusInput)
-    }
-    FolderDialog {
-        id: coworkFolderPicker
-        title: I18n.t("选择工作目录")
-        onAccepted: { backend.cowork.selectLaunchFolder(selectedFolder.toString()); Qt.callLater(composer.focusInput) }
-        onRejected: Qt.callLater(composer.focusInput)
+        onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
     FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
     WorkspacePicker {
@@ -533,12 +543,13 @@ ApplicationWindow {
                     id: newChatAction
                     objectName: "newChatButton"
                     width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
-                    text: backend.cowork.active ? (backend.language === "en" ? "New work" : "新建工作") : I18n.t("新建会话"); glyph: "plus"; hint: text
+                    text: backend.cowork.active ? (backend.language === "en" ? "Cowork home" : "协同办公首页") : I18n.t("新建会话")
+                    glyph: backend.cowork.active ? "grid" : "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {
                         Row {
                             x: 10; width: parent.width - 20; spacing: 6; anchors.verticalCenter: parent.verticalCenter
-                            Glyph { id: newChatGlyph; name: "plus"; width: Math.min(Theme.icon(18), 22); height: width; anchors.verticalCenter: parent.verticalCenter }
+                            Glyph { id: newChatGlyph; name: newChatAction.glyph; width: Math.min(Theme.icon(18), 22); height: width; anchors.verticalCenter: parent.verticalCenter }
                             Text { font.family: Theme.fontFamily; width: Math.max(0, parent.width - newChatGlyph.width - parent.spacing); elide: Text.ElideRight; text: newChatAction.text; font.pixelSize: Theme.font(12, visible); color: Theme.ink; anchors.verticalCenter: parent.verticalCenter }
                         }
                     }
@@ -630,6 +641,7 @@ ApplicationWindow {
                 function rowHeight(row) {
                     if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
+                    if (row.studyLabel) return Theme.control(45)
                     return 34
                 }
                 function syncSelection() {
@@ -822,11 +834,20 @@ ApplicationWindow {
                             - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 : 16))
                         anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: modelData.studyLabel ? Theme.control(7) : 0
                         text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
                         elide: Text.ElideRight
                         font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
                         font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
                         color: modelData.kind === "label" ? Theme.muted : Theme.ink
+                    }
+                    Text {
+                        visible: !!modelData.studyLabel
+                        anchors.left: sidebarRowTitle.left; anchors.right: sidebarRowTitle.right
+                        anchors.bottom: sidebarRowTitle.top; anchors.bottomMargin: 2
+                        text: modelData.studyLabel || ""; elide: Text.ElideRight; textFormat: Text.PlainText
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                        color: Theme.muted
                     }
                     TaskStatus {
                         id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
@@ -845,7 +866,7 @@ ApplicationWindow {
                         name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowMouse.containsMouse
                     }
                     Accessible.role: Accessible.Button
-                    Accessible.name: (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
+                    Accessible.name: (modelData.studyLabel ? modelData.studyLabel + " · " : "") + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
                     ActionButton { objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
                         active: sidebarItem.coworkType && !backend.showArchived
@@ -866,7 +887,7 @@ ApplicationWindow {
                         sourceComponent: ActionButton {
                             objectName: "editCoworkType_" + modelData.typeId
                             quiet: true; glyph: "settings"
-                            hint: backend.language === "en" ? "Configure Coworker type" : "配置 Coworker 大类"
+                            hint: backend.language === "en" ? "Configure Coworker" : "配置 Coworker"
                             Accessible.name: hint
                             onClicked: window.editCoworkType(modelData.typeId, "")
                         }
@@ -1008,7 +1029,7 @@ ApplicationWindow {
 
     MouseArea {
         id: sidebarResizeHandle; objectName: "sidebarResizeHandle"
-        x: sidebar.width - width / 2; y: 5; width: 14; height: window.height - 10; z: 40
+        x: sidebar.width - width / 2; y: 5; width: 22; height: window.height - 10; z: 40
         // A PID target change must not hide the active handle and cancel its grab.
         visible: resizing || !window.sidebarCollapsed && !sidebarWidthMotion.moving; enabled: !chatSelection.dragging
         cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -1089,7 +1110,7 @@ ApplicationWindow {
                         enabled: window.page === "chat" && backend.cowork.active && !window.coworkEmpty
                         hoverEnabled: enabled
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: { window.cancelSidebarSelection(); backend.cowork.showOverview() }
+                        onClicked: window.startChat()
                     }
                 }
                 Rectangle {
@@ -1126,59 +1147,29 @@ ApplicationWindow {
             SubagentIndicator { id: subagentIndicator; anchors.right: windowControls.left; anchors.rightMargin: 13; anchors.verticalCenter: windowControls.verticalCenter; visible: window.page === "chat" && backend.subagents.activeCount > 0 }
         }
 
+        Loader {
+            id: coworkHomeLoader
+            anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+            active: window.page === "chat" && window.coworkEmpty
+            visible: active
+            sourceComponent: CoworkOverview {
+                service: backend.cowork
+                onCreateRequested: typeId => window.createCoworker(typeId, "")
+                onEditTypeRequested: typeId => window.editCoworkType(typeId, "")
+                onOpenInstanceRequested: instanceId => {
+                    backend.cowork.openRole(instanceId)
+                    Qt.callLater(window.focusWorkArea)
+                }
+            }
+            onLoaded: Qt.callLater(window.focusWorkArea)
+        }
+
         Item {
             id: chatPage; objectName: "chatPage"; anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
             readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
-            visible: window.page === "chat"
+            visible: window.page === "chat" && !window.coworkEmpty
             opacity: visible ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
-            Column {
-                objectName: "coworkEmptyState"
-                visible: window.coworkEmpty
-                x: composer.x; width: composer.width
-                anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: Theme.control(19); spacing: 4
-                Text {
-                    text: backend.language === "en" ? "What would you like to get done?" : "今天想完成什么？"
-                    color: Theme.ink; font.family: Theme.fontFamily; font.weight: Font.DemiBold
-                    font.pixelSize: Theme.font(27, visible); width: parent.width; elide: Text.ElideRight
-                }
-            }
-            Row {
-                visible: window.coworkEmpty
-                x: composer.x; anchors.top: composer.bottom; anchors.topMargin: Theme.control(8); spacing: 5
-                ActionButton {
-                    objectName: "coworkLaunchDirectory"
-                    text: I18n.t("工作目录") + " · " + backend.cowork.launchFolder.split(/[\\/]/).pop()
-                    width: Math.min(implicitWidth, Math.max(120, composer.width - Theme.control(148)))
-                    height: Theme.control(28); quiet: true; glyph: "folder"; hint: backend.cowork.launchFolder
-                    onClicked: { coworkFolderPicker.currentFolder = backend.cowork.folderUrl(backend.cowork.launchFolder); coworkFolderPicker.open() }
-                }
-                ActionButton {
-                    objectName: "coworkAdvancedRoles"
-                    quiet: true; glyph: "sliders"; height: Theme.control(28)
-                    hint: backend.language === "en" ? "Configure coworker roles" : "配置办公角色"
-                    onClicked: window.coworkLibraryVisible = true
-                }
-            }
-            Loader {
-                id: coworkLibraryLoader
-                active: window.coworkEmpty && window.coworkLibraryVisible
-                anchors.fill: parent; z: 110
-                sourceComponent: CoworkOverview {
-                    service: backend.cowork
-                    onCreateRequested: typeId => window.createCoworker(typeId, "")
-                    onEditTypeRequested: typeId => window.editCoworkType(typeId, "")
-                    onOpenInstanceRequested: instanceId => backend.cowork.openRole(instanceId)
-                }
-            }
-            ActionButton {
-                anchors.right: parent.right; anchors.rightMargin: 20; y: 9; z: 111
-                visible: coworkLibraryLoader.active; quiet: true; glyph: "x"
-                objectName: "closeCoworkRoleLibrary"
-                width: Theme.control(32); height: width
-                hint: backend.language === "en" ? "Close role library" : "关闭角色库"
-                onClicked: window.closeCoworkLibrary()
-            }
             ChatWallpaperLayer {
                 id: chatWallpaper
                 objectName: "chatWallpaperLayer"
@@ -1225,7 +1216,10 @@ ApplicationWindow {
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatPage.width - chatWidth.conversationLeft - chatWidth.conversationRight
-                    when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
+                    // Let panel animations settle before wrapping the transcript again.
+                    // Dragging either divider still updates wrapping with the pointer.
+                    when: !conversation.visible
+                          || (!sidebarWidthMotion.moving || sidebarResizeHandle.resizing) && !webPane.moving
                     restoreMode: Binding.RestoreNone
                 }
                 anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
@@ -1402,12 +1396,10 @@ ApplicationWindow {
                 id: composer; objectName: "composer"
                 visible: !backend.historyOnly
                 enabled: visible && !chatCover.visible
-                launchMode: window.coworkEmpty
                 onConfigureProvider: window.settings(0)
-                onChooseCapability: window.openConversationSearch()
-                x: launchMode ? (parent.width - width) / 2 : chatWidth.composerLeft; anchors.bottom: parent.bottom
-                anchors.bottomMargin: launchMode ? Math.max(65, Math.round(parent.height * 0.36)) : Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
-                width: launchMode ? Math.min(600, parent.width - 46) : parent.width - chatWidth.composerLeft - chatWidth.composerRight
+                x: chatWidth.composerLeft; anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
+                width: parent.width - chatWidth.composerLeft - chatWidth.composerRight
                 modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
                 onChooseFiles: attachmentDialog.open()
@@ -1433,10 +1425,11 @@ ApplicationWindow {
             }
             Row { id: footerActions; visible: !window.coworkEmpty; x: composer.x + (composer.width - width) / 2; anchors.bottom: parent.bottom; anchors.bottomMargin: 13; spacing: 8
                 ActionButton { height: Theme.control(28); quiet: true; text: "Agent"; glyph: "sliders"; onClicked: window.settings(3) }
-                ActionButton { objectName: "forkSessionButton"; visible: backend.messageCount > 0 && !backend.historyOnly; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
+                ActionButton { objectName: "forkSessionButton"; visible: !window.studyBuddyActive && backend.messageCount > 0 && !backend.historyOnly; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
             }
             DesktopPluginMenu {
                 id: desktopPluginMenu
+                visible: !window.studyBuddyActive
                 readonly property bool docked: webPane.opened && chatPage.width - composer.x - composer.width < width + Theme.control(24)
                 readonly property bool docking: pluginDockMotion.moving
                 anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -1444,6 +1437,20 @@ ApplicationWindow {
                 onManageRequested: window.settings(7)
                 onSideChatFocusRequested: Qt.callLater(webPane.focusSideInput)
                 onSideChatDismissRequested: { webPane.dismiss(); composer.focusInput() }
+            }
+            ActionButton {
+                objectName: "studySidebarToggle"
+                visible: window.studyBuddyActive
+                anchors.right: parent.right; anchors.rightMargin: 12
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 12
+                height: Theme.control(28); glyph: "panel-right"; z: 45
+                readonly property bool expanded: webPane.opened && webPane.mode === "study"
+                text: backend.language === "en" ? (expanded ? "Hide sidebar" : "Show sidebar") : (expanded ? "收起侧栏" : "展开侧栏")
+                onClicked: {
+                    window.studySidebarExpanded = !expanded
+                    if (expanded) { webPane.dismiss(); composer.focusInput() }
+                    else webPane.showStudyBuddy()
+                }
             }
             PidMotion {
                 id: pluginDockMotion
@@ -1471,16 +1478,19 @@ ApplicationWindow {
             id: webPane
             onSideConfigureProvider: window.settings(0)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
-            visible: (window.page === "chat" || window.groupPageOpen) && animatedWidth > 0.5
+            visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
             preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.resizing ? webResizeHandle.dragWidth : window.webPreferredWidth > 0 ? window.webPreferredWidth : Math.min(540, Math.max(350, parent.width * 0.46))))
+            onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
         MouseArea {
             id: webResizeHandle; objectName: "webPaneResizeHandle"
-            x: webPane.x - 4; width: 8; anchors.top: header.bottom; anchors.bottom: parent.bottom; z: 40
+            // Keep the extra hit area on the chat side, clear of the native browser.
+            readonly property int paneOverhang: 6
+            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: header.bottom; anchors.bottom: parent.bottom; z: 40
             visible: resizing || webPane.visible && webPane.opened && !webPane.moving
             enabled: !webPane.blocked && !chatSelection.dragging
             cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -1495,6 +1505,7 @@ ApplicationWindow {
                 if (!resizing) return
                 if (collapse) {
                     if (window.webPreferredWidth <= 0) window.webPreferredWidth = webGesture.pressWidth
+                    if (webPane.mode === "study") window.studySidebarExpanded = false
                     webPane.dismiss()
                 } else window.webPreferredWidth = webGesture.settledWidth
                 webGesture.end()
@@ -1510,7 +1521,7 @@ ApplicationWindow {
             }
             onReleased: finishResize(webGesture.collapseReady)
             onCanceled: finishResize(false)
-            Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: 2; height: parent.height; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
+            Rectangle { x: parent.width - parent.paneOverhang - 1; width: 2; height: parent.height; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
         }
 
         // Settings are built after the first frame, in idle frame time. Opening

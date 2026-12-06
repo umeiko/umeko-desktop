@@ -117,9 +117,14 @@ class SessionFilesTests(unittest.TestCase):
 
     def test_failed_deletion_keeps_the_project_and_failed_session_reachable(self):
         row=self.session('external');external=self.workspace/'external.jsonl';external.write_text('user source file');row['file']=str(external)
+        view = self.b._view
+        view.id = row['id']
+        self.b._subagents.merge(view, {'id': 'child', 'status': 'completed'})
+        self.assertIsNotNone(self.b._subagents.rowForId('child'))
         self.b.removeProject(self.project['id']);self.finished()
         self.assertTrue(self.files.failure);self.assertIn(row,self.b._sessions)
         self.assertIn(self.project,self.b.store.data['projects']);self.assertEqual(external.read_text(),'user source file')
+        self.assertEqual(self.b._subagents.rowForId('child').fields['status'], 'completed')
 
     def test_archiving_a_project_hides_its_entry_and_restoring_reveals_it(self):
         self.session('chat');self.b.archiveProject(self.project['id'],True)

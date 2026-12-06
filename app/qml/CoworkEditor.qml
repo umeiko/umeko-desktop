@@ -531,7 +531,7 @@ Popup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: root.typeId ? root.tr("配置 Coworker 大类", "Configure Coworker type") : root.tr("新建 Coworker 大类", "New Coworker type")
+                text: root.typeId ? root.tr("配置 Coworker", "Configure Coworker") : root.tr("新建 Coworker", "New Coworker")
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(20); font.weight: Font.DemiBold
             }
             ExperimentalBadge {}
@@ -641,7 +641,7 @@ Popup {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true
-                        text: root.tr("为此大类的所有实例启用 Skills", "Choose Skills shared by instances of this type")
+                        text: root.tr("为此 Coworker 的所有实例启用 Skills", "Choose Skills shared by this Coworker’s instances")
                         wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                     }
                     ActionButton {
@@ -748,7 +748,7 @@ Popup {
             }
             ActionButton {
                 objectName: "coworkSaveRole"
-                text: root.typeId ? root.tr("保存", "Save") : root.tr("创建大类", "Create type"); primary: true
+                text: root.typeId ? root.tr("保存", "Save") : root.tr("创建", "Create"); primary: true
                 enabled: nameField.text.trim() !== "" && instructions.text.trim() !== "" && !root.service.importingSkill
                 onClicked: root.save()
             }
