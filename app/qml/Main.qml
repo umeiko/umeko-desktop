@@ -1216,10 +1216,7 @@ ApplicationWindow {
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatPage.width - chatWidth.conversationLeft - chatWidth.conversationRight
-                    // Let panel animations settle before wrapping the transcript again.
-                    // Dragging either divider still updates wrapping with the pointer.
-                    when: !conversation.visible
-                          || (!sidebarWidthMotion.moving || sidebarResizeHandle.resizing) && !webPane.moving
+                    when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
                 anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
