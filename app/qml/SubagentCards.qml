@@ -7,12 +7,6 @@ Column {
     property var selectionController: null
     readonly property bool grouped: agents.length > 4
     spacing: 8
-    function current(agent) {
-        const live = backend.subagents.agents.find(row => row.id === agent.id)
-        return live && agent.resumeCall
-            ? Object.assign({}, live, {task: agent.task || live.task, resumeCall: true})
-            : live || agent
-    }
     Rectangle {
         id: group; objectName: "subagentGroupCard"
         width: Math.min(root.width, Theme.control(340)); height: Theme.control(78); radius: 10
@@ -20,7 +14,12 @@ Column {
         Row {
             id: faces; x: Theme.control(12); anchors.verticalCenter: parent.verticalCenter; spacing: -Theme.icon(15)
             Repeater { model: root.grouped ? Math.min(3,root.agents.length) : 0
-                SubagentAvatar { required property int index; readonly property var agent: root.current(root.agents[index]); width: Theme.icon(34); height: width; slot: agent.avatarSlot || 0; character: agent.character || "" }
+                SubagentAvatar {
+                    required property int index
+                    SubagentLookup { id: liveAvatar; snapshot: root.agents[index] || ({}) }
+                    width: Theme.icon(34); height: width
+                    slot: liveAvatar.agent.avatarSlot || 0; character: liveAvatar.agent.character || ""
+                }
             }
         }
         Column { x: faces.x+faces.width+Theme.control(12); width: Math.max(0,parent.width-x-Theme.control(28)); anchors.verticalCenter: parent.verticalCenter; spacing: 5
@@ -38,7 +37,11 @@ Column {
             required property int index
             property var original: root.agents[index] || ({})
             objectName: "subagentCard_" + original.id
-            width: Math.min(root.width, Theme.control(300)); agent: root.current(original)
+            SubagentLookup { id: liveTile; snapshot: original }
+            width: Math.min(root.width, Theme.control(300))
+            agent: liveTile.entry && original.resumeCall
+                ? Object.assign({}, liveTile.agent, {task: original.task || liveTile.agent.task, resumeCall: true})
+                : liveTile.agent
             selectionController: root.selectionController
             onActivated: backend.subagents.open(original.id)
         }

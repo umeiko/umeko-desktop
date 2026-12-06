@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import { preparePowerShellScript, windowsArgvUnits } from "../runtime/powershell-script.mjs";
 
 const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -122,11 +123,15 @@ test("Windows PowerShell 5.1 transports Pi scripts through the native command ho
   const stderr = readFileSync(job.stderrPath, "utf8");
   assert.match(stderr, /测试错误/);
   assert.doesNotMatch(stderr, /#< CLIXML/);
+  const source = readFileSync(join(tools, "powershell.js"), "utf8");
+  const declaration = source.match(/^const WINDOWS_POWERSHELL_EXIT_SUFFIX = ('(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*");\r?$/m);
+  assert.ok(declaration, "应从正在运行的 PowerShell 工具读取退出脚本");
+  const suffix = runInNewContext(declaration[1]);
+  assert.equal(sent.slice(-suffix.length), suffix);
   const textSetup = join(root, "runtime", "powershell-text-files.ps1");
   if (existsSync(textSetup)) {
     const prefix = readFileSync(textSetup, "utf8").replace(/\r\n/g, "\n");
     assert.ok(sent.includes(prefix + command), "运行时先应用文件和标准输入设置");
-    assert.match(sent.slice(sent.indexOf(command) + command.length), /Write-Error .* -ErrorAction Ignore/);
   }
   if (nativeSandbox) {
     const home = join(cwd, "sandbox");
