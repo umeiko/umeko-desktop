@@ -9,6 +9,7 @@ runtime_files = (
     'coordinator-skills.mjs',
     'cowork-tools.mjs',
     'cowork-local.mjs',
+    'study-pdf.mjs',
     'cowork-subagents.mjs',
     'skills.mjs',
     'markdown-preview.mjs',

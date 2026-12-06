@@ -606,7 +606,7 @@ def verify_runtime(release: Path, bridge_source: Path):
         if sandbox_adapter.is_file():
             copy_runtime_file(sandbox_adapter, release / name)
     copy_runtime_file(bridge_source.parent / 'generation.mjs', release / 'generation.mjs')
-    for name in ('cowork-tools.mjs', 'cowork-local.mjs', 'cowork-subagents.mjs'):
+    for name in ('cowork-tools.mjs', 'cowork-local.mjs', 'cowork-subagents.mjs', 'study-pdf.mjs'):
         copy_runtime_file(bridge_source.parent / name, release / name)
     # Updated or previously prepared Pi kernels may predate the Cowork parser.
     modules = release / 'node_modules'
