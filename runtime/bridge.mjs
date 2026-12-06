@@ -1062,7 +1062,9 @@ async function init(input) {
   globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => childMcpFactory(input, tools);
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
-  const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope, prepareLocalCommand:prepareCoworkCommand};
+  const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
+    referenceDir:input.cowork?.studyReferenceDir, pdfWorker:input.cowork?.studyPdfWorker,
+    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand};
   const availableModels = new Set(input.models?.map(model => model.id));
   const coworkProfiles = input.cowork?.subagents?.map(profile => ({
     ...profile, model: availableModels.has(profile.model) ? profile.model : undefined,

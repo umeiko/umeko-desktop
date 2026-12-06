@@ -5,11 +5,12 @@ import Umeko.Text 1.0
 Item {
     id: root
     objectName: "pagedDocumentPreview"
+    required property var preview
     QtObject {
         id: selectionSource
         readonly property var messageModel: ({paged:true})
         readonly property int messageCount: documentList.count
-        function copyChatSelection(value) { backend.documentPreview.copySelection(value) }
+        function copyChatSelection(value) { root.preview.copySelection(value) }
     }
     ListView {
         id: documentList; objectName:"documentBlockList"
@@ -17,7 +18,7 @@ Item {
         clip:true;reuseItems:true;cacheBuffer:height;spacing:8
         currentIndex:-1
         boundsBehavior:Flickable.StopAtBounds
-        model:backend.documentPreview.blocks
+        model:root.preview.blocks
         function beginBrowsing() { cancelFlick() }
         function scrollBy(delta) { contentY=Math.max(originY,Math.min(originY+Math.max(0,contentHeight-height),contentY+delta)) }
         ScrollBar.vertical:ScrollBar {policy:ScrollBar.AsNeeded}
@@ -59,7 +60,7 @@ Item {
                 font.family:part.code || part.block.kind==="source" ? "Consolas" : Theme.fontFamily
                 font.pixelSize:Theme.font(part.code || part.block.kind==="source" ? 12 : 13)
                 onLinkActivated:link=>{
-                    if(link[0]==="#") {const row=backend.documentPreview.anchorIndex(link);if(row>=0)documentList.positionViewAtIndex(row,ListView.Beginning)}
+                    if(link[0]==="#") {const row=root.preview.anchorIndex(link);if(row>=0)documentList.positionViewAtIndex(row,ListView.Beginning)}
                     else if(/^https?:\/\//i.test(link))Qt.openUrlExternally(link)
                 }
                 SyntaxHighlighter {
@@ -83,5 +84,5 @@ Item {
     Shortcut {sequences:[StandardKey.SelectAll];enabled:root.visible && selection.activeFocus;onActivated:selection.selectAll()}
     Shortcut {sequence:"Ctrl+End";enabled:root.visible && selection.activeFocus;onActivated:documentList.positionViewAtEnd()}
     Shortcut {sequence:"Ctrl+Home";enabled:root.visible && selection.activeFocus;onActivated:documentList.positionViewAtBeginning()}
-    Connections {target:backend.documentPreview;function onChanged(){selection.clear()}}
+    Connections {target:root.preview;function onChanged(){selection.clear()}}
 }
