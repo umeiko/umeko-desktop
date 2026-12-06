@@ -290,7 +290,7 @@ Item {
                 }
                 VoiceInputButton {
                     id: voiceButton
-                    visible: !root.launchMode && !!voice
+                    composerEnabled: !root.launchMode
                     editor: prompt
                     onSetupRequested: root.draftVoiceSetup()
                 }
