@@ -35,16 +35,15 @@ const trackedCommands = new Set();
 
 function bridges(commands) {
   if (!commands.size) return [];
-  const filter = [...commands].map(command => `'${command}'`).join(",");
   const script = `
-    $selections = @(${filter})
+    $selections = [Console]::In.ReadToEnd() | ConvertFrom-Json
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | ForEach-Object {
       if ($_.CommandLine -match ' -EncodedCommand "?([A-Za-z0-9+/=]+)' -and $selections -contains $Matches[1]) {
         $_.ProcessId
       }
     }`;
   const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    encoding: "utf8", windowsHide: true, timeout: cleanupTimeoutMs,
+    input: JSON.stringify([...commands]), encoding: "utf8", windowsHide: true, timeout: cleanupTimeoutMs,
   }).trim();
   return output ? output.split(/\r?\n/).map(Number) : [];
 }
@@ -140,6 +139,26 @@ async function sshScenario(client, disconnect) {
   }
 }
 
+async function verifySocketClose() {
+  const connections = [new FixtureConnection(clients[0]), new FixtureConnection(clients[0], true)];
+  try {
+    connections[1].useSshSession = true;
+    const deadline = setTimeout(() => connections.forEach(connection => connection.close()), 20_000);
+    try {
+      await Promise.all(connections.map(connection => connection.ready()));
+    } finally { clearTimeout(deadline); }
+    for (const connection of connections) assert.equal(bridges(connection.bridgeCommands).length, 1);
+    await verifyCommands(connections[1], "ordinary anonymous pipe handles");
+    executor.kill();
+    await executorExit;
+    for (const connection of connections) {
+      await waitForBridgeExit(connection.bridgeCommands, connection.localPipes ? "anonymous pipes, executor closed" : "SSH, executor closed");
+    }
+  } finally {
+    for (const connection of connections) connection.close();
+  }
+}
+
 try {
   for (let attempt = 0; attempt < 100; attempt++) {
     const accepting = await new Promise(resolve => {
@@ -161,9 +180,16 @@ try {
     }
   }
   assert.deepEqual(failures, []);
+  await verifySocketClose();
 } finally {
-  for (const pid of bridges(trackedCommands)) process.kill(pid);
-  executor.kill();
-  await executorExit;
-  await rm(fixture, { recursive: true, force: true });
+  try {
+    for (const pid of bridges(trackedCommands)) {
+      try { process.kill(pid); }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+  } finally {
+    executor.kill();
+    await executorExit;
+    await rm(fixture, { recursive: true, force: true });
+  }
 }
