@@ -85,7 +85,7 @@ def runtime_bridge_resources(source):
         code = (runtime / module).read_text(encoding='utf-8')
         for _, name in imports.findall(code) + urls.findall(code):
             dependency = (runtime / module.parent / name).resolve()
-            # 这里只收集 runtime 内的资源。安装包的其他目录由其各自的检查覆盖。
+            # Other parts of the package have their own checks.
             if not dependency.is_relative_to(runtime):
                 continue
             dependency = dependency.relative_to(runtime)

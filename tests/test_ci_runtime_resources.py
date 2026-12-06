@@ -94,14 +94,20 @@ class RuntimeResourcesTest(unittest.TestCase):
             self.assertIn(name, str(error.exception))
 
     def test_fails_if_any_copy_pattern_is_no_longer_recognized(self):
-        for pattern, old, new in (
-            ('direct path join', 'bridge_source.parent / "', 'copy_source / "'),
-            ('for tuple', 'in ("tuple.mjs",)', 'in module_names'),
-            ('glob', 'glob("remote-*")', 'glob("unknown-*")'),
-            ('fallback copytree', ' / RELEASE_NAME / "node_modules"', ' / version / "node_modules"'),
+        for pattern, replacements in (
+            ('direct path join', tuple(
+                (f'bridge_source.parent / "{name}"', f'copy_source / "{name}"')
+                for name in ('docs', 'encoding.ps1', 'copied.mjs')
+            )),
+            ('for tuple', (('in ("tuple.mjs",)', 'in module_names'),)),
+            ('glob', (('glob("remote-*")', 'glob("unknown-*")'),)),
+            ('fallback copytree', ((' / RELEASE_NAME / "node_modules"', ' / version / "node_modules"'),)),
         ):
             with self.subTest(pattern=pattern):
-                self.verifier.write_text(VERIFY_RUNTIME.replace(old, new), encoding='utf-8')
+                verifier = VERIFY_RUNTIME
+                for old, new in replacements:
+                    verifier = verifier.replace(old, new)
+                self.verifier.write_text(verifier, encoding='utf-8')
                 with self.assertRaisesRegex(RuntimeError, pattern):
                     collect_resources(self.source)
 
