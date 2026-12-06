@@ -21,7 +21,9 @@ on:
       - 'tests/remote_workdir_real.py'
       - 'tests/remote_login_probe.mjs'
       - 'tests/remote_ssh_compat_real.mjs'
+      - 'tests/remote_windows_ssh_session_real.mjs'
       - 'scripts/ci-ssh-*.bash'
+      - 'scripts/ci-windows-ssh-session.ps1'
       - 'tests/fixtures/remote_ssh_shim.py'
       - 'main.py'
       - '.github/workflows/remote-environments.yml'
@@ -36,6 +38,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  windows-real-ssh:
+    name: Windows SSH session and official executor
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install the remote runtime dependencies
+        run: npm ci --prefix runtime --ignore-scripts
+      - name: Fetch pinned official Windows exec-server
+        run: python scripts/fetch-remote-exec.py --platform windows --arch x64 --output "$env:RUNNER_TEMP\remote-exec-assets"
+      - name: Exercise both real Windows SSH clients and server
+        run: '& scripts/ci-windows-ssh-session.ps1 "$env:RUNNER_TEMP\remote-exec-assets\codex-exec-server-x86_64-pc-windows-msvc.exe"'
   old-openssh:
     name: OpenSSH 8.x and Bash 4.2 compatibility
     runs-on: ubuntu-22.04
