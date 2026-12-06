@@ -32,7 +32,8 @@ AnchoredPidPopup {
                     required property var modelData
                     objectName: "matrixSubagent_" + modelData.id
                     width: grid.cellWidth-8; height: grid.cellHeight-8
-                    agent: backend.subagents.agents.find(row => row.id === modelData.id) || modelData
+                    SubagentLookup { id: liveTile; snapshot: modelData }
+                    agent: liveTile.agent
                     onActivated: { root.close(); backend.subagents.open(modelData.id) }
                 }
             }
