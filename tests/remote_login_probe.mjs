@@ -10,6 +10,7 @@ const cwd = `${home}/work`;
 const connection = new RemoteConnection({ host, platform: "linux" }, { assetsDir });
 const hang = host === "ci-timeout";
 const noise = host === "ci-noise-success";
+const zsh = host === "ci-zsh";
 try {
   const connecting = performance.now();
   const info = await connection.waitForReady(AbortSignal.timeout(30_000));
@@ -38,8 +39,8 @@ try {
   } else if (noise) {
     assert.equal(login.env.UMEKO_LOGIN_NOISE_PROBE, "environment_loaded");
   } else {
-    assert.match(login.functions, /^conda \(\)/m);
-    assert.match(login.functions, /^module \(\)/m);
+    assert.match(login.functions, /^conda\s*\(\)/m);
+    if (!zsh) assert.match(login.functions, /^module \(\)/m);
   }
   console.log(JSON.stringify({ host, connectedMs, elapsedMs, captures: captureProcesses.size, requests: snapshots.length,
     terminated, functionBytes: Buffer.byteLength(login?.functions ?? ""), captured: !!login }));
@@ -49,8 +50,12 @@ try {
   const exitCode = hang || noise ? 7 : 0;
   if (noise) command = 'test "$UMEKO_LOGIN_NOISE_PROBE" = environment_loaded || exit 8; ' + command;
   if (!hang && !noise) {
-    command = 'set -e; conda activate ~/test-env; printf "%s\\n" "$CONDA_PREFIX"; module load probe; printf "%s\\n" "$UMEKO_MODULE_PROBE"';
-    expected = `${home}/test-env\nmodule_loaded\n`;
+    command = 'set -e; conda activate ~/test-env; printf "%s\\n" "$CONDA_PREFIX"';
+    expected = `${home}/test-env\n`;
+    if (!zsh) {
+      command += '; module load probe; printf "%s\\n" "$UMEKO_MODULE_PROBE"';
+      expected += "module_loaded\n";
+    }
     if (nodeVersion) {
       assert.match(nodeVersion, /^v\d+\.\d+\.\d+$/);
       command += `; nvm use --silent ${nodeVersion}; printf "%s\\n" "$NVM_BIN"; node --version`;

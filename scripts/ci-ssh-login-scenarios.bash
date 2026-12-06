@@ -41,7 +41,7 @@ open_tunnel ci-key-restricted 30484 30981 || result=1
 
 assets="$PWD/runtime/releases/coding-1.5.2/remote-exec-assets"
 getconf ARG_MAX
-for test_case in 'ci-bash umekobash' 'ci-timeout umekotimeout' 'ci-noise-success umekosuccess'; do
+for test_case in 'ci-bash umekobash' 'ci-zsh umekozsh' 'ci-timeout umekotimeout' 'ci-noise-success umekosuccess'; do
   read -r host user <<<"$test_case"
   node tests/remote_login_probe.mjs "$assets" "$host" "/home/$user" |
     tee "$RUNNER_TEMP/ssh-login/$host-capture.log" || result=1

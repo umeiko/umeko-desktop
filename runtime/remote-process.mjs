@@ -105,10 +105,16 @@ export function restoreShellFunctions(shell, login, env) {
     names.push(name);
     env[name] = values.slice(offset, offset + 15_000).join("");
   }
+  const applyFunctions = 'eval "unset ' + names.join(" ") + '\n' +
+    names.map(name => "$" + "{" + name + "}").join("") + '" >/dev/null 2>&1 || :\n';
+  if (shell.endsWith("/zsh")) {
+    // Zsh's default aliases (such as run-help) can collide with names that the
+    // login files turned into functions. Disable expansion only while parsing.
+    return "() {\n  builtin setopt localoptions noaliases\n  " + applyFunctions + "}\n";
+  }
   // Completion functions can contain extended glob patterns. Enable the parser
   // for their definitions, then restore the setting even if eval fails.
-  return setup + (bash ? "builtin shopt -s extglob\n" : "") + 'eval "unset ' + names.join(" ") + '\n' +
-    names.map(name => "$" + "{" + name + "}").join("") + '" >/dev/null 2>&1 || :\n' +
+  return setup + (bash ? "builtin shopt -s extglob\n" : "") + applyFunctions +
     (bash && !login.extglob ? "builtin shopt -u extglob\n" : "");
 }
 
