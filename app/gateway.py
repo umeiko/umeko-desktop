@@ -27,6 +27,7 @@ from socketserver import TCPServer
 from .integration import Completion, IntegrationRequired
 from .model_capabilities import normalize_model, normalize_vision
 from .protocols import response_events, collect_openai, anthropic_events_to_openai, openai_events_to_anthropic, chat_completion_messages
+from .protocols import add_anthropic_cache_control, anthropic_cache_blocks, cache_control, openai_usage_to_anthropic
 from .openai_responses import responses_request, responses_events
 from .request_diagnostics import RequestDiagnostics, RequestFailure
 from .network_retry import upstream_failure
@@ -424,29 +425,43 @@ class Gateway:
         data = collect_openai(events)
         msg, usage = data["choices"][0]["message"], data.get("usage", {})
         calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
-        return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
+        details = usage.get("prompt_tokens_details") or {}
+        return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "",
+                          cache_read_tokens=details.get("cached_tokens"), cache_write_tokens=details.get("cache_write_tokens"))
 
     def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
         p, model = self.resolve(alias, provider_id)
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
-                   'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
+                   'tools': tools or [], 'max_tokens': max_tokens,
+                   'parameters': {key: value for key, value in (parameters or {}).items()
+                                  if key != '_umeko_anthropic_prompt'}}
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records):
+                image_session = (parameters or {}).get('_umeko_image_session')
+                anthropic_prompt = (parameters or {}).get('_umeko_anthropic_prompt', {})
+                native_messages = anthropic_prompt.get('messages') if image_session and p['api'] == 'anthropic' else None
+
                 def open_events(projected):
                     extra = {}
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
                         extra["first_packet_timeout"] = first_packet_timeout
-                    transport = self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra)
+                    outbound_parameters = parameters
+                    if native_messages is not None:
+                        if projected is not native_messages:
+                            outbound_parameters = {**parameters, '_umeko_anthropic_prompt': {
+                                **anthropic_prompt, 'messages': projected}}
+                        projected = messages
+                    transport = self._events(alias, projected, tools, max_tokens, provider_id, outbound_parameters, **extra)
                     for event in normalize_openai_events(transport):
                         if event.get('error'):
                             raise ValueError(json.dumps(event, ensure_ascii=False))
                         yield event
-                image_session = (parameters or {}).get('_umeko_image_session')
                 if image_session:
-                    yield from self.context_images.events(image_session, messages, records, open_events)
+                    image_messages = native_messages if native_messages is not None else messages
+                    yield from self.context_images.events(image_session, image_messages, records, open_events)
                 else:
                     yield from open_events(messages)
             self.diagnostics.compatibility(p, request, records)
@@ -499,6 +514,8 @@ class Gateway:
         if '_umeko_reasoning_effort' in (parameters or {}):
             user_parameters.pop('reasoning_effort', None)
         parameters = dict(parameters or {})
+        anthropic_prompt = dict(parameters.pop("_umeko_anthropic_prompt", {}))
+        tool_markers = anthropic_prompt.pop("tool_markers", {})
         private_intent = "_umeko_reasoning_effort" in parameters
         continuation = parameters.get("_umeko_gateway_continuation") is True
         probe_override = "_umeko_reasoning_format" in parameters
@@ -559,11 +576,19 @@ class Gateway:
                 parameters.setdefault("tool_choice", {"type": "auto"})["disable_parallel_tool_use"] = not parallel
             body = {**parameters, "model": model, "max_tokens": max_tokens, "stream": parameters.get('stream', True),
                     "messages": [self.to_anthropic_message(m) for m in messages if m["role"] != "system"]}
-            system = "\n".join(str(m.get("content", "")) for m in messages if m["role"] == "system")
+            system_parts = [m.get("content", "") for m in messages if m["role"] == "system"]
+            if any(isinstance(part, list) for part in system_parts):
+                system = [block for part in system_parts for block in
+                          (part if isinstance(part, list) else [{"type": "text", "text": str(part)}] if part else [])]
+            else:
+                system = "\n".join(map(str, system_parts))
             if system:
                 body["system"] = system
             if tools:
-                body["tools"] = [{"name": t["name"], "description": t.get("description", ""), "input_schema": t["parameters"]} for t in tools]
+                body["tools"] = [to_anthropic_tool({**tool, **tool_markers.get(i, {})}) for i, tool in enumerate(tools)]
+            body.update(anthropic_prompt)
+            if not probe_override and add_anthropic_cache_control(body):
+                automatic.add("cache_control")
         elif p.get('wireApi') == 'responses':
             url = base + '/responses'
             body = {**responses_request(messages, tools, max_tokens, parameters), 'model': model}
@@ -666,7 +691,14 @@ class Gateway:
     @staticmethod
     def to_anthropic_message(m):
         if m["role"] == "tool":
-            return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m.get("content", "")}]}
+            content = m.get("content", "")
+            marker = cache_control(m)
+            if isinstance(content, list):
+                marker = next((cache_control(block) for block in reversed(content)
+                               if "cache_control" in block), marker)
+                content = [{key: value for key, value in block.items() if key != "cache_control"} for block in content]
+            return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": m["tool_call_id"],
+                                                  "content": content, **marker}]}
         value = m.get("content")
         content = []
         if isinstance(value, str) and value:
@@ -680,10 +712,12 @@ class Gateway:
                     if not url.startswith("data:") or ";base64," not in url:
                         raise ValueError("图片必须以本机附件的 base64 数据提供")
                     head, data = url.split(",", 1)
-                    content.append({"type": "image", "source": {"type": "base64", "media_type": head[5:].split(";")[0], "data": data}})
+                    content.append({"type": "image", "source": {"type": "base64", "media_type": head[5:].split(";")[0], "data": data},
+                                    **cache_control(block)})
         for call in m.get("tool_calls", []):
             arguments = call['function']['arguments']
-            content.append({"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": json.loads(arguments) if isinstance(arguments, str) else arguments})
+            content.append({"type": "tool_use", "id": call["id"], "name": call["function"]["name"],
+                            "input": json.loads(arguments) if isinstance(arguments, str) else arguments, **cache_control(call)})
         return {"role": m["role"], "content": content or [{"type": "text", "text": " "}]}
 
 class GatewayHttpServer(ThreadingHTTPServer):
@@ -831,11 +865,18 @@ class LocalServer:
                             if isinstance(system, list):
                                 system = "\n".join(c.get("text", "") for c in system)
                             messages.insert(0, {"role": "system", "content": system})
-                    tools = body.get("tools", [])
-                    tools = [{"name": t["name"], "description": t.get("description", ""), "parameters": t["input_schema"]} for t in tools] if anth else [t["function"] for t in tools]
+                    raw_tools = body.get("tools", [])
+                    tools = [{"name": t["name"], "description": t.get("description", ""), "parameters": t["input_schema"]} for t in raw_tools] if anth else [t["function"] for t in raw_tools]
                     parameters = {key: value for key, value in body.items()
                                   if key not in ('model', 'messages', 'tools', 'max_tokens', 'system', 'output_config', 'stop_sequences')
                                   and not key.startswith('_umeko_')}
+                    if anth and any("cache_control" in block for block in anthropic_cache_blocks(body)):
+                        # 保留断点所在的内容块及其顺序，仅供 Anthropic 出站使用。
+                        parameters["_umeko_anthropic_prompt"] = {
+                            key: body[key] for key in ("messages", "system", "tools") if key in body}
+                    if not anth and any("cache_control" in tool for tool in raw_tools):
+                        parameters["_umeko_anthropic_prompt"] = {
+                            "tool_markers": {i: cache_control(tool) for i, tool in enumerate(raw_tools)}}
                     if owner.private and '_umeko_auto_parameters' in body:
                         automatic = body['_umeko_auto_parameters']
                         allowed = {'tool_choice', 'parallel_tool_calls', 'response_format', 'stream_options',
@@ -1018,6 +1059,11 @@ class LocalServer:
         self.thread.join(timeout=2)
 
 
+def to_anthropic_tool(tool):
+    return {"name": tool["name"], "description": tool.get("description", ""),
+            "input_schema": tool["parameters"], **cache_control(tool)}
+
+
 def openai_response(result, model):
     msg = {"role": "assistant", "content": result.text or None}
     if result.thinking:
@@ -1026,7 +1072,17 @@ def openai_response(result, model):
         msg["tool_calls"] = [{"id": t["id"], "type": "function", "function": {"name": t["name"], "arguments": json.dumps(t["arguments"])}} for t in result.tool_calls]
     return {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion", "created": int(time.time()), "model": model,
             "choices": [{"index": 0, "message": msg, "finish_reason": "length" if result.finish_reason == "length" else "tool_calls" if result.tool_calls else result.finish_reason}],
-            "usage": {"prompt_tokens": result.input_tokens, "completion_tokens": result.output_tokens, "total_tokens": result.input_tokens + result.output_tokens}}
+            "usage": completion_usage(result)}
+
+
+def completion_usage(result):
+    usage = {"prompt_tokens": result.input_tokens, "completion_tokens": result.output_tokens,
+             "total_tokens": result.input_tokens + result.output_tokens}
+    details = {key: value for key, value in (("cached_tokens", result.cache_read_tokens),
+                                            ("cache_write_tokens", result.cache_write_tokens)) if value is not None}
+    if details:
+        usage["prompt_tokens_details"] = details
+    return usage
 
 
 def anthropic_response(result, model):
@@ -1035,7 +1091,7 @@ def anthropic_response(result, model):
         content.insert(0, {"type": "thinking", "thinking": result.thinking})
     return {"id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": model, "content": content,
             "stop_reason": "max_tokens" if result.finish_reason == "length" else "tool_use" if result.tool_calls else "end_turn", "stop_sequence": None,
-            "usage": {"input_tokens": result.input_tokens, "output_tokens": result.output_tokens}}
+            "usage": openai_usage_to_anthropic(completion_usage(result))}
 
 
 def anthropic_to_openai(messages):
