@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtCore import QCoreApplication, QProcess, QTimer, QUrl
 from PySide6.QtTest import QTest
 
 from app.controller import Controller, GREETINGS
@@ -65,6 +65,75 @@ class SessionTests(unittest.TestCase):
         QTest.qWait(100)
         self.environment.stop()
         self.temp.cleanup()
+
+    def pending_widget_call(self):
+        controller = self.controller
+        record = controller._view
+        record.process = QProcess(controller._pool)
+        channel = controller.desktopPlugins.bridge
+        timers = set(channel.findChildren(QTimer))
+        with patch.object(controller.desktopPlugins, 'call_for', return_value='widget-request'):
+            controller._handle_pi_event(record, {
+                'type': 'umeko_request', 'id': 'pi-request', 'operation': 'widgets.call',
+                'arguments': {'id': 'scheduled-tasks', 'method': 'list'},
+            })
+        timer, = set(channel.findChildren(QTimer)) - timers
+        self.assertTrue(timer.isActive())
+        return record, channel, timer
+
+    def test_retiring_session_discards_pending_widget_reply(self):
+        controller = self.controller
+        with patch.object(controller._pool, 'write') as write:
+            record, channel, timer = self.pending_widget_call()
+            controller._pool.retire(record)
+            self.assertFalse(timer.isActive())
+            self.assertEqual(channel.call_replies, {})
+            controller.desktopPlugins.response.emit('widget-request', {'ok': True})
+            write.assert_called_once_with(record, {'type': 'shutdown'})
+
+    def test_deleting_session_discards_pending_widget_reply(self):
+        controller = self.controller
+        with patch.object(controller._pool, 'write') as write, \
+                patch.object(controller._session_files, '_after_processes_exit') as delete_files:
+            record, channel, timer = self.pending_widget_call()
+            record.id = 'delete-widget-session'
+            controller._sessions = [{'id': record.id}]
+            controller.deleteSession(record.id)
+            delete_files.assert_called_once()
+            self.assertFalse(timer.isActive())
+            self.assertEqual(channel.call_replies, {})
+            controller.desktopPlugins.response.emit('widget-request', {'ok': True})
+            write.assert_called_once_with(record, {'type': 'shutdown'})
+
+    def test_stopping_turn_discards_pending_widget_reply(self):
+        controller = self.controller
+        with patch.object(controller._pool, 'write') as write:
+            record, channel, timer = self.pending_widget_call()
+            record.phase = 'running'
+            controller._stop(record)
+            self.assertFalse(timer.isActive())
+            self.assertEqual(channel.call_replies, {})
+            controller.desktopPlugins.response.emit('widget-request', {'ok': True})
+            timer.timeout.emit()
+            write.assert_called_once_with(record, {'type': 'abort'})
+
+    def test_closing_plugins_discards_pending_widget_reply_before_workers_stop(self):
+        controller = self.controller
+        plugins = controller.desktopPlugins
+        with patch.object(controller._pool, 'write') as write:
+            _, channel, timer = self.pending_widget_call()
+            stop = plugins.stop
+
+            def stop_with_response(identifier):
+                plugins.response.emit('widget-request', {'ok': True})
+                stop(identifier)
+
+            with patch.object(plugins, 'stop', side_effect=stop_with_response) as stop_worker:
+                plugins.close()
+                self.assertTrue(stop_worker.called)
+            self.assertFalse(timer.isActive())
+            self.assertEqual(channel.call_replies, {})
+            write.assert_not_called()
 
     def test_skill_widget_toggle_rebuilds_native_prompt_without_interrupting_busy_chat(self):
         c = self.controller

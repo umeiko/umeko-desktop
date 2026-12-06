@@ -8,7 +8,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'plugin-runtime'))
 from umeko_plugin_sdk import Context, PluginError
 from umeko_plugin_sdk.packages import install, validate
-from PySide6.QtCore import QObject, Signal, QCoreApplication, QUrl
+from PySide6.QtCore import QObject, Signal, QCoreApplication, QTimer, QUrl
+from PySide6.QtTest import QTest
 from app.desktop_plugins import DesktopPlugins
 
 class Pool(QObject):
@@ -405,6 +406,113 @@ def create_plugin(context):return Fixture(context)
         control.operations=json.loads((ROOT/'runtime/umeko-operations.json').read_text(encoding='utf-8'))['operations']
         self.host.desktopPlugins=self.manager
         return control
+
+    def test_widget_call_reply_matches_result_on_success_and_failure(self):
+        archive, _ = self.fixture()
+        self.manager.importZip(QUrl.fromLocalFile(str(archive)).toString())
+        self.wait(lambda: not self.manager.busy)
+        control = self.desktop_control()
+        control.execute({'operation': 'widgets.activate', 'arguments': {'id': 'session-demo', 'enabled': True}})
+        self.manager.openPage('session-demo')
+
+        for value, status in [('yes', 'completed'), ('too-long-input', 'failed')]:
+            with self.subTest(status=status):
+                replies = []
+                request = {'operation': 'widgets.call', 'arguments': {
+                    'id': 'session-demo', 'method': 'rpc', 'arguments': {'value': value}}}
+                self.assertIsNone(control.execute(request, self.host._view, reply=replies.append))
+                self.assertEqual(replies, [])
+                self.wait(lambda: bool(replies))
+                self.assertEqual(len(replies), 1)
+                actual = replies[0]
+                self.assertEqual(actual['status'], status)
+                self.assertEqual(bool(actual['updates']), status == 'completed')
+                polled = control.execute({'operation': 'widgets.result', 'arguments': {
+                    'requestId': actual['requestId']}})
+                self.assertEqual({**actual, 'operation': 'widgets.result'}, polled)
+
+    def test_widget_call_reply_event_order_and_batch(self):
+        control = self.desktop_control()
+        channel = self.manager.bridge
+        replies = []
+        call = {'operation': 'widgets.call', 'arguments': {
+            'id': 'file-tree', 'method': 'list', 'arguments': {'path': '.'}, 'timeoutMs': 1000}}
+        successful = {'ok': True, 'result': {'entries': []}}
+        with patch.object(self.manager, 'call_for', side_effect=['response-first', 'timer-first', 'batch']):
+            for token, timer_first in [('response-first', False), ('timer-first', True)]:
+                with self.subTest(token=token):
+                    timers = set(channel.findChildren(QTimer))
+                    self.assertIsNone(control.execute(call, self.host._view, reply=replies.append))
+                    timer, = set(channel.findChildren(QTimer)) - timers
+                    self.assertEqual(timer.interval(), 1000)
+                    if timer_first:
+                        timer.timeout.emit()
+                    else:
+                        # Let the cap pass without dispatching the timer event yet.
+                        QTest.qSleep(1020)
+                    self.manager.response.emit(token, successful)
+                    timer.timeout.emit()
+                    actual, = replies
+                    replies.clear()
+                    result = control.execute({'operation': 'widgets.result',
+                                              'arguments': {'requestId': token}}, self.host._view)
+                    self.assertEqual(result['status'], 'completed')
+                    if timer_first:
+                        self.assertEqual(actual, {'ok': True, 'operation': 'widgets.call', 'status': 'accepted',
+                                                  'requestId': token, 'jobId': result['jobId'],
+                                                  'resultOperation': 'widgets.result'})
+                    else:
+                        self.assertEqual({**actual, 'operation': 'widgets.result'}, result)
+
+            timers = set(channel.findChildren(QTimer))
+            batch = control.execute({'operation': 'batch', 'arguments': {'operations': [call]}},
+                                    self.host._view, reply=replies.append)
+            self.assertEqual(batch['results'][0]['status'], 'accepted')
+            self.assertEqual(batch['results'][0]['requestId'], 'batch')
+            self.assertEqual(channel.call_replies, {})
+            self.assertEqual(replies, [])
+            self.assertEqual(set(channel.findChildren(QTimer)), timers)
+
+    def test_widget_call_preserves_background_reply_when_another_session_exits(self):
+        control = self.desktop_control()
+        channel = self.manager.bridge
+        first = self.host._view
+        second = copy.copy(first)
+        second.key, second.id = 'token-two', 'session-two'
+        self.host._pool.records[second.key] = second
+        replies = []
+        call = {'operation': 'widgets.call', 'arguments': {'id': 'scheduled-tasks', 'method': 'list'}}
+        with patch.object(self.manager, 'call_for', side_effect=['background', 'exited']):
+            self.assertIsNone(control.execute(call, first, reply=replies.append))
+            self.assertEqual(channel.call_replies['background'][3].interval(), 10000)
+            self.host._view = second
+            self.host.viewChanged.emit()
+            self.assertIsNone(control.execute(call, second, reply=replies.append))
+            self.host._pool.event.emit(second, {'type': 'exit'})
+            self.manager.response.emit('background', {'ok': True})
+            self.manager.response.emit('exited', {'ok': False, 'error': 'late'})
+            self.assertEqual([(result['requestId'], result['status']) for result in replies],
+                             [('background', 'completed')])
+            self.assertEqual(channel.call_replies, {})
+
+    def test_widget_call_reports_session_worker_stop_to_original_caller(self):
+        control = self.desktop_control()
+        first = self.host._view
+        replies = []
+        call = {'operation': 'widgets.call', 'arguments': {
+            'id': 'file-tree', 'method': 'list', 'arguments': {'path': '.'}}}
+        self.assertIsNone(control.execute(call, first, reply=replies.append))
+        second = copy.copy(first)
+        second.key, second.id = 'token-two', 'session-two'
+        self.host._view = second
+        self.host.viewChanged.emit()
+        self.assertEqual(len(replies), 1)
+        result = replies[0]
+        self.assertEqual(result['status'], 'failed')
+        self.assertFalse(result['result']['ok'])
+        request = {'operation': 'widgets.result', 'arguments': {'requestId': result['requestId']}}
+        self.assertEqual(control.execute(request, first), {**result, 'operation': 'widgets.result'})
+        self.assertFalse(control.execute(request, second)['ok'])
 
     def test_widget_agent_rpc_discovery_schema_progress_result_and_session_scope(self):
         archive,_=self.fixture();self.manager.importZip(QUrl.fromLocalFile(str(archive)).toString());self.wait(lambda:not self.manager.busy)

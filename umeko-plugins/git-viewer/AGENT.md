@@ -20,6 +20,6 @@
 {"operation":"widgets.call","arguments":{"id":"git-viewer","method":"status","arguments":{}}}
 ```
 
-调用立即返回 `accepted`、`requestId`、`jobId`；随后调用 `widgets.result`，参数 `{"requestId":"返回的 ID"}`，获取 `completed`/`failed`、实际 `result` 和本次调用期间的 `updates`。`jobs.get` 也提供最终工作状态。`widgets.messages` 使用 `id:"git-viewer"` 按游标读取通知。
+收到 `completed` 或 `failed` 时直接读取 `result` 和 `updates`。收到 `accepted` 时调用 `widgets.result`，参数为 `{"requestId":"返回的 ID"}`。`jobs.get` 也提供最终工作状态。`widgets.messages` 使用 `id:"git-viewer"` 按游标读取通知。
 
 Agent 接口公开的是查询和页面展示。暂存、提交、丢弃、切换分支等由用户在界面操作。切换聊天、停用或关闭对应页面会取消其运行中的请求。

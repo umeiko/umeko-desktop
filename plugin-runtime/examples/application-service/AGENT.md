@@ -10,7 +10,7 @@
 {"operation":"widgets.call","arguments":{"id":"file-watch-service","method":"subscribe","arguments":{"path":"README.md"}}}
 ```
 
-立即返回 `accepted` 和 `requestId`；使用 `widgets.result` 查询本次方法调用是否完成。文件发生变化时会另外主动发送具名 Widget 消息，`data` 包含 `path` 和 `exists`。这些通知独立于方法调用，可用 `widgets.messages` 的 `id:"file-watch-service"` 查询。消息始终发给订阅时的聊天，与用户当前查看哪个聊天无关。
+收到 `completed` 或 `failed` 时直接读取 `result`，收到 `accepted` 时用 `requestId` 调用 `widgets.result`。文件发生变化时会另外主动发送具名 Widget 消息，`data` 包含 `path` 和 `exists`。这些通知独立于方法调用，可用 `widgets.messages` 的 `id:"file-watch-service"` 查询。消息始终发给订阅时的聊天，与用户当前查看哪个聊天无关。
 
 服务在后台每 5 秒检测一次文件状态，可通过配置调整。通知默认唤醒目标聊天的主 Agent；目标聊天当前未加载时，通知等待它再次加载。后台线程捕获 `context.capture_session()` 的返回值，再通过 `notify_agent(..., session=target)` 指定原目标。
 

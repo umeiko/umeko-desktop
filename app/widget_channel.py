@@ -3,13 +3,17 @@ from __future__ import annotations
 import copy, hashlib, json, os, re, time
 from collections import OrderedDict, deque
 from pathlib import Path
-from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
+
+
+WIDGET_REPLY_WAIT_MS = 10_000
 
 
 class WidgetChannel(QObject):
     def __init__(self, manager):
         super().__init__(manager)
         self.m=manager;self.b=manager.b;self.calls=OrderedDict();self.management={}
+        self.call_replies = {}
         self.states=OrderedDict();self.current={'token':'','key':'','snapshot':{},'messages':[],'sequence':0};self.rates={}
         manager.response.connect(self.response);manager.managed.connect(self.managed)
         manager.sessionChanged.connect(self.bind)
@@ -127,7 +131,7 @@ class WidgetChannel(QObject):
             if path.is_file():return path.resolve()
         raise ValueError('Widget SDK 资源缺失，请重新构建插件开发资源')
 
-    def execute(self,operation,args,caller,control):
+    def execute(self,operation,args,caller,control,*,reply=None):
         target=caller or self.b._view
         name=operation.removeprefix('widgets.')
         identifier=args.get('id','')
@@ -154,8 +158,7 @@ class WidgetChannel(QObject):
             request=args.get('requestId');item=self.calls.get(request)
             same_chat=item and item['session'].get('id') and not item['session']['id'].startswith('pending-') and item['session']['id']==target.id and self.workspace(item['session'].get('workspace'))==self.workspace(target.workspace)
             if not item or item['token']!=target.key and not same_chat:raise ValueError('该 Widget 请求不存在或不属于当前会话')
-            updates=[row for row in state['messages'] if row['requestId']==request and row['widgetId']==item['id']]
-            return {**{key:copy.deepcopy(value) for key,value in item.items() if key not in ('token','control','session')},'requestId':request,'updates':copy.deepcopy(updates)}
+            return self.call_result(request, state)
         if name=='import':
             path=Path(args.get('path','')).expanduser()
             if not path.is_file():raise ValueError('请选择存在的 Widget ZIP')
@@ -180,7 +183,17 @@ class WidgetChannel(QObject):
             control.jobs[job]['widgetSession']=target.key
             control.jobs[job]['widgetSessionId']=target.id;control.jobs[job]['widgetWorkspace']=target.workspace
             self.calls[token]={'id':identifier,'method':method,'token':target.key,'session':{key:snapshot[key] for key in ('token','id','workspace')},'status':'running','jobId':job,'control':control}
-            return {'status':'accepted','requestId':token,'jobId':job,'resultOperation':'widgets.result'}
+            accepted = {'status':'accepted','requestId':token,'jobId':job,'resultOperation':'widgets.result'}
+            if reply is None:
+                return accepted
+            wait_ms = min(WIDGET_REPLY_WAIT_MS, timeout)
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
+            self.call_replies[token] = (reply, accepted, state, timer)
+            timer.timeout.connect(lambda: self.finish_call_reply(token))
+            timer.start(wait_ms)
+            return None
         elif name in ('enable','activate'):
             self.require(identifier);value=args.get('enabled')
             if type(value) is not bool:raise ValueError('enabled 必须是布尔值')
@@ -208,12 +221,40 @@ class WidgetChannel(QObject):
         job=control._new_job(operation,'running');control.jobs[job].update(widgetSession=target.key,widgetSessionId=target.id,widgetWorkspace=target.workspace);self.management[token]=(control,job)
         return {'status':'accepted','jobId':job}
 
+    def call_result(self, request, state):
+        item = self.calls[request]
+        fields = {key: value for key, value in item.items() if key not in ('token', 'control', 'session')}
+        updates = [row for row in state['messages'] if row['requestId'] == request and row['widgetId'] == item['id']]
+        return copy.deepcopy({**fields, 'requestId': request, 'updates': updates})
+
+    def take_call_reply(self, request):
+        pending = self.call_replies.pop(request, None)
+        if pending is not None:
+            _, _, _, timer = pending
+            timer.stop()
+            timer.deleteLater()
+        return pending
+
+    def finish_call_reply(self, request):
+        pending = self.take_call_reply(request)
+        if pending is not None:
+            reply, accepted, state, _ = pending
+            # The first callback dispatched by Qt consumes the pending reply.
+            ready = self.calls[request]['status'] != 'running'
+            reply(self.call_result(request, state) if ready else accepted)
+
+    def discard_call_replies(self, session_key=None):
+        for request in list(self.call_replies):
+            if session_key is None or self.calls[request]['token'] == session_key:
+                self.take_call_reply(request)
+
     def response(self,request,value):
         item=self.calls.get(request)
         if not item or item['status']!='running':return
         if len(json.dumps(value,ensure_ascii=False).encode('utf-8'))>524288:value={'ok':False,'error':'Widget 返回超过 512 KiB，请通过工作区文件提供大型结果'}
         item.update(status='completed' if value.get('ok') else 'failed',result=copy.deepcopy(value))
         item['control']._finish(item['jobId'],copy.deepcopy(value))
+        self.finish_call_reply(request)
 
     def managed(self,token,value):
         pending=self.management.pop(token,None)
@@ -311,6 +352,8 @@ class WidgetChannel(QObject):
 
     def pi_event(self,record,event):
         if self.m.closed:return
+        if event.get('type') == 'exit':
+            self.discard_call_replies(record.key)
         self.m.review_event(record,event)
         state=self.states.get(record.key)
         if not state or record.key!=state['token']:return

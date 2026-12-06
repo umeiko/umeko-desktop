@@ -452,6 +452,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._umeko_control = UmekoControl(self)
         from .desktop_plugins import DesktopPlugins
         self._desktop_plugins = DesktopPlugins(self)
+        self._pool.recordRetiring.connect(self._desktop_plugins.bridge.discard_call_replies)
         self._desktop_plugins.changed.connect(self._side_chat.changed)
         self.reasoningChanged.connect(self._side_chat.changed)
         self.reasoningDetectionChanged.connect(self._side_chat.changed)

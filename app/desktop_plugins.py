@@ -724,6 +724,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self.bridge.discard_call_replies()
         self.reminders.close()
         self.global_agents.close()
         self._pet.close()
