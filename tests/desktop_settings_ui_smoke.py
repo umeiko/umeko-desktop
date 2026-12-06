@@ -59,7 +59,7 @@ def click(name):
     profile.enable()
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
     profile.disable()
-    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints'):
+    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints','desktopShowVoiceInputButton'):
         config_reads=sum(value[1] for (file,line,function),value in pstats.Stats(profile).stats.items()
                          if Path(file).name=='controller.py' and Path(file).parent.name=='app' and function=='config')
         assert config_reads==0,('A desktop switch refreshed the whole QML configuration',name,config_reads)
@@ -181,6 +181,12 @@ try:
     assert not suggestions.property('checked') and not Store(store.directory).data['desktop']['composerSuggestions']
     click('desktopComposerSuggestions')
     assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
+    voice_button = find('desktopShowVoiceInputButton')
+    assert voice_button.property('checked') and backend.desktopSettings['showVoiceInputButton']
+    click('desktopShowVoiceInputButton')
+    assert not voice_button.property('checked') and not Store(store.directory).data['desktop']['showVoiceInputButton']
+    click('desktopShowVoiceInputButton')
+    assert voice_button.property('checked') and backend.desktopSettings['showVoiceInputButton']
     click('backFromUmekoDesktopButton')
     assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
     window.setProperty('settingsTab', 0); QTest.qWait(100)

@@ -249,7 +249,9 @@ def main():
                 backend.voiceInput.toggleClick()
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "请帮我记录：今天下午三点开会。")
 
-            # 4. Route 2: Foreground hold Right-Alt -> stream partial -> release Right-Alt -> stop & commit
+            # 4. Right Alt still transcribes with the button hidden.
+            assert backend.saveDesktopSettings('{"showVoiceInputButton":false}')
+            until(lambda: not find(window, "voiceInputButton").isVisible())
             stream2 = FakeStream(["右Alt语音测试"], "右Alt语音测试完成")
 
             @contextmanager
@@ -275,6 +277,10 @@ def main():
             until(lambda: find(window, "sidePromptInput").hasActiveFocus() if find(window, "webPane").property("opened") else False)
             pane = find(window, "webPane")
             until(lambda: not pane.property("moving"))
+            assert not find(window, "sideVoiceInputButton").isVisible()
+            assert backend.saveDesktopSettings('{"showVoiceInputButton":true}')
+            until(lambda: find(window, "voiceInputButton").isVisible() and find(window, "sideVoiceInputButton").isVisible())
+            window.grabWindow()  # Resolve the footer layout before clicking the restored button.
             side_prompt = find(window, "sidePromptInput")
             side_mic = find(window, "sideVoiceInputArea")
 

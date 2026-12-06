@@ -100,6 +100,7 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
         return {};
       }
       if (method === "process/start") {
+        if (params.argv.slice(1, 4).join(" ") === "-i -l -c") return { processId: params.processId };
         processCalls.push(params);
         const result = processHandler
           ? await processHandler(params)
@@ -110,14 +111,14 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
       }
       if (method === "process/read") {
         const proc = procs.get(params.processId);
-        if (!proc) return { chunks: [], nextSeq: 1, exited: true, exitCode: 0 };
+        if (!proc) return { chunks: [], nextSeq: 1, closed: true, exited: true, exitCode: 0 };
         const chunks = [];
         if (!proc.read) {
           proc.read = true;
           if (proc.stdout) chunks.push({ stream: "stdout", chunk: Buffer.from(proc.stdout, "utf8").toString("base64"), seq: 1 });
           if (proc.stderr) chunks.push({ stream: "stderr", chunk: Buffer.from(proc.stderr, "utf8").toString("base64"), seq: 2 });
         }
-        return { chunks, nextSeq: 3, exited: true, exitCode: proc.exitCode ?? 0 };
+        return { chunks, nextSeq: 3, exited: true, closed: true, exitCode: proc.exitCode ?? 0 };
       }
       if (method === "process/terminate") return {};
       throw new Error(`Unexpected RPC: ${method}`);
@@ -203,7 +204,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
-    assert.match(bashRes.content[0].text, /RAN:\/bin\/bash -c echo hi@file:\/\/\/home\/dev\/app/);
+    assert.equal(bashRes.content[0].text, "RAN:/bin/bash -pc echo hi@file:///home/dev/app\n");
     const userBash = events.get("user_bash")({}, {});
     let captured = "";
     const ubRes = await userBash.operations.exec("pwd", localCwd, { onData: buf => { captured += buf.toString("utf8"); } });

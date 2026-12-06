@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--remote-python')
     parser.add_argument('--apt-sources', help='APT source list matching the disposable Ubuntu fixture indexes')
     parser.add_argument('--local-proxy', help='Existing local HTTP proxy, never started or modified')
+    parser.add_argument('--verify-login-path', action='store_true')
     args = parser.parse_args()
     directory = args.run_dir.resolve()
     if args.platform == 'windows':
@@ -99,6 +100,8 @@ def main():
     if args.local_proxy:
         settings['remoteNetworkProxy'] = args.local_proxy
     (directory / 'profile/settings.json').write_text(json.dumps(settings), encoding='utf-8')
+    if args.verify_login_path:
+        spec['commands']['enabled']['loginPath'] = 'test "$(login_path_probe)" = login_path_loaded && test -n "$http_proxy"'
     spec_path = directory / 'spec.json'
     spec_path.write_text(json.dumps(spec, indent=2), encoding='utf-8')
     shim = directory / 'ssh-shim.py'

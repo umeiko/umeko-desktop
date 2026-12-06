@@ -281,6 +281,8 @@ class SessionFiles(QObject):
         if not result['ok']:
             title = {'move': '无法移动会话', 'clone': '无法克隆会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
+            if operation == 'delete':
+                b._subagents.restore_forgotten_view(context['records'])
             self.fail(title, [{'error': str(result['value'])}])
             b.chatChanged.emit()
             if finished is not None:
@@ -340,6 +342,8 @@ class SessionFiles(QObject):
                 if b._view.id in ids: b._view.id = ''
                 if project_id: b.store.data.update(activeProject='', workspace='')
                 b._clear_current()
+            elif value['errors']:
+                b._subagents.restore_forgotten_view(record for record in context['records'] if record.id not in ids)
             b.store.save()
             b.store.save_sessions(b._sessions)
             b._task_records.changed.emit()
