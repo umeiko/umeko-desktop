@@ -133,12 +133,12 @@ Popup {
                 objectName: "coworkTemplateChoice"
                 Layout.fillWidth: true
                 model: root.service.templates.map(row => row.label)
-                Accessible.name: root.tr("Coworker 大类", "Coworker type")
+                Accessible.name: "Coworker"
                 onActivated: root.setType(root.service.templates[currentIndex].id)
             }
             ActionButton {
                 objectName: "coworkCreateType"
-                text: root.tr("新建大类", "New type"); glyph: "plus"; quiet: true
+                text: root.tr("新建 Coworker", "New Coworker"); glyph: "plus"; quiet: true
                 onClicked: {
                     root.close()
                     root.newTypeRequested(root.workspace)

@@ -944,12 +944,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def attachChatSelection(self, raw):
         if self._selection_attachment is not None:
             return
-        if len(self._view.attachments) >= 20:
-            self.toast.emit("一次最多添加 20 个附件")
-            return
-        if self._view.busy and self._view.phase != "running":
-            self.toast.emit("Pi 加载完成后可添加附件")
-            return
         try:
             selection = json.loads(raw)
             for point in (selection['anchor'], selection['cursor']):
@@ -958,29 +952,51 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return
         from .chat_copy import selected_text
-        from .selection_attachment import write_selection
         model = self._chat_model
         snapshot, overlay = model.snapshot, copy.deepcopy(model.rows)
-        context = (self._view, self._selection_epoch, model, model._generation, snapshot, overlay)
-        self._selection_attachment = context
-        self.attachmentsChanged.emit()
-        workspace = self._view.workspace or self.store.data['workspace']
+        generation = model._generation
         script_path = self.root / 'app/qml/markdown.js'
-        def prepare():
-            text = selected_text(script_path.read_text(encoding='utf-8'), snapshot, overlay,
+
+        def read():
+            return selected_text(script_path.read_text(encoding='utf-8'), snapshot, overlay,
                                  selection['anchor'], selection['cursor'], selection.get('expanded', {}))
-            return write_selection(workspace, text)
-        self._job('attach-chat-selection', prepare)
+
+        def current():
+            return (model is self._chat_model and generation == model._generation
+                    and snapshot is model.snapshot and overlay == model.rows)
+
+        self._attach_selection(read, current)
+
+    @Slot(str, result=bool)
+    def attachWebSelection(self, text):
+        if not text.strip() or len(text) > 262144 or self.historyOnly or (self._cowork.active and not self._view.cowork):
+            return False
+        return self._attach_selection(lambda: text)
+
+    def _attach_selection(self, read, current=None):
+        record = self._view
+        if self._selection_attachment is not None:
+            return False
+        if len(record.attachments) >= 20:
+            self.toast.emit("一次最多添加 20 个附件")
+            return False
+        if record.busy and record.phase != "running":
+            self.toast.emit("Pi 加载完成后可添加附件")
+            return False
+        from .selection_attachment import write_selection
+        self._selection_attachment = (record, self._selection_epoch, current)
+        self.attachmentsChanged.emit()
+        workspace = record.workspace or self.store.data['workspace'] or self.store.default_workspace
+        self._job('attach-chat-selection', lambda: write_selection(workspace, read()))
+        return True
 
     def _selection_attachment_ready(self, result):
         context, self._selection_attachment = self._selection_attachment, None
         item = result['value'] if result['ok'] else None
         if context is None:
             return
-        record, epoch, model, generation, snapshot, overlay = context
-        valid = (record is self._view and epoch == self._selection_epoch
-                 and model is self._chat_model and generation == model._generation
-                 and snapshot is model.snapshot and overlay == model.rows)
+        record, epoch, current = context
+        valid = (record is self._view and epoch == self._selection_epoch and (current is None or current()))
         if item and valid and len(record.attachments) < 20 and (not record.busy or record.phase == 'running'):
             item['id'] = uuid.uuid4().hex
             record.attachments.append(item)
