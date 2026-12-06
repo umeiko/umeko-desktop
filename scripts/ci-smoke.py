@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import zipfile
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,26 +27,40 @@ from scripts.ci_process import run_logged
 
 
 def runtime_bridge_resources(source):
-    """Find the top-level resources needed by the bridge and runtime projection."""
+    """Find bundled resources needed by the bridge and runtime verification."""
     runtime = source / 'runtime'
-    bridge = (runtime / 'bridge.mjs').read_text(encoding='utf-8')
-    required = set(re.findall(r'''(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)["']\./([^/"']+\.mjs)["']''', bridge))
+    imports = re.compile(r'''(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)["']\./([^"'\r\n]+\.mjs)["']''')
+    required = {Path('bridge.mjs')}
+    pending = deque(required)
+    while pending:
+        module = pending.popleft()
+        for name in imports.findall((runtime / module).read_text(encoding='utf-8')):
+            dependency = (runtime / module.parent / name).resolve().relative_to(runtime.resolve())
+            if dependency not in required:
+                required.add(dependency)
+                pending.append(dependency)
+
     tree = ast.parse((source / 'app/pi_runtime.py').read_text(encoding='utf-8'))
-    parent = ast.dump(ast.parse('bridge_source.parent', mode='eval').body)
+
+    def bridge_directory(node):
+        return (isinstance(node, ast.Attribute) and node.attr == 'parent'
+                and isinstance(node.value, ast.Name) and node.value.id == 'bridge_source')
 
     def collect(node, names):
         if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
             values = node.iter.elts if isinstance(node.iter, (ast.Tuple, ast.List)) else ()
             names = {**names, node.target.id: values}
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and ast.dump(node.left) == parent:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and bridge_directory(node.left):
             values = names.get(node.right.id, ()) if isinstance(node.right, ast.Name) else (node.right,)
-            required.update(value.value for value in values
+            # The checkout uses node_modules for dependencies. The package
+            # supplies the same fallback dependencies in the bundled release.
+            required.update(Path(value.value) for value in values
                             if isinstance(value, ast.Constant) and isinstance(value.value, str)
-                            and Path(value.value).suffix in {'.mjs', '.json'})
+                            and value.value not in {'node_modules', 'releases'})
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'glob':
-            if ast.dump(node.func.value) == parent and node.args and isinstance(node.args[0], ast.Constant):
-                required.update(file.name for file in runtime.glob(node.args[0].value)
-                                if file.is_file() and file.suffix in {'.mjs', '.json'})
+            if bridge_directory(node.func.value) and node.args and isinstance(node.args[0], ast.Constant):
+                required.update(file.relative_to(runtime) for file in runtime.glob(node.args[0].value)
+                                if file.is_file())
         for child in ast.iter_child_nodes(node):
             collect(child, names)
 
@@ -56,13 +71,25 @@ def runtime_bridge_resources(source):
 
 
 def verify_runtime_bridge_resources(bundled, source=ROOT):
-    required = runtime_bridge_resources(source)
-    missing = [name for name in required if not (bundled / name).is_file()]
+    runtime = source / 'runtime'
+    required = set(runtime_bridge_resources(source))
+    for name in sorted(required):
+        if (runtime / name).is_dir():
+            required.update(path.relative_to(runtime) for path in (runtime / name).rglob('*'))
+    missing = []
+    for name in sorted(required):
+        original, packaged = runtime / name, bundled / name
+        if original.is_dir():
+            present = packaged.is_dir()
+        else:
+            present = original.is_file() and packaged.is_file()
+        if not present:
+            missing.append(name.as_posix())
     if missing:
-        raise RuntimeError('Top-level Windows runtime resources are missing: ' + ', '.join(missing))
-    for name in required:
-        if (bundled / name).read_bytes() != (source / 'runtime' / name).read_bytes():
-            raise RuntimeError('Bundled Windows runtime resource differs from the source: ' + name)
+        raise RuntimeError('Bundled runtime resources are missing: ' + ', '.join(missing))
+    for name in sorted(required):
+        if (runtime / name).is_file() and (bundled / name).read_bytes() != (runtime / name).read_bytes():
+            raise RuntimeError('Bundled runtime resource differs from the source: ' + name.as_posix())
 
 
 def isolated_profile(directory):
@@ -285,6 +312,7 @@ def main():
         executable = output / ("Umeko/Umeko.exe" if sys.platform == "win32" else "Umeko/Umeko")
         resources = output / "Umeko/_internal"
     if not executable.is_file(): raise RuntimeError("Packaged executable is missing")
+    verify_runtime_bridge_resources(resources / 'runtime')
     if sys.platform == 'win32':
         qt = resources / 'PySide6'
         if list(qt.glob('Qt6WebEngine*.dll')) or (qt / 'qml/QtWebEngine').exists():
@@ -361,8 +389,6 @@ def main():
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
 
-    if os.name == 'nt':
-        verify_runtime_bridge_resources(resources / 'runtime')
     for folder in (runtime, resources / 'runtime'):
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
