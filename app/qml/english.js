@@ -2268,5 +2268,6 @@ var strings = {
   "填写供应商的视频模型 ID": "Enter the provider's video model ID",
   "为图片、语音和视频分别配置专用多模态供应商，与聊天模型供应商相互独立，密钥使用系统凭据保护保存。": "Configure dedicated multimodal providers for image, voice and video generation, separate from chat LLM providers. Keys are stored in the system credential store.",
   "推荐后续提问": "Suggest follow-up questions",
+  "显示语音输入按钮": "Show voice input button",
   "输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。": "When the input is empty, use the current model and recent chat text to suggest a question. Press Tab to fill it in or Enter to send it."
 }
