@@ -811,7 +811,8 @@ async function bindSession(session) {
     }
     if (event.type === "entry_appended") {
       // Context edits can alter an earlier message without projecting a message of their own.
-      if (event.entry.type === "context_edit" || Pi.sessionEntryToContextMessages(event.entry).length) publishContext();
+      if (event.entry?.type === "context_edit" ||
+          (event.entry && Pi.sessionEntryToContextMessages(event.entry).length)) publishContext();
     } else if (["message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
     asyncCompaction.observeEvent(event);
     sideChat.observe(session, event);

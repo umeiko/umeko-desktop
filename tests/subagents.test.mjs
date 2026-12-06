@@ -262,6 +262,32 @@ test("terminal failure channel preserves a native queued or running stop", () =>
   assert.equal(genuine.result, "Provider failed");
 });
 
+for (const hook of ["session_before_switch", "session_shutdown"]) {
+  test(`${hook} saves interrupted subagents with their latest tool count`, async () => {
+    const handlers = new Map(), events = new Map(), snapshots = [];
+    const child = { id: "child", status: "running", isBackground: true, outputFile: "child.jsonl", toolUses: 0 };
+    const adapter = createSubagentExtension({
+      loadPackage: async () => ({ getService: () => ({ getRecord: () => child }), factory() {} }), emit() {},
+    });
+    try {
+      await adapter.extension({
+        events: { on: (type, handler) => { events.set(type, handler); return () => events.delete(type); } },
+        on: (type, handler) => handlers.set(type, handler),
+        appendEntry: (type, data) => { if (type === "umeko-subagent") snapshots.push(data.tool); },
+      });
+      events.get("subagents:started")({ id: child.id });
+      child.toolUses = 9;
+      events.get("subagents:update")({ id: child.id });
+      assert.equal(snapshots.length, 1);
+      await handlers.get(hook)({ type: hook });
+      assert.equal(snapshots.length, 2);
+      const { state, subagent } = snapshots.at(-1);
+      assert.deepEqual([state, subagent.status, subagent.toolUses, subagent.outputFile],
+        ["interrupted", "stopped", 9, "child.jsonl"]);
+    } finally { adapter.dispose(); }
+  });
+}
+
 test("subagent progress stays live and the parent stores only restorable state", async () => {
   const events = [], entries = [], finished = [], handlers = new Map();
   const child = { id: "child", status: "running", isBackground: false, toolUses: 0 };

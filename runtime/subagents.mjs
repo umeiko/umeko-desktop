@@ -794,8 +794,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       }
       return childSessionFinished?.(event.sessionId);
     }));
-    pi.on("session_before_switch", dispose);
-    pi.on("session_shutdown", dispose);
+    pi.on("session_before_switch", () => dispose({ persistInterrupted: true }));
+    pi.on("session_shutdown", () => dispose({ persistInterrupted: true }));
     pi.on("session_start", (_event,ctx) => hydrate(ctx.sessionManager?.getBranch()));
     await loaded.factory(new Proxy(pi, {
       get(target, property) {
