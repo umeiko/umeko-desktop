@@ -46,13 +46,15 @@ async function* decodedChunks(source, state, legacy = false) {
         continue;
       }
       start(bytes);
+      if (bom) bytes = bytes.subarray(3);
     }
     const text = decode(bytes, true);
-    // Keep native UTF-8 bytes, including the BOM and original line endings.
+    // Preserve the byte representation of the UTF-8 text and its line endings.
     yield encoding === "utf-8" ? bytes : Buffer.from(text);
   }
   if (!decoder) {
     start(prefix);
+    if (bom) prefix = prefix.subarray(3);
     const text = decode(prefix, false);
     yield encoding === "utf-8" ? prefix : Buffer.from(text);
   } else {

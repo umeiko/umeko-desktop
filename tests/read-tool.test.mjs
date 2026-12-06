@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createEditToolDefinition } from "../runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/edit.js";
 import { createReadToolDefinition } from "../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js";
 import { createReadToolDefinition as originalRead } from "../runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js";
 
@@ -15,12 +16,14 @@ async function fixture(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const encoder = createReadToolDefinition(dir);
   const original = originalRead(dir);
+  const edit = createEditToolDefinition(dir);
   const call = (tool, path, params) => tool.execute("read-test", { path, ...params }, undefined, undefined, { cwd: dir });
   return {
     put: (path, contents) => writeFile(join(dir, path), contents),
     bytes: path => readFile(join(dir, path)),
     read: (path, params) => call(encoder, path, params),
     baseline: (path, params) => call(original, path, params),
+    edit: (path, oldText, newText) => call(edit, path, { edits: [{ oldText, newText }] }),
   };
 }
 
@@ -108,11 +111,10 @@ test("strict decoding detects invalid UTF-8 after the first chunk and rejects ma
   await assert.rejects(f.read("binary.bin"), /binary/);
 });
 
-test("UTF-8, BOM, CRLF, line pagination and image behavior match stock Pi", async t => {
+test("UTF-8, CRLF, line pagination and image behavior match stock Pi", async t => {
   const f = await fixture(t);
   for (const [path, content, options] of [
     ["empty.txt", "", {}],
-    ["BOM.txt", "\uFEFF中文🙂\r\n第二行\r\n", {}],
     ["json.json", "[\r\n" + "  { \"label\": \"中文\" },\r\n".repeat(3000) + "]", { offset: 150, limit: 3000 }],
     ["notes.md", "# 中文 Markdown\n" + "这是一条用于测试分页的 Markdown。\n".repeat(4300), {}],
     ["image.png", png, {}],
@@ -120,6 +122,25 @@ test("UTF-8, BOM, CRLF, line pagination and image behavior match stock Pi", asyn
     await f.put(path, content);
     assert.deepEqual(await f.read(path, options), await f.baseline(path, options), path);
   }
+});
+
+test("the first line from read can be edited verbatim without losing the UTF-8 BOM", async t => {
+  const f = await fixture(t);
+  const path = "BOM.txt";
+  const original = "第一行中文。";
+  const updated = "修改后的中文。";
+  const rest = "\r\n第二行\r\n";
+  await f.put(path, "\uFEFF" + original + rest);
+  const before = await f.read(path);
+  const firstLine = before.structuredContent.split(/\r?\n/, 1)[0];
+  await f.edit(path, firstLine, updated);
+  assert.equal(firstLine, original);
+  assert.equal((await f.read(path)).structuredContent, updated + rest);
+  assert.equal(await readAllSlices(f, path, { offset: 1, charLimit: 2 }), updated + "\r");
+  assert.deepEqual(await f.bytes(path), Buffer.from("\uFEFF" + updated + rest));
+
+  await f.put(path, "\uFEFF");
+  assert.equal((await f.read(path)).structuredContent, "");
 });
 
 test("custom read operations decode their own bytes without reading the local path", async t => {
