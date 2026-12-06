@@ -1573,6 +1573,7 @@ var strings = {
   "服务器正在使用本机网络": "The server is using this computer's network",
   "服务器使用自己的网络": "The server is using its own network",
   "本机网络共享已关闭": "Network sharing is off",
+  "服务器不允许 SSH 端口转发，已改为通过 SSH 会话连接": "The server does not allow SSH port forwarding. Connected through the SSH session instead.",
   "服务器拒绝 SSH 反向转发，无法使用本机网络": "The server refuses SSH reverse forwarding, so it cannot use this computer's network",
   "本机代理无法启动或代理地址无效": "The local proxy could not start or its address is invalid",
   "让 Agent 用 OpenSSH 主机别名添加远程环境，或测试现有连接。": "Ask the agent to add a remote environment using an OpenSSH host alias or test an existing connection.",
@@ -2267,5 +2268,6 @@ var strings = {
   "填写供应商的视频模型 ID": "Enter the provider's video model ID",
   "为图片、语音和视频分别配置专用多模态供应商，与聊天模型供应商相互独立，密钥使用系统凭据保护保存。": "Configure dedicated multimodal providers for image, voice and video generation, separate from chat LLM providers. Keys are stored in the system credential store.",
   "推荐后续提问": "Suggest follow-up questions",
+  "显示语音输入按钮": "Show voice input button",
   "输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。": "When the input is empty, use the current model and recent chat text to suggest a question. Press Tab to fill it in or Enter to send it."
 }

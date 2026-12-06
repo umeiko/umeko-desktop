@@ -6,32 +6,33 @@ Rectangle {
     id: control
     objectName: control.name("VoiceInputButton")
     required property Item editor
+    property bool composerEnabled: true
     property string destination: "main"
     property string setupLabel: I18n.t("让 Umeko 帮你部署")
     signal setupRequested()
     readonly property var voice: backend ? backend.voiceInput : null
+    readonly property bool editorAvailable: composerEnabled && !!editor && editor.visible
     readonly property bool available: visible && !!voice && voice.enabled
     readonly property bool activeHere: !!voice && voice.active && voice.destination === destination
     readonly property bool busyElsewhere: !!voice && voice.active && !activeHere
     readonly property bool listening: activeHere && voice.listening
     readonly property bool processing: activeHere && voice.processing
     readonly property alias writing: draft.writing
+    visible: editorAvailable && !!voice && backend.desktopSettings.showVoiceInputButton !== false
 
     function name(suffix) {
         return destination === "main" ? suffix[0].toLowerCase() + suffix.slice(1) : destination + suffix
     }
 
     function activate() {
-        if (processing || busyElsewhere) return
+        if (!visible || processing || busyElsewhere) return
         if (available) voice.toggleClick(destination)
         else if (voiceSetupPopup.opened) voiceSetupPopup.close()
         else voiceSetupPopup.open()
     }
     onAvailableChanged: if (available) voiceSetupPopup.close()
-    onVisibleChanged: if (!visible) {
-        voiceSetupPopup.close()
-        if (voice) voice.cancelDestination(destination)
-    }
+    onVisibleChanged: if (!visible) voiceSetupPopup.close()
+    onEditorAvailableChanged: if (!editorAvailable && voice) voice.cancelDestination(destination)
 
     QtObject {
         id: draft
@@ -63,7 +64,7 @@ Rectangle {
     Connections {
         target: control.voice
         function onSessionStarted() {
-            if (control.voice.destination !== control.destination || !control.visible || !control.editor) return
+            if (control.voice.destination !== control.destination || !control.editorAvailable) return
             const editor = control.editor
             draft.selectionStart = Math.min(editor.selectionStart, editor.selectionEnd)
             draft.selectionEnd = Math.max(editor.selectionStart, editor.selectionEnd)
@@ -85,7 +86,7 @@ Rectangle {
             draft.apply(text)
         }
         function onCorrectedTextReady(text, utteranceId) {
-            if (control.visible && utteranceId && utteranceId === draft.utteranceId) draft.apply(text)
+            if (control.editorAvailable && utteranceId && utteranceId === draft.utteranceId) draft.apply(text)
         }
         function onSessionCancelled() {
             if (!draft.capturing) return
