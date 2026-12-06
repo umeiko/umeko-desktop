@@ -12,6 +12,7 @@ on:
       - 'tests/fixtures/remote_ssh_shim.py'
       - '.github/workflows/remote-network.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -65,6 +66,12 @@ jobs:
           sudo useradd --create-home --shell /bin/bash "$test_user"
           # Password authentication remains disabled; unlock only this ephemeral account.
           sudo passwd -d "$test_user"
+          sudo install -d -m 755 -o "$test_user" -g "$test_user" "/home/$test_user/login-tools"
+          printf 'export PATH="$HOME/login-tools:%s:/usr/local/bin:/usr/bin:/bin"\n' "$(dirname "$(command -v npm)")" |
+            sudo -H -u "$test_user" tee "/home/$test_user/.bash_profile" >/dev/null
+          printf '#!/bin/sh\nprintf "login_path_loaded\\n"\n' |
+            sudo -H -u "$test_user" tee "/home/$test_user/login-tools/login_path_probe" >/dev/null
+          sudo chmod 755 "/home/$test_user/login-tools/login_path_probe"
           ssh-keygen -q -t ed25519 -N '' -f "$fixture/host_key"
           ssh-keygen -q -t ed25519 -N '' -f "$fixture/client_key"
           sudo install -d -m 700 -o "$test_user" -g "$test_user" "/home/$test_user/.ssh"
@@ -139,7 +146,7 @@ jobs:
           fi
           dbus-run-session -- bash -ec '
             printf "ci-ephemeral-password" | gnome-keyring-daemon --unlock --components=secrets
-            .venv/bin/python tests/remote_network_real.py --source --host umeko-network-ci --platform linux --run-dir "$RUNNER_TEMP/network-real" --remote-root /tmp/umeko-network-ci --remote-python /usr/bin/python3 --apt-sources "$1"
+            .venv/bin/python tests/remote_network_real.py --source --host umeko-network-ci --platform linux --run-dir "$RUNNER_TEMP/network-real" --remote-root /tmp/umeko-network-ci --remote-python /usr/bin/python3 --apt-sources "$1" --verify-login-path
           ' _ "$apt_sources"
       - name: Upload bounded network evidence
         if: always()

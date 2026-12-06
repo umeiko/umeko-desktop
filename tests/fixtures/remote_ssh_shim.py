@@ -5,6 +5,7 @@ No global process lookup, firewall change, SSH daemon control or proxy access.
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -97,11 +98,19 @@ def main():
     process = subprocess.Popen([ssh, *arguments], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     close_job = None
+
+    def stop_client(_number, _frame):
+        if process.poll() is None:
+            process.terminate()
+
     try:
         if os.name == 'nt' and process.poll() is None:
             close_job = own_windows_client(process)
+        elif os.name != 'nt':
+            signal.signal(signal.SIGTERM, stop_client)
         # The transport's persistent client forwards the websocket port with -L.
         tunnel = any(arg == '-L' or arg.startswith('-L') for arg in arguments)
+        tunnel = tunnel or ('-v' in arguments and 'ClearAllForwardings=yes' in arguments)
         identity = windows_identity(process) if os.name == 'nt' else {}
         launched_at = time.monotonic()
         with (control / 'clients.jsonl').open('a', encoding='utf-8') as handle:
