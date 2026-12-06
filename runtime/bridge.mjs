@@ -23,7 +23,7 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
-import { loadMcpForContext, mcpEntriesForTools, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { isMcpTool, loadMcpForContext, mcpEntriesForTools, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -985,31 +985,32 @@ async function restoreSubagentSession(child, context, customTools) {
   const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
   const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
-  // New children persist their exact resolved prompt and allowlist. Older
-  // transcripts use the standard read-only policy for Explore/Plan.
+  // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
   const readonly = ["Explore","Plan"].includes(child.type);
-  let tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
+  let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls"] : undefined);
+  const blockedTools = [...blockedToolNames(config.blockedTools), ...desktopBlockedTools()];
+  let restoredMcpTools = [];
   if (!profile && context) {
-    let mcpTools = context.mcpTools;
-    if (!mcpTools && !tools?.some(name => name.startsWith("mcp__"))) {
+    const candidates = new Set([...(context.tools || []), ...(context.mcpTools || [])].filter(isMcpTool));
+    if (!context.mcpTools && !candidates.size) {
       // 早期会话在 MCP 工具注册前保存权限。用当前配置核对曾成功调用的工具。
-      const used = new Set();
       for (const entry of manager.getBranch()) {
         if (entry.type === "message" && entry.message.role === "toolResult" &&
-            !entry.message.isError && entry.message.toolName?.startsWith("mcp__")) {
-          used.add(entry.message.toolName);
+            !entry.message.isError && isMcpTool(entry.message.toolName)) {
+          candidates.add(entry.message.toolName);
         }
       }
-      mcpTools = subagents.legacyMcpTools(child.type, cwd, [...used]);
     }
-    if (mcpTools?.length) tools = [...new Set([...(tools || []), ...mcpTools])];
+    restoredMcpTools = subagents.allowedMcpTools(child.type, cwd, [...candidates])
+      .filter(name => !blockedTools.includes(name));
+    if (restoredMcpTools.length) tools = [...(tools || []), ...restoredMcpTools];
   }
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
     extensionFactories: [
       ...(scoped?.extensionFactories || []),
-      ...(!profile && tools?.some(name => name.startsWith("mcp__")) ? [{
-        name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, tools),
+      ...(restoredMcpTools.length ? [{
+        name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
       }] : []),
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
@@ -1039,7 +1040,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
     customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",
-      ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
+      ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedTools],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
   const id = manager.getSessionId();
