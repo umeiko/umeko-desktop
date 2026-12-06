@@ -143,6 +143,26 @@ test("the first line from read can be edited verbatim without losing the UTF-8 B
   assert.equal((await f.read(path)).structuredContent, "");
 });
 
+test("a large UTF-8 BOM file paginates across stream chunks without exposing its BOM", async t => {
+  const f = await fixture(t);
+  const path = "大文件 BOM.txt";
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  const lines = Array.from({ length: 2500 }, (_, index) =>
+    `第${index + 1}行，检查中文文本在跨过读取边界后仍然完整。`);
+  const offset = 1450;
+  assert.ok(bom.length + Buffer.byteLength(lines.slice(0, offset - 1).join("\n") + "\n") > 65536);
+  await f.put(path, Buffer.concat([bom, Buffer.from(lines.join("\n"))]));
+
+  const first = await f.read(path, { limit: 2 });
+  assert.equal(first.structuredContent, `${lines[0]}\n${lines[1]}\n\n[2498 more lines in file. Use offset=3 to continue.]`);
+  const middle = await f.read(path, { offset, limit: 2 });
+  assert.equal(middle.structuredContent,
+    `${lines[offset - 1]}\n${lines[offset]}\n\n[1049 more lines in file. Use offset=1452 to continue.]`);
+  const last = await f.read(path, { offset: lines.length, limit: 1 });
+  assert.equal(last.structuredContent, lines.at(-1));
+  assert.deepEqual((await f.bytes(path)).subarray(0, bom.length), bom);
+});
+
 test("custom read operations decode their own bytes without reading the local path", async t => {
   const dir = await mkdtemp(join(tmpdir(), "umeko-read-ops-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
