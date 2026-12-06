@@ -49,6 +49,11 @@ fi
     --add-data 'runtime/resources.mjs:runtime' --add-data 'runtime/chatbox.mjs:runtime' --add-data 'runtime/network-retry.mjs:runtime' --add-data 'runtime/pi-commands.mjs:runtime' --add-data 'runtime/umeko-control.mjs:runtime' --add-data 'runtime/umeko-documents.mjs:runtime' --add-data 'runtime/umeko-operations.json:runtime' --add-data 'runtime/umeko-docs:runtime/umeko-docs' --add-data 'runtime/webview-component.mjs:runtime' --add-data 'runtime/webview-component.json:runtime' --add-data 'build/webview-support:webview-support' \
     --add-data 'runtime/package-install.mjs:runtime' --add-data 'runtime/windows-sandbox.mjs:runtime' \
     --add-data 'runtime/powershell-text-files.ps1:runtime' \
+    --add-data 'runtime/auxiliary-vision.mjs:runtime' --add-data 'runtime/command-output.mjs:runtime' \
+    --add-data 'runtime/generation.mjs:runtime' --add-data 'runtime/http-retry-boundary.mjs:runtime' \
+    --add-data 'runtime/mcp-connection-pool.mjs:runtime' --add-data 'runtime/recent-images.mjs:runtime' \
+    --add-data 'runtime/side-chat.mjs:runtime' --add-data 'runtime/system-prompt.mjs:runtime' \
+    --add-data 'runtime/windows-sandbox-mcp.mjs:runtime' \
     --add-data 'build/build-info.json:.' --add-data 'build/provider-resources:provider-resources' --add-data 'THIRD_PARTY_NOTICES.md:.' --add-data 'licenses:licenses' main.py
 .venv/bin/python - "$output" "$bundle_output" <<'PY'
 from pathlib import Path

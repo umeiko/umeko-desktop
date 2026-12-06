@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "node:net";
 import { WebSocketServer } from "ws";
 import { RemoteConnection, RemoteRpcError, sshArguments, discoveryScript, listenerScript } from "./remote-transport.mjs";
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
@@ -390,5 +391,71 @@ test("tunnel readiness is confirmed by the owning OpenSSH child before bearer us
     const port = await connection._forward(40000);
     assert.ok(port > 0); assert.ok(captured.includes("-v")); assert.ok(captured.includes("ExitOnForwardFailure=yes"));
     assert.ok(captured.includes("ClearAllForwardings=no"));
+  } finally { connection.close(); }
+});
+
+for (const [client, channel, lineBreak] of [
+  ["8.9p1", "new [direct-tcpip]", "\n"],
+  ["9.1p1 (CRLF)", "new [direct-tcpip]", "\r\n"],
+  ["9.2p1 (CRLF)", "new direct-tcpip [direct-tcpip] (inactive timeout: 0)", "\r\n"],
+]) {
+  test(`recognizes forwarding denial from OpenSSH ${client}`, async () => {
+    const connection = new RemoteConnection({ host: "fixture", platform: "linux" });
+    connection._spawn = args => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      child.exitCode = null; child.signalCode = null; child.kill = () => {};
+      const port = args[args.indexOf("-L") + 1].split(":")[1];
+      const lines = [
+        `debug1: Local forwarding listening on 127.0.0.1 port ${port}.`,
+        `debug1: Connection to port ${port} forwarding to 127.0.0.1 port 41001 requested.`,
+        `debug1: channel 1: ${channel}`,
+        "channel 1: open failed: administratively prohibited: open failed",
+        "",
+      ].join(lineBreak);
+      const split = lines.indexOf(lineBreak) + 1;
+      child.stderr.write(lines.slice(0, split));
+      child.stderr.write(lines.slice(split));
+      return child;
+    };
+    try {
+      await connection._forward(41001);
+      assert.equal(await connection.localForward.refusedBefore(Date.now() + 20), true);
+    } finally { connection.close(); }
+  });
+}
+
+test("an SSH session child exiting clears the active tunnel reference", async () => {
+  const connection = new RemoteConnection({ host: "fixture", platform: "linux" });
+  const child = new EventEmitter();
+  child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
+  connection._spawn = () => child;
+  let client;
+  connection._openSocket = port => new Promise((resolve, reject) => {
+    client = connect(port, "127.0.0.1", resolve);
+    client.once("error", reject);
+  });
+  try {
+    await connection._openSessionSocket({ port: 41001, token: "unused" });
+    assert.equal(connection.tunnel, child);
+    child.emit("exit", 0);
+    assert.equal(connection.tunnel, null);
+  } finally {
+    client?.destroy();
+    child.emit("close", 0);
+    connection.close();
+  }
+});
+
+test("requesting local network sharing during an SSH session leaves the connection open", async () => {
+  const connection = new FakeConnection();
+  await connection.ready();
+  connection.useSshSession = true;
+  const socket = connection.socket;
+  try {
+    const route = await connection.setNetworkMode("on");
+    assert.equal(route.message, "服务器拒绝 SSH 反向转发，无法使用本机网络");
+    assert.equal(connection.socket, socket);
+    assert.equal(connection.networkRevision, 0);
   } finally { connection.close(); }
 });

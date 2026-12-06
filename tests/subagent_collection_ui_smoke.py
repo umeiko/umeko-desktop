@@ -104,6 +104,8 @@ try:
                  "task": task, "activity": "检查文件\n准备结果", "outputFile": str(native)}
         backend.subagents.merge(record, child)
         tools.append({"id": "subagent:" + child["id"], "name": "subagent", "state": "running", "arguments": {}, "subagent": child})
+    continuation = "继续检查余下的文件。"
+    tools[0]["subagent"] = {**tools[0]["subagent"], "resumeCall": True, "task": continuation}
 
     def render(count):
         record.messages = [{"role": "assistant", "text": "已安排子智能体。", "tools": tools[:count]}]
@@ -129,6 +131,16 @@ try:
     render(4)
     assert sum(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items()) == 4
     compact_summaries()
+    first_card = find("subagentCard_collection-0")
+    first_title = find("subagentTitle_collection-0")
+    first_summary = find("subagentSummary_collection-0")
+    old_title = first_title.property("text")
+    assert "继续子代理" in old_title and first_summary.property("text") == continuation
+    backend.subagents.merge(record, {"id": "collection-0", "profileName": "代码检查"})
+    wait(lambda: first_title.property("text") != old_title, "History card did not receive its row update")
+    assert all(label in first_title.property("text") for label in ("代码检查", "继续子代理"))
+    assert first_summary.property("text") == continuation
+    assert find("subagentCard_collection-0") == first_card
     render(80)
     assert find("subagentGroupCard").isVisible()
     assert not any(item.objectName().startswith("subagentCard_") and item.isVisible() for item in items())
@@ -153,6 +165,13 @@ try:
     assert grid.property("count") == 80
     assert grid.property("columns") >= 2
     assert grid.property("contentHeight") > grid.height()
+    matrix_tile = find("matrixSubagent_collection-0")
+    matrix_title = matrix_tile.findChild(QObject, "subagentTitle_collection-0")
+    assert matrix_title is not None
+    backend.subagents.merge(record, {"id": "collection-0", "status": "completed"})
+    wait(lambda: "已完成" in matrix_title.property("text"), "Matrix tile did not update its status")
+    assert find("matrixSubagent_collection-0") == matrix_tile
+    backend.subagents.merge(record, {"id": "collection-0", "status": "running"})
     click("subagentGroupCard")
     wait(lambda: not matrix.property("visible"), "Second click did not close the matrix")
     click("subagentGroupCard")
@@ -226,6 +245,11 @@ try:
         active = find("activeSubagentList")
         assert active.property("count") == 80 and active.property("contentHeight") > active.height()
         assert sum(item.objectName().startswith("activeSubagent_collection-") for item in items()) < 35
+        first_active = find("activeSubagent_collection-0")
+        backend.subagents.merge(record, {"id": "collection-0", "activity": "核对测试入口"})
+        wait(lambda: "核对测试入口" in find("subagentSummary_collection-0").property("text"),
+             "Active delegate did not receive its progress")
+        assert find("activeSubagent_collection-0") == first_active
         compact_summaries()
         active.setProperty("contentY", active.property("contentHeight") - active.height())
         QTest.qWait(100)

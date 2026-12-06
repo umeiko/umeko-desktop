@@ -1,15 +1,18 @@
 """Verify the frozen GUI and bundled Pi on the current build platform."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 import zipfile
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +24,97 @@ from app.builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 from app.cli_path import WINDOWS_CLI
 from app.project_info import VERSION, git_output
 from scripts.ci_process import run_logged
+
+
+def runtime_bridge_resources(source):
+    """Find bundled resources needed by the bridge and runtime verification."""
+    runtime = (source / 'runtime').resolve()
+    tree = ast.parse((source / 'app/pi_runtime.py').read_text(encoding='utf-8'))
+    release_modules = Path('releases') / RELEASE_NAME / 'node_modules'
+    fallback = ast.dump(ast.parse("bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'", mode='eval').body)
+    patterns = {name: set() for name in ('direct path join', 'for tuple', 'glob', 'fallback copytree')}
+
+    def bridge_directory(node):
+        return (isinstance(node, ast.Attribute) and node.attr == 'parent'
+                and isinstance(node.value, ast.Name) and node.value.id == 'bridge_source')
+
+    def collect(node, names, fallback_alias=None):
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            values = node.iter.elts if isinstance(node.iter, (ast.Tuple, ast.List)) else ()
+            if any(ast.dump(value) == fallback for value in values):
+                fallback_alias = node.target.id
+            names = {**names, node.target.id: values}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and bridge_directory(node.left):
+            if isinstance(node.right, ast.Name):
+                matches, values = patterns['for tuple'], names.get(node.right.id, ())
+            else:
+                matches, values = patterns['direct path join'], (node.right,)
+            # The checkout uses node_modules for dependencies. The package
+            # supplies the same fallback dependencies in the bundled release.
+            matches.update(Path(value.value) for value in values
+                           if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                           and value.value not in {'node_modules', 'releases'})
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'glob':
+            if bridge_directory(node.func.value) and node.args and isinstance(node.args[0], ast.Constant):
+                patterns['glob'].update(file.relative_to(runtime) for file in runtime.glob(node.args[0].value)
+                                        if file.is_file() and file.suffix in {'.mjs', '.json'})
+        if (fallback_alias and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'copytree' and node.args):
+            copied = node.args[0]
+            if (isinstance(copied, ast.BinOp) and isinstance(copied.op, ast.Div)
+                    and isinstance(copied.left, ast.Name) and copied.left.id == fallback_alias
+                    and isinstance(copied.right, ast.Constant) and isinstance(copied.right.value, str)):
+                patterns['fallback copytree'].add(release_modules / copied.right.value / 'package.json')
+        for child in ast.iter_child_nodes(node):
+            collect(child, names, fallback_alias)
+
+    for function in tree.body:
+        if isinstance(function, ast.FunctionDef) and (function.name == 'verify_runtime' or function.name.startswith('patch_')):
+            collect(function, {})
+    for pattern, matches in patterns.items():
+        if not matches:
+            raise RuntimeError(f'No runtime resources found by the {pattern} pattern in app/pi_runtime.py')
+
+    required = {Path('bridge.mjs')}.union(*patterns.values())
+    pending = deque(sorted(path for path in required if path.suffix == '.mjs'))
+    relative_module = r'''(["'])(\.\.?/[^"'\r\n]+\.mjs)\1'''
+    imports = re.compile(r'(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)' + relative_module)
+    urls = re.compile(r'\bnew\s+URL\s*\(\s*' + relative_module + r'\s*,\s*import\.meta\.url\s*\)')
+    while pending:
+        module = pending.popleft()
+        code = (runtime / module).read_text(encoding='utf-8')
+        for _, name in imports.findall(code) + urls.findall(code):
+            dependency = (runtime / module.parent / name).resolve()
+            # Other parts of the package have their own checks.
+            if not dependency.is_relative_to(runtime):
+                continue
+            dependency = dependency.relative_to(runtime)
+            if dependency not in required:
+                required.add(dependency)
+                pending.append(dependency)
+    return sorted(required)
+
+
+def verify_runtime_bridge_resources(bundled, source=ROOT):
+    runtime = source / 'runtime'
+    required = set(runtime_bridge_resources(source))
+    for name in sorted(required):
+        if (runtime / name).is_dir():
+            required.update(path.relative_to(runtime) for path in (runtime / name).rglob('*'))
+    missing = []
+    for name in sorted(required):
+        original, packaged = runtime / name, bundled / name
+        if original.is_dir():
+            present = packaged.is_dir()
+        else:
+            present = original.is_file() and packaged.is_file()
+        if not present:
+            missing.append(name.as_posix())
+    if missing:
+        raise RuntimeError('Bundled runtime resources are missing: ' + ', '.join(missing))
+    for name in sorted(required):
+        if (runtime / name).is_file() and (bundled / name).read_bytes() != (runtime / name).read_bytes():
+            raise RuntimeError('Bundled runtime resource differs from the source: ' + name.as_posix())
 
 
 def isolated_profile(directory):
@@ -243,6 +337,7 @@ def main():
         executable = output / ("Umeko/Umeko.exe" if sys.platform == "win32" else "Umeko/Umeko")
         resources = output / "Umeko/_internal"
     if not executable.is_file(): raise RuntimeError("Packaged executable is missing")
+    verify_runtime_bridge_resources(resources / 'runtime')
     if sys.platform == 'win32':
         qt = resources / 'PySide6'
         if list(qt.glob('Qt6WebEngine*.dll')) or (qt / 'qml/QtWebEngine').exists():
@@ -318,10 +413,6 @@ def main():
         raise RuntimeError("Bundled Pi package installer is missing")
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
-    if os.name == 'nt':
-        name = 'powershell-text-files.ps1'
-        if (resources / 'runtime' / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
-            raise RuntimeError('Bundled PowerShell text settings differ from the source')
     for folder in (runtime, resources / 'runtime'):
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
