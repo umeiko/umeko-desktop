@@ -408,12 +408,13 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, hold=False):
+    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True):
         record = terminal_record or self._view
         if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
             return False
         text = text.strip()
-        attachments = record.attachments if terminal_record is None else []
+        use_composer = use_composer and terminal_record is None
+        attachments = record.attachments if use_composer else []
         self._last_send_error = ""
         if getattr(record, "history_only", False):
             self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
@@ -476,7 +477,7 @@ class PiControllerMixin:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
             self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
                 "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
-            if terminal_record is None:
+            if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
@@ -499,7 +500,7 @@ class PiControllerMixin:
         if terminal_record is not None and text.startswith("/"):
             tracking["literalSlash"] = True
         if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
-            if terminal_record is None:
+            if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
