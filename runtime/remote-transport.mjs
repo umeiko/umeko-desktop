@@ -35,6 +35,9 @@ const rejectedSsh = /host key verification failed|remote host identification has
 const retryDelays = [2_000, 4_000, 8_000, 16_000, 32_000, 60_000];
 export const DEFAULT_RECONNECT_DELAYS_MS = retryDelays;
 const outageTimeoutMs = 10 * 60_000;
+const handshakeTimeoutMs = 10_000;
+const reverseForwardDenied = "服务器拒绝 SSH 反向转发，无法使用本机网络";
+const sshSessionConnected = "服务器不允许 SSH 端口转发，已改为通过 SSH 会话连接";
 const sessionChanged = () => Object.assign(new Error("Remote session expired; reopen the process or file handle"), { code: "REMOTE_SESSION_CHANGED" });
 function sshFailure(message, stderr, transport, fatal = false) {
   const sshError = sshDiagnostic(stderr);
@@ -240,6 +243,135 @@ function checkedSshCommand(command) {
   return args;
 }
 
+
+function watchLocalForward(localPort, remotePort) {
+  const request = "Connection to port " + localPort + " forwarding to 127.0.0.1 port " + remotePort + " requested.";
+  let resolve;
+  const outcome = new Promise(done => { resolve = done; });
+  let settled, waitingForChannel = false, channel, partial = "";
+  function finish(refused) {
+    if (settled !== undefined) return;
+    settled = refused;
+    resolve(refused);
+  }
+  return {
+    feed(data) {
+      if (settled !== undefined) return;
+      const lines = (partial + data).split(/\r?\n/);
+      partial = lines.pop().slice(-8192);
+      for (const line of lines) {
+        if (line.includes(request)) {
+          waitingForChannel = true;
+          continue;
+        }
+        const opened = /^debug1: channel (\d+): new (?:\[direct-tcpip\]|direct-tcpip \[direct-tcpip\])(?:\s|$)/.exec(line);
+        if (waitingForChannel && opened) {
+          channel = opened[1];
+          waitingForChannel = false;
+        }
+        const failed = /^channel (\d+): open failed: (.*)/.exec(line);
+        if (failed && failed[1] === channel) finish(/^administratively prohibited(?:[:\s]|$)/.test(failed[2]));
+      }
+    },
+    finish,
+    async refusedBefore(deadline) {
+      if (settled !== undefined) return settled;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      let timer;
+      try {
+        return await Promise.race([outcome, new Promise(done => { timer = setTimeout(done, remaining, false); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+function sshSessionScript(platform, port, marker) {
+  if (platform === "windows") return [
+    "$ErrorActionPreference = 'Stop'",
+    "$client = [Net.Sockets.TcpClient]::new('127.0.0.1', " + port + ")",
+    "try {",
+    "  $stream = $client.GetStream()",
+    "  $stdout = [Console]::OpenStandardOutput()",
+    "  $ready = [Text.Encoding]::ASCII.GetBytes('" + marker + "' + [char]10)",
+    "  $stdout.Write($ready, 0, $ready.Length)",
+    "  $stdout.Flush()",
+    "  $send = [Console]::OpenStandardInput().CopyToAsync($stream)",
+    "  $receive = $stream.CopyToAsync($stdout)",
+    "  [void][Threading.Tasks.Task]::WaitAny($send, $receive)",
+    "} finally { $client.Dispose() }",
+  ].join("\n");
+  const script = [
+    'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit',
+    'reader= writer= stopped=',
+    'stop_copies() {',
+    '  local pid',
+    '  for pid in "$reader" "$writer"; do',
+    '    [ -z "$pid" ] || kill "$pid" 2>/dev/null || :',
+    '  done',
+    '}',
+    'trap \'stopped=1; stop_copies\' USR1 HUP INT TERM',
+    'trap \'trap "" USR1; stop_copies; wait 2>/dev/null || :\' EXIT',
+    'copy_stream() {',
+    '  local child= interrupted=',
+    '  trap \'interrupted=1; [ -z "$child" ] || kill "$child" 2>/dev/null || :\' TERM',
+    '  cat <&0 &',
+    '  child=$!',
+    '  [ -z "$interrupted" ] || kill "$child" 2>/dev/null || :',
+    '  wait "$child" || :',
+    '  if [ -n "$interrupted" ]; then',
+    '    wait "$child" 2>/dev/null || :',
+    '  else',
+    '    kill -USR1 "$$" 2>/dev/null || :',
+    '  fi',
+    '}',
+    'printf "%s\\n" "$2"',
+    "exec 4<&0",
+    "copy_stream <&3 &",
+    "reader=$!",
+    "copy_stream <&4 >&3 &",
+    "writer=$!",
+    '[ -n "$stopped" ] || wait || :',
+  ].join("\n");
+  return [
+    "if command -v bash >/dev/null 2>&1; then exec bash -pc " + quoteSh(script) + " sh " + port + " " + quoteSh(marker) + "; fi",
+    // Netcat has no portable connected signal. Its first line is the
+    // WebSocket server's HTTP status line, which must be forwarded verbatim.
+    "nc 127.0.0.1 " + port + ' | { IFS= read -r status || exit 1; printf "%s\\n%s\\n" ' +
+      quoteSh(marker) + ' "$status"; exec cat; }',
+  ].join("\n");
+}
+
+function attachSessionStream(child, socket, marker) {
+  const boundary = Buffer.from(marker + "\n", "ascii");
+  let partial = Buffer.alloc(0);
+  const handleSetup = bytes => {
+    const buffered = Buffer.concat([partial, bytes]);
+    const end = buffered.indexOf(boundary);
+    if (end < 0) {
+      partial = buffered.subarray(-boundary.length + 1);
+      return;
+    }
+    child.stdout.off("data", handleSetup);
+    const payload = buffered.subarray(end + boundary.length);
+    if (payload.length && !socket.write(payload)) {
+      child.stdout.pause();
+      socket.once("drain", () => child.stdout.pipe(socket));
+    } else {
+      child.stdout.pipe(socket);
+    }
+  };
+  socket.on("error", () => {});
+  socket.once("close", () => child.kill());
+  child.once("error", () => socket.destroy());
+  child.once("close", () => socket.destroy());
+  child.stdin.on("error", () => socket.destroy());
+  child.stdout.on("data", handleSetup);
+  socket.pipe(child.stdin);
+}
+
 export class RemoteConnection {
   constructor(config, options = {}) {
     if (!config || !["windows", "linux"].includes(config.platform)) throw new Error("Remote platform must be windows or linux");
@@ -274,11 +406,14 @@ export class RemoteConnection {
   }
 
   async setNetworkMode(mode, signal) {
+    signal?.throwIfAborted();
+    if (this.useSshSession && mode === "on") return serverNetwork(reverseForwardDenied);
     if (this.networkMode !== mode) {
       this.networkMode = mode;
       this.refreshNetwork();
     }
     await this.waitForReady(signal);
+    if (this.useSshSession && mode === "on") return serverNetwork(reverseForwardDenied);
     return this.networkStatus ?? serverNetwork();
   }
 
@@ -322,14 +457,14 @@ export class RemoteConnection {
     this._state(this.state, this.outageStartedAt === undefined ? {} : this._outageDetails());
   }
 
-  _spawn(args) {
-    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host), ...args], this.sshEnv);
+  _spawn(args, binaryStdout = false) {
+    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host), ...args], this.sshEnv, binaryStdout);
   }
 
-  _spawnClient(executable, args, env) {
+  _spawnClient(executable, args, env, binaryStdout = false) {
     const child = spawn(executable, args, { env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {}); // Exit diagnostics are collected from stderr.
-    child.stdout.setEncoding("utf8");
+    if (!binaryStdout) child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     this.children.add(child); child.once("exit", () => this.children.delete(child));
     return child;
@@ -452,9 +587,12 @@ rm -f ${quoteSh(temporary)}`;
       ...(route ? ["-R", `127.0.0.1:0:${route.host}:${route.port}`] : []), this.config.host]);
     child.stdin.end(); this.tunnel = child;
     let failure, diagnostics = "", ended = false, listening = false, forwarded;
+    const forward = watchLocalForward(localPort, remotePort);
+    this.localForward = forward;
     this.tunnelDiagnostics = "";
     child.stderr.on("data", data => {
       diagnostics = (diagnostics + data).slice(-8192);
+      forward.feed(data);
       if (this.tunnel === child) this.tunnelDiagnostics = diagnostics;
       // Do not send the bearer to a port merely because it accepts TCP. The
       // SSH child itself must report that it owns this loopback bind first.
@@ -462,7 +600,7 @@ rm -f ${quoteSh(temporary)}`;
       if (route && forwarded === undefined) forwarded = remoteForwardStatus(diagnostics, route);
     });
     child.once("error", error => { failure = sshFailure("Unable to start OpenSSH", error.message, false, true); });
-    child.once("close", () => { ended = true; });
+    child.once("close", () => { ended = true; forward.finish(false); });
     child.once("exit", () => { if (this.tunnel === child) { this.tunnel = null; this._lost(); } });
     for (let i = 0; i < 100; i++) {
       if (failure) throw failure;
@@ -487,8 +625,37 @@ rm -f ${quoteSh(temporary)}`;
     throw sshFailure("SSH tunnel timed out", diagnostics, !fatal, fatal);
   }
 
+  async _openSessionSocket(listener) {
+    const marker = randomBytes(16).toString("hex");
+    const script = remoteCommand(this.config.platform, sshSessionScript(this.config.platform, listener.port, marker));
+    let child;
+    const bridge = createServer(socket => {
+      bridge.close();
+      child = this._spawn(["-v", "-o", "ClearAllForwardings=yes", this.config.host, script], true);
+      this.tunnel = child;
+      child.stderr.on("data", data => {
+        if (this.tunnel === child) this.tunnelDiagnostics = (this.tunnelDiagnostics + data).slice(-8192);
+      });
+      child.once("exit", () => { if (this.tunnel === child) { this.tunnel = null; this._lost(); } });
+      attachSessionStream(child, socket, marker);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        bridge.once("error", reject);
+        bridge.listen(0, "127.0.0.1", resolve);
+      });
+      if (this.closed) throw abortError();
+      await this._openSocket(bridge.address().port, listener.token);
+    } catch (error) {
+      child?.kill();
+      throw error;
+    } finally {
+      if (bridge.listening) bridge.close();
+    }
+  }
+
   async _openSocket(port, token) {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: 10_000, maxPayload: 32 * 1024 * 1024 });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: handshakeTimeoutMs, maxPayload: 32 * 1024 * 1024 });
     this.socket = ws;
     ws.on("message", bytes => {
       let message; try { message = JSON.parse(bytes.toString()); } catch { return; }
@@ -577,15 +744,29 @@ rm -f ${quoteSh(temporary)}`;
         await this._selectSsh();
         const listener = await this._bootstrap();
         const revision = this.networkRevision;
-        const route = this.networkUpstream = await this._networkRoute();
-        let port = await this._forward(listener.port, route);
-        if (port === false) {
-          route.close?.();
-          this.networkUpstream = undefined;
-          this.networkStatus = serverNetwork("服务器拒绝 SSH 反向转发，无法使用本机网络");
-          port = await this._forward(listener.port);
+        if (!this.useSshSession) {
+          const route = this.networkUpstream = await this._networkRoute();
+          let port = await this._forward(listener.port, route);
+          if (port === false) {
+            route.close?.();
+            this.networkUpstream = undefined;
+            this.networkStatus = serverNetwork(reverseForwardDenied);
+            port = await this._forward(listener.port);
+          }
+          const deadline = Date.now() + handshakeTimeoutMs;
+          try {
+            await this._openSocket(port, listener.token);
+          } catch (error) {
+            if (!error.transport || !await this.localForward?.refusedBefore(deadline)) throw error;
+            this._drop();
+            this.tunnelDiagnostics = "";
+            this.useSshSession = true;
+          }
         }
-        await this._openSocket(port, listener.token);
+        if (this.useSshSession) {
+          this.networkStatus = serverNetwork(sshSessionConnected);
+          await this._openSessionSocket(listener);
+        }
         const previous = this.sessionId;
         let result;
         try { result = await this._request("initialize", JSON.stringify({ clientName: "umeko-remote", ...(previous ? { resumeSessionId: previous } : {}) }), this.controller.signal); }
@@ -676,7 +857,7 @@ rm -f ${quoteSh(temporary)}`;
     });
   }
 
-  async rpc(method, params, { signal, retry, sessionGeneration, wait = true } = {}) {
+  async rpc(method, params, { signal, retry, sessionGeneration, wait = true, shellSetup } = {}) {
     // Serialize before awaiting so caller mutation cannot change a replay.
     const serialized = params === undefined ? undefined : JSON.stringify(params);
     if (signal?.aborted) throw abortError();
@@ -691,8 +872,8 @@ rm -f ${quoteSh(temporary)}`;
       const remotePort = method === "process/start" && this.commandProxyPort();
       // Workspace shells start a streaming exec-server process directly.
       // Apply the same proxy setup used by durable remote_command launches.
-      const requestParams = remotePort && serialized
-        ? JSON.stringify(prepareRemoteShellProcess(JSON.parse(serialized), remotePort, this.config.platform === "windows"))
+      const requestParams = method === "process/start" && (remotePort || shellSetup) && serialized
+        ? JSON.stringify(prepareRemoteShellProcess(JSON.parse(serialized), remotePort, this.config.platform === "windows", shellSetup))
         : serialized;
       try { return await this._request(method, requestParams, signal); }
       catch (error) {
@@ -707,6 +888,7 @@ rm -f ${quoteSh(temporary)}`;
   }
 
   _drop() {
+    this.localForward?.finish(false); this.localForward = undefined;
     const socket = this.socket; this.socket = null; socket?.terminate();
     const tunnel = this.tunnel; this.tunnel = null; tunnel?.kill();
     this.networkUpstream?.close?.();
