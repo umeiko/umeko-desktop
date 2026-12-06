@@ -35,6 +35,7 @@ runtime_files = (
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
     'side-chat.mjs',
+    'mcp-connection-pool.mjs',
     'windows-sandbox-mcp.mjs',
     'process-guard.mjs',
     'tool-permissions.mjs',
