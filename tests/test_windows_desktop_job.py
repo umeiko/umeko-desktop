@@ -17,6 +17,22 @@ ROOT = Path(__file__).resolve().parents[1]
 SYNCHRONIZE_AND_TERMINATE = 0x00100001
 
 
+class _DesktopProfileFixture(tempfile.TemporaryDirectory):
+    def cleanup(self):
+        # Windows can still report a directory as nonempty briefly after the
+        # tested processes have exited and their handles have been closed.
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                super().cleanup()
+            except OSError as error:
+                if getattr(error, 'winerror', None) != 145 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+            else:
+                return
+
+
 def _write_blocking_plugin(profile: Path, plugin_id: str, marker: Path, *, lifecycle: str = "session") -> None:
     """Create a valid desktop plugin whose worker blocks on close/call and spawns a grandchild."""
     version = "1.0.0"
@@ -599,7 +615,7 @@ class WindowsDesktopJobTests(unittest.TestCase):
     def test_main_py_reaps_builtin_workers_and_plugin_descendant_on_terminate(self):
         import _winapi
 
-        with tempfile.TemporaryDirectory(prefix="umeko-job-main-") as temp:
+        with _DesktopProfileFixture(prefix="umeko-job-main-") as temp:
             work = Path(temp)
             profile = work / "profile"
             marker = work / "main-plugin-marker.json"
