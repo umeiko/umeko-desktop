@@ -6,6 +6,11 @@ $fixture=Join-Path $env:RUNNER_TEMP 'windows-ssh-session'
 [void][IO.Directory]::CreateDirectory($fixture)
 $archive=Join-Path $fixture 'OpenSSH-Win64.zip'
 Invoke-WebRequest -Uri 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-Win64.zip' -OutFile $archive
+# Asset digest of OpenSSH-Win64.zip in release 10.4.0.0p1-Preview, as published by
+# https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/tags/10.4.0.0p1-Preview
+$archiveSha256='b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957'
+$actualSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+if($actualSha256 -ine $archiveSha256){throw "OpenSSH-Win64.zip SHA-256 is $actualSha256, expected $archiveSha256"}
 Expand-Archive -LiteralPath $archive -DestinationPath $fixture
 $server=Join-Path $fixture 'OpenSSH-Win64\sshd.exe'
 $native='C:\Windows\System32\OpenSSH\ssh.exe'

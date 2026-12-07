@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { runRemoteProcess } from "../runtime/remote-process.mjs";
+import { sshDiagnostic } from "../runtime/remote-ssh-client.mjs";
 import { RemoteConnection } from "../runtime/remote-transport.mjs";
 
 const executorPath = process.argv[2];
@@ -31,6 +32,9 @@ const executor = spawn(executorPath, [
 const executorExit = once(executor, "exit");
 
 const cleanupTimeoutMs = 5_000;
+// PowerShell serializes progress and error records as CLIXML on redirected
+// stderr. The session's stderr becomes the SSH diagnostic shown to users.
+const leakedSessionText = /Add-Type-ms|<Objs|CLIXML/;
 const trackedCommands = new Set();
 
 function bridges(commands) {
@@ -88,15 +92,24 @@ class FixtureConnection extends RemoteConnection {
       ? this._spawnClient(executable, commandArgs, process.env, binaryStdout)
       : super._spawn(args, binaryStdout);
     this.bridgeProcess = child;
+    const stderr = [];
+    this.bridgeStderr = () => Buffer.concat(stderr).toString("utf8");
+    this.bridgeClosed = once(child, "close");
     const start = performance.now();
     child.stdout.once("data", () => console.log("bridge first output", { client: this.sshClient, elapsedMs: Math.round(performance.now() - start) }));
-    child.stderr.on("data", data => {
-      for (const line of String(data).split(/\r?\n/)) {
-        if (/Add-Type|Exception|^umeko-windows-session\b/.test(line)) console.log(line);
-      }
-    });
+    child.stderr.on("data", data => stderr.push(Buffer.from(data)));
     return child;
   }
+}
+
+async function assertQuietSession(connection, label) {
+  await connection.bridgeClosed;
+  const stderr = connection.bridgeStderr();
+  const diagnostic = sshDiagnostic(stderr);
+  console.log(label, { sessionStderrBytes: Buffer.byteLength(stderr), sshDiagnostic: diagnostic });
+  assert.doesNotMatch(stderr, leakedSessionText, `${label}: session stderr`);
+  assert.doesNotMatch(diagnostic, leakedSessionText, `${label}: SSH diagnostic`);
+  return stderr;
 }
 
 async function verifyCommands(connection, scenario) {
@@ -133,6 +146,7 @@ async function sshScenario(client, disconnect) {
       connection.bridgeProcess.kill();
     }
     await waitForBridgeExit(connection.bridgeCommands, `${client} ${disconnect}`);
+    await assertQuietSession(connection, `${client} ${disconnect}`);
   } finally {
     clearTimeout(deadline);
     connection.close();
@@ -152,10 +166,34 @@ async function verifySocketClose() {
     executor.kill();
     await executorExit;
     for (const connection of connections) {
-      await waitForBridgeExit(connection.bridgeCommands, connection.localPipes ? "anonymous pipes, executor closed" : "SSH, executor closed");
+      const label = connection.localPipes ? "anonymous pipes, executor closed" : "SSH, executor closed";
+      await waitForBridgeExit(connection.bridgeCommands, label);
+      await assertQuietSession(connection, label);
     }
   } finally {
     for (const connection of connections) connection.close();
+  }
+}
+
+// Runs after the executor exits, so its port no longer accepts connections.
+async function verifyUnreachableExecutor(client) {
+  const connection = new FixtureConnection(client);
+  const deadline = setTimeout(() => connection.close(), 20_000);
+  const attempt = connection.ready().then(() => assert.fail("the bridge reached a closed executor port"), error => error);
+  try {
+    const started = performance.now();
+    while (!connection.bridgeClosed) {
+      assert.ok(performance.now() - started < 20_000, "the bridge started for the closed executor port");
+      await delay(50);
+    }
+    const label = `${client} executor port closed`;
+    const stderr = await assertQuietSession(connection, label);
+    assert.match(stderr, /^umeko-windows-session: \S.*$/m, `${label}: one plain error line`);
+    await waitForBridgeExit(connection.bridgeCommands, label);
+  } finally {
+    clearTimeout(deadline);
+    connection.close();
+    await attempt;
   }
 }
 
@@ -181,6 +219,7 @@ try {
   }
   assert.deepEqual(failures, []);
   await verifySocketClose();
+  for (const client of clients) await verifyUnreachableExecutor(client);
 } finally {
   try {
     for (const pid of bridges(trackedCommands)) {

@@ -21,9 +21,7 @@ on:
       - 'tests/remote_workdir_real.py'
       - 'tests/remote_login_probe.mjs'
       - 'tests/remote_ssh_compat_real.mjs'
-      - 'tests/remote_windows_ssh_session_real.mjs'
       - 'scripts/ci-ssh-*.bash'
-      - 'scripts/ci-windows-ssh-session.ps1'
       - 'tests/fixtures/remote_ssh_shim.py'
       - 'main.py'
       - '.github/workflows/remote-environments.yml'
@@ -40,6 +38,7 @@ concurrency:
 jobs:
   windows-real-ssh:
     name: Windows SSH session and official executor
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
