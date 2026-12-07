@@ -59,7 +59,7 @@ def click(name):
     profile.enable()
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
     profile.disable()
-    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints','desktopShowVoiceInputButton'):
+    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints','desktopShowVoiceInputButton','desktopQuickWake'):
         config_reads=sum(value[1] for (file,line,function),value in pstats.Stats(profile).stats.items()
                          if Path(file).name=='controller.py' and Path(file).parent.name=='app' and function=='config')
         assert config_reads==0,('A desktop switch refreshed the whole QML configuration',name,config_reads)
@@ -143,6 +143,12 @@ try:
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert find('desktopChatWidthHints').property('checked')
+    assert find('desktopQuickWake').property('checked')
+    click('desktopQuickWake')
+    assert not find('desktopQuickWake').property('checked')
+    assert Store(store.directory).data['desktop']['quickWakeEnabled'] is False
+    click('desktopQuickWake')
+    assert Store(store.directory).data['desktop']['quickWakeEnabled'] is True
     assert find('desktopWebDisplay').property('currentIndex')==1
     assert find('desktopGraphicsCompatibility') is None
     for language,scale in [('zh',1.0),('en',2.0)]:
