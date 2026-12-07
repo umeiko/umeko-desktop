@@ -87,7 +87,14 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
       connect.on('error',e=>{clearTimeout(timer);reject(e);});
       connect.on('connect',(res,socket,head)=>{
         clearTimeout(timer);
-        if(res.statusCode!==200){socket.destroy();reject(Object.assign(Error(`系统代理返回 HTTP ${res.statusCode}`),{code:'PROXY',proxyStatus:res.statusCode,retryable:false}));return;}
+        if(res.statusCode!==200){
+          socket.destroy();
+          const authSchemes = [...new Set(Array.from(String(res.headers['proxy-authenticate'] || '')
+            .matchAll(/(?:^|,)\s*(Basic|Digest|Negotiate|NTLM)\b/gi), match => match[1].toLowerCase()))];
+          reject(Object.assign(Error(`系统代理返回 HTTP ${res.statusCode}`),
+            {code:'PROXY',proxyStatus:res.statusCode,authSchemes,retryable:false}));
+          return;
+        }
         if(head.length)socket.unshift(head);
         resolve(socket);
       });

@@ -44,6 +44,10 @@ def data_directory(platform=None, environment=None, home=None):
     return (Path.home() if home is None else Path(home)) / '.umeko' / 'desktop'
 
 
+def shared_app_directory():
+    return data_directory().parent / 'shared'
+
+
 def legacy_data_directory(platform=None, environment=None, home=None):
     platform = platform or sys.platform
     environment = os.environ if environment is None else environment

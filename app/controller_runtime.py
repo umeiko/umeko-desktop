@@ -332,6 +332,8 @@ class PiControllerMixin:
             payload.update(self._cowork.runtime_config(record, agent))
             if record.initial_title and not record.file:
                 payload['initialSessionTitle'] = record.initial_title
+        elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
+            payload['webToolScope'] = self._cowork.webNetwork.coding_scope
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):

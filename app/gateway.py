@@ -704,6 +704,7 @@ class LocalServer:
             raise ValueError("内核通道仅允许本机访问；代理服务只支持本机或局域网监听")
         self.gateway, self.token, self.private = gateway, token, private
         self.cowork_web_route = None
+        self.study_tools_route = None
         self.host, self.authenticator = host, authenticator
         self.closed = False
         self.protocols = protocols or {"openai": True, "anthropic": True}
@@ -785,11 +786,15 @@ class LocalServer:
                     return self.respond(401, {"error": {"message": "Invalid API key", "type": "authentication_error"}})
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
-                    cowork_route = self.path == '/umeko/cowork-web-route'
+                    scoped_route = {
+                        '/umeko/cowork-web-route': owner.cowork_web_route,
+                        '/umeko/study-tools': owner.study_tools_route,
+                    }
+                    scoped_request = self.path in scoped_route
                     embedding_route = self.path in ("/v1/embeddings", "/embeddings")
-                    if cowork_route and (not owner.private or not owner.cowork_web_route or self.headers.get('Origin')):
+                    if scoped_request and (not owner.private or not scoped_route[self.path] or self.headers.get('Origin')):
                         return self.respond(404, {"error": {"message": "Not found"}})
-                    if not 0 < size <= (16384 if cowork_route else 4 * 1024 * 1024 if embedding_route else 32_000_000):
+                    if not 0 < size <= (16384 if scoped_request else 4 * 1024 * 1024 if embedding_route else 32_000_000):
                         self.close_connection = True
                         return self.respond(413, {"error": {"message": "Invalid request size"}})
                     self.connection.settimeout(100)
@@ -798,8 +803,8 @@ class LocalServer:
                     finally:
                         # Only bound reading the local request body; active streams follow the provider's idle timeout.
                         self.connection.settimeout(None)
-                    if cowork_route:
-                        return self.respond(200, owner.cowork_web_route(body))
+                    if scoped_request:
+                        return self.respond(200, scoped_route[self.path](body))
                     if self.path == '/umeko/generate' and owner.private:
                         if isinstance(body, dict) and body.get('kind') == 'video':
                             return self.request_call(lambda: self.stream_generation(body))

@@ -18,6 +18,7 @@ Popup {
     readonly property bool note: kind === "note"
     readonly property bool quiz: kind === "quiz"
     readonly property bool research: kind === "research"
+    readonly property bool video: kind === "video"
     readonly property var languages: [
         {value: "auto", label: tr("跟随对话", "Same as chat")},
         {value: "zh", label: tr("中文（简体）", "Simplified Chinese")},
@@ -55,7 +56,7 @@ Popup {
         refList.visible = false
         form.contentItem.contentY = 0
         open()
-        if (note || research) topic.forceActiveFocus()
+        if (note || research || video) topic.forceActiveFocus()
     }
     function setSelected(items, value, checked) {
         return checked ? items.concat(value) : items.filter(item => item !== value)
@@ -93,6 +94,8 @@ Popup {
         } else if (research) {
             settings.depth = first.currentValue
             settings.scope = second.currentValue
+        } else if (video) {
+            settings.seconds = first.currentValue
         } else if (kind === "report") {
             settings.length = first.currentValue
             settings.audience = second.currentValue
@@ -151,12 +154,14 @@ Popup {
                             id: first
                             objectName: "studySetupPrimary"
                             title: setup.research ? setup.tr("研究深度", "Research depth")
+                                 : setup.video ? setup.tr("视频时长", "Video duration")
                                  : setup.quiz ? setup.tr("题目数量", "Questions") : setup.kind === "slides" ? setup.tr("页数", "Slides")
                                  : setup.kind === "map" ? setup.tr("层级", "Depth") : setup.tr("篇幅", "Length")
                             model: setup.research ? [
                                      {value: "standard", label: setup.tr("标准", "Standard")},
                                      {value: "extended", label: setup.tr("深入", "Extended")}
-                                 ] : setup.quiz ? [4, 6, 10, 15].map(value => ({value, label: setup.tr(value + " 题", String(value))}))
+                                 ] : setup.video ? [15, 30, 60, 90].map(value => ({value, label: setup.tr(value + " 秒", value + " s")}))
+                                 : setup.quiz ? [4, 6, 10, 15].map(value => ({value, label: setup.tr(value + " 题", String(value))}))
                                  : setup.kind === "slides" ? [5, 8, 12, 16].map(value => ({value, label: setup.tr(value + " 页", String(value))}))
                                  : setup.kind === "map" ? [2, 3, 4].map(value => ({value, label: setup.tr(value + " 层", String(value))}))
                                  : [
@@ -168,6 +173,7 @@ Popup {
                         Setting {
                             id: second
                             objectName: "studySetupSecondary"
+                            visible: !setup.video
                             title: setup.research ? setup.tr("研究范围", "Research scope")
                                  : setup.quiz ? setup.tr("难度", "Difficulty") : setup.kind === "slides" ? setup.tr("演示时长", "Duration")
                                  : setup.kind === "map" ? setup.tr("布局", "Layout") : setup.tr("读者", "Audience")
@@ -189,7 +195,7 @@ Popup {
                                      ]
                         }
                         Setting {
-                            Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                            Layout.columnSpan: parent.columns === 2 && !setup.video ? 2 : 1
                             id: language
                             objectName: "studySetupLanguage"
                             title: setup.tr("语言", "Language")
@@ -343,6 +349,7 @@ Popup {
                     text: setup.research ? setup.tr("开始研究", "Start research") : setup.note ? setup.tr("生成参考资料", "Generate reference") : setup.tr("生成", "Generate")
                     enabled: !backend.busy && !setup.study.generating && !setup.study.importing && !setup.study.refreshing
                              && (setup.selected.length > 0 || setup.research && second.currentValue === "web"
+                                 || setup.video && topic.text.trim().length > 0
                                  || setup.note && (topic.text.trim().length > 0 || setup.attachmentUrls.length > 0))
                              && (!setup.research || topic.text.trim().length > 0)
                              && (!setup.quiz || setup.questionTypes.length > 0)

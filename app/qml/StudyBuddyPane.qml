@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtMultimedia
 
 FocusScope {
     id: root
@@ -20,7 +21,8 @@ FocusScope {
         {id: "map", label: tr("思维导图", "Mind map"), icon: "chat-fork", hue: Theme.dark ? "#b5a3ed" : "#7152be"},
         {id: "report", label: tr("报告", "Report"), icon: "file", hue: Theme.accent},
         {id: "quiz", label: tr("测验", "Quiz"), icon: "help", hue: Theme.dark ? "#6cc9d0" : "#087f89"},
-        {id: "research", label: tr("深度研究", "Deep research"), icon: "search", hue: Theme.accent}
+        {id: "research", label: tr("深度研究", "Deep research"), icon: "search", hue: Theme.accent},
+        {id: "video", label: tr("演示视频生成", "Presentation video"), icon: "video", hue: Theme.accent}
     ]
 
     function tr(zh, en) { return backend.language === "en" ? en : zh }
@@ -101,12 +103,12 @@ FocusScope {
         ContextAction {
             objectName: "studyArtifactCopy"
             text: I18n.t("复制"); glyph: "copy"
-            onTriggered: backend.copyChatboxFile(fileMenu.target.path)
+            onTriggered: backend.copyChatboxFile(fileMenu.target.projectPath || fileMenu.target.path)
         }
         ContextAction {
             objectName: "studyArtifactReveal"
             text: I18n.t("在资源管理器中打开"); glyph: "folder"
-            onTriggered: backend.openChatboxPath(fileMenu.target.path, true)
+            onTriggered: backend.openChatboxPath(fileMenu.target.projectPath || fileMenu.target.path, true)
         }
         ContextAction {
             objectName: "studyArtifactAttach"
@@ -214,7 +216,9 @@ FocusScope {
             }
             Text {
                 visible: root.route !== "home"; Layout.fillWidth: true
-                text: root.route === "quiz" ? root.tr("应用  ›  测验", "App  ›  Quiz") : root.route === "app" ? root.tr("应用", "App") : root.tr("参考资料", "Reference")
+                text: root.route === "quiz" ? root.tr("应用  ›  测验", "App  ›  Quiz")
+                      : root.route === "app" ? root.tr("应用", "App")
+                      : root.route === "assets" ? root.tr("图片素材", "Image assets") : root.tr("参考资料", "Reference")
                 color: Theme.ink; elide: Text.ElideRight
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
@@ -318,6 +322,17 @@ FocusScope {
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
+                        ActionButton {
+                            objectName: "studyOpenImageLibrary"
+                            glyph: "image"; quiet: true
+                            Layout.preferredWidth: 28; Layout.preferredHeight: 28
+                            hint: root.tr("图片素材库", "Image library")
+                            Accessible.name: hint
+                            onClicked: {
+                                root.study.refreshImages()
+                                root.route = "assets"
+                            }
+                        }
                         ActionButton {
                             glyph: "folder"; quiet: true
                             Layout.preferredWidth: 28; Layout.preferredHeight: 28
@@ -570,23 +585,45 @@ FocusScope {
             id: childPage
             Layout.fillWidth: true; Layout.fillHeight: true
             active: root.route !== "home"; visible: active
-            sourceComponent: active ? artifactPage : null
+            sourceComponent: !active ? null : root.route === "assets" ? assetsPage : artifactPage
         }
     }
 
     StudySetup { id: setup; study: root.study }
     Component {
+        id: assetsPage
+        Item {
+            StudyImageLibrary {
+                anchors.fill: parent; anchors.margins: 14
+                library: root.study.images
+                language: backend.language
+            }
+        }
+    }
+    Component {
         id: artifactPage
         ColumnLayout {
             spacing: 8
-            Text {
+            RowLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 14
-                text: root.current.title || ""; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(17); font.weight: Font.DemiBold
+                Text {
+                    Layout.fillWidth: true
+                    text: root.current.title || ""; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(17); font.weight: Font.DemiBold
+                }
+                ActionButton {
+                    objectName: "studyOpenPresentation"
+                    visible: !!root.current.entryPath
+                    quiet: true; glyph: "external-link"
+                    text: root.current.kind === "slides" ? root.tr("在浏览器中演示", "Present in browser")
+                          : root.tr("在浏览器中打开", "Open in browser")
+                    onClicked: backend.openChatboxPath(root.current.entryPath, false)
+                }
             }
             Loader {
                 Layout.fillWidth: true; Layout.fillHeight: true
-                sourceComponent: root.current.kind === "quiz" ? quizPage : root.current.imageUrl ? imagePage : documentPage
+                sourceComponent: root.current.kind === "quiz" ? quizPage : root.current.imageUrl ? imagePage
+                                 : root.current.videoUrl ? videoPage : documentPage
             }
         }
     }
@@ -604,6 +641,40 @@ FocusScope {
             source: root.current.imageUrl || ""
             sourceSize: Qt.size(1280, 1280)
             asynchronous: true; fillMode: Image.PreserveAspectFit
+        }
+    }
+    Component {
+        id: videoPage
+        ColumnLayout {
+            spacing: 8
+            MediaPlayer {
+                id: player
+                source: root.current.videoUrl || ""
+                videoOutput: video
+                audioOutput: AudioOutput {}
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                color: "#171b22"
+                VideoOutput { id: video; anchors.fill: parent }
+            }
+            RowLayout {
+                Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12
+                ActionButton {
+                    quiet: true
+                    text: player.playbackState === MediaPlayer.PlayingState ? root.tr("暂停", "Pause") : root.tr("播放", "Play")
+                    onClicked: player.playbackState === MediaPlayer.PlayingState ? player.pause() : player.play()
+                }
+                Slider {
+                    Layout.fillWidth: true; to: player.duration || 1; value: player.position
+                    enabled: player.seekable
+                    onMoved: player.position = value
+                }
+            }
+            Text {
+                Layout.fillWidth: true; Layout.leftMargin: 14
+                visible: !!player.errorString; text: player.errorString; wrapMode: Text.Wrap; color: Theme.muted
+            }
         }
     }
     Component {

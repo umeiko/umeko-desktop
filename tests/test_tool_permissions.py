@@ -137,6 +137,7 @@ class ToolPermissionTests(unittest.TestCase):
         (backend._release / "bridge.mjs").write_text("// fixture", encoding="utf-8")
         backend.private_server = SimpleNamespace(port=1)
         backend.private_token = "fixture"
+        backend._cowork = SimpleNamespace(webNetwork=SimpleNamespace(coding_scope="coding-fixture"))
         backend.gateway = SimpleNamespace(models=Mock(return_value=[]))
         widget_prompts = [{"id":"fixture-widget", "name":"Fixture Widget", "text":"Fixture Widget instructions."}]
         widget_tools = [{"name": "widget_fixture", "widget": "fixture-widget", "scope": "session"}]
@@ -148,6 +149,7 @@ class ToolPermissionTests(unittest.TestCase):
                 patch("app.controller_runtime.webview_configuration", return_value={}):
             self.assertTrue(backend._command_pi("inspect"))
         payload = backend._pool.start.call_args.args[3]
+        self.assertEqual(payload["webToolScope"], "coding-fixture")
         self.assertEqual(payload["sessionExtensions"], {"builtin:mcp":False})
         self.assertEqual(payload["sessionSkills"], {"/fixture/skills/example/SKILL.md": False})
         self.assertFalse(payload['skillsEnabled'])
