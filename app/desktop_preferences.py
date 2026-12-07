@@ -9,7 +9,7 @@ from .subagent_admission import valid_subagent_limit
 
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
-            'disableDxgiVblankThread': False, 'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
+            'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
             'showVoiceInputButton': True}
 
@@ -25,7 +25,6 @@ def normalize(value):
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'coworkEnabled': value.get('coworkEnabled') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
-            'disableDxgiVblankThread': value.get('disableDxgiVblankThread') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
@@ -40,8 +39,8 @@ def validate_patch(value):
         raise ValueError('autoOpenSubmissions must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'disableDxgiVblankThread',
-                'powerShellEnabled', 'preferGitBash', 'composerSuggestions', 'showVoiceInputButton'):
+    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'powerShellEnabled',
+                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):
@@ -76,6 +75,10 @@ def startup_settings(location=None):
 
 
 def configure_graphics(settings):
-    # Qt reads this when it first creates its DXGI vblank service (issue #198).
-    if sys.platform == 'win32' and settings['disableDxgiVblankThread']:
-        os.environ['QT_D3D_NO_VBLANK_THREAD'] = '1'
+    # Qt reads QSG_RENDER_LOOP before it shows the first Qt Quick window. On Windows, Umeko renders
+    # Qt Quick on the GUI thread: after a quick session lock and unlock, some Direct3D 11 drivers keep
+    # the scene-graph render thread blocked, and the GUI thread waits for it (issue #297).
+    # An empty value counts as unset; a non-empty value from the environment wins.
+    if sys.platform == 'win32' and not os.environ.get('QSG_RENDER_LOOP'):
+        os.environ['QSG_RENDER_LOOP'] = 'basic'
+    return os.environ.get('QSG_RENDER_LOOP', '')

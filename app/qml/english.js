@@ -2057,8 +2057,6 @@ var strings = {
   "请使用包含 CLI 启动器的桌面安装包。": "Use a desktop package that includes the CLI launcher.",
   "已配置 CLI 到 PATH，请关闭并重新打开终端。": "CLI added to PATH. Close and reopen your terminal.",
   "无法配置 CLI 到 PATH，请参照 Umeko CLI 与 ACP 文档手动设置。": "Could not add the CLI to PATH. See the Umeko CLI and ACP guide for manual setup.",
-  "Windows 图形兼容模式": "Windows graphics compatibility",
-  "用于排查桌宠或锁屏恢复后的窗口卡死。从托盘退出 Umeko 并重新打开后生效。": "Try this if windows freeze with the desktop pet open or after unlocking Windows. Quit Umeko from the system tray and reopen it to apply.",
   "开机启动": "Start at login",
   "开机启动 Umeko": "Start Umeko at login",
   "开机启动 API 代理": "Start API proxy at login",
