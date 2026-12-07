@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 from unittest.mock import patch
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,12 +21,12 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
-from app.update import UpdateInstaller
+from app.update import UpdateInstaller, update_environment
 
 app = QGuiApplication([])
 app.setQuitOnLastWindowClosed(False)
 
-def run_case(bad_hash):
+def run_case(bad_hash, blocked=False):
     with tempfile.TemporaryDirectory(prefix='umeko-installer-ui-') as temp:
         base = Path(temp); target = base / 'installed'; target.mkdir()
         exe = 'Umeko.exe' if os.name == 'nt' else 'Umeko'
@@ -44,7 +45,24 @@ def run_case(bad_hash):
                    version='v0.3.0',payloadRelative='Umeko',resourceRelative='_internal',parentPid=child.pid)
         job_file = base / 'job.json'; job_file.write_text(json.dumps(job))
         Path(str(job_file)+'.commit').write_text('{}')
-        installer = UpdateInstaller(ROOT, str(job_file))
+        environment = update_environment()
+        held = base / 'held'
+        if blocked:
+            held.touch()
+            preload = f"""
+                import fs from 'node:fs';
+                import fsp from 'node:fs/promises';
+                const rename = fsp.rename;
+                fsp.rename = (source, target) => {{
+                    if (target.includes('.previous-') && fs.existsSync({json.dumps(str(held))})) {{
+                        throw Object.assign(Error('busy'), {{code:'EBUSY'}});
+                    }}
+                    return rename(source,target);
+                }};
+            """
+            environment.insert('NODE_OPTIONS', '--import=data:text/javascript,' + quote(preload, safe=''))
+        with patch('app.update.update_environment', return_value=environment):
+            installer = UpdateInstaller(ROOT, str(job_file))
         engine = QQmlApplicationEngine(); warnings = []
         engine.warnings.connect(lambda errors: warnings.extend(str(e) for e in errors))
         engine.rootContext().setContextProperty('installer', installer)
@@ -61,11 +79,29 @@ def run_case(bad_hash):
             raise AssertionError(name)
         assert find('installerMascot').property('source').toString().endswith('yanami-installing.png')
         assert not window.close(), 'Closing during installation must be blocked'
+        retry = find('retryInstallationButton')
+        assert not retry.isVisible()
         installer.begin()
-        for _ in range(500):
-            QTest.qWait(20)
-            if installer.status['state'] in ('complete','error'): break
+
+        def wait_for(*states):
+            for _ in range(500):
+                QTest.qWait(20)
+                if installer.status['state'] in states:
+                    return
+            raise AssertionError(installer.status)
+
+        if blocked:
+            wait_for('blocked', 'error')
+            assert installer.status['state'] == 'blocked', installer.status
+            assert retry.isVisible() and find('finishInstallationButton').isVisible()
+            assert executable.read_bytes() == b'old app'
+            held.unlink()
+            QTest.qWait(50)
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                             retry.mapToScene(retry.boundingRect().center()).toPoint())
+        wait_for('complete', 'error')
         assert installer.status['state'] == ('error' if bad_hash else 'complete'), installer.status
+        assert not retry.isVisible()
         expected_icon = 'yanami-installer-error.png' if bad_hash else 'yanami-installer.png'
         assert find('installerMascot').property('source').toString().endswith(expected_icon)
         assert Path(str(job_file)+'.ready').is_file()
@@ -95,4 +131,5 @@ def run_case(bad_hash):
 
 run_case(False)
 run_case(True)
-print('INSTALLER_UI_OK: independent UI, worker handshake, ZIP installation, SHA failure, close protection, progress and completion')
+run_case(False, blocked=True)
+print('INSTALLER_UI_OK: independent UI, worker handshake, ZIP installation, SHA failure, folder lock retry and completion')
