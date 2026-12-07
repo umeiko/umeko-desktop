@@ -15,7 +15,7 @@ if not RESTORE:
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QMetaObject, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -181,7 +181,10 @@ try:
         # clamps to the head of the unpinned group instead of reordering across.
         pinned = next(row["id"] for row in rows() if row["name"] == NAMES[1])
         backend.togglePinned("project", pinned)
-        wait(lambda: names() == [NAMES[1], NAMES[2], NAMES[0]], "pin did not float the folder")
+        settle((NAMES[1], NAMES[2], NAMES[0]))
+        # Drag against the new on-screen positions after the Qt Quick layout.
+        wait(lambda: row_point(NAMES[1]).y() < row_point(NAMES[2]).y() < row_point(NAMES[0]).y(),
+             "pinned folder did not reach the top onscreen")
         drag(NAMES[0], row_point(NAMES[1], 3))
         settle((NAMES[1], NAMES[0], NAMES[2]))
         assert names()[0] == NAMES[1], "Pinned folder did not stay above the unpinned group"
@@ -190,7 +193,7 @@ try:
         QTest.qWait(120)
         capture("sidebar-project-order-pinned")
         backend.togglePinned("project", pinned)
-        wait(lambda: names()[0] != NAMES[1], "unpin did not restore the manual order")
+        settle((NAMES[0], NAMES[2], NAMES[1]))
 
         # A long list keeps scrolling while the pointer rests on an edge, so
         # folders below the viewport stay reachable in one gesture.
@@ -206,10 +209,10 @@ try:
         backend.chatChanged.emit()
         wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
         listing = find("projectList")
-        bottom = listing.property("contentHeight") - listing.property("height")
-        assert bottom > 100, "long-list fixture did not overflow the sidebar"
-        listing.setProperty("contentY", bottom)
-        QTest.qWait(150)
+        wait(lambda: listing.property("contentHeight") > listing.height() + 100, "long sidebar did not lay out")
+        assert QMetaObject.invokeMethod(listing, "positionViewAtEnd")
+        wait(lambda: listing.property("atYEnd"), "sidebar did not reach the end")
+        bottom = listing.property("contentY")
         edge = listing.mapToScene(QPointF(listing.width() / 2, 6)).toPoint()
         start = row_point(extras[-1]["name"])
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
@@ -218,7 +221,7 @@ try:
         QTest.qWait(40)
         QTest.mouseMove(window, edge)
         wait(lambda: listing.property("contentY") < bottom - 40, "edge drag did not scroll the list")
-        wait(lambda: listing.property("contentY") <= 0.5, "auto-scroll stopped before the top")
+        wait(lambda: listing.property("atYBeginning"), "auto-scroll stopped before the top")
         QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, edge)
         QTest.qWait(200)
         assert names()[0] == extras[-1]["name"], names()[:3]
