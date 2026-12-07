@@ -221,7 +221,7 @@ class SubagentPaneTests(unittest.TestCase):
     def test_pane_updates_model_and_busy_state_without_refreshing_for_activity(self):
         record = self.host._view
         routes = [{"id": "first", "providerID": "provider"}, {"id": "second", "providerID": "provider"}]
-        self.host.gateway = SimpleNamespace(models=lambda: routes)
+        self.host.gateway = SimpleNamespace(models=lambda **_: routes)
         self.hub.merge(record, {"id": "child", "status": "running", "modelAlias": "first"})
         self.hub.open("child")
         self.assertTrue(self.hub.presentation.busy)
