@@ -35,7 +35,8 @@ ColumnLayout {
             Layout.preferredWidth: 180
             model: [I18n.t("正式版"), I18n.t("预览版")]
             currentIndex: root.channel.channel === "preview" ? 1 : 0
-            enabled: !root.channel.busy
+            // Switching back to release stays available while Preview checks for updates.
+            enabled: !root.channel.busy || root.channel.channel === "preview"
             onActivated: index => {
                 if (index === 1 && root.channel.channel === "release") root.channel.preflight()
                 if (index === 0 && root.channel.channel === "preview") releaseConfirmation.open()

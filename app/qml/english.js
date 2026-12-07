@@ -590,6 +590,7 @@ var strings = {
   "切回正式版": "Return to Release",
   "保存并重启？": "Save and restart?",
   "正在准备预览版操作…": "Preparing Preview operation…",
+  "正在结束当前操作，随后切回正式版…": "Finishing the current operation, then returning to Release…",
   "预览版操作失败，当前应用保持可用。": "Preview operation failed. The current application remains available.",
   "请确认运行前提和配置兼容性，再安装预览版。": "Review prerequisites and settings compatibility before installing Preview.",
   "已切回正式版，源码已保留。": "Release selected; the source checkout was retained.",

@@ -4,11 +4,39 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import time
 
 from .data_location import resolve_data_location
+
+
+# The lowest Node.js the Preview preflight accepts (app/preview_source.py).
+NODE_MINIMUM = (22, 19, 0)
+
+
+def node_version(executable):
+    try:
+        output = subprocess.run([executable, '--version'], capture_output=True, text=True, timeout=10,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.match(r'v?(\d+)\.(\d+)\.(\d+)', (output or '').strip())
+    return tuple(map(int, match.groups())) if match else None
+
+
+def preview_search_path(path, bundled):
+    """Keep a suitable system Node first, as release shell commands do; else lead with the bundled one."""
+    def same(entry):
+        return os.path.normcase(os.path.normpath(entry)) == os.path.normcase(os.path.normpath(bundled))
+    entries = [entry for entry in (path or '').split(os.pathsep) if entry and not same(entry)]
+    system = shutil.which('node', path=os.pathsep.join(entries)) if entries else None
+    version = node_version(system) if system else None
+    if version and version >= NODE_MINIMUM:
+        return os.pathsep.join(entries + [bundled])
+    return os.pathsep.join([bundled] + entries)
 
 
 def profile_directory():
@@ -53,11 +81,11 @@ def start_channel(directory, state, arguments=()):
             environment['LD_LIBRARY_PATH'] = original
     environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     if getattr(sys, 'frozen', False) and state.get('channel') == 'preview':
-        # The checkout has no Node of its own. Run it with the Node this release
-        # ships, the one the preflight checked and the setup script used.
+        # The checkout has no Node of its own. A system Node that meets the floor
+        # keeps precedence; otherwise Preview uses the Node this release ships.
         from .pi_runtime import node_executable
         try:
-            environment['PATH'] = str(Path(node_executable()).parent) + os.pathsep + environment.get('PATH', '')
+            environment['PATH'] = preview_search_path(environment.get('PATH', ''), str(Path(node_executable()).parent))
         except RuntimeError:
             pass
     if Path(directory).resolve() != profile_directory():

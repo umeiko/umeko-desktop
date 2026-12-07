@@ -31,6 +31,9 @@ class PreviewChannel(QObject):
         self._cancel = threading.Event()
         self._plan = None
         self._manager = None
+        self._operation = None
+        # A release switch chosen while another operation runs; holds remove_checkout.
+        self._release_requested = None
         self.progress.connect(self._progress)
         controller.jobDone.connect(self._finished)
         if getattr(sys, 'frozen', False) and self.cleanupPending:
@@ -70,9 +73,10 @@ class PreviewChannel(QObject):
             environment['PATH'] = str(Path(node_executable()).parent) + os.pathsep + environment.get('PATH', '')
         return environment
 
-    def _start(self, operation):
+    def _start(self, operation, kind=None):
         if self._busy: return
         self._busy = True
+        self._operation = kind
         self._cancel.clear()
         self._status = {'state': 'working', 'message': '正在准备预览版操作…'}
         self.changed.emit()
@@ -106,12 +110,16 @@ class PreviewChannel(QObject):
     def _finished(self, name, result):
         if name != 'preview-channel': return
         self._busy = False
+        self._operation = None
+        requested, self._release_requested = self._release_requested, None
         if self.controller._closing: return
         self._status = result['value'] if result['ok'] else {'state': 'error', 'message': str(result['value'])}
         self._state = channel_state(self.directory)
         if self._status.get('state') in ('available', 'current'):
             self._plan = dict(self._status)
         self.changed.emit()
+        if requested is not None and self.channel == 'preview':
+            self.switchToRelease(requested)
 
     @Slot()
     def preflight(self):
@@ -128,7 +136,7 @@ class PreviewChannel(QObject):
 
     @Slot()
     def checkUpdates(self):
-        if self.channel == 'preview': self._start(lambda manager: manager.check_update())
+        if self.channel == 'preview': self._start(lambda manager: manager.check_update(), 'check')
 
     @Slot()
     def applyUpdate(self):
@@ -138,6 +146,16 @@ class PreviewChannel(QObject):
 
     @Slot(bool)
     def switchToRelease(self, remove_checkout=False):
+        if self._busy:
+            # Leaving Preview must not wait on an update check: stop the check and
+            # switch when it has ended. Other operations finish first, so an update
+            # is never cut off halfway through rewriting the checkout.
+            self._release_requested = bool(remove_checkout)
+            if self._operation == 'check':
+                self._cancel.set()
+            self._status = {'state': 'working', 'message': '正在结束当前操作，随后切回正式版…'}
+            self.changed.emit()
+            return
         def operation(manager):
             try:
                 return manager.switch_to_release(remove_checkout=remove_checkout)
