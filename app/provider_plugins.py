@@ -177,6 +177,8 @@ class ProviderAccountModel(QAbstractListModel):
 
 class ProviderPlugins(QObject):
     changed = Signal()
+    packageActivityChanged = Signal()
+    _leaseActivityChanged = Signal()
     accountActivityChanged = Signal(str)
     accountDetailsChanged = Signal(str)
     finished = Signal(str, object)
@@ -206,6 +208,7 @@ class ProviderPlugins(QObject):
         self.finished.connect(self._finished)
         self.progress.connect(self._progress)
         self.refreshReady.connect(self._drain_refresh)
+        self._leaseActivityChanged.connect(self.packageActivityChanged, Qt.QueuedConnection)
         self.loginProgress.connect(self._login_progress)
         self.c.changed.connect(self._drain_pending_refresh)
         self.bundled = BundledProviders(self)
@@ -215,6 +218,7 @@ class ProviderPlugins(QObject):
         self._distinguish_accounts()
         self._sync_chat_accounts()
         self.changed.connect(self._sync_chat_accounts)
+        self.changed.connect(self.packageActivityChanged)
 
     def _recover_speech_catalogs(self):
         """Fill catalogs for accounts imported before speechVoices was stored."""
@@ -294,6 +298,15 @@ class ProviderPlugins(QObject):
     def importError(self):
         return self._import_error
 
+    def _account_in_use(self, provider_id):
+        return provider_id in self.busy or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id)
+
+    @Property('QStringList', notify=packageActivityChanged)
+    def busyPackages(self):
+        with self.lock:
+            return sorted({f"{p['pluginId']}/{p['pluginVersion']}" for p in self.c.store.data["providers"]
+                           if p["api"] == "plugin" and self._account_in_use(p["id"])})
+
     @Property("QVariantList", notify=changed)
     def packages(self):
         rows = []
@@ -312,8 +325,7 @@ class ProviderPlugins(QObject):
                    "description": "", "accountCount": len(accounts), "valid": False,
                    "generationCapabilities": list(dict.fromkeys(
                        kind for account in accounts for kind in account.get("generationCapabilities", []))),
-                   "busy": any(p["id"] in self.busy or self.leases.get(p["id"], 0)
-                               or self.c._models_busy(p["id"]) for p in accounts)}
+                   "busy": any(self._account_in_use(p["id"]) for p in accounts)}
             try:
                 manifest = self._manifest(record)
                 row.update(name=manifest["name"], description=manifest["description"], valid=True,
@@ -462,13 +474,21 @@ class ProviderPlugins(QObject):
         with self.lock:
             if self.closed: raise ProviderError("应用正在关闭")
             if provider_id in self.busy and not management: raise ProviderError("供应商正在登录或刷新，请稍后重试")
-            self.leases[provider_id] = self.leases.get(provider_id, 0) + 1
+            count = self.leases.get(provider_id, 0) + 1
+            self.leases[provider_id] = count
+        if count == 1:
+            self._leaseActivityChanged.emit()
         try:
             with network_scope(self._record(provider_id).get('proxy')):
                 yield self._client(provider_id)
         finally:
-            with self.lock: self.leases[provider_id] -= 1
-            if not self.closed: self.refreshReady.emit(provider_id)
+            with self.lock:
+                count = self.leases[provider_id] - 1
+                self.leases[provider_id] = count
+            if not self.closed:
+                self.refreshReady.emit(provider_id)
+                if not count:
+                    self._leaseActivityChanged.emit()
 
     def events(self, provider_id, model, messages, tools, max_tokens, parameters):
         if is_generation_plugin(self._record(provider_id)):
@@ -525,7 +545,7 @@ class ProviderPlugins(QObject):
 
     def _idle(self, provider_id):
         if self.closed: raise ProviderError("应用正在关闭")
-        if self.c._models_busy(provider_id) or provider_id in self.busy or self.leases.get(provider_id, 0):
+        if self._account_in_use(provider_id):
             raise ProviderError("该供应商仍有任务运行，结束后可修改")
 
     def _invalidate(self, provider_id):
@@ -986,7 +1006,7 @@ class ProviderPlugins(QObject):
             if alias in taken: alias = record["id"][:8] + "/" + upstream
             if alias in taken or any(c.isspace() for c in alias): raise ProviderError("供应商模型别名无效")
             taken.add(alias)
-            metadata = {"upstream": upstream}
+            metadata = {"upstream": upstream, "hidden": old.get("hidden", False)}
             reported = provider_context_window(row)
             if reported is None:
                 reported = old.get("providerContextWindow")
@@ -1075,11 +1095,15 @@ class ProviderPlugins(QObject):
     def repair_selection(self, preferred=""):
         data = self.c.store.data
         repair_correction_selection(data)
-        usable = [p for p in data["providers"] if p["models"] and p["api"] != "internal" and not is_generation_plugin(p)]
-        current = next((p for p in usable if p["id"] == data["selectedProvider"]), None)
-        if current and any(m["alias"] == data["selectedModel"] for m in current["models"]): return
-        selected = next((p for p in usable if p["id"] == preferred), None) or next(iter(usable), None)
-        data.update(selectedProvider=selected["id"] if selected else "", selectedModel=selected["models"][0]["alias"] if selected else "")
+        usable = [(p["id"], m["alias"]) for p in data["providers"]
+                  if p["api"] != "internal" and not is_generation_plugin(p)
+                  for m in p["models"] if m.get("hidden") is not True]
+        current = data["selectedProvider"], data["selectedModel"]
+        if current in usable:
+            return
+        preferred = preferred or current[0]
+        provider, model = next((row for row in usable if row[0] == preferred), next(iter(usable), ("", "")))
+        data.update(selectedProvider=provider, selectedModel=model)
 
     @Slot(str, result=str)
     def configJson(self, provider_id):
