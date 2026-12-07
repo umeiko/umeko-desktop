@@ -67,8 +67,10 @@ def test():
             assert not value.hasError(), value.error().toString()
 
         def context(identifier, action):
-            row = find('sidebarRow_' + identifier)
-            assert row and row.isVisible()
+            name = 'sidebarRow_' + identifier
+            # Model changes can precede creation of the visible ListView row.
+            wait(lambda: find(name) and find(name).isVisible(), name)
+            row = find(name)
             point = row.mapToScene(row.boundingRect().center()).toPoint()
             QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, point)
             click(action)

@@ -22,13 +22,13 @@ DropArea {
         const point = listView.mapFromItem(root, x, y)
         const index = listView.indexAt(point.x + listView.contentX, point.y + listView.contentY)
         if (index < 0) return
-        const row = listView.model[index]
+        const row = listView.sidebarRows[index]
         if (backend.cowork.active) {
             targetProjectId = row.typeId || ""
             return
         }
         targetProjectId = row.kind === "project" ? row.id : row.projectId || ""
-        const project = listView.model.find(item => item.kind === "project" && item.id === targetProjectId)
+        const project = listView.sidebarRows.find(item => item.kind === "project" && item.id === targetProjectId)
         if (internalSession && targetProjectId === internalSession.projectId) {
             targetProjectId = ""
             return

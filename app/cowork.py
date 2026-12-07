@@ -20,6 +20,7 @@ from .generation import generation_config
 from .npm_config import npm_environment
 from .pi_capabilities import CORE, catalog
 from .pi_runtime import CREATE_NO_WINDOW, node_executable
+from .sidebar_model import SidebarModel
 
 MAX_CUSTOM = 32
 MAX_INSTANCES = 128
@@ -79,6 +80,8 @@ class Cowork(QObject):
         self._collapsed_types = set()
         self._rows = []
         self._recent = []
+        self._rows_model = SidebarModel(self)
+        self._recent_model = SidebarModel(self)
         self._drafts = {}
         self._visible_drafts = {}
         self._skills = []
@@ -360,6 +363,14 @@ class Cowork(QObject):
     def recent(self):
         return self._recent
 
+    @Property(QObject, constant=True)
+    def rowsModel(self):
+        return self._rows_model
+
+    @Property(QObject, constant=True)
+    def recentModel(self):
+        return self._recent_model
+
     @Property('QVariantMap', notify=changed)
     def role(self):
         return self.roleDetails(self.activeRole)
@@ -530,8 +541,14 @@ class Cowork(QObject):
             if not collapsed:
                 rows.extend(sorted(grouped[type_id], key=lambda child: not child.get('pinned', False)))
         recent.sort(key=lambda row: not row.get('pinned', False))
-        if rows != self._rows or recent != self._recent:
-            self._rows, self._recent = rows, recent
+        rows_changed, recent_changed = rows != self._rows, recent != self._recent
+        if rows_changed:
+            self._rows = rows
+            self._rows_model.update(rows)
+        if recent_changed:
+            self._recent = recent
+            self._recent_model.update(recent)
+        if rows_changed or recent_changed:
             self.rowsChanged.emit()
 
     def _conversation_row(self, role, path, title):

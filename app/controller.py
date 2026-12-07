@@ -34,6 +34,7 @@ from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
+from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
@@ -383,6 +384,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pi_warmup.setInterval(350)
         self._pi_warmup.timeout.connect(self._warm_active_pi)
         self._last_sidebar_rows = None
+        self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
@@ -621,6 +623,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         rows = self._project_rows()
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
+            self._project_model.update(rows)
             self.sidebarChanged.emit()
 
     @Property(QObject, notify=messageModelChanged)
@@ -1153,11 +1156,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=sidebarChanged)
     def projectRows(self):
-        # QML reads this from the list model and highlight bindings. A read
+        # QML reads this from the selection and drag bindings. A read
         # must not repeat filesystem canonicalization or rebuild the catalog.
+        self._ensure_project_rows()
+        return self._last_sidebar_rows
+
+    def _ensure_project_rows(self):
         if self._last_sidebar_rows is None:
             self._last_sidebar_rows = self._project_rows()
-        return self._last_sidebar_rows
+            self._project_model.update(self._last_sidebar_rows)
+
+    @Property(QObject, constant=True)
+    def projectModel(self):
+        self._ensure_project_rows()
+        return self._project_model
 
     def _project_workspace_key(self, path):
         key = self._project_workspace_keys.get(path)
