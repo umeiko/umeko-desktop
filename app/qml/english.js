@@ -2067,6 +2067,7 @@ var strings = {
   "保存开机启动设置失败。": "Could not save login startup settings.",
   "最新消息": "Latest messages",
   "模型思考档位": "Model reasoning levels",
+  "隐藏模型": "Hide model",
   "关闭始终保留。按从低到高填写模型支持的档位名称；名称会原样发送给供应商。": "Off is always available. Enter supported level names from lowest to highest; names are sent to the provider exactly as entered.",
   "档位数量（不含关闭）": "Number of levels (excluding Off)",
   "档位名称": "Level name",

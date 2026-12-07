@@ -15,6 +15,7 @@ Column {
     readonly property bool chatAccounts: !onlyProviderId && !generationKind
     readonly property bool compactAccounts: chatAccounts && manager.chatAccountCount > 4
     property var displayedPackages: []
+    readonly property var busyPackages: visible && !onlyProviderId ? manager.busyPackages : []
     property bool packagesDirty: true
     property bool openedOnce: false
     property string selectedAccount: ""
@@ -32,6 +33,7 @@ Column {
         packagesDirty = false
     }
     function invalidatePackages() { packagesDirty = true; showAccounts() }
+    function packageBusy(pkg) { return busyPackages.includes(pkg.id + "/" + pkg.version) }
     onVisibleChanged: showAccounts()
     onOnlyProviderIdChanged: invalidatePackages()
     onGenerationKindChanged: invalidatePackages()
@@ -76,8 +78,8 @@ Column {
                     HelpButton { objectName: "pluginDescription_" + modelData.id + "_" + modelData.version; help: modelData.description || ""; visible: help.trim().length > 0 }
                     Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
                     Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: "v" + modelData.version + " · " + modelData.accountCount + I18n.t(" 个账号"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-                    ActionButton { objectName: "addPluginAccount_" + modelData.id + "_" + modelData.version; text: I18n.t("添加账号"); quiet: true; enabled: modelData.valid && !modelData.busy; onClicked: root.manager.addAccount(modelData.id, modelData.version) }
-                    ActionButton { objectName: "uninstallPlugin_" + modelData.id + "_" + modelData.version; text: I18n.t("卸载插件"); quiet: true; enabled: !modelData.busy; onClicked: { root.uninstallTarget = modelData; uninstallDialog.open() } }
+                    ActionButton { objectName: "addPluginAccount_" + modelData.id + "_" + modelData.version; text: I18n.t("添加账号"); quiet: true; enabled: modelData.valid; onClicked: root.manager.addAccount(modelData.id, modelData.version) }
+                    ActionButton { objectName: "uninstallPlugin_" + modelData.id + "_" + modelData.version; text: I18n.t("卸载插件"); quiet: true; enabled: !root.packageBusy(modelData); onClicked: { root.uninstallTarget = modelData; uninstallDialog.open() } }
                 }
             }
         }
@@ -391,7 +393,7 @@ Column {
             RowLayout {
                 Layout.fillWidth: true; Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: uninstallDialog.close() }
-                ActionButton { objectName: "confirmUninstallProviderButton"; text: I18n.t("卸载插件"); primary: true; onClicked: { if (root.manager.uninstall(root.uninstallTarget.id, root.uninstallTarget.version)) uninstallDialog.close() } }
+                ActionButton { objectName: "confirmUninstallProviderButton"; text: I18n.t("卸载插件"); primary: true; enabled: !root.packageBusy(root.uninstallTarget); onClicked: { if (root.manager.uninstall(root.uninstallTarget.id, root.uninstallTarget.version)) uninstallDialog.close() } }
             }
         }
     }

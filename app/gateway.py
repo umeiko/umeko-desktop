@@ -223,7 +223,7 @@ class Gateway:
         return [
             {"id": model["alias"], "object": "model", "owned_by": provider["name"]}
             for provider in self.store.data["providers"] if is_embedding_plugin(provider)
-            for model in provider["models"]
+            for model in provider["models"] if model.get("hidden") is not True
         ]
 
     def embeddings(self, body):
@@ -266,7 +266,7 @@ class Gateway:
                 return {**result, "model": alias}
         raise ValueError("Embedding model ID does not exist")
 
-    def models(self):
+    def models(self, *, include_hidden=False):
         rows = []
         for p in self.store.data["providers"]:
             if p["api"] in MULTIMODAL_APIS or is_generation_plugin(p):
@@ -274,6 +274,8 @@ class Gateway:
             if p["api"] == "internal" and getattr(self.adapter, "ready", True) is False:
                 continue
             for model in p["models"]:
+                if not include_hidden and model.get("hidden") is True:
+                    continue
                 metadata = normalize_model(model)
                 rows.append({"id": model["alias"], "object": "model", "owned_by": p["name"], "providerID": p.get("id", ""),
                              "contextWindow": metadata["contextWindow"],
@@ -770,7 +772,7 @@ class LocalServer:
                 if not self.authorized():
                     return self.respond(401, {"error": {"message": "Invalid API key", "type": "authentication_error"}})
                 if self.path in ("/v1/models", "/models"):
-                    models = owner.gateway.models()
+                    models = owner.gateway.models(include_hidden=owner.private)
                     if not owner.private and owner.protocols["openai"]:
                         models += owner.gateway.embedding_models()
                     return self.respond(200, {"object": "list", "data": models})

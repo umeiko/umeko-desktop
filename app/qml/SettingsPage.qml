@@ -91,7 +91,8 @@ Item {
                 contextWindowText:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
                 providerContextWindow:row.providerContextWindow, visionValue:row.visionValue, visionAuto:row.visionAuto,
                 reasoningLevelsJson:row.reasoningLevelsJson, reasoningLevelsAuto:row.reasoningLevelsAuto,
-                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto})
+                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto,
+                hiddenModel:row.hiddenModel})
         }
         return rows
     }
@@ -109,7 +110,7 @@ Item {
                 contextWindow:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
                 vision:row.visionValue, visionAuto:row.visionAuto, reasoningLevels:JSON.parse(row.reasoningLevelsJson),
                 reasoningLevelsAuto:row.reasoningLevelsAuto, reasoningFormat:row.reasoningFormat,
-                reasoningFormatAuto:row.reasoningFormatAuto}))
+                reasoningFormatAuto:row.reasoningFormatAuto, hidden:row.hiddenModel}))
         }
         if (Object.keys(drafts).length && backend.saveMappingDrafts(JSON.stringify(drafts))) {
             mappingDirty = false
@@ -140,7 +141,7 @@ Item {
                 visionAuto:model.visionAuto, reasoningLevelsJson:JSON.stringify(model.reasoningLevels || Reasoning.defaults),
                 reasoningLevelsAuto:model.reasoningLevelsAuto === true || model.reasoningLevels === undefined,
                 reasoningFormat:model.reasoningFormat || "openai", reasoningFormatAuto:model.reasoningFormatAuto !== false,
-                api:provider.api || ""})
+                api:provider.api || "", hiddenModel:model.hidden === true})
         }
     }
     function setMappingField(index, name, value) {
@@ -380,6 +381,7 @@ Item {
                                     required property double providerContextWindow
                                     required property bool visionValue
                                     required property bool visionAuto
+                                    required property bool hiddenModel
                                     required property string reasoningLevelsJson
                                     active: provider === root.mappingProviderId
                                     visible: active; Layout.fillWidth: true
@@ -394,29 +396,37 @@ Item {
                                         ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: { root.mappingDirty = true; mappingRows.remove(mappingDelegate.index) } }
                                     }
                                     RowLayout {
-                                        visible: !root.mappingEmbeddingOnly; Layout.fillWidth: true; spacing: 8
-                                        Text { font.family: Theme.fontFamily; text: I18n.t("上下文长度"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                                        HelpButton { help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
+                                        Layout.fillWidth: true; spacing: 8
+                                        Text { visible: !root.mappingEmbeddingOnly; font.family: Theme.fontFamily; text: I18n.t("上下文长度"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+                                        HelpButton { visible: !root.mappingEmbeddingOnly; help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
                                         ContextWindowField {
                                             id: mappingContext
                                             objectName: "mappingContext_" + mappingDelegate.index
+                                            visible: !root.mappingEmbeddingOnly
                                             Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; customText: mappingDelegate.contextWindowText; automatic: mappingDelegate.contextWindowAuto; providerTokens: mappingDelegate.providerContextWindow
                                             onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "contextWindowText", value); root.setMappingField(mappingDelegate.index, "contextWindowAuto", automatic) }
                                         }
                                         VisionField {
                                             objectName: "mappingVision_" + mappingDelegate.index
+                                            visible: !root.mappingEmbeddingOnly
                                             Layout.leftMargin: 12; Layout.preferredWidth: 190; Layout.fillWidth: false
                                             modelName: mappingDelegate.upstream; visionEnabled: mappingDelegate.visionValue; automatic: mappingDelegate.visionAuto
                                             onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "visionValue", value); root.setMappingField(mappingDelegate.index, "visionAuto", automatic) }
                                         }
                                         Item { Layout.fillWidth: true }
+                                        CheckBox {
+                                            objectName: "mappingModelHidden_" + mappingDelegate.index
+                                            text: I18n.t("隐藏模型")
+                                            checked: mappingDelegate.hiddenModel
+                                            onToggled: root.setMappingField(mappingDelegate.index, "hiddenModel", checked)
+                                        }
                                     }
                                     }
                                 }
                             }
                             RowLayout { Layout.fillWidth: true; spacing: 10
-                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || ""}) } } }
+                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || "", hiddenModel:false}) } } }
                                 ActionButton { objectName: "refreshProviderModelsButton"; text: I18n.t("刷新模型信息"); glyph: "refresh"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: backend.refreshProviderModels(root.mappingProviderId) }
                                 Item { Layout.fillWidth: true }
                                 ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: root.saveMappingDrafts() }

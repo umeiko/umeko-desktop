@@ -396,6 +396,23 @@ class ProviderPluginTests(unittest.TestCase):
         self.wait(provider_id)
         self.assertEqual(self.manager.rows[0]["models"][0]["contextWindow"], 65536)
 
+    def test_refresh_retains_hidden_model_and_repairs_selected_model(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        self.manager.clients[provider_id].models.append({"id": "fallback"})
+        self.manager.refreshModels(provider_id)
+        self.wait(provider_id)
+        self.controller.selectModel(provider_id, "k3")
+        models = copy.deepcopy(self.manager.rows[0]["models"])
+        models[0]["hidden"] = True
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertEqual(self.controller.config["selectedModel"], "fallback")
+        self.assertEqual(self.controller._view.model, "fallback")
+        self.manager.refreshModels(provider_id)
+        self.wait(provider_id)
+        self.assertTrue(self.manager.rows[0]["models"][0]["hidden"])
+        self.assertEqual([row["id"] for row in self.controller.gateway.models()], ["fallback"])
+
     def test_changed_code_requires_new_version_and_bad_archives_are_rejected(self):
         self.install()
         (self.folder / "scripts/provider.py").write_text(IMPLEMENTATION + "\n# modified", encoding="utf-8")

@@ -110,16 +110,19 @@ try:
     capture("proxy-provider-groups")
     # An unsaved service edit and model mapping edit survive key administration.
     item("portInput").setProperty("text", "18999")
+    backend.selectModel("fixture", "fixture")
     click("mappingProvider_fixture")
     mapping = item("mappingContext_0_input")
     mapping.setProperty("text", "256K")
     QMetaObject.invokeMethod(mapping, "textEdited")
+    click("mappingModelHidden_0")
     assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
     click("backToMappingProviders"); click("mappingProvider_other")
     assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
     alias = item("mappingAlias_0"); alias.setProperty("text", "second-alias"); QMetaObject.invokeMethod(alias, "textEdited")
     click("backToMappingProviders"); click("mappingProvider_fixture")
     mapping = item("mappingContext_0_input")
+    assert item("mappingModelHidden_0").property("checked")
     assert mapping.property("text") == "256K", "Switching suppliers lost an unsaved mapping"
     capture("proxy-provider-aliases")
     keys = []
@@ -186,6 +189,9 @@ try:
     assert not backend.config["server"]["lan"]
     click("saveMappingsButton")
     assert backend.config["providers"][0]["models"][0]["contextWindow"] == 262144
+    assert backend.config["providers"][0]["models"][0]["hidden"]
+    assert backend.config["selectedModel"] == "second-alias"
+    assert "fixture" not in {row["id"] for row in backend.gateway.models()}
     assert backend.config["providers"][1]["models"][0]["alias"] == "second-alias"
     assert backend.gateway.embedding_models()[0]["id"] == "proxy-embedding"
     assert "proxy-embedding" not in {row["id"] for row in backend.gateway.models()}

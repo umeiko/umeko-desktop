@@ -342,6 +342,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._viewport_save.timeout.connect(self.store.save)
         self.adapter = load_adapter(self.store.directory)
         self._provider_plugins = ProviderPlugins(self)
+        self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
+        self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
         self.private_token = secrets.token_urlsafe(40)
@@ -568,7 +570,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Keep a valid historical selection; otherwise use the current selection.
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
                      if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                     for m in p["models"]]
+                     for m in p["models"] if m.get("hidden") is not True]
         if self.modelGroupReady:
             available.append(GROUP_SELECTION)
         historical = record.pending_selection or (record.provider, record.model)
@@ -2694,7 +2696,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if routing not in GROUP_ROUTING:
                 return False
             allowed = {member_key(row): {"off", *row["levels"]} for row in settings["choices"]}
-            allowed.update((member_key(row), {row["effort"]}) for row in settings["members"] if not row["available"])
+            allowed.update((member_key(row), {"off", *row["levels"]} if row["available"] else {row["effort"]})
+                           for row in settings["members"])
             seen, members = set(), []
             for row in requested:
                 if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ("provider", "model", "effort")):

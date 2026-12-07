@@ -53,9 +53,9 @@ try:
     QTest.qWait(200)
     window.resize(1320, 900)
     providers = []
-    for name, models in [("Alpha", ["swift", "careful"]), ("Beta", ["breeze"])]:
+    for name, models in [("Alpha", ["swift", "careful", "hidden-fixture"]), ("Beta", ["breeze"])]:
         assert backend.saveProvider("", name, "openai", "http://127.0.0.1:1/v1", "fixture-only",
-                                    json.dumps([{"upstream": model, "alias": model,
+                                    json.dumps([{"upstream": model, "alias": model, "hidden": model == "hidden-fixture",
                                                  "reasoningLevels": ["low", "high", "max"], "reasoningLevelsAuto": False,
                                                  "reasoningFormat": "openai", "reasoningFormatAuto": False} for model in models]))
         providers.append(next(row["id"] for row in backend.store.data["providers"] if row["name"] == name))
@@ -82,6 +82,7 @@ try:
 
     open_popup()
     assert find("modelOptionsList").property("count") == chat_provider_count
+    assert find("modelOption_" + providers[0] + "_hidden-fixture", required=False) is None
     for character in "breeze": QTest.keyClick(window, Qt.Key(ord(character.upper())))
     QTest.qWait(80)
     assert not find("modelOption_" + providers[0] + "_swift").isVisible()
