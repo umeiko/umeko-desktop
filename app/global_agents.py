@@ -424,7 +424,7 @@ class GlobalAgents(QObject):
         if not self.active or not pet.assistant.enabled or getattr(self.b, 'kernelBusy', False): return False
         record = self.ensure(self.pet_assistant_id)
         if not pet.assistant.owns(record) or record.busy or self.running_count() >= 4: return False
-        models = {row['id'] for row in self.b.gateway.models()}
+        models = {row['id'] for row in self.b.gateway.models(include_hidden=True)}
         if record.model not in models:
             selected = self.b.store.data.get('selectedModel','')
             if selected not in models: return False
@@ -572,8 +572,9 @@ class GlobalAgents(QObject):
             if method=='create' and len(self.agents)>=16: raise ValueError('最多保留 16 个全局子智能体')
             name=self.text(args,'name',60,False); character=args.get('character') or self.b.characterStyle['id']; model=args.get('model') or self.b.store.data.get('selectedModel','')
             if character not in {row['id'] for row in getattr(self.b,'subagentCharacterPacks',self.b.characterPacks)}: raise ValueError('请选择现有角色形象')
-            route=select_route(self.b.gateway, model)
             identifier=args.get('id') if method=='update' else uuid.uuid4().hex
+            route=select_route(self.b.gateway, model,
+                               include_hidden=model == self.agents.get(identifier, {}).get('model'))
             instructions=self.text(args,'instructions',8000,False)
             requested_effort = self.text(args, 'reasoningEffort', 64, False)
             if requested_effort and requested_effort not in ('off', *route.get('reasoningLevels', [])):

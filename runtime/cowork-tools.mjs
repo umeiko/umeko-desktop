@@ -2,9 +2,10 @@ import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import tls from "node:tls";
-import { X509Certificate, createHash } from "node:crypto";
-import { lstat, open, readFile, realpath, unlink } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { X509Certificate, createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, link, lstat, mkdir, open, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, normalize } from "node:path";
 import { proxyTunnel, updateCertificates } from "./update-engine.mjs";
 import { BlockList, isIP } from "node:net";
 import { parse, parseFragment } from "parse5";
@@ -19,8 +20,15 @@ vpnSynthetic.addSubnet("2001:2::", 48, "ipv6");
 
 const byteLimit = 2 * 1024 * 1024;
 const pdfLimit = 24 * 1024 * 1024;
+const imageLimit = 12 * 1024 * 1024;
+const rasterTypes = new Map([
+  ["image/png", ".png"], ["image/jpeg", ".jpg"], ["image/webp", ".webp"],
+  ["image/gif", ".gif"], ["image/bmp", ".bmp"], ["image/tiff", ".tiff"]
+]);
+const mime = type => type.split(";", 1)[0].trim().toLowerCase();
 const caLimit = 4 * 1024 * 1024;
 const searchOrigin = "https://www.bing.com";
+const papersOrigin = "https://export.arxiv.org";
 const reserved = new BlockList();
 for (const [address, prefix] of [
   ["0.0.0.0", 8], ["100.100.100.200", 32], ["127.0.0.0", 8], ["169.254.0.0", 16],
@@ -67,7 +75,8 @@ function targetUrl(raw, purpose) {
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
     throw networkError("policy", "INVALID_URL", "Only HTTP and HTTPS URLs without credentials are supported");
   url.hash = "";
-  if (purpose === "search" && url.origin !== searchOrigin)
+  const provider = purpose === "search" ? searchOrigin : purpose === "papers" ? papersOrigin : null;
+  if (provider && url.origin !== provider)
     throw networkError("policy", "SEARCH_ORIGIN", "Public search can only reach the configured search provider");
   return url;
 }
@@ -81,15 +90,13 @@ function abortable(promise, signal) {
   });
 }
 
-export function desktopWebRoute(config) {
-  if (!config?.scope) return async () => ({proxy: "", mode: "direct"});
-  return async (url, signal, pdf = {}) => {
+async function desktopRequest(config, path, payload, signal, limit) {
     // Always connect directly to the authenticated desktop loopback channel.
-    const endpoint = new URL("/umeko/cowork-web-route", config.gateway);
+    const endpoint = new URL(path, config.gateway);
     if (endpoint.protocol !== "http:" || endpoint.hostname !== "127.0.0.1")
       throw networkError("proxy", "ROUTE_SERVICE", "The desktop network service is unavailable");
-    const data = JSON.stringify({scope: config.scope, url: url.href, ...pdf});
-    const response = await new Promise((resolve, reject) => {
+    const data = JSON.stringify(payload);
+    return new Promise((resolve, reject) => {
       const req = http.request(endpoint, {
         method: "POST", agent: false, signal,
         headers: {Authorization: "Bearer " + config.token, "Content-Type": "application/json",
@@ -99,7 +106,7 @@ export function desktopWebRoute(config) {
           let raw = "";
           for await (const block of res.setEncoding("utf8")) {
             raw += block;
-            if (raw.length > 16384) throw Error("Invalid route response");
+            if (raw.length > limit) throw Error("Invalid desktop response");
           }
           resolve(JSON.parse(raw));
         } catch (error) { reject(error); }
@@ -107,13 +114,19 @@ export function desktopWebRoute(config) {
       req.on("error", reject);
       req.end(data);
     });
+}
+
+export function desktopWebRoute(config) {
+  if (!config?.scope) return async () => ({proxy: "", mode: "direct"});
+  return async (url, signal, pdf = {}) => {
+    const response = await desktopRequest(config, "/umeko/cowork-web-route", {scope: config.scope, url: url.href, ...pdf}, signal, 16384);
     if (!response.ok) throw networkError(response.stage || "proxy", response.code || "ROUTE_SERVICE",
       response.message || "The desktop network service could not resolve a route");
     return response;
   };
 }
 
-async function webCertificates(file) {
+export async function webCertificates(file) {
   const defaults = updateCertificates();
   if (!file) return defaults;
   try {
@@ -133,7 +146,23 @@ async function webCertificates(file) {
   }
 }
 
-async function request(url, {signal, accept, resolveRoute, lookupHost, steps, binary}) {
+export async function webToolPreferences(config, changes = {}, signal) {
+  const deadline = AbortSignal.timeout(3000);
+  const reply = await desktopRequest(config, "/umeko/cowork-web-route", {scope:config.scope, toolPreferences:changes},
+    signal ? AbortSignal.any([signal, deadline]) : deadline, 16384);
+  if (!reply.ok || !reply.toolPreferences)
+    throw new Error(reply.message || "Shared web tool preferences are unavailable");
+  return reply.toolPreferences;
+}
+
+export function webDnsRoute(route, dnsMode, url) {
+  if (dnsMode === "desktop") return route;
+  if (dnsMode === "proxy" && url.protocol !== "https:")
+    throw networkError("policy", "PROXY_DNS_HTTPS", "Proxy DNS requires an HTTPS target");
+  return {...route, proxyDns: dnsMode === "proxy", dnsMode};
+}
+
+async function request(url, {signal, accept, resolveRoute, lookupHost, steps, binary, image}) {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   steps.push({stage: "dns", status: "running"});
   const dnsStep = steps.at(-1);
@@ -168,19 +197,19 @@ async function request(url, {signal, accept, resolveRoute, lookupHost, steps, bi
   try { route = await resolveRoute(url, signal, binary ? {pdfRoute:""} : undefined); }
   catch (error) { throw error.stage ? error : networkError("proxy", "ROUTE_SERVICE", "Could not resolve the system proxy"); }
 
-  if (binary && route.mode === "system" && route.proxy) {
+  if (binary && route.mode === "system" && route.proxy && !route.dnsMode) {
     const choices = [];
     if (!unresolved) choices.push("proxy-ip");
     if (eligibleForProxyDns) choices.push("proxy-dns");
     if (!unresolved) choices.push("direct");
-    const preferred = choices.indexOf(route.preferredPdfRoute);
+    const preferred = choices.indexOf(route.proxyDns && eligibleForProxyDns ? "proxy-dns" : route.preferredPdfRoute);
     if (preferred > 0) choices.unshift(choices.splice(preferred, 1)[0]);
     const attempts = [];
     for (const kind of choices) {
       signal.throwIfAborted();
       const candidate = kind === "direct" ? {...route, proxy: ""} : route;
       try {
-        const result = await requestOnRoute(url, {signal, accept, steps, binary, hostname, addresses, family,
+        const result = await requestOnRoute(url, {signal, accept, steps, binary, image, hostname, addresses, family,
           route:candidate, proxyDns:kind === "proxy-dns", dnsStep, proxyStep});
         return {...result, pdfRoute:kind, pdfRouteKey:route.pdfRouteKey};
       } catch (error) {
@@ -194,30 +223,29 @@ async function request(url, {signal, accept, resolveRoute, lookupHost, steps, bi
   }
 
   proxyStep.route = route.proxy ? route.mode : "direct";
-  const proxyDns = unresolved && route.proxyDns === true;
+  const proxyDns = eligibleForProxyDns && route.proxyDns === true && (unresolved || !!route.proxy || route.dnsMode === "proxy");
   if (unresolved && !proxyDns) {
     steps.pop();
     throw noAddress;
   }
   if (proxyDns && !route.proxy)
     throw networkError("proxy", "PROXY_DNS_ROUTE", "Proxy DNS requires a proxy, but the selected route is direct");
-  return requestOnRoute(url, {signal, accept, steps, binary, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep});
+  return requestOnRoute(url, {signal, accept, steps, binary, image, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep});
 }
 
 const proxyConnectTimeout = 7000;
 const proxyUnreachable = /^(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|ENOTFOUND|EAI_AGAIN)$/;
 
-// Name the failing hop, as curl and browsers do: the proxy itself, the proxy's
-// reply to CONNECT, or a CONNECT that did not finish in time.
+// Name the failing hop when the proxy itself is the problem, as curl and browsers
+// do: the proxy cannot be reached, or its CONNECT did not finish in time. Replies
+// from the proxy (407, other HTTP statuses) keep their own messages.
 function proxyFailure(error, proxyHost) {
-  if (error.proxyStatus === 407) return "Proxy authentication is required or was rejected";
-  if (error.proxyStatus)
-    return "The proxy at " + proxyHost + " refused to connect to the target (HTTP " + error.proxyStatus + ")";
+  if (error.proxyStatus) return null;
   if (error.code === "ETIMEDOUT")
     return "The proxy at " + proxyHost + " did not connect to the target within " + proxyConnectTimeout / 1000 + " seconds";
   if (proxyUnreachable.test(error.code || ""))
     return "Could not connect to the proxy at " + proxyHost + " (" + error.code + "). Check that the proxy program is running";
-  return "The proxy could not establish a connection to the target";
+  return null;
 }
 
 function retryPdfRoute(error) {
@@ -226,7 +254,7 @@ function retryPdfRoute(error) {
     || /^(HTTP_(408|500|502|503|504)|ETIMEDOUT|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_STREAM_PREMATURE_CLOSE)$/.test(error.code);
 }
 
-async function requestOnRoute(url, {signal, accept, steps, binary, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep}) {
+async function requestOnRoute(url, {signal, accept, steps, binary, image, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep}) {
   proxyStep.route = route.proxy ? route.mode : "direct";
   if (proxyDns) {
     dnsStep.viaProxy = true;
@@ -249,16 +277,31 @@ async function requestOnRoute(url, {signal, accept, steps, binary, hostname, add
       target.hostname = isIP(address) === 6 ? "[" + address + "]" : address;
     }
     let socket;
-    const proxyUrl = new URL(route.proxy);
+    let proxy;
     try {
-      socket = await proxyTunnel(proxyUrl, target, signal, proxyConnectTimeout, ca);
+      proxy = new URL(route.proxy);
+      socket = await proxyTunnel(proxy, target, signal, proxyConnectTimeout, ca);
       signal.throwIfAborted();
     } catch (error) {
       socket?.destroy();
+      if (!proxy)
+        throw networkError("proxy", "PROXY_URL", "The proxy address is not a valid URL. Check the proxy in Cowork network settings");
       if (certificateError(error.code))
         throw networkError("proxy", "PROXY_TLS", "TLS verification failed for the HTTPS proxy. Check its certificate and hostname");
-      throw networkError("proxy", error.proxyStatus === 407 ? "PROXY_AUTH" : error.code || "PROXY_CONNECT",
-        proxyFailure(error, proxyUrl.host));
+      if (error.proxyStatus) proxyStep.httpStatus = error.proxyStatus;
+      if (error.proxyStatus === 407) {
+        const schemes = error.authSchemes || [];
+        proxyStep.authSchemes = schemes;
+        if (schemes.length && !schemes.includes("basic"))
+          throw networkError("proxy", "PROXY_AUTH_SCHEME",
+            "The proxy requires " + schemes.join(", ") + " authentication (HTTP 407). Cowork supports Basic for HTTP proxies");
+        throw networkError("proxy", "PROXY_AUTH", proxy?.username
+          ? "Proxy rejected the saved credentials (HTTP 407). Check the domain, username and password in Cowork network settings"
+          : "Proxy authentication is required (HTTP 407). Enter the proxy address, domain username and password in Cowork network settings → Manual proxy");
+      }
+      const code = error.proxyStatus ? "PROXY_HTTP_" + error.proxyStatus : error.code || "PROXY_CONNECT";
+      throw networkError("proxy", code, proxyFailure(error, proxy?.host)
+        || "The proxy could not establish a connection to the target" + (error.proxyStatus ? " (HTTP " + error.proxyStatus + ")" : ""));
     }
     agent = secure ? new https.Agent() : new http.Agent();
     agent.createConnection = options => secure
@@ -289,27 +332,32 @@ async function requestOnRoute(url, {signal, accept, steps, binary, hostname, add
             resolve({redirect: res.headers.location});
             return;
           }
-          if (status < 200 || status >= 300)
-            throw networkError("http", "HTTP_" + status, "Target returned HTTP " + status);
           const type = res.headers["content-type"] || "text/plain";
-          if (binary && !/^application\/(pdf|octet-stream)\b/i.test(type))
+          const html = isHtml(type);
+          if ((status < 200 || status >= 300) && !(html && [403, 511].includes(status)))
+            throw networkError("http", "HTTP_" + status, "Target returned HTTP " + status);
+          if (binary && !html && !/^application\/(pdf|octet-stream)\b/i.test(type))
             throw networkError("http", "NOT_PDF", "The response is not a PDF document");
-          if (!binary && !/^(text\/|application\/(?:rss\+xml|xml|xhtml\+xml)\b)/i.test(type))
+          if (image && !html && !rasterTypes.has(mime(type)))
+            throw networkError("http", "NOT_IMAGE", "The response is not a supported raster image");
+          if (!binary && !image && !/^(text\/|application\/(?:rss\+xml|atom\+xml|xml|xhtml\+xml)\b)/i.test(type))
             throw networkError("http", "NOT_TEXT", "The response is not a supported text document");
+          const blob = (binary || image) && !html;
+          const limit = blob ? (image ? imageLimit : pdfLimit) : byteLimit;
           const chunks = [];
           let size = 0;
           for await (const chunk of res) {
             size += chunk.length;
-            if (size > (binary ? pdfLimit : byteLimit))
-              throw networkError("http", "BODY_LIMIT", binary ? "The PDF exceeds 24 MiB" : "The response exceeds 2 MiB");
+            if (size > limit)
+              throw networkError("http", "BODY_LIMIT", "The response exceeds " + (limit / 1024 / 1024) + " MiB");
             chunks.push(chunk);
           }
           steps.at(-1).status = "ok";
-          if (binary) return resolve({type, body: Buffer.concat(chunks)});
+          if (blob) return resolve({type, status, body: Buffer.concat(chunks)});
           const charset = type.match(/charset\s*=\s*["']?([-\w]+)/i)?.[1] || "utf-8";
           let decoder;
           try { decoder = new TextDecoder(charset); } catch { decoder = new TextDecoder(); }
-          resolve({type, body: decoder.decode(Buffer.concat(chunks))});
+          resolve({type, status, body: decoder.decode(Buffer.concat(chunks))});
         } catch (error) { res.destroy(); reject(error); }
       });
       req.on("socket", socket => {
@@ -334,28 +382,59 @@ async function requestOnRoute(url, {signal, accept, steps, binary, hostname, add
 }
 
 export async function downloadCoworkPage(raw, {signal: callerSignal, resolveRoute = desktopWebRoute(),
-  purpose = "fetch", lookupHost = lookup, steps = []} = {}) {
-  const deadline = AbortSignal.timeout(purpose === "pdf" ? 45000 : 15000);
-  const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+  purpose = "fetch", lookupHost = lookup, steps = [], confirmNotice} = {}) {
+  const timeLimit = purpose === "pdf" ? 45000 : 15000;
+  const requestSignal = () => {
+    const deadline = AbortSignal.timeout(timeLimit);
+    return callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+  };
+  let signal = requestSignal();
   let url = targetUrl(raw, purpose);
+  let acknowledged = false;
   const usedRoutes = new Map();
   for (let redirects = 0; redirects <= 4; redirects++) {
     const binary = purpose === "pdf";
-    const accept = binary ? "application/pdf,application/octet-stream" : "text/html,text/plain,text/markdown,application/rss+xml,application/xml";
-    const result = await request(url, {signal, accept, resolveRoute, lookupHost, steps, binary});
+    const image = purpose === "image";
+    const accept = binary ? "application/pdf,application/octet-stream,text/html;q=0.2"
+      : image ? "image/*,text/html;q=0.2" : "text/html,text/plain,text/markdown,application/rss+xml,application/atom+xml,application/xml";
+    const result = await request(url, {signal, accept, resolveRoute, lookupHost, steps, binary, image});
     if (result.pdfRouteKey) usedRoutes.set(result.pdfRouteKey, {url, pdfRoute:result.pdfRoute, pdfRouteKey:result.pdfRouteKey});
     if (!result.redirect) {
-      if (binary && result.body.subarray(0, 5).toString("ascii") !== "%PDF-")
+      const notice = isHtml(result.type) && gatewayNotice(result.body, url);
+      if (notice) {
+        steps.push({stage: "notice", status: "error"});
+        if (acknowledged || !notice.next || !confirmNotice)
+          throw networkError("notice", "NETWORK_NOTICE", "Open the requested page in your browser, acknowledge the network notice, and retry");
+        const accepted = await confirmNotice(url.origin);
+        callerSignal?.throwIfAborted();
+        if (!accepted)
+          throw networkError("notice", "NETWORK_NOTICE_DECLINED", "The network notice was not acknowledged");
+        steps.at(-1).status = "ok";
+        acknowledged = true;
+        url = notice.next;
+        signal = requestSignal();
+        continue;
+      }
+      if (result.status < 200 || result.status >= 300)
+        throw networkError("http", "HTTP_" + result.status, "Target returned HTTP " + result.status);
+      if (binary && (!Buffer.isBuffer(result.body) || result.body.subarray(0, 5).toString("ascii") !== "%PDF-"))
         throw networkError("http", "NOT_PDF", "The response does not contain a PDF file");
+      if (image && !Buffer.isBuffer(result.body))
+        throw networkError("http", "NOT_IMAGE", "The response does not contain an image");
       // Cache only routes that led to a verified PDF. A stale hint never blocks a fallback.
       await Promise.allSettled([...usedRoutes.values()].map(({url: used, ...entry}) =>
         resolveRoute(used, AbortSignal.any([signal, AbortSignal.timeout(1000)]), entry)));
       return {...result, url: url.href};
     }
-    const next = targetUrl(new URL(result.redirect, url).href, purpose);
+    const next = new URL(result.redirect, url);
+    if (next.protocol === "http:" && /^\/proxycontrolwarn\/https?warning_\d+\.html$/i.test(next.pathname)) {
+      steps.push({stage: "notice", status: "error"});
+      throw networkError("notice", "NETWORK_NOTICE_HTTP_REDIRECT",
+        "The network gateway redirected this request to an HTTP access notice. Open the original address in your browser and acknowledge the notice");
+    }
     if (url.protocol === "https:" && next.protocol !== "https:")
       throw networkError("policy", "TLS_DOWNGRADE", "An HTTPS redirect tried to switch to an insecure connection");
-    url = next;
+    url = targetUrl(next.href, purpose);
   }
   throw networkError("http", "REDIRECT_LIMIT", "Too many web redirects");
 }
@@ -366,38 +445,43 @@ export async function downloadResearchPdf(url, title, directory, options) {
   const result = await downloadCoworkPage(url, {...options, purpose: "pdf"});
   let name = new URL(result.url).pathname.split("/").at(-1);
   try { name = decodeURIComponent(name); } catch { /* use the URL's literal filename */ }
-  const stem = (title || name).replace(/\.pdf$/i, "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
-    .trim().replace(/^\.+|\.+$/g, "").slice(0, 72) || "Paper";
+  let stem = (title || name).replace(/\.pdf$/i, "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
+    .replace(/\s+/g, " ").trim().replace(/^\.+|[. ]+$/g, "").slice(0, 100).trimEnd() || "Paper";
+  if (/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)/i.test(stem)) stem = "Paper - " + stem;
   const checksum = createHash("sha256").update(result.body).digest("hex").slice(0, 10);
-  const path = join(directory, `${stem}-${checksum}.pdf`);
   options?.signal?.throwIfAborted();
   // Re-check the configured destination after the network request.
   if (normalize(directory) !== await realpath(directory)) throw new Error("The reference folder moved");
-  let file;
-  try { file = await open(path, "wx"); }
-  catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const info = await lstat(path);
-    if (!info.isFile() || info.size !== result.body.length || !result.body.equals(await readFile(path)))
-      throw new Error("The PDF filename already exists");
-  }
-  if (file) {
-    try {
-      await file.writeFile(result.body);
-      await file.close();
-    } catch (error) {
-      await file.close().catch(() => {});
-      await unlink(path).catch(() => {});
-      throw error;
+  const staging = join(directory, ".pdf-" + randomUUID());
+  await writeFile(staging, result.body, {flag:"wx"});
+  try {
+    for (const name of [stem + ".pdf", stem + "-" + checksum + ".pdf"]) {
+      options?.signal?.throwIfAborted();
+      const path = join(directory, name);
+      try {
+        await link(staging, path).catch(error => {
+          if (["EPERM", "EACCES", "ENOTSUP", "EXDEV", "ENOSYS"].includes(error.code))
+            return copyFile(staging, path, constants.COPYFILE_EXCL);
+          throw error;
+        });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        const info = await lstat(path);
+        if (!info.isFile() || info.size !== result.body.length || !result.body.equals(await readFile(path)))
+          continue;
+      }
+      return {path, url: result.url, title: title?.trim() || stem, bytes: result.body.length};
     }
+    throw new Error("The PDF filename already exists");
+  } finally {
+    await unlink(staging).catch(() => {});
   }
-  return {path, url: result.url, title: title || stem, bytes: result.body.length};
 }
 
 export async function probeCoworkWeb(config) {
   const steps = [];
   try {
-    await downloadCoworkPage(config.url, {...config, resolveRoute: desktopWebRoute(config), steps});
+    await downloadCoworkPage(config.url, {...config, resolveRoute: config.resolveRoute || desktopWebRoute(config), steps});
     return {ok:true, steps};
   } catch (error) {
     if (steps.at(-1)?.status === "running") steps.at(-1).status = "error";
@@ -432,6 +516,23 @@ function first(root, predicate) {
   }
 }
 
+const isHtml = type => /^(?:text\/html|application\/xhtml\+xml)\b/i.test(type);
+const noticeLabel = value => /^已知悉\s*[，,、]?\s*继续访问$/.test(value.trim());
+function gatewayNotice(html, url) {
+  const action = first(parse(html), node => {
+    if (["a", "button"].includes(node.tagName)) return noticeLabel(plainText(node));
+    return node.tagName === "input" && noticeLabel(node.attrs?.find(attr => attr.name === "value")?.value || "");
+  });
+  if (!action) return null;
+  const href = action.tagName === "a" && action.attrs.find(attr => attr.name === "href")?.value;
+  try {
+    const next = href && new URL(href, url);
+    if (next && next.protocol === "https:" && next.origin === url.origin && !next.username && !next.password)
+      return {next: targetUrl(next.href)};
+  } catch { /* Offer browser continuation when the notice requires an unsupported action. */ }
+  return {};
+}
+
 export function pageText(html) {
   const tree = parse(html);
   const main = first(tree, node => node.tagName === "main" || node.attrs?.some(attr => attr.name === "role" && attr.value === "main"));
@@ -440,55 +541,272 @@ export function pageText(html) {
   return {title: title ? plainText(title) : "", text: (main && plainText(main)) || plainText(body || tree)};
 }
 
+function pageImages(html, pageUrl) {
+  const images = [];
+  const known = new Set();
+  first(parse(html), node => {
+    if (node.tagName !== "img") return false;
+    const attrs = Object.fromEntries(node.attrs.map(({name, value}) => [name, value]));
+    const caption = (attrs.alt || attrs.title || "").trim().slice(0, 200);
+    if (!caption || (attrs.width && Number(attrs.width) < 32) || (attrs.height && Number(attrs.height) < 32))
+      return false;
+    try {
+      const raw = attrs.src || attrs["data-src"];
+      if (!raw) return false;
+      const url = new URL(raw, pageUrl);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || known.has(url.href)) return false;
+      known.add(url.href);
+      images.push({url:url.href, caption});
+    } catch { /* Ignore invalid and embedded URLs. */ }
+    return images.length === 16;
+  });
+  return images;
+}
+
 function rssField(item, name) {
   const value = item.match(new RegExp("<" + name + "\\b[^>]*>([\\s\\S]*?)<\\/" + name + ">", "i"))?.[1] || "";
   const inner = value.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, "$1");
   return plainText(parseFragment(inner));
 }
 
-export function searchResults(rss) {
+const searchFiller = new Set(["经典算法", "经典", "算法", "是什么", "的", "以及", "相关", "关于", "论文",
+  "paper", "papers", "the", "for", "with", "and", "from", "research", "algorithm", "algorithms"]);
+const translatedTopics = [
+  [/生成式/g, " generative "],
+  [/检索/g, " retrieval "],
+  [/推荐(?:系统|算法)?/g, " recommend "],
+];
+const segmenter = new Intl.Segmenter(undefined, {granularity: "word"});
+function searchWords(text) {
+  const words = text.normalize("NFKC").toLowerCase().replace(/\be-commerce\b/g, "commerce").match(/[\p{L}\p{N}]+/gu) || [];
+  return words.flatMap(word => /\p{Script=Han}/u.test(word)
+    ? Array.from(segmenter.segment(word), part => part.segment) : [word]);
+}
+function stem(word) {
+  return word.replace(/^recommend(?:ations?|ers?|ing|ed)?$/, "recommend")
+    .replace(/^tokeniz(?:ers?|ations?|ing|ed|e)?$/, "tokeniz").replace(/^(system|product|id)s$/, "$1");
+}
+function keywords(text) {
+  return [...new Set(searchWords(text).filter(word => !searchFiller.has(word)).map(stem))];
+}
+const translateTopics = text => translatedTopics.reduce((result, [pattern, replacement]) =>
+  result.replace(pattern, replacement), text);
+
+function readSearchFeed(feed, papers) {
   const results = [];
-  for (const match of rss.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+  const pattern = papers ? /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi : /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  for (const [, entry] of feed.matchAll(pattern)) {
     try {
-      const link = publicWebUrl(rssField(match[1], "link")).href;
-      const title = rssField(match[1], "title").slice(0, 240);
-      if (!title || results.some(row => row.url === link)) continue;
-      results.push({title, url: link, snippet: rssField(match[1], "description").slice(0, 500)});
-      if (results.length === 6) break;
+      const link = publicWebUrl(rssField(entry, papers ? "id" : "link"));
+      if (papers) {
+        if (link.hostname !== "arxiv.org" || !link.pathname.startsWith("/abs/")) continue;
+        link.protocol = "https:";
+      }
+      const title = rssField(entry, "title").replace(/\s+/g, " ").slice(0, 240);
+      if (!title || results.some(row => row.url === link.href)) continue;
+      const snippet = rssField(entry, papers ? "summary" : "description").replace(/\s+/g, " ").slice(0, 650);
+      const pdfUrl = papers ? new URL(link.pathname.replace(/^\/abs\//, "/pdf/"), link).href : undefined;
+      results.push({title, url:link.href, snippet, ...(pdfUrl && {pdfUrl})});
+      if (results.length === 25) break;
     } catch { /* Skip invalid or missing result links. */ }
   }
   return results;
 }
 
+function rankResults(results, topics, name = "") {
+  if (!topics.length) return results.slice(0, 6);
+  return results.map(result => {
+    const title = new Set(keywords(translateTopics(result.title)));
+    const snippet = new Set(keywords(translateTopics(result.snippet)));
+    const matches = topics.filter(word => title.has(word) || snippet.has(word)).length;
+    const titleMatches = topics.filter(word => title.has(word)).length;
+    const titleCoverage = titleMatches / Math.max(1, title.size);
+    const score = matches + 2 * titleMatches + titleCoverage + (name && title.has(name) ? 1 : 0);
+    return {result, matches, score};
+  }).filter(({matches}) => matches >= Math.ceil(topics.length * 0.6))
+    .sort((a, b) => b.score - a.score).slice(0, 6).map(({result}) => result);
+}
+
+export async function searchCoworkWeb({query, context = "", scope = "auto"}, options = {}) {
+  const input = [query, context].filter(Boolean).join(" ").trim();
+  const acronym = /^[A-Z][A-Z0-9-]{1,11}(?=\s|[（(：:]|$)/.exec(query.trim())?.[0].toLowerCase();
+  const translated = translateTopics(input);
+  const topics = keywords(translated);
+  const subject = topics.filter(word => word !== acronym);
+  const hasSubject = acronym && subject.length >= 2;
+  const topicWords = hasSubject ? subject : topics;
+  const academic = scope === "papers" || (scope === "auto" &&
+    /论文|生成式|检索|推荐系统|generative retrieval|recommender|academic|arxiv|paper\b|semantic[- ]ids?/.test(input.toLowerCase()));
+  let paperWarning;
+  const download = options.download || downloadCoworkPage;
+  if (academic && topicWords.length) {
+    const field = word => ["recommend", "tokeniz", "product"].includes(word) ? "all:" + word + "*" : 'all:"' + word + '"';
+    let terms = topicWords.slice(0, 7).map(field);
+    let rankingTopics = topicWords;
+    if (topicWords.includes("generative") && topicWords.includes("retrieval")) {
+      rankingTopics = ["generative", "retrieval"];
+      terms = ['ti:"generative retrieval"'];
+      if (topicWords.includes("recommend")) {
+        rankingTopics.push("recommend");
+        terms.push(field("recommend"));
+      }
+    } else if (topicWords.includes("semantic") && topicWords.includes("id")) {
+      const related = topicWords.filter(word => word !== "semantic" && word !== "id");
+      terms = ['(all:"semantic id" OR all:"semantic ids")'];
+      if (related.length) terms.push("(" + related.slice(0, 5).map(field).join(" OR ") + ")");
+    }
+    const url = new URL("/api/query", papersOrigin);
+    url.searchParams.set("search_query", terms.join(" AND "));
+    url.searchParams.set("max_results", "15");
+    try {
+      const {body} = await download(url.href, {...options, purpose: "papers"});
+      const results = rankResults(readSearchFeed(body, true), rankingTopics, acronym);
+      if (results.length || scope === "papers") return {provider: "arXiv", results};
+    } catch (error) {
+      if (scope === "papers" || options.signal?.aborted || ["notice", "policy", "tls"].includes(error.stage) ||
+        ["PROXY_AUTH", "PROXY_AUTH_SCHEME", "PROXY_TLS"].includes(error.code)) throw error;
+      paperWarning = error.code || "PAPER_SEARCH_FAILED";
+    }
+  }
+  if (scope === "papers") return {provider: "arXiv", results: []};
+  const url = new URL("/search", searchOrigin);
+  url.searchParams.set("format", "rss");
+  url.searchParams.set("q", hasSubject ? [acronym, ...subject].join(" ") : input);
+  const {body} = await download(url.href, {...options, purpose: "search"});
+  const results = rankResults(readSearchFeed(body, false), topicWords, acronym);
+  return {provider: "Bing", results, ...(paperWarning && {paperWarning}),
+    ...(!results.length && {hint: "Try a more specific query or use scope=papers for academic work."})};
+}
+
 export function coworkTools(pi, allowedTools, options = {}) {
-  const resolveRoute = desktopWebRoute(options);
-  const download = (url, signal, purpose) => downloadCoworkPage(url, {signal, resolveRoute, purpose});
+  const desktopRoute = desktopWebRoute(options);
+  let preferences = {proxyDns:"desktop", search:"auto"};
+  let preferenceLoad;
+  const studyCommand = async (action, args, signal, timeout = 8000) => {
+    const deadline = AbortSignal.timeout(timeout);
+    const response = await desktopRequest(options, "/umeko/study-tools",
+      {scope: options.studyScope, action, args}, signal ? AbortSignal.any([signal, deadline]) : deadline, 512 * 1024);
+    if (!response.ok) throw new Error(response.message || "Study Buddy could not complete the request");
+    return response;
+  };
+  const savePreferences = async (changes, signal) => {
+    preferences = await webToolPreferences(options, changes, signal);
+  };
+  const loadPreferences = async () => {
+    if (options.scope && !preferenceLoad) {
+      preferenceLoad = savePreferences({}).finally(() => {
+        preferenceLoad = undefined;
+      });
+    }
+    await preferenceLoad;
+    return preferences;
+  };
+  const routeFor = (dnsMode) => async (...args) => {
+    const route = await desktopRoute(...args);
+    return webDnsRoute(route, dnsMode, args[0]);
+  };
+  const resolveRoute = async (...args) => routeFor((await loadPreferences()).proxyDns)(...args);
+  const webOptions = (signal, ctx) => ({signal, resolveRoute,
+    confirmNotice: ctx?.hasUI
+      ? origin => ctx.ui.confirm("确认继续访问 / Continue to site",
+        origin + "\n此网站显示了网络访问提醒。是否在此次请求中点击「已知悉，继续访问」？", {signal})
+      : undefined,
+  });
+  const scopeType = Type.Union(["auto", "web", "papers"].map(scope => Type.Literal(scope)));
+  const urlType = Type.String({minLength: 1, maxLength: 2048});
   const allowed = new Set(allowedTools);
   registerCoworkLocalTools(pi, allowed, options.prepareLocalCommand, options);
-  pi.on("tool_call", event => {
-    if (!allowed.has(event.toolName)) return {block: true, reason: "This tool is outside the Cowork role's capabilities."};
-  });
+  if (!options.keepOtherTools) {
+    pi.on("tool_call", event => {
+      if (!allowed.has(event.toolName)) return {block: true, reason: "This tool is outside the Cowork role's capabilities."};
+    });
+  }
   const tools = [
-    ["web_search", "网页搜索", "Find public web sources via Bing RSS. Returns titles, URLs and snippets. Read sources with web_fetch before citing details.",
-      Type.Object({query: Type.String({minLength: 1, maxLength: 400})}), async ({query}, signal) => {
-        const url = new URL("https://www.bing.com/search");
-        url.searchParams.set("format", "rss");
-        url.searchParams.set("q", query.trim());
-        const {body} = await download(url.href, signal, "search");
-        return {provider: "Bing", results: searchResults(body)};
+    ["web_search", "网页搜索",
+      "Find relevant web sources or papers. Use scope=papers and English topic keywords for academic searches. Give an acronym its subject in context. Read cited sources with web_fetch.",
+      Type.Object({query: Type.String({minLength: 1, maxLength: 400}),
+        context: Type.Optional(Type.String({maxLength: 400})), scope: Type.Optional(scopeType)}),
+      async ({scope, ...args}, signal, ctx) => searchCoworkWeb({
+        ...args, scope: scope || (await loadPreferences()).search,
+      }, webOptions(signal, ctx))],
+    ["web_fetch", "网页读取", "Read a page's text and discover captioned images. Study Buddy can save relevant images with study_images.",
+      Type.Object({url: urlType}), async ({url}, signal, ctx) => {
+        const result = await downloadCoworkPage(url, webOptions(signal, ctx));
+        const html = isHtml(result.type);
+        const {title, text} = html ? pageText(result.body) : {title: "", text: result.body.trim()};
+        const images = html && allowed.has("study_images") ? pageImages(result.body, result.url) : undefined;
+        return {url: result.url, title, text: text.slice(0, 20000), truncated: text.length > 20000,
+          ...(images?.length ? {images} : {})};
       }],
-    ["web_fetch", "网页读取", "Read text from a public or internal web page. Returns the final URL, title and up to 20,000 characters.",
-      Type.Object({url: Type.String({minLength: 1, maxLength: 2048})}), async ({url}, signal) => {
-        const result = await download(url, signal, "fetch");
-        const {title, text} = /html/i.test(result.type) ? pageText(result.body) : {title: "", text: result.body.trim()};
-        return {url: result.url, title, text: text.slice(0, 20000), truncated: text.length > 20000};
+    ["web_tools_config", "联网工具配置",
+      "Configure shared web tool preferences and diagnose a failed URL. Successful choices are saved across Umeko sessions and restarts. Proxy endpoints, credentials and trusted CA are managed by the user in Umeko web network settings. Search scope applies to Umeko's built-in search.",
+      Type.Object({
+        proxyDns: Type.Optional(Type.Union(["desktop", "proxy", "local"].map(mode => Type.Literal(mode)),
+          {description: "Follow the desktop setting, resolve HTTPS hostnames at the configured proxy, or use local DNS."})),
+        search: Type.Optional(scopeType),
+        testUrl: Type.Optional(Type.String({minLength: 1, maxLength: 2048,
+          description: "Run the proposed route against the requested HTTP or HTTPS URL and return diagnostic stages."})),
+      }),
+      async ({proxyDns, search, testUrl}, signal) => {
+        const current = await loadPreferences();
+        const changes = {...(proxyDns !== undefined && {proxyDns}), ...(search !== undefined && {search})};
+        const next = {...current, ...changes};
+        let route;
+        const url = targetUrl(testUrl || searchOrigin, "fetch");
+        const routeDeadline = AbortSignal.timeout(2000);
+        const testRoute = routeFor(next.proxyDns);
+        try {
+          const result = await testRoute(url, signal ? AbortSignal.any([signal, routeDeadline]) : routeDeadline);
+          route = {mode: result.mode, proxy: !!result.proxy, proxyDns: !!result.proxyDns, customCA: !!result.caFile,
+            hasProxyCredentials: !!(result.proxy && new URL(result.proxy).username)};
+        } catch (error) {
+          route = {stage: error.stage || "proxy", code: error.code || "ROUTE_SERVICE"};
+        }
+        const diagnostic = testUrl ? await probeCoworkWeb({url:testUrl, signal, resolveRoute:testRoute}) : undefined;
+        const changed = Object.keys(changes).length > 0 && (!diagnostic || diagnostic.ok);
+        if (changed && options.scope) await savePreferences(changes, signal);
+        else if (changed) preferences = next;
+        return {proxyDns:preferences.proxyDns, search:preferences.search, route, diagnostic, persisted:!!options.scope && changed};
       }],
   ];
+  if (options.studyScope && allowed.has("study_install_skill")) {
+    tools.push(["study_install_skill", "安装学习助手 Skill",
+      "Check or install the approved HyperFrames Windows bundle from the Umeko skills release. Installation is shared by Study Buddy instances only. Read the returned SKILL.md and use the returned offline launcher and Node paths.",
+      Type.Object({package: Type.Literal("hyperframes"), action: Type.Union([Type.Literal("status"), Type.Literal("install")])}),
+      (args, signal) => studyCommand("skill", args, signal, 200000)]);
+  }
+  if (options.studyScope && options.referenceDir && allowed.has("study_images")) {
+    const shortText = Type.Optional(Type.String({maxLength:240}));
+    tools.push(["study_images", "学习图片素材",
+      "Search this Study Buddy topic's cached images by caption, tag or source. Label useful images after checking them. In online research, save a relevant raster image from web_fetch and keep its source and caption. Returned paths are local files to copy into a generated project's assets directory.",
+      Type.Object({action:Type.Union(["search", "label", "save"].map(value => Type.Literal(value))),
+        query:shortText, limit:Type.Optional(Type.Integer({minimum:1, maximum:30})),
+        id:Type.Optional(Type.String({maxLength:80})), url:Type.Optional(urlType),
+        source:Type.Optional(urlType), caption:shortText, label:shortText,
+        tags:Type.Optional(Type.Array(Type.String({maxLength:40}), {maxItems:12}))}),
+      async ({action, url, source, ...args}, signal, ctx) => {
+        if (action !== "save") return studyCommand("images", {action, ...args}, signal);
+        if (!url) throw new Error("An image URL is required");
+        const result = await downloadCoworkPage(url, {...webOptions(signal, ctx), purpose:"image"});
+        const directory = join(dirname(options.referenceDir), ".study-image-inbox");
+        await mkdir(directory, {recursive:true});
+        if (await realpath(directory) !== normalize(directory)) throw new Error("The image inbox has moved");
+        const path = join(directory, randomUUID() + rasterTypes.get(mime(result.type)));
+        await writeFile(path, result.body, {flag:"wx", signal});
+        try {
+          return await studyCommand("images", {action:"import", path, source:source || result.url, ...args}, signal);
+        } catch (error) {
+          await unlink(path).catch(() => {});
+          throw error;
+        }
+      }]);
+  }
   for (const [name, label, description, parameters, execute] of tools) {
     if (!allowed.has(name)) continue;
-    pi.registerTool({name, label, description, parameters, exposure: "direct", annotations: {readOnlyHint: true},
-      async execute(_id, args, signal) {
-        const result = await execute(args, signal);
+    pi.registerTool({name, label, description, parameters, exposure: "direct",
+      annotations: {readOnlyHint: name === "web_search" || name === "web_fetch"},
+      async execute(_id, args, signal, _onUpdate, ctx) {
+        const result = await execute(args, signal, ctx);
         return {content: [{type: "text", text: JSON.stringify(result)}]};
       },
     });
@@ -496,10 +814,10 @@ export function coworkTools(pi, allowedTools, options = {}) {
   if (allowed.has("web_download_pdf") && options.referenceDir) {
     pi.registerTool({name: "web_download_pdf", label: "下载论文 PDF", exposure: "direct",
       description: "Download a directly available PDF into this Study Buddy topic's reference folder. Return its local path for read_pdf_text.",
-      parameters: Type.Object({url: Type.String({minLength: 1, maxLength: 2048}),
+      parameters: Type.Object({url: urlType,
                                title: Type.Optional(Type.String({maxLength: 120}))}),
-      async execute(_id, {url, title}, signal) {
-        const result = await downloadResearchPdf(url, title, options.referenceDir, {signal, resolveRoute});
+      async execute(_id, {url, title}, signal, _onUpdate, ctx) {
+        const result = await downloadResearchPdf(url, title, options.referenceDir, webOptions(signal, ctx));
         return {content: [{type: "text", text: JSON.stringify(result)}]};
       },
     });

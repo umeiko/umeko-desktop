@@ -83,6 +83,19 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(result["choices"][0]["message"]["content"], "本机测试通过")
         self.assertEqual(self.adapter.calls[0][0], "private-original-name")
 
+    def test_hidden_model_is_unlisted_but_its_explicit_alias_still_routes(self):
+        models = self.store.data["providers"][0]["models"]
+        models[0]["hidden"] = True
+        models.append({"upstream": "other", "alias": "other"})
+        for path in ("/v1/models", "/models"):
+            self.assertEqual([row["id"] for row in json.loads(self.request(path))["data"]], ["other"])
+        result = json.loads(self.request("/v1/chat/completions", self.payload()))
+        self.assertEqual(result["choices"][0]["message"]["content"], "本机测试通过")
+        self.server.close()
+        self.server = LocalServer(self.gateway, 0, "fixture-key", private=True)
+        self.assertEqual([row["id"] for row in json.loads(self.request("/v1/models"))["data"]],
+                         ["umeko-default", "other"])
+
     def test_anthropic_completion_system_and_x_api_key(self):
         result = json.loads(self.request("/v1/messages", self.payload(system="system text", max_tokens=100), headers={"x-api-key": "fixture-key"}))
         self.assertEqual(result["content"][0]["text"], "本机测试通过")

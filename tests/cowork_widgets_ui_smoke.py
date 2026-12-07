@@ -49,7 +49,8 @@ def test():
         store.data['agent']['agentDir'] = str(agent)
         store.save()
 
-        app, engine, backend = create_application()
+        with patch('app.cowork_study.shared_app_directory', return_value=base / 'shared'):
+            app, engine, backend = create_application()
         window = engine.rootObjects()[0]
         window.resize(1320, 860)
         if sys.platform == 'darwin':
@@ -126,7 +127,8 @@ def test():
             visible = {row['name']: row for row in prop(skills_widget, 'skills')}
             assert visible['evidence-citations']['enabled']
             assert 'standard-guide' not in visible
-            assert set(prop(skills_widget, 'roots')) == {'builtin', 'bundled', 'project'}
+            assert set(prop(skills_widget, 'roots')) == {'builtin', 'bundled', 'project', 'study-shared'}
+            assert visible['frontend-slides']['enabled']
             bundled = {row['name'] for row in json.loads((ROOT / 'bundled-skills/sources.json').read_text())}
             assert bundled <= visible.keys()
             citation = visible['evidence-citations']
@@ -142,7 +144,10 @@ def test():
             copied = base / 'profile/cowork/skill-library/private-guide/SKILL.md'
             assert copied.is_file()
             assert not (workspace / '.pi/skills/private-guide').exists()
-            values = {**cowork.typeDetails('study'), 'skills': [str(copied)]}
+            defaults = cowork.typeDetails('study')
+            assert 'umeko_desktop' in defaults['tools']
+            values = {**defaults, 'skills': [str(copied)],
+                      'tools': [name for name in defaults['tools'] if name != 'umeko_desktop']}
             assert cowork.saveType(json.dumps(values)) == 'study'
             wait(lambda: any(row['name'] == 'private-guide' and row['enabled']
                             for row in prop(skills_widget, 'skills')), 'Widget did not reflect editor changes')
@@ -158,7 +163,9 @@ def test():
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Pi resource inventory')
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
-            assert set(record.resources['tools']) == set(cowork.role['tools'])
+            unavailable = {'analyze_image', 'image_gen', 'voice_gen'}
+            active = set(record.resources['tools'])
+            assert active - {'powershell'} == set(cowork.role['tools']) - unavailable - {'powershell'}
             assert {tool['name'] for group in backend.piManagement.capability_extensions()
                     for tool in group['tools'] if tool['visible']} == set(record.resources['tools'])
 
