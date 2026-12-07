@@ -11,7 +11,7 @@ DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHin
             'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
-            'showVoiceInputButton': True}
+            'showVoiceInputButton': True, 'quickWakeEnabled': True}
 
 
 def normalize(value):
@@ -23,6 +23,7 @@ def normalize(value):
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
+            'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
             'coworkEnabled': value.get('coworkEnabled') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
@@ -40,7 +41,7 @@ def validate_patch(value):
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'powerShellEnabled',
-                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton'):
+                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):

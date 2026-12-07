@@ -1,5 +1,11 @@
 .pragma library
 var strings = {
+    "快捷唤醒": "Quick wake",
+    "连按两下 Alt，把 Umeko 切到前台。": "Tap Alt twice to bring Umeko to the front.",
+    "连按两下 Option，把 Umeko 切到前台。": "Tap Option twice to bring Umeko to the front.",
+    "Wayland 会话暂不支持双击 Alt。": "Double-tap Alt is unavailable in Wayland sessions.",
+    "当前桌面环境无法启用快捷唤醒。": "Quick wake is unavailable in this desktop environment.",
+    "允许输入监控": "Allow Input Monitoring",
     "由定时任务唤醒": "Woken by a scheduled task",
     "欢迎使用 Umeko": "Welcome to Umeko",
     "添加一个供应商，即可选择模型开始聊天。": "Add a provider to choose a model and start chatting.",
