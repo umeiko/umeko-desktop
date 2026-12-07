@@ -5,17 +5,25 @@ TOOL_LABELS = {
     'web_search': ('网页搜索', 'Web search'),
     'web_fetch': ('网页读取', 'Read web pages'),
     'web_download_pdf': ('下载论文 PDF', 'Download research PDFs'),
+    'web_tools_config': ('联网工具配置', 'Web tool configuration'),
+    'study_install_skill': ('安装学习助手 Skill', 'Install Study Buddy skill'),
+    'study_images': ('学习图片素材', 'Study image assets'),
     'read': ('文件读取', 'Read files'),
     'find': ('查找文件', 'Find files'),
     'grep': ('搜索内容', 'Search files'),
     'write': ('写入文件', 'Write files'),
+    'edit': ('编辑文件', 'Edit files'),
+    'ls': ('列出目录', 'List directories'),
     'bash': ('运行命令', 'Run commands'),
     'powershell': ('PowerShell', 'PowerShell'),
+    'background_job': ('后台任务', 'Background jobs'),
     'ocr_image': ('图片文字识别', 'Image OCR'),
     'read_pdf_text': ('PDF 文字提取', 'Extract PDF text'),
     'ocr_pdf': ('PDF OCR', 'PDF OCR'),
     'analyze_image': ('辅助视觉', 'Auxiliary vision'),
     'image_gen': ('图像生成', 'Image generation'),
+    'voice_gen': ('语音合成', 'Speech generation'),
+    'umeko_desktop': ('管理 Umeko', 'Manage Umeko'),
     'video_gen': ('视频生成', 'Video generation'),
     'submit_to_chatbox': ('提交成品', 'Deliver files'),
 }
@@ -24,6 +32,7 @@ SKILL_LABELS = {
     'study-buddy-artifacts': ('学习助手产物', 'Study Buddy artifacts', 'Umeko Desktop'),
     'study-buddy-mindmap': ('学习助手思维导图', 'Study Buddy mind maps', 'Umeko Desktop'),
     'study-buddy-research': ('学习助手深度研究', 'Study Buddy deep research', 'Umeko Desktop'),
+    'study-buddy-video': ('学习助手演示视频', 'Study Buddy presentation video', 'Umeko Desktop'),
     'local-image-ocr': ('本地图像 OCR', 'Local image OCR', 'Umeko'),
     'evidence-citations': ('来源与引文', 'Grounded citations', 'Nous Research · grounded-citations'),
     'office-artifacts': ('Microsoft Office', 'Microsoft Office', 'Nous Research · microsoft-office'),
@@ -56,6 +65,13 @@ SUBAGENT_POOL = [
          context='chat', tools=['read'], skills=[]),
 ]
 
+STUDY_PROJECT_TOOLS = (
+    'read', 'write', 'read_pdf_text', 'ocr_pdf', 'web_search', 'web_fetch', 'web_download_pdf',
+    'bash', 'grep', 'web_tools_config', 'edit', 'find', 'ls', 'study_images', 'study_install_skill',
+    'image_gen', 'voice_gen', 'umeko_desktop',
+)
+STUDY_EXECUTION_TOOLS = ('background_job', 'powershell', 'submit_to_chatbox')
+
 
 def recipe(identifier, icon, tone, name, description, prompt, starters, tools=(), skills=(), context='chat',
            *, image_paths_only=False):
@@ -71,10 +87,13 @@ BUILTINS = [
            [], ('read', 'find', 'grep', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
     recipe('study', 'bulb', 'sage', ('学习助手', 'Study Buddy'),
            ('拆解难点，陪你练习和复盘。', 'Work through tricky concepts and check your understanding.'),
-           'Tutor with worked examples and short recall exercises. Start with the learner’s goal. Offer hints before revealing answers when practicing. Cite retrieved sources for factual research. Use read_pdf_text first and ocr_pdf for unreadable or scanned pages when needed. If OCR is unavailable, say which pages could not be read and ask the user to configure Auxiliary vision in Settings → Multimodal.',
+           'Tutor with worked examples and short recall exercises. Start with the learner’s goal. Offer hints before revealing answers when practicing. Cite retrieved sources for factual research. For academic searches, use web_search with scope=papers and include the subject behind an acronym. '
+           'On a network failure, use web_tools_config with testUrl to diagnose the same address. If a trusted proxy is configured and DNS fails, try proxyDns=proxy and retry after the test succeeds. For HTTP 407, report the authentication scheme and direct the user to Cowork network settings to enter the credentials. Credentials belong in desktop settings. For TLS errors, identify whether the failure is at the HTTPS proxy or the target and point to the additional CA setting if trust is missing. For an access notice, explain the requested acknowledgement. '
+           'Use read_pdf_text first and ocr_pdf for unreadable or scanned pages when needed. If OCR is unavailable, say which pages could not be read and ask the user to configure Auxiliary vision in Settings → Multimodal.',
            [('用例子讲懂一个概念', 'Teach me a concept with an example'), ('根据我的笔记出三道练习题', 'Make three practice questions from my notes')],
-           ('read', 'write', 'read_pdf_text', 'ocr_pdf', 'web_search', 'web_fetch', 'web_download_pdf'),
-           ('evidence-citations', 'study-buddy-artifacts', 'study-buddy-mindmap', 'study-buddy-research'), 'files'),
+           STUDY_PROJECT_TOOLS + STUDY_EXECUTION_TOOLS,
+           ('evidence-citations', 'study-buddy-artifacts', 'study-buddy-mindmap', 'study-buddy-research',
+            'study-buddy-video'), 'files'),
     recipe('office', 'file', 'blue', ('文档生成', 'Office creator'),
            ('制作 Word 文档、Excel 表格和 PowerPoint 演示。', 'Create Word documents, Excel workbooks and PowerPoint decks.'),
            'Use the Microsoft Office Skill to create real .docx, .xlsx, or .pptx deliverables. Infer the requested output format, inspect attachments as needed, check the finished artifact and deliver it with submit_to_chatbox.',

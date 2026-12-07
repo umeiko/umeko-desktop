@@ -9,6 +9,7 @@ Column {
     signal requestHeadersRequested()
     property bool startupSettingsReady: false
     readonly property bool coworkEnabled: backend.desktopSettings.coworkEnabled === true
+    readonly property var webNetwork: backend.cowork ? backend.cowork.webNetwork : null
     readonly property bool remoteWorkspaceEnabled: backend.desktopSettings.remoteWorkspaceEnabled === true
     onRemoteWorkspaceEnabledChanged: if (startupSettingsReady && visible && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     Component.onCompleted: {
@@ -24,8 +25,9 @@ Column {
     }
     Loader {
         id: coworkWeb
-        active: root.coworkEnabled
-        sourceComponent: CoworkWebNetworkDialog { network: backend.cowork.webNetwork }
+        active: false
+        sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }
+        onLoaded: item.open()
     }
     SectionCard {
         width: parent.width
@@ -58,12 +60,25 @@ Column {
                 }
             }
             }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        visible: !!root.webNetwork
+        RowLayout {
+            width: parent.width; spacing: 12
+            Glyph { name: "globe"; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20); color: Theme.accent }
+            Text {
+                Layout.fillWidth: true; text: I18n.t("联网工具")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+            }
             ActionButton {
                 objectName: "openCoworkWebNetwork"
-                Layout.alignment: Qt.AlignRight
-                visible: root.coworkEnabled
                 glyph: "settings"; text: I18n.t("网络设置")
-                onClicked: coworkWeb.item.open()
+                onClicked: {
+                    if (coworkWeb.item) coworkWeb.item.open()
+                    else coworkWeb.active = true
+                }
             }
         }
     }

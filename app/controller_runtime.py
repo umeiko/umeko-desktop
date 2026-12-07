@@ -121,6 +121,12 @@ class PiControllerMixin:
     def _restart_pi(self):
         if getattr(self, '_slash_commands', None):
             self._slash_commands.invalidate()
+        record = self._view
+        provider = next((row for row in self.store.data["providers"] if row["id"] == record.provider), None)
+        if not record.busy and provider and any(
+                row["alias"] == record.model and row.get("hidden") is True for row in provider["models"]):
+            record.provider = self.store.data["selectedProvider"]
+            record.model = self.store.data["selectedModel"]
         for record in self._pool.records.values():
             if not record.busy:
                 record.context_usage = {}
@@ -278,7 +284,7 @@ class PiControllerMixin:
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
             boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
-            legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
+            legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
             windowsSandbox=sandbox.policy() if sandbox is not None else {"enabled": False},
@@ -326,6 +332,8 @@ class PiControllerMixin:
             payload.update(self._cowork.runtime_config(record, agent))
             if record.initial_title and not record.file:
                 payload['initialSessionTitle'] = record.initial_title
+        elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
+            payload['webToolScope'] = self._cowork.webNetwork.coding_scope
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
@@ -689,7 +697,10 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
+            was_active = record.subagents_active
             self._subagents.handle(record, event)
+            if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
+                self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
             if archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)

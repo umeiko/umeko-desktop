@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app.gateway import Gateway, LocalServer
-from app.model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members
+from app.model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, settings
 
 
 class ModelGroupTests(unittest.TestCase):
@@ -73,6 +73,16 @@ class ModelGroupTests(unittest.TestCase):
                          [("primary", "high", "Bearer primary-secret"), ("backup", "vendor-level", "Bearer backup-secret")])
         self.assertEqual(self.calls[0][0]["messages"], self.calls[1][0]["messages"])
         self.assertNotIn(GROUP_MODEL, [row["id"] for row in self.gateway.models()])
+
+    def test_hidden_model_is_not_addable_and_keeps_its_existing_group_route(self):
+        data = self.gateway.store.data
+        data["providers"][0]["models"][0]["hidden"] = True
+        group = settings(data)
+        self.assertEqual([row["model"] for row in group["choices"]], ["backup"])
+        self.assertTrue(group["members"][0]["available"])
+        with self.request() as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual([body["model"] for body, _ in self.calls], ["primary"])
 
     def test_round_robin_rotates_requests_and_still_fails_over(self):
         self.gateway.store.data["modelGroup"]["routing"] = "round-robin"

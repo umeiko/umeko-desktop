@@ -169,6 +169,8 @@ def test():
             click('coworkOption_' + mcp_option)
             click('coworkToolGroup_bundled')
             search.setProperty('text', '管理 Umeko')
+            assert find('coworkOption_umeko_desktop').property('checked')
+            click('coworkOption_umeko_desktop')
             assert not find('coworkOption_umeko_desktop').property('checked')
             click('coworkOption_umeko_desktop')
             click('coworkSubagentsTab')

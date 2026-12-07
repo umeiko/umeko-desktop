@@ -24,7 +24,7 @@ class PetAssistantTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.host = Host(Path(self.temp.name))
-        self.host.gateway = SimpleNamespace(models=lambda:[{'id':'fixture-model'}])
+        self.host.gateway = SimpleNamespace(models=lambda **_: [{'id':'fixture-model'}])
         self.host._pool.retire = Mock()
         self.host._command_pi = Mock(return_value=True)
         settings = self.host.store.directory / 'desktop-plugins/settings.json'

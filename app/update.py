@@ -310,6 +310,7 @@ class UpdateInstaller(QObject):
         self.buffer = b''
         self.job = {}
         self.terminal_status = None
+        self.closing = False
         self.process = manage_qprocess(QProcess(self))
         self.process.setProcessEnvironment(update_environment())
         self.process.readyReadStandardOutput.connect(self.consume)
@@ -338,7 +339,8 @@ class UpdateInstaller(QObject):
                 self.worker.finished.connect(self.migration_finished)
                 self.worker.start()
                 return
-            self.process.start(node_executable(), [str(self.root / 'runtime/update-engine.mjs'), 'install', str(self.job_file)])
+            self.process.start(node_executable(), [str(self.root / 'runtime/update-engine.mjs'),
+                                                   'install', str(self.job_file), '--interactive'])
         except (OSError, ValueError, RuntimeError) as error:
             self.set_error(str(error))
 
@@ -386,10 +388,27 @@ class UpdateInstaller(QObject):
             self._status = self.terminal_status; self.changed.emit()
         if (code or exit_status != QProcess.NormalExit or not self.terminal_status) and self._status['state'] != 'error':
             self.set_error('安装中断。旧版本备份和安装日志已保留。')
+        if self.closing:
+            QGuiApplication.instance().quit()
+
+    @Slot()
+    def retry(self):
+        if self._status['state'] != 'blocked' or self.process.state() != QProcess.Running:
+            return
+        self._status = dict(state='installing', progress=0.9)
+        self.changed.emit()
+        if self.process.write(b'retry\n') < 0:
+            self.process.closeWriteChannel()
 
     @Slot()
     def finish(self):
         state = self._status['state']
+        if state == 'blocked':
+            self.closing = True
+            self._status = dict(state='finishing', progress=-1)
+            self.changed.emit()
+            self.process.closeWriteChannel()
+            return
         if state == 'error' and not self.canReturn:
             QGuiApplication.instance().quit(); return
         if state not in ('complete', 'error'): return
