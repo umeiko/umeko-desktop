@@ -14,10 +14,12 @@ ApplicationWindow {
     readonly property bool english: installer.language === "en"
     readonly property bool migrating: installer.migration === true
     readonly property bool settled: state === "complete" || state === "error"
+    readonly property bool blocked: state === "blocked"
     readonly property string statusText: {
         switch (state) {
         case "complete": return installer.status.launchError || (migrating
             ? (english ? "Migration complete" : "迁移完成") : (english ? "Installed" : "安装完成"))
+        case "blocked":
         case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
         case "waiting": return english ? "Waiting for Umeko…" : "等待退出…"
         case "scanning": return english ? "Scanning data…" : "正在读取目录…"
@@ -27,7 +29,26 @@ ApplicationWindow {
         default: return english ? "Installing…" : "安装中…"
         }
     }
-    onClosing: function(close) { close.accepted = settled }
+    onClosing: function(close) {
+        close.accepted = settled
+        if (blocked) installer.finish()
+    }
+    component InstallerButton: Button {
+        property bool primary: true
+        Layout.preferredWidth: 112
+        implicitHeight: 36
+        background: Rectangle {
+            radius: 7
+            border.width: parent.primary ? 0 : 1
+            border.color: "#d6e0ed"
+            color: parent.primary ? (parent.down ? "#436aa9" : parent.hovered ? "#5d85c4" : "#527bbd")
+                                  : parent.down || parent.hovered ? "#eaf0f8" : "transparent"
+        }
+        contentItem: Text {
+            text: parent.text; color: parent.primary ? "white" : "#354862"; font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+        }
+    }
     ColumnLayout {
         id: content
         anchors.centerIn: parent
@@ -52,14 +73,14 @@ ApplicationWindow {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap; textFormat: Text.PlainText
-            color: window.state === "error" ? "#b94d5b" : "#354862"
+            color: window.state === "error" || window.blocked ? "#b94d5b" : "#354862"
             font.pixelSize: 14
         }
         ProgressBar {
             id: progress
             objectName: "installerProgress"
             Layout.fillWidth: true
-            visible: window.state !== "error"
+            visible: window.state !== "error" && !window.blocked
             from: 0; to: 1
             value: Math.max(0, installer.status.progress || 0)
             indeterminate: !window.settled && (installer.status.progress === undefined || installer.status.progress < 0)
@@ -75,19 +96,23 @@ ApplicationWindow {
                 }
             }
         }
-        Button {
-            objectName: "finishInstallationButton"
+        RowLayout {
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 112; implicitHeight: 36
-            visible: window.settled; enabled: window.settled
-            text: window.state === "complete" ? (window.english ? "Launch" : "启动")
-                  : installer.canReturn === true ? (window.english ? "Return to Umeko" : "返回 Umeko")
-                  : (window.english ? "Close" : "关闭")
-            onClicked: installer.finish()
-            background: Rectangle { radius: 7; color: parent.down ? "#436aa9" : parent.hovered ? "#5d85c4" : "#527bbd" }
-            contentItem: Text {
-                text: parent.text; color: "white"; font.pixelSize: 13
-                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            spacing: 12
+            visible: window.settled || window.blocked
+            InstallerButton {
+                objectName: "finishInstallationButton"
+                primary: !window.blocked
+                text: window.state === "complete" ? (window.english ? "Launch" : "启动")
+                      : installer.canReturn === true ? (window.english ? "Return to Umeko" : "返回 Umeko")
+                      : (window.english ? "Close" : "关闭")
+                onClicked: installer.finish()
+            }
+            InstallerButton {
+                objectName: "retryInstallationButton"
+                visible: window.blocked
+                text: window.english ? "Retry" : "重试"
+                onClicked: installer.retry()
             }
         }
     }

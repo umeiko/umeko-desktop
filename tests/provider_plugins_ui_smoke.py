@@ -147,6 +147,37 @@ try:
     assert backend.providerPlugins.rows[0]["models"][0]["alias"] == "offline-alias"
     assert settings.property("tab") == 0
     assert backend.gateway.complete("offline-alias", [{"role":"user","content":"hello"}]).text == "Echo: hello"
+    add = "addPluginAccount_" + plugin["id"] + "_" + plugin["version"]
+    uninstall = "uninstallPlugin_" + plugin["id"] + "_" + plugin["version"]
+    with backend.providerPlugins._lease(provider_id):
+        QTest.qWait(40)
+        assert item(add).isEnabled() and not item(uninstall).isEnabled()
+        click(add)
+        assert len(backend.providerPlugins.rows) == 2
+        assert not item(uninstall).isEnabled()
+    uninstall_button = item(uninstall)
+    QTest.qWait(40)
+    assert item(uninstall) is uninstall_button and uninstall_button.isEnabled()
+    record = backend._view
+    record.provider, record.phase = provider_id, "running"
+    backend.chatChanged.emit()
+    assert item(add).isEnabled() and not uninstall_button.isEnabled()
+    record.phase = "idle"
+    backend.chatChanged.emit()
+    assert uninstall_button.isEnabled()
+    backend.providerPlugins.remove(backend.providerPlugins.rows[-1]["id"])
+
+    click("managePluginModels_" + provider_id)
+    assert not item("pluginModelHidden_0").property("checked")
+    click("pluginModelHidden_0")
+    click("savePluginModelsButton")
+    assert backend.providerPlugins.rows[0]["models"][0]["hidden"]
+    assert not backend.gateway.models() and not backend.config["selectedModel"]
+    click("managePluginModels_" + provider_id)
+    assert item("pluginModelHidden_0").property("checked")
+    click("pluginModelHidden_0")
+    click("savePluginModelsButton")
+    assert backend.config["selectedModel"] == "offline-alias"
     for kind, expected in (("sdk", "umeko_provider_sdk/__init__.py"), ("skill", "develop-umeko-provider/SKILL.md")):
         destination = archive.with_name(kind + ".zip")
         assert backend.providerPlugins.exportResource(kind, QUrl.fromLocalFile(str(destination)).toString())

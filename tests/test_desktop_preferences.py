@@ -99,34 +99,42 @@ class DesktopPreferencesTests(unittest.TestCase):
                       {'composerSuggestions': 'false'}, {'showVoiceInputButton': 'false'}):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_patch(value)
 
-    def test_graphics_compatibility_applies_from_saved_settings_on_windows_startup(self):
-        variable = 'QT_D3D_NO_VBLANK_THREAD'
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
-            os.environ.pop(variable, None)
-            controller = Controller(ROOT)
-            try:
-                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
-                result = controller._umeko_control.execute(
-                    {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': True}}})
-                self.assertFalse(result['ok'])
-                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
-                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":true}'))
-                self.assertNotIn(variable, os.environ)
-                with patch('app.desktop_preferences.sys.platform', 'linux'):
-                    configure_graphics(startup_settings())
-                    self.assertNotIn(variable, os.environ)
-                with patch('app.desktop_preferences.sys.platform', 'win32'):
-                    configure_graphics(startup_settings())
-                    self.assertEqual(os.environ.pop(variable), '1')
-                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":false}'))
-                with patch('app.desktop_preferences.sys.platform', 'win32'):
-                    configure_graphics(startup_settings())
-                    self.assertNotIn(variable, os.environ)
-                    os.environ[variable] = '1'
-                    configure_graphics(startup_settings())
-                    self.assertEqual(os.environ[variable], '1')
-            finally:
-                controller.close()
+    def test_windows_renders_qt_quick_on_the_gui_thread_unless_the_environment_chooses(self):
+        cases = [('win32', None, 'basic'), ('win32', '', 'basic'), ('win32', 'threaded', 'threaded'),
+                 ('win32', 'basic', 'basic'), ('linux', None, None), ('darwin', None, None), ('linux', '', '')]
+        for platform, initial, expected in cases:
+            with self.subTest(platform=platform, initial=initial), patch.dict(os.environ, {}),                     patch('app.desktop_preferences.sys.platform', platform):
+                os.environ.pop('QSG_RENDER_LOOP', None)
+                os.environ.pop('QT_D3D_NO_VBLANK_THREAD', None)
+                if initial is not None:
+                    os.environ['QSG_RENDER_LOOP'] = initial
+                self.assertEqual(configure_graphics(dict(DEFAULTS)), expected or '')
+                self.assertEqual(os.environ.get('QSG_RENDER_LOOP'), expected)
+                self.assertNotIn('QT_D3D_NO_VBLANK_THREAD', os.environ)
+
+    def test_saved_graphics_compatibility_key_from_older_versions_loads_and_is_dropped(self):
+        for saved in (True, False):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as temp,                     patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+                path = Path(temp) / 'settings.json'
+                path.write_text(json.dumps({'desktop': {'disableDxgiVblankThread': saved, 'chatWidthHints': False}}))
+                self.assertEqual(startup_settings(), {**DEFAULTS, 'chatWidthHints': False})
+                controller = Controller(ROOT)
+                try:
+                    toasts = QSignalSpy(controller.toast)
+                    self.assertEqual(controller.desktopSettings, {**DEFAULTS, 'chatWidthHints': False})
+                    self.assertTrue(controller.saveDesktopSettings('{"composerSuggestions":false}'))
+                    self.assertNotIn('disableDxgiVblankThread', json.loads(path.read_text())['desktop'])
+                    result = controller._umeko_control.execute(
+                        {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': saved}}})
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(toasts.count(), 0)
+                finally:
+                    controller.close()
+
+    def test_settings_page_has_no_graphics_compatibility_toggle(self):
+        qml = (ROOT / 'app/qml/DesktopSettings.qml').read_text(encoding='utf-8')
+        self.assertNotIn('desktopGraphicsCompatibility', qml)
+        self.assertNotIn('disableDxgiVblankThread', qml)
 
     def test_partial_settings_hot_update_without_retiring_running_session(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):

@@ -11,17 +11,19 @@ from time import monotonic
 from urllib.parse import quote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from PySide6.QtCore import QLockFile, QObject, Property, QUrl, Signal, Slot
 from PySide6.QtNetwork import QNetworkProxy, QNetworkProxyFactory, QNetworkProxyQuery
 
 from umeko_provider_sdk.network import validate_ca_file
 
 from .pi_runtime import CREATE_NO_WINDOW, node_environment, node_executable
+from .platform_support import shared_app_directory
 from .storage import protect
 
 _DEFAULTS = {'mode': 'system', 'proxy': '', 'caFile': '', 'username': '', 'credential': ''}
 _PROXY_SCHEMES = {'http', 'https', 'socks5', 'socks5h'}
 _PDF_ROUTES = {'proxy-ip', 'proxy-dns', 'direct'}
+_TOOL_PREFERENCES = {'proxyDns': ('desktop', 'proxy', 'local'), 'search': ('auto', 'web', 'papers')}
 
 
 def _endpoint(value, schemes):
@@ -97,12 +99,14 @@ class CoworkWeb(QObject):
         self.b = cowork.b
         # The general Pi gateway token cannot request Cowork proxy credentials.
         self.scope = secrets.token_urlsafe(32)
+        self.coding_scope = secrets.token_urlsafe(32)
         self._probe = None
         self._probe_result = {}
         self._saved = self._preferences(self.b.store.data.get('coworkWebNetwork', {}))
         self._secrets = {}
         self._pdf_routes = OrderedDict()
         self._pdf_routes_lock = Lock()
+        self._tool_preferences_file = shared_app_directory().resolve() / 'cowork-web-tools.json'
         self.b.jobDone.connect(self._finished)
         self.b.private_server.cowork_web_route = self.route
 
@@ -195,6 +199,43 @@ class CoworkWeb(QObject):
                 self._pdf_routes.move_to_end(key)
         return {'pdfRouteKey': key, 'preferredPdfRoute': saved[0] if saved else ''}
 
+    def _agent_preferences(self, changes):
+        if not isinstance(changes, dict) or any(key not in _TOOL_PREFERENCES or value not in _TOOL_PREFERENCES[key]
+                                                for key, value in changes.items()):
+            return {'ok': False, 'message': 'Invalid web tool preferences'}
+        path = self._tool_preferences_file
+        if not changes:
+            return {'ok': True, 'toolPreferences': self._read_agent_preferences()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(path.with_suffix('.lock')))
+        if not lock.tryLock(2500):
+            return {'ok': False, 'message': 'The global web settings are in use. Retry in a moment'}
+        try:
+            previous = self._read_agent_preferences()
+            values = {**previous, **changes}
+            if values != previous:
+                temporary = path.with_suffix('.tmp')
+                if path.resolve() != path or temporary.resolve() != temporary:
+                    return {'ok': False, 'message': 'The web settings file is redirected'}
+                temporary.write_text(json.dumps(values), encoding='utf-8')
+                temporary.replace(path)
+            return {'ok': True, 'toolPreferences': values}
+        finally:
+            lock.unlock()
+
+    def _read_agent_preferences(self):
+        defaults = {key: choices[0] for key, choices in _TOOL_PREFERENCES.items()}
+        path = self._tool_preferences_file
+        try:
+            if path.resolve() == path and path.stat().st_size <= 4096:
+                saved = json.loads(path.read_text(encoding='utf-8'))
+                if isinstance(saved, dict):
+                    defaults.update({key: value for key, value in saved.items()
+                                     if key in _TOOL_PREFERENCES and value in _TOOL_PREFERENCES[key]})
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return defaults
+
     def route(self, body):
         if not isinstance(body, dict) or not isinstance(body.get('scope'), str):
             return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Invalid Cowork network scope'}
@@ -202,8 +243,13 @@ class CoworkWeb(QObject):
         probe = self._probe
         if probe and token == probe[0]:
             value, password = probe[1:3]
-        elif token == self.scope and self.b.store.data['desktop'].get('coworkEnabled'):
+        elif token == self.coding_scope or (token == self.scope and self.b.store.data['desktop'].get('coworkEnabled')):
             value, password = self._saved, ''
+            if 'toolPreferences' in body:
+                try:
+                    return self._agent_preferences(body['toolPreferences'])
+                except (OSError, RuntimeError):
+                    return {'ok': False, 'message': 'Could not save the global web tool settings'}
         else:
             return {'ok': False, 'code': 'ROUTE_SCOPE', 'message': 'Cowork network scope is unavailable'}
         try:

@@ -12,6 +12,7 @@ Popup {
     property string skillTypeId: ""
     property var selectedTools: []
     property var selectedSkills: []
+    property var studyResourceIds: []
     property var subagentOverrides: []
     property var hiddenSubagents: []
     readonly property var subagentPool: service.subagentTemplates.filter(row => !hiddenSubagents.includes(row.id))
@@ -46,6 +47,7 @@ Popup {
         instructions.text = role.prompt || ""
         selectedSkills = (role.skills || []).slice()
         selectedTools = (role.tools || ["read"]).slice()
+        studyResourceIds = (role.studyResourceIds || []).slice()
         subagentOverrides = (role.subagents || []).slice()
         hiddenSubagents = (role.hiddenSubagents || []).slice()
         typeSkillsPicker.group = "bundled"
@@ -55,7 +57,7 @@ Popup {
         const created = !typeId
         const id = service.saveType(JSON.stringify({id:skillTypeId, name:nameField.text, description:descriptionField.text,
             prompt:instructions.text, context:contextChoice.currentValue, tools:selectedTools, skills:selectedSkills,
-            subagents:subagentOverrides, hiddenSubagents:hiddenSubagents}))
+            studyResourceIds:studyResourceIds, subagents:subagentOverrides, hiddenSubagents:hiddenSubagents}))
         saveFailed = !id
         if (id) {
             close()
@@ -279,6 +281,7 @@ Popup {
             text: root.service.mcpBusy ? root.tr("正在读取 MCP 工具…", "Reading MCP tools…")
                 : root.service.mcpError || root.service.mcpServers.map(server => server.name + " · " +
                     (server.state === "connected" ? server.count + root.tr(" 个工具", " tools")
+                    : server.state === "builtin" ? root.tr("学习助手内置", "Bundled with Study Buddy")
                     : server.state === "disabled" ? root.tr("已停用", "Disabled")
                     : server.state === "needs-auth" ? root.tr("需要认证", "Authentication required")
                     : root.tr("暂时无法连接", "Unavailable"))).join("  •  ")
@@ -468,7 +471,7 @@ Popup {
                     onSelectionUpdated: values => childEditor.draft = Object.assign({}, childEditor.draft, {tools:values})
                 }
                 CapabilityPicker {
-                    options: root.service.skillOptions; selection: childEditor.draft.skills; groupKind: "skills"
+                    options: root.service.skillOptions.filter(row => !row.studyManaged); selection: childEditor.draft.skills; groupKind: "skills"
                     onSelectionUpdated: values => childEditor.draft = Object.assign({}, childEditor.draft, {skills:values})
                 }
                 ColumnLayout {

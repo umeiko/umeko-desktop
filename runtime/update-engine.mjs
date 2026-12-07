@@ -87,7 +87,14 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
       connect.on('error',e=>{clearTimeout(timer);reject(e);});
       connect.on('connect',(res,socket,head)=>{
         clearTimeout(timer);
-        if(res.statusCode!==200){socket.destroy();reject(Object.assign(Error(`系统代理返回 HTTP ${res.statusCode}`),{code:'PROXY',proxyStatus:res.statusCode,retryable:false}));return;}
+        if(res.statusCode!==200){
+          socket.destroy();
+          const authSchemes = [...new Set(Array.from(String(res.headers['proxy-authenticate'] || '')
+            .matchAll(/(?:^|,)\s*(Basic|Digest|Negotiate|NTLM)\b/gi), match => match[1].toLowerCase()))];
+          reject(Object.assign(Error(`系统代理返回 HTTP ${res.statusCode}`),
+            {code:'PROXY',proxyStatus:res.statusCode,authSchemes,retryable:false}));
+          return;
+        }
         if(head.length)socket.unshift(head);
         resolve(socket);
       });
@@ -638,32 +645,49 @@ export async function windowsProcessGuard(job, jobFile) {
   };
 }
 
-export async function renameRetry(source, target, {guard, language} = {}) {
+export async function renameRetry(source, target, {guard, language, onBlocked} = {}) {
   for (let attempt = 0; ; attempt++) {
     try {await fsp.rename(source,target); return;}
     catch (error) {
       if (!['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
-      if (attempt >= 30) {
-        if (guard) {
-          const names = await guard.blockers().catch(() => []);
-          error.message = language === 'en' ? (names.length ?
-            `The installation folder is being used by: ${names.join(', ')}. Close them and try again.` :
-            'The installation folder is being used by another program. Restart your computer before updating again.') : (names.length ?
-            `安装目录正被这些程序使用：${names.join('、')}。请关闭它们后重试。` :
-            '安装目录正被其他程序使用，请重启电脑后再更新。');
-        }
-        throw error;
+      if (attempt < 30) {
+        await sleep(200);
+        continue;
       }
-      await sleep(200);
+      if (guard || onBlocked) {
+        const names = guard ? await guard.blockers().catch(() => []) : [];
+        error.message = language === 'en' ? (names.length ?
+          `The installation folder is being used by: ${names.join(', ')}. Close them and try again.` :
+          'The installation folder is being used by another program. Close it and try again.') : (names.length ?
+          `安装目录正被这些程序使用：${names.join('、')}。请关闭它们后重试。` :
+          '安装目录正被其他程序使用，请关闭占用程序后重试。');
+      }
+      if (!await onBlocked?.(error)) throw error;
+      attempt = -1;
     }
   }
 }
+async function waitForInstallRetry(error) {
+  const input = createInterface({input:process.stdin});
+  try {
+    status('blocked',error.message);
+    for await (const line of input) {
+      if (line !== 'retry') continue;
+      status('installing','正在安装新版本…',0.9);
+      return true;
+    }
+    return false;
+  } finally {
+    input.close();
+  }
+}
+
 export async function install(job, jobFile, options = {}) {
   const guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
-  try {await installWithGuard(job,jobFile,guard);}
+  try {await installWithGuard(job,jobFile,guard,options.onBlocked);}
   finally {await guard?.close();}
 }
-async function installWithGuard(job, jobFile, guard) {
+async function installWithGuard(job, jobFile, guard, onBlocked) {
   // The UI creates this marker only after it has loaded successfully. The parent
   // quits only after seeing it, so a failed helper launch never closes the app.
   status('waiting','正在等待主程序与所有 agent 退出…');
@@ -713,7 +737,8 @@ async function installWithGuard(job, jobFile, guard) {
     }
     backup = installDir + '.previous-' + randomUUID();
     status('installing','正在安装新版本…',0.9);
-    await renameRetry(installDir,backup,renameOptions); moved = true;
+    // Wait for a manual retry only while the old installation is still intact.
+    await renameRetry(installDir,backup,{...renameOptions,onBlocked}); moved = true;
     try {await renameRetry(payload,installDir,renameOptions); activated = true;}
     catch (error) {await renameRetry(backup,installDir,renameOptions); moved = false; throw error;}
     await writeJSON(jobFile + '.result',{backup,stage,installDir,version:job.version});
@@ -739,7 +764,7 @@ async function cleanup(job, jobFile) {
 
 if (import.meta.main) {
   try {
-    const [mode, jobFile] = process.argv.slice(2);
+    const [mode, jobFile, flag] = process.argv.slice(2);
     if(mode==='metadata') {
       if(!/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(jobFile))throw Error('版本检查地址无效');
       const response=await request(jobFile), chunks=[];let size=0;
@@ -759,7 +784,7 @@ if (import.meta.main) {
       finally {process.stdin.removeListener('data',input);process.stdin.pause();}
     }
     else if (mode === 'prepare') await prepare(job,jobFile);
-    else if (mode === 'install') await install(job,jobFile);
+    else if (mode === 'install') await install(job,jobFile,{onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined});
     else if (mode === 'cleanup') await cleanup(job,jobFile);
     else if (mode === 'cleanup-startup') await cleanupStartup(job);
     else throw Error('未知更新操作');

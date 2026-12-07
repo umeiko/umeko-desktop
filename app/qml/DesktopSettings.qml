@@ -9,6 +9,7 @@ Column {
     signal requestHeadersRequested()
     property bool startupSettingsReady: false
     readonly property bool coworkEnabled: backend.desktopSettings.coworkEnabled === true
+    readonly property var webNetwork: backend.cowork ? backend.cowork.webNetwork : null
     readonly property bool remoteWorkspaceEnabled: backend.desktopSettings.remoteWorkspaceEnabled === true
     onRemoteWorkspaceEnabledChanged: if (startupSettingsReady && visible && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     Component.onCompleted: {
@@ -24,8 +25,9 @@ Column {
     }
     Loader {
         id: coworkWeb
-        active: root.coworkEnabled
-        sourceComponent: CoworkWebNetworkDialog { network: backend.cowork.webNetwork }
+        active: false
+        sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }
+        onLoaded: item.open()
     }
     SectionCard {
         width: parent.width
@@ -58,12 +60,25 @@ Column {
                 }
             }
             }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        visible: !!root.webNetwork
+        RowLayout {
+            width: parent.width; spacing: 12
+            Glyph { name: "globe"; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20); color: Theme.accent }
+            Text {
+                Layout.fillWidth: true; text: I18n.t("联网工具")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+            }
             ActionButton {
                 objectName: "openCoworkWebNetwork"
-                Layout.alignment: Qt.AlignRight
-                visible: root.coworkEnabled
                 glyph: "settings"; text: I18n.t("网络设置")
-                onClicked: coworkWeb.item.open()
+                onClicked: {
+                    if (coworkWeb.item) coworkWeb.item.open()
+                    else coworkWeb.active = true
+                }
             }
         }
     }
@@ -296,44 +311,6 @@ Column {
                     const value = checked
                     checked = Qt.binding(function() { return backend.desktopSettings.showVoiceInputButton !== false })
                     backend.saveDesktopSettings(JSON.stringify({showVoiceInputButton:value}))
-                }
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        visible: Qt.platform.os === "windows"
-        RowLayout {
-            width: parent.width
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("Windows 图形兼容模式")
-                    color: Theme.ink
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13)
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("用于排查桌宠或锁屏恢复后的窗口卡死。从托盘退出 Umeko 并重新打开后生效。")
-                    color: Theme.muted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
-                    wrapMode: Text.Wrap
-                }
-            }
-            Toggle {
-                objectName: "desktopGraphicsCompatibility"
-                checked: backend.desktopSettings.disableDxgiVblankThread === true
-                Accessible.name: I18n.t("Windows 图形兼容模式")
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(function() { return backend.desktopSettings.disableDxgiVblankThread === true })
-                    backend.saveDesktopSettings(JSON.stringify({disableDxgiVblankThread: value}))
                 }
             }
         }

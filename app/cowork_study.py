@@ -5,31 +5,39 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 from collections import OrderedDict
 from html import unescape
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Lock
 from uuid import uuid4
 
-from PySide6.QtCore import QFile, QObject, Property, QUrl, Signal, Slot
+from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from .document_preview import DocumentPreview, document_kind
 from .message_attachments import attachment_prompt
+from .platform_support import shared_app_directory
 from .static_preview import HTML_LIMIT
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
+from .study_slides import PROJECT_TYPES, build_presentation, project_directory
+from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, installed_hyperframes
+from .study_images import StudyImages
 from .webview import configuration
 
 
 LABELS = {
     'note': ('参考资料', 'Reference'), 'slides': ('演示文稿', 'Presentation'), 'map': ('思维导图', 'Mind map'),
     'report': ('报告', 'Report'), 'quiz': ('测验', 'Quiz'),
-    'research': ('深度研究', 'Deep research'),
+    'research': ('深度研究', 'Deep research'), 'video': ('演示视频生成', 'Presentation video'),
 }
 ARTIFACT_SKILL = 'study-buddy-artifacts'
 MINDMAP_SKILL = 'study-buddy-mindmap'
 RESEARCH_SKILL = 'study-buddy-research'
+VIDEO_SKILL = 'study-buddy-video'
 STATE_LIMIT = 2 * 1024 * 1024
 IMAGE_TYPES = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
 HTML_KINDS = {'slides', 'map', 'report', 'research'}
@@ -41,7 +49,9 @@ OPTIONS = {
     'report': {'length': ('brief', 'standard', 'detailed'), 'audience': ('general', 'student', 'technical')},
     'quiz': {'count': (4, 6, 10, 15), 'difficulty': ('easy', 'medium', 'hard'), 'images': ('off', 'on')},
     'research': {'depth': ('standard', 'extended'), 'scope': ('web', 'files')},
+    'video': {'seconds': (15, 30, 60, 90)},
 }
+PROJECTS = {kind: (suffix, entry) for suffix, (kind, entry) in PROJECT_TYPES.items()}
 QUIZ_SCHEMA = (
     'Write UTF-8 JSON with version: 1, title, and questions. Every question has type, question, and explanation. '
     'For single/multiple, add options (2 to 6 strings), answers (unique zero-based correct indices; exactly one '
@@ -71,6 +81,21 @@ def folder(root, name):
 def copy_reference(path, directory):
     if path.parent == directory:
         return path
+    project = project_directory(path)
+    if project:
+        if project.parent == directory:
+            return path
+        for index in range(1, 1001):
+            name = project.name if index == 1 else f'{project.stem} ({index}){project.suffix}'
+            target = directory / name
+            if target.exists() or target.is_symlink():
+                continue
+            with TemporaryDirectory(dir=directory, prefix='.import-slides-') as temporary:
+                staging = Path(temporary) / target.name
+                shutil.copytree(project, staging, symlinks=True)
+                staging.rename(target)
+            return target / path.name
+        raise OSError('Too many reference presentations with the same name')
     for index in range(1, 1001):
         name = path.name if index == 1 else f'{path.stem} ({index}){path.suffix}'
         target = directory / name
@@ -110,6 +135,8 @@ def valid_options(kind, options):
 
 class CoworkStudy(QObject):
     changed = Signal()
+    imageRequest = Signal(object)
+    skillsInstalled = Signal()
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -119,11 +146,21 @@ class CoworkStudy(QObject):
         self._pending = {}
         self._imports = {}
         self._refreshes = {}
+        self._refresh_again = set()
+        self._scopes = OrderedDict()
+        self._scope_lock = Lock()
+        self._skill_library = shared_app_directory().resolve() / 'study-skills'
+        self._images = StudyImages(self)
+        self._image_workspace = None
+        self.imageRequest.connect(self._image_request, Qt.QueuedConnection)
+        self.skillsInstalled.connect(cowork.studySkillsInstalled, Qt.QueuedConnection)
+        self.b.private_server.study_tools_route = self._tool_route
         self._preview = DocumentPreview(self)
         cowork.changed.connect(self._on_instance)
         self.b.viewChanged.connect(self._on_instance)
         self.b.jobDone.connect(self._on_import)
         self.b.jobDone.connect(self._on_refresh)
+        self.b.jobDone.connect(self._on_presentation)
         self.b._pool.event.connect(self._on_agent_event)
 
     def _text(self, zh, en):
@@ -140,6 +177,86 @@ class CoworkStudy(QObject):
     @Property(QObject, constant=True)
     def preview(self):
         return self._preview
+
+    @Property(QObject, constant=True)
+    def images(self):
+        return self._images
+
+    @Slot()
+    def refreshImages(self):
+        self._current(self._images.refresh)
+
+    def scope(self, record, skills_enabled):
+        identifier = record.cowork
+        if self.cowork.profiles.get(identifier, {}).get('typeId') != 'study':
+            return ''
+        try:
+            workspace = self._workspace(identifier, record.workspace)
+        except (OSError, ValueError, RuntimeError):
+            return ''
+        with self._scope_lock:
+            key = (identifier, workspace, skills_enabled)
+            if key not in self._scopes:
+                self._scopes[key] = secrets.token_urlsafe(32)
+            self._scopes.move_to_end(key)
+            if len(self._scopes) > 512:
+                self._scopes.popitem(last=False)
+            return self._scopes[key]
+
+    def installed_skill_paths(self):
+        return installed_hyperframes(self._skill_library).get('skills', [])
+
+    def shared_skill_root(self):
+        return self._skill_library / ('hyperframes-' + HYPERFRAMES_VERSION)
+
+    def _image_request(self, request):
+        workspace, body, event, response = request
+        if not self.b._closing and not event.is_set():
+            try:
+                response.update(self._images.agent(workspace, body))
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                response.update(ok=False, message='The image library could not complete the request')
+        event.set()
+
+    def _tool_route(self, body):
+        token = body.get('scope') if isinstance(body, dict) else None
+        with self._scope_lock:
+            match = next((key for key, secret in self._scopes.items() if token == secret), None)
+        if not match or self.b._closing or not self.b.store.data['desktop'].get('coworkEnabled'):
+            return {'ok': False, 'message': 'Study Buddy is unavailable'}
+        identifier, workspace, skills_enabled = match
+        if self.cowork.profiles.get(identifier, {}).get('typeId') != 'study' or workspace.resolve() != workspace:
+            return {'ok': False, 'message': 'Study Buddy is unavailable'}
+        action, args = body.get('action'), body.get('args', {})
+        try:
+            if action == 'skill' and skills_enabled and isinstance(args, dict) and args.get('package') == 'hyperframes':
+                if args.get('action') == 'status':
+                    result = installed_hyperframes(self._skill_library) or {'installed': False}
+                elif args.get('action') == 'install':
+                    was_installed = bool(installed_hyperframes(self._skill_library))
+                    result = ensure_hyperframes(self._skill_library, lambda url: self.cowork.webNetwork.route(
+                        {'scope': self.cowork.webNetwork.scope, 'url': url}))
+                    if result['installed'] and not was_installed:
+                        self.skillsInstalled.emit()
+                else:
+                    raise ValueError('Unknown installation action')
+                if result['installed']:
+                    from .pi_runtime import node_executable
+                    result['node'] = node_executable()
+                return {'ok': True, **result}
+            if action == 'images' and isinstance(args, dict):
+                event = Event()
+                response = {'ok': True}
+                self.imageRequest.emit((workspace, args, event, response))
+                if event.wait(6):
+                    return response
+                event.set()
+                return {'ok': False, 'message': 'The Study Buddy image library is busy'}
+        except ValueError as error:
+            return {'ok': False, 'message': str(error)[:250]}
+        except (OSError, RuntimeError, AttributeError):
+            return {'ok': False, 'message': 'Check the network and Study Buddy storage, then retry'}
+        return {'ok': False, 'message': 'This operation is unavailable'}
 
     @Property(bool, constant=True)
     def webviewAvailable(self):
@@ -177,6 +294,9 @@ class CoworkStudy(QObject):
                 workspace = self._workspace(self.instanceId)
                 folder(workspace, 'reference')
                 folder(workspace, 'output')
+                if self._image_workspace != workspace:
+                    self._image_workspace = workspace
+                    self._images.refresh(workspace)
                 if not (workspace / 'index.json').exists() and not self.importing:
                     legacy = self.cowork.root / 'study' / (self.instanceId + '.json')
                     if legacy.is_file():
@@ -253,9 +373,14 @@ class CoworkStudy(QObject):
             return []
         try:
             workspace = self._workspace(self.instanceId)
-            return [{**{field: value for field, value in row.items() if field not in ('origin', 'imageFiles')},
-                     'path': str(workspace / row['path']), 'name': Path(row['path']).name}
-                    for row in self._state(workspace)[key]]
+            result = []
+            for row in self._state(workspace)[key]:
+                path = workspace / row['path']
+                project = project_directory(path)
+                result.append({**{field: value for field, value in row.items() if field not in ('origin', 'imageFiles')},
+                               'path': str(path), 'name': project.stem if project else path.name,
+                               'projectPath': str(project) if project else ''})
+            return result
         except (OSError, ValueError, RuntimeError):
             return []
 
@@ -274,7 +399,7 @@ class CoworkStudy(QObject):
     @Property(str, notify=changed)
     def refreshing(self):
         workspace = self.workspacePath
-        return next((name for root, name in self._refreshes.values() if str(root) == workspace), '')
+        return next((name for root, name, _ in self._refreshes.values() if str(root) == workspace), '')
 
     @Property(str, notify=changed)
     def generating(self):
@@ -353,7 +478,8 @@ class CoworkStudy(QObject):
                 if path in imported or str(path) in origins:
                     continue
                 added = copy_reference(path, reference)
-                sources.append({'id': uuid4().hex, 'kind': 'file', 'title': added.name,
+                project = project_directory(added)
+                sources.append({'id': uuid4().hex, 'kind': 'file', 'title': project.stem if project else added.name,
                                 'path': added.relative_to(workspace).as_posix(), 'origin': str(path), 'selected': True})
             if legacy:
                 if legacy.stat().st_size > STATE_LIMIT:
@@ -392,6 +518,7 @@ class CoworkStudy(QObject):
         if result['ok']:
             previous = self._state(workspace)
             self._save(workspace, {key: previous[key] + result['value'][key] for key in previous})
+            self._images.refresh(workspace)
         else:
             self.changed.emit()
             if identifier == self.instanceId:
@@ -418,7 +545,8 @@ class CoworkStudy(QObject):
                 return False
             try:
                 path = self._path(workspace, row)
-                if not path.is_relative_to(workspace / name) or not QFile(str(path)).moveToTrash():
+                target = project_directory(path) or path
+                if not target.is_relative_to(workspace / name) or not QFile(str(target)).moveToTrash():
                     raise OSError('Could not move Study file to Trash')
             except (OSError, ValueError, RuntimeError):
                 self._notify('无法将文件移至废纸篓，请检查文件是否存在或正在使用',
@@ -432,29 +560,46 @@ class CoworkStudy(QObject):
         if name not in FILE_GROUPS or self.importing or self.refreshing or self.generating:
             return
 
-        def refresh(workspace):
-            directory = folder(workspace, name)
-            group = FILE_GROUPS[name]
-            existing = {row['path']: row for row in self._state(workspace)[group]}
-            job = 'study-refresh:' + uuid4().hex
-            self._refreshes[job] = (workspace, name)
-            self.changed.emit()
+        self._current(lambda workspace: self._refresh_files(workspace, (name,)))
 
-            def work():
+    def _refresh_files(self, workspace, names):
+        if any(root == workspace for root, _, _ in self._refreshes.values()):
+            self._refresh_again.add(workspace)
+            return
+        state = self._state(workspace)
+        existing = {name: {row['path'] for row in state[FILE_GROUPS[name]]} for name in names}
+        job = 'study-refresh:' + uuid4().hex
+        self._refreshes[job] = (workspace, names[0], existing)
+        self.changed.emit()
+
+        def work():
+            results = {}
+            for name in names:
+                directory = folder(workspace, name)
                 found = {}
-                for root, directories, names in os.walk(directory, onerror=raise_scan_error, followlinks=False):
+                for root, directories, filenames in os.walk(directory, onerror=raise_scan_error, followlinks=False):
                     here = Path(root)
                     directories[:] = [entry for entry in directories
                                       if not entry.startswith('.') and not (here / entry).is_symlink()]
-                    for filename in sorted(names, key=str.casefold):
+                    project = PROJECT_TYPES.get(here.suffix) if here != directory else None
+                    if project:
+                        directories.clear()
+                        filenames = [project[1]] if project[1] in filenames else []
+                    for filename in sorted(filenames, key=str.casefold):
                         path = here / filename
                         if filename.startswith('.') or path.is_symlink() or not path.is_file():
                             continue
                         relative = path.relative_to(workspace).as_posix()
-                        if relative in existing:
-                            found[relative] = existing[relative]
+                        if relative in existing[name]:
+                            found[relative] = None
                             continue
                         row = {'id': uuid4().hex, 'kind': 'file', 'path': relative, 'title': filename}
+                        if project:
+                            try:
+                                title = self._verified_output(path, project[0]).get('title')
+                            except (OSError, ValueError, RuntimeError):
+                                continue
+                            row.update(kind=project[0], title=title or here.stem)
                         if name == 'reference':
                             row['selected'] = True
                         elif path.suffix.lower() == '.json':
@@ -463,27 +608,34 @@ class CoworkStudy(QObject):
                             except (OSError, ValueError):
                                 pass
                         found[relative] = row
-                return found
+                results[name] = found
+            return results
 
-            self.b._job(job, work)
-
-        self._current(refresh)
+        self.b._job(job, work)
 
     def _on_refresh(self, job, result):
         scope = self._refreshes.pop(job, None)
         if scope is None or self.b._closing:
             return
-        workspace, name = scope
+        workspace, _, original = scope
         if not result['ok']:
             self.changed.emit()
             self._notify('无法刷新学习资料目录', 'Could not refresh the study folder')
-            return
-        group = FILE_GROUPS[name]
-        state = self._state(workspace)
-        found = result['value']
-        retained = [row for row in state[group] if found.pop(row['path'], None) is not None]
-        if not self._save(workspace, {**state, group: retained + list(found.values())}):
-            self.changed.emit()
+        else:
+            state = self._state(workspace)
+            updated = dict(state)
+            for name, found in result['value'].items():
+                group = FILE_GROUPS[name]
+                retained = [row for row in state[group]
+                            if row['path'] in found or row['path'] not in original[name]]
+                paths = {row['path'] for row in retained}
+                updated[group] = retained + [row for path, row in found.items() if row and path not in paths]
+            if updated == state or not self._save(workspace, updated):
+                self.changed.emit()
+            self._images.refresh(workspace)
+        if workspace in self._refresh_again:
+            self._refresh_again.discard(workspace)
+            self._refresh_files(workspace, tuple(FILE_GROUPS))
 
     @Slot(str, result=bool)
     def clearChat(self, session_id):
@@ -511,10 +663,12 @@ class CoworkStudy(QObject):
     def _open_file(self, row, path):
         if path.suffix.lower() in IMAGE_TYPES:
             return {**row, 'imageUrl': QUrl.fromLocalFile(str(path)).toString()}
+        if path.suffix.lower() == '.mp4':
+            return {**row, 'videoUrl': QUrl.fromLocalFile(str(path)).toString()}
         kind = 'xlsx' if path.suffix.lower() == '.xlsx' else document_kind(path)
         if kind:
             self._preview.load(str(path), kind)
-            return row
+            return {**row, 'entryPath': str(path)} if project_directory(path) else row
         self.b.openChatboxPath(str(path), False)
         return {}
 
@@ -554,17 +708,18 @@ class CoworkStudy(QObject):
             return False
         files.extend({'id': uuid4().hex, 'title': path.name, 'path': str(path)} for path in attachments)
         researching = kind == 'research'
+        filming = kind == 'video'
         web_research = researching and settings['scope'] == 'web'
         if researching and not settings['topic']:
             self._notify('请填写要研究的问题', 'Enter a research question')
             return False
-        if not files and not web_research and (kind != 'note' or not settings['topic']):
+        if not files and not web_research and (kind not in ('note', 'video') or not settings['topic']):
             self._notify('请添加素材或填写内容', 'Attach material or enter instructions')
             return False
         if not (record.model or self.b.store.data.get('selectedModel')):
             self._notify('请先选择可用的模型', 'Choose an available model first')
             return False
-        tools = set(self.cowork._category(record)['tools'])
+        tools = set(self.cowork._effective_selection(self.cowork._category(record), 'tools'))
         if not {'read', 'write'} <= tools:
             self._notify('请在学习助手的角色工具中启用读取和写入文件', 'Enable Read and Write files in the Study Buddy role')
             return False
@@ -572,19 +727,68 @@ class CoworkStudy(QObject):
             self._notify('请启用网页搜索和网页读取，或选择仅使用参考资料',
                          'Enable Web search and Read web pages, or choose selected references only')
             return False
-        skill_id = {'map': MINDMAP_SKILL, 'research': RESEARCH_SKILL}.get(kind, ARTIFACT_SKILL)
+        if filming and not {'bash', 'study_install_skill'} <= tools:
+            self._notify('请启用运行命令和安装学习助手 Skill', 'Enable Run commands and Install Study Buddy skill')
+            return False
+        skill_id = {'map': MINDMAP_SKILL, 'research': RESEARCH_SKILL, 'video': VIDEO_SKILL}.get(kind, ARTIFACT_SKILL)
         skill = next((path for path in self.cowork.skill_paths(record) if Path(path).parent.name == skill_id), '')
         if not skill:
             self._notify('请在学习助手设置中启用对应的 Skill', 'Enable the corresponding skill in Study Buddy role settings')
             return False
         job_id = uuid4().hex
         label = self._text(*LABELS[kind])
-        ext = 'md' if kind == 'note' else 'json' if kind == 'quiz' else 'html'
+        ext = 'md' if kind == 'note' else 'json' if kind == 'quiz' else 'mp4' if filming else 'html'
         settings['format'] = ext
         base = Path(record.workspace).resolve(strict=True)
         destination = folder(workspace, 'reference' if kind == 'note' else 'output')
         output = destination / f'{label}-{job_id[:8]}.{ext}'
-        request = folder(folder(workspace, '.requests'), job_id) / self._text('生成要求.md', 'Generation requirements.md')
+        request_dir = folder(folder(workspace, '.requests'), job_id)
+        request = request_dir / self._text('生成要求.md', 'Generation requirements.md')
+        draft = None
+        if kind in PROJECTS:
+            suffix, entry = PROJECTS[kind]
+            draft = folder(request_dir, 'presentation' if kind == 'slides' else kind)
+            folder(draft, {'slides': 'slides', 'research': 'sections', 'video': 'compositions'}[kind])
+            folder(draft, 'assets')
+            output = destination / f'{label}-{job_id[:8]}{suffix}' / entry
+        delivery = 'Use write to save the completed file at the exact path below.\n\n'
+        if kind == 'slides':
+            frontend = self.cowork._frontend_slides(record)
+            frontend_guidance = (
+                'Read the Frontend Slides skill at ' + json.dumps(str(frontend / 'SKILL.md'), ensure_ascii=False)
+                + ' for visual direction and offline PPTX reference extraction.\n'
+            ) if frontend else ''
+            allowed_mcp = not self.b.store.data['agent'].get('safeMode')
+            validation = allowed_mcp and 'mcp__study_frontend_slides__validate_slide_html' in tools
+            extraction = allowed_mcp and 'mcp__study_frontend_slides__extract_pptx_offline' in tools
+            if validation:
+                frontend_guidance += ('Use the slide HTML validation tool with the full project path and requested page count. '
+                                      'Fix reported issues before confirming.\n')
+            if validation or extraction:
+                frontend_guidance += 'Presentation MCP project directory: ' + json.dumps(str(draft), ensure_ascii=False) + '\n\n'
+            delivery = (
+                'Build a page-turning presentation in separate files. Plan the story and visual system first. '
+                'Write deck.json and theme.css, then write each slide as a separate HTML fragment. '
+                f'Write slides/01.html through slides/{settings["pages"]:02}.html. Use separate write calls by page. '
+                'Put any media in assets/ and link to assets/... from the fragments and theme. '
+                'Review the files and fix missing pages, broken links and overflow before confirming. '
+                'The app assembles index.html with keyboard, button and fullscreen controls after this turn. '
+                'When reusing a complete HTML presentation with its own navigation, save its entry as index.html '
+                'in the presentation source directory, alongside its local styles, scripts and media. '
+                'The app publishes the whole directory.\n\n'
+                'Presentation source directory: ' + json.dumps(draft.relative_to(base).as_posix(), ensure_ascii=False)
+                + '\n\n' + frontend_guidance
+            )
+        elif draft:
+            delivery = ('Work in the project directory below. Write sections or scenes, styling and assets in separate steps. '
+                        'The app publishes the complete folder with its dependencies when the final entry is ready.\n\n'
+                        'Project directory: ' + json.dumps(draft.relative_to(base).as_posix(), ensure_ascii=False) + '\n\n')
+        asset_guidance = (
+            'Use study_images to search the topic library before designing the artifact. Select relevant figures with clear provenance '
+            'and copy the cached files into the project assets directory for multi-file artifacts. Add captions and cite the original sources. '
+            'Use image_gen for an original illustration if useful and configured. Use voice_gen for requested narration when configured. '
+            if kind in ('slides', 'map', 'report', 'research', 'video') and 'study_images' in tools else '')
+        target = draft / output.name if draft else output
         images = {row['id']: Path(row['path']).relative_to(workspace).as_posix() for row in files
                   if kind == 'quiz' and settings['images'] == 'on' and Path(row['path']).suffix.lower() in IMAGE_TYPES}
         scope = ('Use web_search and then web_fetch to verify online sources. Also read the selected file references. '
@@ -592,15 +796,16 @@ class CoworkStudy(QObject):
         request.write_text(
             f'# {label}\n\nFirst use the read tool on the {skill_id} skill at {json.dumps(skill, ensure_ascii=False)}. '
             f'Then follow its workflow for artifact kind "{kind}".\n'
-            + scope + 'If language is auto, follow the language of the request. '
-            + 'Use write to save the completed file at the exact path below.\n\n'
-            + ('presentation slides\n\n' if kind == 'slides' else 'mind map\n\n' if kind == 'map' else '')
+            + scope + asset_guidance + 'If language is auto, follow the language of the request. '
+            + delivery
+            + ('mind map\n\n' if kind == 'map' else '')
             + ('Read the complete standalone HTML template next to the skill under references/map-template.html. '
                'Preserve the template CSS and script for folding, left-button drag panning and cursor-anchored wheel zoom. '
                'Replace the sample branches and translate the labels.\n\n' if kind == 'map' else '')
-            + ('Write raw HTML starting with <!DOCTYPE html>. Do not wrap HTML in a Markdown code fence.\n\n' if ext == 'html' else '')
+            + ('Write raw HTML starting with <!DOCTYPE html>. Do not wrap HTML in a Markdown code fence.\n\n'
+               if ext == 'html' and not draft else '')
             + (QUIZ_SCHEMA + '\n\n' if kind == 'quiz' else '')
-            + 'Output path: ' + json.dumps(output.relative_to(base).as_posix(), ensure_ascii=False)
+            + 'Output path: ' + json.dumps(target.relative_to(base).as_posix(), ensure_ascii=False)
             + '\n\nSettings: ' + json.dumps(settings, ensure_ascii=False)
             + '\n\nReferences: ' + json.dumps(files, ensure_ascii=False)
             + '\n\nImage reference IDs: ' + json.dumps(list(images)), encoding='utf-8')
@@ -614,7 +819,7 @@ class CoworkStudy(QObject):
         prompt = attachment_prompt(message, [{'kind': 'file', 'path': str(request)}])
         self._pending[identifier] = {'record': record, 'workspace': workspace, 'kind': kind, 'title': label,
                                      'path': output, 'id': job_id, 'sources': [row['title'] for row in files],
-                                     'imageFiles': images, 'settings': settings}
+                                     'imageFiles': images, 'settings': settings, 'draft': draft}
         if not self.b._send(prompt, use_composer=False):
             del self._pending[identifier]
             self.changed.emit()
@@ -631,6 +836,11 @@ class CoworkStudy(QObject):
             return {}
         if kind == 'quiz' and suffix == '.json':
             return read_quiz(path)
+        if kind == 'video' and suffix == '.mp4':
+            with path.open('rb') as stream:
+                if path.stat().st_size < 512 or stream.read(12)[4:8] != b'ftyp':
+                    raise ValueError('The presentation video is not an MP4')
+            return {}
         if (kind in HTML_KINDS and suffix != '.html' or kind == 'note' and suffix not in ('.md', '.html')
                 or kind not in HTML_KINDS | {'note'}):
             raise ValueError('Artifact file extension does not match its format')
@@ -651,17 +861,44 @@ class CoworkStudy(QObject):
     def _on_agent_event(self, record, event):
         identifier = record.cowork
         job = self._pending.get(identifier)
+        event_type = event.get('type')
         tool = event.get('name')
-        if tool in ('web_download_pdf', 'ocr_pdf') and event.get('type') == 'tool' and event.get('state') == 'done':
+        if tool in ('web_download_pdf', 'ocr_pdf') and event_type == 'tool' and event.get('state') == 'done':
             self._index_tool_reference(record, tool, event.get('result'), job)
             return
-        if not job or record is not job['record'] or event.get('type') not in ('done', 'exit'):
+        if event_type not in ('done', 'exit'):
             return
-        del self._pending[identifier]
-        self.changed.emit()
-        if event['type'] == 'exit' or record.cancelled or record.failed or identifier not in self.cowork.profiles:
+        if not job or record is not job['record']:
+            action = event.get('action') if event_type == 'done' else record.action
+            if action in ('prompt', 'resume-model', 'staged-continue'):
+                self._refresh_after_turn(record)
             return
-        kind, workspace = job['kind'], job['workspace']
+        if job.get('finishing'):
+            return
+        if event_type == 'exit' or record.cancelled or record.failed or identifier not in self.cowork.profiles:
+            self._finish_generation(identifier, job)
+            return
+        if job['draft']:
+            job['finishing'] = True
+            resources = self.b.root / 'cowork-skills' / ARTIFACT_SKILL / 'references'
+            def publish():
+                draft, target = job['draft'], job['path']
+                if job['kind'] == 'slides':
+                    if target.exists():
+                        return self._verified_output(target, 'slides')
+                    if not (draft / target.name).exists():
+                        return build_presentation(draft, target.parent, resources,
+                                                  job['settings']['pages'], job['settings']['language'])
+                if draft.resolve() != draft or target.parent.parent.resolve() != target.parent.parent:
+                    raise ValueError('Invalid project directory')
+                result = self._verified_output(draft / target.name, job['kind'])
+                if target.parent.exists():
+                    raise ValueError('The project destination already exists')
+                draft.rename(target.parent)
+                return result
+            self.b._job('study-presentation:' + identifier, publish)
+            return
+        kind = job['kind']
         try:
             result = self._verified_output(job['path'], kind)
             if kind == 'quiz':
@@ -672,9 +909,27 @@ class CoworkStudy(QObject):
                         or any(row.get('imageSource') and row['imageSource'] not in job['imageFiles'] for row in questions)):
                     raise ValueError('Quiz does not match the requested settings')
         except (OSError, ValueError, RuntimeError):
-            if identifier == self.instanceId:
+            result = None
+        self._finish_generation(identifier, job, result, report_failure=True)
+
+    def _on_presentation(self, name, result):
+        prefix = 'study-presentation:'
+        if self.b._closing or not name.startswith(prefix):
+            return
+        identifier = name.removeprefix(prefix)
+        job = self._pending.get(identifier)
+        if job and job.get('finishing'):
+            self._finish_generation(identifier, job, result['value'] if result['ok'] else None, report_failure=True)
+
+    def _finish_generation(self, identifier, job, result=None, report_failure=False):
+        del self._pending[identifier]
+        self.changed.emit()
+        self._refresh_after_turn(job['record'])
+        if result is None:
+            if report_failure and identifier == self.instanceId:
                 self._notify('生成文件缺失或格式不符合要求，请查看本轮回复', 'The generated file is missing or invalid. Check the current reply.')
             return
+        kind, workspace = job['kind'], job['workspace']
         row = {'id': job['id'], 'kind': kind, 'title': result.get('title') or job['title'],
                'path': job['path'].relative_to(workspace).as_posix()}
         previous = self._state(workspace)
@@ -682,7 +937,17 @@ class CoworkStudy(QObject):
             self._save(workspace, {**previous, 'sources': [*previous['sources'], {**row, 'selected': True}]})
         else:
             self._save(workspace, {**previous, 'artifacts': [
-                {**row, 'sources': job['sources'], 'imageFiles': job['imageFiles']}, *previous['artifacts']]})
+                {**row, 'sources': job['sources'], 'imageFiles': job['imageFiles']},
+                *(artifact for artifact in previous['artifacts'] if artifact['path'] != row['path'])]})
+
+    def _refresh_after_turn(self, record):
+        if self.b._closing or self.cowork.profiles.get(record.cowork, {}).get('typeId') != 'study':
+            return
+        try:
+            workspace = self._workspace(record.cowork, record.workspace)
+        except (OSError, ValueError, RuntimeError):
+            return
+        self._refresh_files(workspace, tuple(FILE_GROUPS))
 
     def _index_tool_reference(self, record, tool, raw, job):
         directory = self.reference_directory(record)
@@ -700,16 +965,21 @@ class CoworkStudy(QObject):
             state = self._state(workspace)
             if any(row['path'] == relative for row in state['sources']):
                 return
-            row = {'id': uuid4().hex, 'kind': 'file', 'title': path.name, 'path': relative, 'selected': True}
+            title = value.get('title')
+            row = {'id': uuid4().hex, 'kind': 'file',
+                   'title': title.strip()[:140] if isinstance(title, str) and title.strip() else path.name,
+                   'path': relative, 'selected': True}
             if not ocr:
                 row['url'] = value.get('url', '')
             if self._save(workspace, {**state, 'sources': [*state['sources'], row]}):
+                self._images.refresh(workspace)
                 if job and job['record'] is record:
-                    job['sources'].append(path.name)
+                    job['sources'].append(row['title'])
                 if ocr and record is self.b._view:
                     self._notify('PDF OCR 结果已加入参考资料', 'The PDF OCR result was added to references')
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return
+
     def _artifact(self, workspace, key):
         row = next(row for row in self._state(workspace)['artifacts'] if row['id'] == key)
         path = self._path(workspace, row)
@@ -763,4 +1033,5 @@ class CoworkStudy(QObject):
         self._pending.clear()
         self._imports.clear()
         self._refreshes.clear()
+        self._refresh_again.clear()
         self._preview.close()
