@@ -930,13 +930,30 @@ class PiTests(unittest.TestCase):
         self.assertNotIn("mcp__fixture__identify_peer", advertised["Restored probe"])
         self.assertEqual(json.loads(results["Restored probe"])["pid"], json.loads(results["Parent probe"])["pid"])
 
-    def _start_mcp_restore_probe(self, names):
+    def _write_mcp_servers(self, names):
+        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
+        (self.path / "agent/mcp.json").write_text(json.dumps({"mcpServers": {name: {
+            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
+        } for name in names}}), encoding="utf-8")
+
+    @staticmethod
+    def _rewrite_session(session, change):
+        records = [json.loads(line) for line in session.read_text(encoding="utf-8").splitlines()]
+        kept, parents = [], {}
+        for record in records:
+            if change(record) is False:
+                parents[record.get("id")] = record.get("parentId")
+            else:
+                kept.append(record)
+        for record in kept:
+            while record.get("parentId") in parents:
+                record["parentId"] = parents[record["parentId"]]
+        session.write_text("".join(json.dumps(record) + "\n" for record in kept), encoding="utf-8")
+
+    def _start_mcp_restore_probe(self, names, servers=("fixture",), initial=None):
         tool = "mcp__fixture__identify"
         agent = self.path / "agent"
-        fixture = ROOT / "tests/fixtures/mcp-lease-server.mjs"
-        (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
-            "command": str(node_executable()), "args": [str(fixture)], "exposure": "direct",
-        }}}), encoding="utf-8")
+        self._write_mcp_servers(servers)
         definition = agent / "agents/mcp-probe.md"
         definition.parent.mkdir()
 
@@ -945,8 +962,10 @@ class PiTests(unittest.TestCase):
                                   f"tools: {json.dumps(allowed)}\n---\nRead the fixture.\n", encoding="utf-8")
 
         save(names)
-        catalog, results, calls = {}, {}, {"Initial MCP probe": (tool, {})}
+        catalog, results, outputs = {}, {}, {}
+        calls = {"Initial MCP probe": list(initial or [(tool, {})])}
         labels = ["Initial MCP probe"]
+        self.mcp_outputs = outputs
 
         def respond(_model, messages, tools, _tokens):
             user = str(next(item["content"] for item in reversed(messages) if item["role"] == "user"))
@@ -959,11 +978,15 @@ class PiTests(unittest.TestCase):
                 }}])
             label = next(label for label in labels if label in user)
             catalog[label] = {item["name"] for item in tools}
-            if last["role"] == "tool":
-                results[label] = last["content"]
-            elif label in calls:
-                name, arguments = calls[label]
-                return Completion(tool_calls=[{"id": label.replace(" ", "-"), "name": name, "arguments": arguments}])
+            start = max(index for index, item in enumerate(messages) if item["role"] == "user")
+            done = [item["content"] for item in messages[start + 1:] if item["role"] == "tool"]
+            if done:
+                results[label], outputs[label] = done[-1], done
+            pending = calls.get(label, [])
+            if len(done) < len(pending):
+                name, arguments = pending[len(done)]
+                return Completion(tool_calls=[{"id": f"{label.replace(' ', '-')}-{len(done)}",
+                                               "name": name, "arguments": arguments}])
             return Completion(f"{label} finished")
 
         self.response_fn = respond
@@ -980,7 +1003,7 @@ class PiTests(unittest.TestCase):
         def restore(message, call=None):
             labels.append(message)
             if call:
-                calls[message] = call
+                calls[message] = call if isinstance(call, list) else [call]
             self.start()
             self.command({**self.payload, "sessionFile": str(session)})
             self.send({"type": "subagent-open", "command": {
@@ -1012,16 +1035,20 @@ class PiTests(unittest.TestCase):
 
     def test_mcp_restore_refuses_revoked_saved_tool(self):
         tool, revoked = "mcp__fixture__identify", "mcp__fixture__identify_peer"
-        save, restore, _, _, catalog, results = self._start_mcp_restore_probe([tool, revoked])
+        save, restore, contexts, _, catalog, results = self._start_mcp_restore_probe([tool, revoked])
+        self.assertEqual(contexts()[-1]["data"]["context"]["mcpTools"], [tool, revoked])
         save([tool])
         restore("Invoke revoked tool", (revoked, {}))
         self.assertIn(tool, catalog["Invoke revoked tool"])
         self.assertNotIn(revoked, catalog["Invoke revoked tool"])
         self.assertIn("not found", str(results["Invoke revoked tool"]))
+        self.stop()
+        # 恢复后写入的记录只保留按当前定义核对后的工具。
+        self.assertEqual(contexts()[-1]["data"]["context"].get("mcpTools"), [tool])
 
     def test_second_mcp_restore_refuses_revoked_tool_in_written_context(self):
         tool, revoked = "mcp__fixture__identify", "mcp__fixture__identify_peer"
-        save, restore, contexts, _, catalog, results = self._start_mcp_restore_probe([tool, revoked])
+        save, restore, contexts, session, catalog, results = self._start_mcp_restore_probe([tool, revoked])
         first_context = contexts()[-1]["id"]
         restore("First restore")
         self.assertIn(revoked, catalog["First restore"])
@@ -1029,11 +1056,23 @@ class PiTests(unittest.TestCase):
         rewritten = contexts()[-1]
         self.assertNotEqual(rewritten["id"], first_context)
         self.assertIn(revoked, rewritten["data"]["context"]["tools"] + rewritten["data"]["context"]["mcpTools"])
+
+        def saved_in_tools_only(record):
+            if record["id"] == rewritten["id"]:
+                context = record["data"]["context"]
+                context["tools"] = [*[name for name in context["tools"] if name != revoked], revoked]
+                context["mcpTools"] = [name for name in context["mcpTools"] if name != revoked]
+        # 撤销项只出现在 tools 中时也必须重新核对。
+        self._rewrite_session(session, saved_in_tools_only)
         save([tool])
         restore("Second restore", (revoked, {}))
         self.assertIn(tool, catalog["Second restore"])
         self.assertNotIn(revoked, catalog["Second restore"])
         self.assertIn("not found", str(results["Second restore"]))
+        self.stop()
+        written = contexts()[-1]
+        self.assertNotEqual(written["id"], rewritten["id"])
+        self.assertNotIn(revoked, written["data"]["context"]["tools"] + written["data"]["context"]["mcpTools"])
 
     def test_legacy_mcp_restore_resolves_agent_name_case_insensitively(self):
         tool = "mcp__fixture__identify"
@@ -1051,6 +1090,58 @@ class PiTests(unittest.TestCase):
         restore("Restore case variant", (tool, {}))
         self.assertIn(tool, catalog["Restore case variant"])
         self.assertGreater(json.loads(results["Restore case variant"])["pid"], 0)
+
+    def test_mcp_restore_without_saved_context_keeps_builtin_tools(self):
+        tool = "mcp__fixture__identify"
+        _, restore, contexts, session, catalog, results = self._start_mcp_restore_probe(["read", "bash", tool])
+        child, saved = contexts()[-1]["data"]["id"], contexts()[-1]["data"]["context"]
+
+        def model_only(record):
+            if record.get("customType") == "umeko-subagent-context" and record["data"]["id"] == child:
+                record["customType"] = "umeko-subagent-model"
+                record["data"] = {"version": 1, "id": child, "model": saved["model"], "effort": "off"}
+
+        def no_context(record):
+            if record.get("customType") in ("umeko-subagent-context", "umeko-subagent-model"):
+                return False
+
+        # 早期会话没有上下文记录，只有模型选择或什么都没有。
+        for label, change in (("Restore model-only record", model_only), ("Restore without context", no_context)):
+            self._rewrite_session(session, change)
+            self.assertFalse(contexts())
+            restore(label, (tool, {}))
+            self.stop()
+            # Pi 按子会话记录的工具恢复内置工具，不扩大到定义以外的工具。
+            self.assertTrue({"read", "bash", tool} <= catalog[label], catalog[label])
+            self.assertNotIn("edit", catalog[label])
+            self.assertGreater(json.loads(results[label])["pid"], 0)
+
+    def test_old_record_keeps_tools_of_a_server_missing_at_first_restore(self):
+        first, second = "mcp__fixture__identify", "mcp__second__identify"
+        _, restore, contexts, session, catalog, results = self._start_mcp_restore_probe(
+            [first, second], servers=("fixture", "second"), initial=[(first, {}), (second, {})])
+        initial = [json.loads(output)["pid"] for output in self.mcp_outputs["Initial MCP probe"]]
+        self.assertEqual(len(set(initial)), 2)
+
+        def released_format(record):
+            if record.get("customType") == "umeko-subagent-context":
+                context = record["data"]["context"]
+                context.pop("mcpTools", None)
+                context["tools"] = [name for name in context["tools"] if not name.startswith("mcp__")]
+        # 已发布版本的记录不含 MCP 工具名；首次恢复时第二个服务暂不可用。
+        self._rewrite_session(session, released_format)
+        self._write_mcp_servers(("fixture",))
+        restore("First partial restore", (first, {}))
+        self.assertIn(first, catalog["First partial restore"])
+        self.assertNotIn(second, catalog["First partial restore"])
+        self.stop()
+        self.assertEqual(sorted(contexts()[-1]["data"]["context"].get("mcpTools", [])), sorted([first, second]))
+        self._write_mcp_servers(("fixture", "second"))
+        restore("Second full restore", [(first, {}), (second, {})])
+        self.assertTrue({first, second} <= catalog["Second full restore"])
+        restored = [json.loads(output)["pid"] for output in self.mcp_outputs["Second full restore"]]
+        self.assertEqual(len(restored), 2)
+        self.assertTrue(all(pid > 0 for pid in restored))
 
     def test_cowork_children_share_server_without_parent_mcp_tools(self):
         children = {"Identify worker one": "mcp__fixture__identify",

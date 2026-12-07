@@ -49,6 +49,8 @@ WINDOWS = [
     'tests.test_pi.PiTests.test_mcp_restore_refuses_revoked_saved_tool',
     'tests.test_pi.PiTests.test_second_mcp_restore_refuses_revoked_tool_in_written_context',
     'tests.test_pi.PiTests.test_legacy_mcp_restore_resolves_agent_name_case_insensitively',
+    'tests.test_pi.PiTests.test_mcp_restore_without_saved_context_keeps_builtin_tools',
+    'tests.test_pi.PiTests.test_old_record_keeps_tools_of_a_server_missing_at_first_restore',
     'tests.test_pi.PiTests.test_desktop_steering_interrupts_shell_and_preserves_followup',
     'tests.test_change_review.ReviewTests.test_empty_unchanged_long_lines_literal_names_and_symlinks',
 ]
