@@ -102,6 +102,24 @@ public static class UmekoSessionPipe {
         }
     }
 
+    // The peer closing or resetting the TCP connection ends the session normally.
+    private static bool Closed(Exception error, CancellationToken stop) {
+        if (stop.IsCancellationRequested || error is ObjectDisposedException) return true;
+        SocketException socket = error as SocketException ?? error.InnerException as SocketException;
+        if (socket == null) return false;
+        switch (socket.SocketErrorCode) {
+            case SocketError.ConnectionReset:
+            case SocketError.ConnectionAborted:
+            case SocketError.Shutdown:
+            case SocketError.Interrupted:
+            case SocketError.OperationAborted:
+            case SocketError.NotConnected:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static void Copy(TcpClient client, byte[] marker) {
         NetworkStream socket = client.GetStream();
         using (var stopping = new CancellationTokenSource())
@@ -109,10 +127,14 @@ public static class UmekoSessionPipe {
         using (var output = new Pipe(-11)) {
             CancellationToken stop = stopping.Token;
             Thread send = input.Start(() => {
-                while (!stop.IsCancellationRequested) {
-                    int size = input.Transfer(0, input.Buffer.Length, false);
-                    if (size == 0) break;
-                    socket.Write(input.Buffer, 0, size);
+                try {
+                    while (!stop.IsCancellationRequested) {
+                        int size = input.Transfer(0, input.Buffer.Length, false);
+                        if (size == 0) break;
+                        socket.Write(input.Buffer, 0, size);
+                    }
+                } catch (Exception failure) {
+                    if (!Closed(failure, stop)) throw;
                 }
             });
             Thread receive = null;
@@ -120,9 +142,13 @@ public static class UmekoSessionPipe {
                 receive = output.Start(() => {
                     Array.Copy(marker, output.Buffer, marker.Length);
                     if (!output.Write(marker.Length, stop)) return;
-                    while (!stop.IsCancellationRequested) {
-                        int size = socket.Read(output.Buffer, 0, output.Buffer.Length);
-                        if (size == 0 || !output.Write(size, stop)) break;
+                    try {
+                        while (!stop.IsCancellationRequested) {
+                            int size = socket.Read(output.Buffer, 0, output.Buffer.Length);
+                            if (size == 0 || !output.Write(size, stop)) break;
+                        }
+                    } catch (Exception failure) {
+                        if (!Closed(failure, stop)) throw;
                     }
                 });
                 int ended = WaitHandle.WaitAny(new WaitHandle[] { input.Done, output.Done });
@@ -145,19 +171,30 @@ public static class UmekoSessionPipe {
 }
 `;
 
+// Session stderr becomes the SSH diagnostic shown to users. Without a progress
+// preference and one catch, PowerShell writes progress and error records to
+// redirected stderr as CLIXML.
 export function windowsSessionScript(port, marker) {
   return [
     "$ErrorActionPreference = 'Stop'",
-    "$compile = [Diagnostics.Stopwatch]::StartNew()",
+    "$ProgressPreference = 'SilentlyContinue'",
+    "try {",
     "Add-Type -TypeDefinition @'",
     // Send the source inline within the cmd.exe command limit.
     nativePipeSource.replace(/^ +| *\/\/.*$/gm, ""),
     "'@",
-    "[Console]::Error.WriteLine('umeko-windows-session Add-Type-ms=' + $compile.ElapsedMilliseconds)",
     `$client = [Net.Sockets.TcpClient]::new('127.0.0.1', ${port})`,
     "try {",
     `  $ready = [Text.Encoding]::ASCII.GetBytes('${marker}' + [char]10)`,
     "  [UmekoSessionPipe]::Copy($client, $ready)",
     "} finally { $client.Dispose() }",
+    "} catch {",
+    // Node reads SSH stderr as UTF-8, whatever the server's console code page.
+    "  $line = [Text.Encoding]::UTF8.GetBytes('umeko-windows-session: ' + $_.Exception.GetBaseException().Message + [char]10)",
+    "  $stderr = [Console]::OpenStandardError()",
+    "  $stderr.Write($line, 0, $line.Length)",
+    "  $stderr.Flush()",
+    "  exit 1",
+    "}",
   ].join("\n");
 }
