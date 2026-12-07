@@ -4,6 +4,8 @@ Pi remains the sole owner of transcript writes, context assembly and branching.
 """
 import json
 import math
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from uuid import UUID
 from .chatbox import result_media
@@ -135,14 +137,19 @@ def compaction_status(row, active_compactions=()):
     return {**row, "compaction": {**details, "state": "failure", "error": "Compaction interrupted"}}
 
 
-_child_tool_counts = {}
+# Child transcripts are read by the page, preview and history threads.
+CHILD_COUNT_CACHE = 256
+MISSING = object()
+_child_tool_counts = OrderedDict()
+_child_tool_counts_lock = threading.Lock()
 
 
-def child_tool_uses(file):
+def child_tool_uses(file, *, cached_only=False):
     """Finished tool results on a child transcript's active branch, or None.
 
     Compaction keeps earlier entries as ancestors, so the count matches the
     package's lifetime counter. Results are reused while the file is unchanged.
+    With cached_only, an uncounted file returns MISSING without being read.
     """
     try:
         path = Path(file)
@@ -150,8 +157,13 @@ def child_tool_uses(file):
     except (OSError, TypeError, ValueError):
         return None
     key = str(path), stat.st_size, stat.st_mtime_ns
-    if key in _child_tool_counts:
-        return _child_tool_counts[key]
+    with _child_tool_counts_lock:
+        value = _child_tool_counts.get(key, MISSING)
+        if value is not MISSING:
+            _child_tool_counts.move_to_end(key)
+            return value
+    if cached_only:
+        return MISSING
     parents, results, leaf = {}, set(), None
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
@@ -172,21 +184,60 @@ def child_tool_uses(file):
         seen.add(leaf)
         count += leaf in results
         leaf = parents.get(leaf)
-    if len(_child_tool_counts) >= 64:
-        _child_tool_counts.clear()
-    _child_tool_counts[key] = count
+    with _child_tool_counts_lock:
+        _child_tool_counts[key] = count
+        _child_tool_counts.move_to_end(key)
+        while len(_child_tool_counts) > CHILD_COUNT_CACHE:
+            _child_tool_counts.popitem(last=False)
     return count
 
 
-def _stopped_child(child, live_subagents):
+class CachedChildCounts:
+    """Child counts for the UI thread: cache hits only, misses are collected.
+
+    The caller counts the missed files on another thread and resolves again.
+    """
+
+    def __init__(self):
+        self.misses = set()
+
+    def __call__(self, file):
+        value = child_tool_uses(file, cached_only=True)
+        if value is MISSING:
+            self.misses.add(file)
+            return None
+        return value
+
+
+def resolve_cached(rows, resolve):
+    """Resolve rows on the UI thread without reading child transcripts.
+
+    resolve(row, counts) returns the resolved row. Returns the rows, the rows
+    whose child counts are not read yet as (resolved, raw) pairs, and the
+    child files to count on another thread.
+    """
+    result, pending, files = [], [], set()
+    for row in rows:
+        counts = CachedChildCounts()
+        value = resolve(row, counts)
+        if counts.misses:
+            pending.append((value, row))
+            files |= counts.misses
+        result.append(value)
+    return result, pending, files
+
+
+def _stopped_child(child, live_subagents, counts):
     if (not isinstance(child, dict) or child.get("resumeCall") or child.get("status") not in ("queued", "running")
-            or child.get("id") in live_subagents or not child.get("outputFile")):
+            or child.get("id") in live_subagents):
         return None
     saved = child.get("toolUses") if type(child.get("toolUses")) is int else 0
-    return {**child, "status": "stopped", "toolUses": max(saved, child_tool_uses(child["outputFile"]) or 0)}
+    # A child killed before its transcript path was saved keeps its saved count.
+    counted = counts(child["outputFile"]) if child.get("outputFile") else 0
+    return {**child, "status": "stopped", "toolUses": max(saved, counted or 0)}
 
 
-def subagent_status(row, live_subagents=()):
+def subagent_status(row, live_subagents=(), counts=child_tool_uses):
     """Resolve unfinished child snapshots against this session's live sub-agents.
 
     None preserves stored states for the shared index/cache. A child left running
@@ -200,7 +251,7 @@ def subagent_status(row, live_subagents=()):
     tools = row.get("tools")
     if isinstance(tools, list):
         resolved = [{**tool, "state": "interrupted", "subagent": child}
-                    if isinstance(tool, dict) and (child := _stopped_child(tool.get("subagent"), live_subagents)) else tool
+                    if isinstance(tool, dict) and (child := _stopped_child(tool.get("subagent"), live_subagents, counts)) else tool
                     for tool in tools]
         if any(new is not old for new, old in zip(resolved, tools)):
             changes["tools"] = resolved
@@ -210,7 +261,7 @@ def subagent_status(row, live_subagents=()):
         for step in activity:
             agents = step.get("agents") if isinstance(step, dict) and step.get("kind") == "subagents" else None
             if isinstance(agents, list):
-                stopped = [_stopped_child(agent, live_subagents) or agent for agent in agents]
+                stopped = [_stopped_child(agent, live_subagents, counts) or agent for agent in agents]
                 if any(new is not old for new, old in zip(stopped, agents)):
                     step = {**step, "agents": stopped}
             steps.append(step)
@@ -219,7 +270,7 @@ def subagent_status(row, live_subagents=()):
     return {**row, **changes} if changes else row
 
 
-def preview(file, leaf=None, live_subagents=()):
+def preview(file, leaf=None, live_subagents=(), counts=child_tool_uses):
     entries = []
     cwd = str(Path(file).parent)
     with Path(file).open(encoding="utf-8") as handle:
@@ -240,7 +291,7 @@ def preview(file, leaf=None, live_subagents=()):
         branch.append(current)
         current = index.get(current.get("parentId"))
     messages, tree = present(list(reversed(branch)), cwd)
-    return [subagent_status(row, live_subagents) for row in messages], tree
+    return [subagent_status(row, live_subagents, counts) for row in messages], tree
 
 
 def present(entries, cwd, active_compactions=()):

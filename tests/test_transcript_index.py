@@ -255,10 +255,10 @@ class TranscriptIndexTests(unittest.TestCase):
         entries = [self.message(str(i),str(i-1) if i else None,'user' if i%2==0 else 'assistant',f'Body {i} '+('text '*30)) for i in range(200)]
         self.write(entries)
         before=self.file.read_bytes()
-        pages=[];page=Snapshot.page
+        pages=[];warm=Snapshot.warm
         def read(snapshot,number):
-            pages.append(number);return page(snapshot,number)
-        with patch.object(Snapshot,'page',read):
+            pages.append(number);return warm(snapshot,number)
+        with patch.object(Snapshot,'warm',read):
             snapshot=self.repo.open(self.file,focus=100)
         self.assertEqual(snapshot.focus_row,100)
         self.assertEqual(pages,[100//PAGE_ROWS])

@@ -32,7 +32,7 @@ from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
-from .transcripts import preview
+from .transcripts import CachedChildCounts, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
@@ -630,14 +630,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         active = frozenset({self._view.compaction_event_id}) if self._view.process and self._view.compaction_running else frozenset()
         live = frozenset(identifier for identifier, row in self._view.subagents.items()
                          if row.get("status") in ("queued", "running")) if self._view.process else frozenset()
-        if self._view.transcript and (self._view.transcript.active_compactions, self._view.transcript.live_subagents) != (active, live):
-            self._view.transcript = replace(self._view.transcript, active_compactions=active, live_subagents=live)
+        if self._view.transcript and self._view.transcript.active_compactions != active:
+            self._view.transcript = replace(self._view.transcript, active_compactions=active)
+        # Live children are view state: only the rows that store them are re-read.
+        self._chat_model.set_live_subagents(live)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
         if not (snapshot is not None and old_snapshot is not None
                 and snapshot.database == old_snapshot.database
                 and snapshot.prefix_revision == old_snapshot.revision
                 and snapshot.active_compactions == old_snapshot.active_compactions
-                and snapshot.live_subagents == old_snapshot.live_subagents
                 and snapshot.prefix_rows
                 and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
             self._chat_model.set_snapshot(snapshot)
@@ -896,7 +897,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if preserve_loaded and snapshot:
             first, last = sorted((selection['anchor']['row'], selection['cursor']['row']))
             for row in range(max(0, first), min(last + 1, snapshot.count)):
-                message = model._prepared.get(row) or snapshot.cached(row)
+                message = model._prepared.get(row) or snapshot.cached(row, None)
                 if message:
                     loaded[row] = message
         script_path = self.root / 'app/qml/markdown.js'
@@ -3076,10 +3077,44 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.model, record.provider = session.get("model") or record.model, session.get("provider") or record.provider
         if record.file and read_transcript:
             try:
-                record.messages, record.tree = preview(record.file)
+                raw, record.tree = preview(record.file, live_subagents=None)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+            else:
+                record.messages = self._resolve_children(record, raw, lambda row, counts: subagent_status(row, (), counts))
         return record
+
+    def _resolve_children(self, record, rows, resolve):
+        """Resolve unfinished children without reading their transcripts on this thread.
+
+        Missing counts are read on a worker thread; the rows they change are
+        then refreshed in place.
+        """
+        messages, pending, files = resolve_cached(rows, resolve)
+        if not files:
+            return messages
+        if getattr(self, '_child_counts', None) is None:
+            from .child_counts import ChildCounts
+            self._child_counts = ChildCounts(self, self._children_counted)
+        self._child_counts.read(files, (record, pending, resolve))
+        return messages
+
+    def _children_counted(self, job):
+        record, pending, resolve = job
+        first = None
+        for resolved, raw in pending:
+            index = next((index for index, row in enumerate(record.messages) if row is resolved), None)
+            if index is None:
+                continue  # A newer state replaced this row.
+            value = resolve(raw, CachedChildCounts())
+            if value != resolved:
+                record.messages[index] = value
+                first = index if first is None else min(first, index)
+        if first is None:
+            return
+        record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
+        if record is self._view:
+            self.chatChanged.emit()
 
     @Slot(str)
     def deleteSession(self, session_id):

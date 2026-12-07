@@ -1017,8 +1017,8 @@ class PiControllerMixin:
                 self._queue_transcript_index(record, event['indexedHistory'].get('leafId'), canonical=True)
             else:
                 active = {record.compaction_event_id} if record.process and record.compaction_running else set()
-                live = {identifier for identifier, row in record.subagents.items() if row.get("status") in ("queued", "running")}
-                record.messages = [subagent_status(compaction_status(message, active), live) for message in event["messages"]]
+                live = {identifier for identifier, row in record.subagents.items() if row.get("status") in ("queued", "running")} if record.process else set()
+                record.messages = self._resolve_children(record, event["messages"], lambda message, counts: subagent_status(compaction_status(message, active), live, counts))
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True
