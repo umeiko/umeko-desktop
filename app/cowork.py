@@ -33,6 +33,7 @@ CHARACTER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,47}')
 # exposed through the desktop tool when the role grants it.
 DESKTOP_TOOL = 'umeko_desktop'
 AUXILIARY_VISION_TOOL = 'analyze_image'
+SUBAGENT_TOOL_LABELS = TOOL_LABELS.keys() - {DESKTOP_TOOL}
 FRONTEND_SLIDES_SKILL = 'frontend-slides'
 SHARED_STUDY_SKILLS = ('study-shared:hyperframes', 'study-shared:hyperframes-cli', 'study-shared:hyperframes-registry')
 FRONTEND_SLIDES_TOOLS = ('mcp__study_frontend_slides__validate_slide_html',
@@ -445,7 +446,7 @@ class Cowork(QObject):
     @Property('QVariantList', notify=resourcesChanged)
     def subagentToolOptions(self):
         return [tool for tool in self.toolOptions if tool['id'] not in FRONTEND_SLIDES_TOOLS
-                and (tool['id'] in CORE or tool['id'] in TOOL_LABELS or tool['group'] == 'mcp')]
+                and (tool['id'] in CORE or tool['id'] in SUBAGENT_TOOL_LABELS or tool['group'] == 'mcp')]
 
     @Slot(result='QVariantList')
     def subagentModels(self):
@@ -1368,7 +1369,7 @@ class Cowork(QObject):
                     not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or
                     not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 8000 or context not in CONTEXTS or
                     not isinstance(description, str) or len(description) > 180 or not isinstance(tools, list) or
-                    len(tools) > 32 or any(not isinstance(tool, str) or not (tool in CORE or tool in TOOL_LABELS or
+                    len(tools) > 32 or any(not isinstance(tool, str) or not (tool in CORE or tool in SUBAGENT_TOOL_LABELS or
                         tool.startswith('mcp__') and TOOL_ID.fullmatch(tool)) for tool in tools) or
                     not isinstance(skills, list) or len(skills) > 32 or any(not valid_skill(skill) for skill in skills) or
                     not isinstance(enabled, bool) or not isinstance(model, str) or len(model) > 240 or any(ch in model for ch in '\r\n\0') or
