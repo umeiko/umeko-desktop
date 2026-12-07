@@ -55,10 +55,10 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
 
     disk_pages = []
     page = Snapshot.page
-    def read(snapshot, number):
+    def read(snapshot, number, *live):
         if threading.current_thread().name.startswith('chat-pages'):
             disk_pages.append((snapshot.count - 1) // PAGE_ROWS - number)
-        return page(snapshot, number)
+        return page(snapshot, number, *live)
 
     ticks = []
     timer = QTimer();timer.timeout.connect(lambda:ticks.append(time.monotonic()))
