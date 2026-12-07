@@ -23,7 +23,7 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
-import { isMcpTool, loadMcpForContext, mcpEntriesForTools, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -994,17 +994,19 @@ async function restoreSubagentSession(child, context, customTools) {
   const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
   const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
-  // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
+  // New children persist their exact resolved prompt and allowlist. Older
+  // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
+  // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
   let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls"] : undefined);
   const blockedTools = [...blockedToolNames(config.blockedTools), ...desktopBlockedTools()];
   let restoredMcpTools = [];
-  if (!profile && context) {
-    const candidates = new Set([...(context.tools || []), ...(context.mcpTools || [])].filter(isMcpTool));
-    if (!context.mcpTools && !candidates.size) {
+  if (!profile) {
+    const candidates = new Set([...(context?.tools || []), ...(context?.mcpTools || [])].filter(isMcpTool));
+    if (!context?.mcpTools && !candidates.size) {
       // 早期会话在 MCP 工具注册前保存权限。用当前配置核对曾成功调用的工具。
       for (const entry of manager.getBranch()) {
-        if (entry.type === "message" && entry.message.role === "toolResult" &&
+        if (entry.type === "message" && entry.message?.role === "toolResult" &&
             !entry.message.isError && isMcpTool(entry.message.toolName)) {
           candidates.add(entry.message.toolName);
         }
@@ -1012,7 +1014,8 @@ async function restoreSubagentSession(child, context, customTools) {
     }
     restoredMcpTools = subagents.allowedMcpTools(child.type, cwd, [...candidates])
       .filter(name => !blockedTools.includes(name));
-    if (restoredMcpTools.length) tools = [...(tools || []), ...restoredMcpTools];
+    // 未保存工具列表时，Pi 按子会话记录恢复内置工具，并启用扩展注册的直接工具。
+    if (restoredMcpTools.length && tools !== undefined) tools = [...tools, ...restoredMcpTools];
   }
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
@@ -1062,6 +1065,8 @@ async function restoreSubagentSession(child, context, customTools) {
     await session.dispose();
     throw error;
   }
+  // 挂接记录写回本次核对后的 MCP 工具，供下次恢复使用。
+  if (!profile) session[restoredMcpToolsKey] = restoredMcpTools;
   return session;
 }
 

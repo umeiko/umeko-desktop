@@ -8,7 +8,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
 import { chatboxItems } from "./chatbox.mjs";
-import { isMcpTool } from "./mcp-connection-pool.mjs";
+import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 const channels = ["created", "started", "resuming", "completed", "failed", "resumed", "update", "steered", "compacted"];
@@ -192,10 +192,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   const modelSelections = new Map();
   const pendingSessions = new Set(), observed = new Set();
   const compacting = new Set(), loadingChildren = new Map(), restoredChildren = new Set();
-  let api, getService, timer, unbind = [], watching = "", hook, generation = 0, resumeTools, resolveMcpTools;
+  let api, getService, timer, unbind = [], watching = "", hook, generation = 0, resumeTools;
   const admissionKey = Symbol.for("umeko:desktop-subagent-admission");
   let admissionHook, admissionLife;
   const waitingActivity = new Map();
+  let resolveMcpTools;
 
   function publishUsage(id) {
     if (watching !== id) return;
@@ -316,7 +317,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       const metadata = {systemPrompt:session.systemPrompt, tools:session.getActiveToolNames(),
         model:session.model?.id,thinkingLevel:session.thinkingLevel,cwd:session.sessionManager.getCwd()};
       const mcpTools = Array.isArray(options.tools) ? options.tools.filter(isMcpTool)
-        : contexts.get(id)?.mcpTools;
+        : session[restoredMcpToolsKey] || contexts.get(id)?.mcpTools;
       if (mcpTools) metadata.mcpTools = mcpTools;
       contexts.set(id,metadata);
       api?.appendEntry("umeko-subagent-context",{version:1,id,context:metadata});
@@ -771,6 +772,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
         const { AgentTypeRegistry } = await jiti.import(fileURLToPath(new URL("config/agent-types.ts", root)));
         const { expandMcpToolPatterns } = await jiti.import(fileURLToPath(new URL("session/mcp-tool-patterns.ts", root)));
         availableMcpTools = (type, cwd, candidates) => {
+          if (typeof type !== "string") return [];
           const registry = new AgentTypeRegistry(() => loadCustomAgents(cwd));
           if (!registry.isValidType(type)) return [];
           const declared = registry.getToolNamesForType(type);
