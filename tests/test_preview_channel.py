@@ -26,6 +26,8 @@ from app.preview_channel import PreviewChannel
 from app.preview_source import PreviewError, PreviewSource
 from app import preview_launch
 
+REAL_POPEN = subprocess.Popen
+
 
 def qt_application():
     app = QCoreApplication.instance()
@@ -310,6 +312,46 @@ class PreviewLauncherTests(unittest.TestCase):
             self.state["channel"] = "release"
             preview_launch.start_channel(self.directory, self.state)
             self.assertEqual(popen.call_args.kwargs["env"]["PATH"], inherited)
+
+    def fake_node(self, folder, version):
+        """A `node` on PATH that reports `version`, as `node --version` does."""
+        folder.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            (folder / "node.cmd").write_text("@echo v" + version + "\r\n", encoding="ascii")
+        else:
+            script = folder / "node"
+            script.write_text("#!/bin/sh\necho v" + version + "\n", encoding="ascii")
+            script.chmod(0o755)
+        return str(folder)
+
+    @staticmethod
+    def probe_with_real_node(command, *args, **kwargs):
+        """Patching Popen also catches the `node --version` probe; let that one run for real."""
+        if list(command[1:]) == ["--version"]:
+            return REAL_POPEN(command, *args, **kwargs)
+        return Mock()
+
+    def test_preview_keeps_a_suitable_system_node_and_otherwise_leads_with_the_bundled_one(self):
+        bundled = str(self.directory / "release/_internal/runtime/node")
+        old = self.fake_node(self.directory / "old-node", "22.18.9")
+        new = self.fake_node(self.directory / "new-node", "22.23.4")
+        tools = str(self.directory / "tools")
+        cases = (
+            ("no system Node", [tools], [bundled, tools]),
+            ("system Node older than 22.19", [old, tools], [bundled, old, tools]),
+            ("system Node 22.19 or newer", [new, tools], [new, tools, bundled]),
+            ("bundled folder already present", [bundled, new], [new, bundled]),
+            ("empty PATH", [], [bundled]),
+        )
+        for label, inherited, expected in cases:
+            with self.subTest(label), patch.dict(os.environ, {"PATH": os.pathsep.join(inherited)}), \
+                 patch.object(sys, "frozen", True, create=True), \
+                 patch("app.pi_runtime.node_executable", return_value=str(Path(bundled) / "node.exe")), \
+                 patch("app.preview_launch.subprocess.Popen", side_effect=self.probe_with_real_node) as popen:
+                preview_launch.start_channel(self.directory, self.state)
+                self.assertEqual(popen.call_args.kwargs["env"]["PATH"].split(os.pathsep) if inherited else
+                                 [entry for entry in popen.call_args.kwargs["env"]["PATH"].split(os.pathsep) if entry],
+                                 expected)
 
     def test_preview_restart_preserves_the_anchor_for_moved_data(self):
         identity = {"id": "1" * 32}
