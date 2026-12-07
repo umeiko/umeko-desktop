@@ -204,6 +204,22 @@ async function request(url, {signal, accept, resolveRoute, lookupHost, steps, bi
   return requestOnRoute(url, {signal, accept, steps, binary, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep});
 }
 
+const proxyConnectTimeout = 7000;
+const proxyUnreachable = /^(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|ENOTFOUND|EAI_AGAIN)$/;
+
+// Name the failing hop, as curl and browsers do: the proxy itself, the proxy's
+// reply to CONNECT, or a CONNECT that did not finish in time.
+function proxyFailure(error, proxyHost) {
+  if (error.proxyStatus === 407) return "Proxy authentication is required or was rejected";
+  if (error.proxyStatus)
+    return "The proxy at " + proxyHost + " refused to connect to the target (HTTP " + error.proxyStatus + ")";
+  if (error.code === "ETIMEDOUT")
+    return "The proxy at " + proxyHost + " did not connect to the target within " + proxyConnectTimeout / 1000 + " seconds";
+  if (proxyUnreachable.test(error.code || ""))
+    return "Could not connect to the proxy at " + proxyHost + " (" + error.code + "). Check that the proxy program is running";
+  return "The proxy could not establish a connection to the target";
+}
+
 function retryPdfRoute(error) {
   if (error.code === "INVALID_CA" || error.code === "PROXY_AUTH") return false;
   return error.stage === "proxy" || error.stage === "tls"
@@ -233,16 +249,16 @@ async function requestOnRoute(url, {signal, accept, steps, binary, hostname, add
       target.hostname = isIP(address) === 6 ? "[" + address + "]" : address;
     }
     let socket;
+    const proxyUrl = new URL(route.proxy);
     try {
-      socket = await proxyTunnel(new URL(route.proxy), target, signal, 7000, ca);
+      socket = await proxyTunnel(proxyUrl, target, signal, proxyConnectTimeout, ca);
       signal.throwIfAborted();
     } catch (error) {
       socket?.destroy();
       if (certificateError(error.code))
         throw networkError("proxy", "PROXY_TLS", "TLS verification failed for the HTTPS proxy. Check its certificate and hostname");
       throw networkError("proxy", error.proxyStatus === 407 ? "PROXY_AUTH" : error.code || "PROXY_CONNECT",
-        error.proxyStatus === 407 ? "Proxy authentication is required or was rejected"
-          : "The proxy could not establish a connection to the target" + (error.proxyStatus ? " (HTTP " + error.proxyStatus + ")" : ""));
+        proxyFailure(error, proxyUrl.host));
     }
     agent = secure ? new https.Agent() : new http.Agent();
     agent.createConnection = options => secure

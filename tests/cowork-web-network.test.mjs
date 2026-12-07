@@ -211,3 +211,29 @@ test("the authenticated desktop route helper passes settings without returning s
   assert.equal(result.stage, "proxy");
   assert.equal(JSON.stringify(result).includes("fixture-password"), false);
 });
+
+test("proxy failures name the hop that failed", async t => {
+  const target = "https://docs.corp.test/page";
+  const lookupHost = async () => [{address:"1.1.1.1", family:4}];
+  const closed = http.createServer();
+  const closedPort = await listen(t, closed);
+  await new Promise(resolve => closed.close(resolve));
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://user:fixture-password@127.0.0.1:${closedPort}`, mode:"system"})}),
+  error => error.stage === "proxy" && error.code === "ECONNREFUSED"
+    && error.message === `Could not connect to the proxy at 127.0.0.1:${closedPort} (ECONNREFUSED). Check that the proxy program is running`);
+
+  const refusing = http.createServer();
+  refusing.on("connect", (_req, socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+  const refusingPort = await listen(t, refusing);
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://127.0.0.1:${refusingPort}`, mode:"system"})}),
+  {stage:"proxy", message:`The proxy at 127.0.0.1:${refusingPort} refused to connect to the target (HTTP 502)`});
+
+  const silent = http.createServer();
+  silent.on("connect", () => {});
+  const silentPort = await listen(t, silent);
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://127.0.0.1:${silentPort}`, mode:"system"})}),
+  {stage:"proxy", code:"ETIMEDOUT", message:`The proxy at 127.0.0.1:${silentPort} did not connect to the target within 7 seconds`});
+});
