@@ -92,6 +92,9 @@ def run(output):
             wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "enter")
             assert not badge.isVisible() and button.property("hint") == "编码（AICoding）"
             capture("238-zh-return-coding.png")
+            assert not backend.cowork.saveInstance('', 'study', 'Resume fixture', str(base))
+            study_view = backend._view
+            assert study_view.cowork
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
             width(200)
@@ -100,6 +103,9 @@ def run(output):
             capture("238-zh-narrow-experimental.png")
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "narrow enter")
+            assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
+            backend.cowork.showOverview()
+            assert not backend.cowork.activeRole
             assert not badge.isVisible()
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "narrow return")
@@ -108,6 +114,7 @@ def run(output):
             assert label.property("lineCount") == 1
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "AICoding", "English enter")
+            assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
             assert not badge.isVisible()
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "English return")

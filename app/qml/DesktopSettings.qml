@@ -24,7 +24,6 @@ Column {
     }
     Loader {
         id: coworkWeb
-        active: root.coworkEnabled
         sourceComponent: CoworkWebNetworkDialog { network: backend.cowork.webNetwork }
     }
     SectionCard {
@@ -58,10 +57,19 @@ Column {
                 }
             }
             }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 12
+            Glyph { name: "globe"; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20); color: Theme.accent }
+            Text {
+                Layout.fillWidth: true; text: I18n.t("联网工具")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+            }
             ActionButton {
                 objectName: "openCoworkWebNetwork"
-                Layout.alignment: Qt.AlignRight
-                visible: root.coworkEnabled
                 glyph: "settings"; text: I18n.t("网络设置")
                 onClicked: coworkWeb.item.open()
             }
