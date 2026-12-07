@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .chat_model import ChatModel
 from .message_attachments import split_attachments
-from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, scheduled_wake_view
+from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, subagent_status, automatic_vision_view, background_job_view, scheduled_wake_view
 
 SCHEMA = 9
 LARGE_FILE = 256 * 1024
@@ -259,6 +259,7 @@ class Snapshot:
     size: int = 0
     mtime_ns: int = 0
     active_compactions: frozenset = frozenset()
+    live_subagents: frozenset = frozenset()
     focus_row: int = -1
     row_metadata: tuple = ()
     row_offset: int = 0
@@ -283,7 +284,11 @@ class Snapshot:
         return self.database, self.revision, row + self.row_offset
 
     def cached(self, row):
-        return compaction_status(self.repository.cache.get(self.key(row)), self.active_compactions)
+        return self.resolve(self.repository.cache.get(self.key(row)))
+
+    def resolve(self, value):
+        # The index keeps stored states; live identities apply only when read.
+        return subagent_status(compaction_status(value, self.active_compactions), self.live_subagents)
 
     def page(self, page):
         cached = {row:self.cached(row) for row in range(page * PAGE_ROWS, min(self.count, (page + 1) * PAGE_ROWS))}
@@ -297,7 +302,7 @@ class Snapshot:
                 value = json.loads(zlib.decompress(row['body']))
                 value.update(_logical=row['logical'], continuation=bool(row['continuation']), segmentLast=bool(row['last']))
                 self.repository.cache.put(self.key(row['seq'] - self.row_offset), value)
-                result[row['seq'] - self.row_offset] = compaction_status(value, self.active_compactions)
+                result[row['seq'] - self.row_offset] = self.resolve(value)
         return result
 
     def row(self, row):

@@ -14,7 +14,7 @@ from PySide6.QtCore import QProcess, QTimer
 
 from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
-from .transcripts import tool_view, compaction_view, compaction_status, patch_files
+from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .model_reasoning import reconcile_effort
 
@@ -1017,7 +1017,8 @@ class PiControllerMixin:
                 self._queue_transcript_index(record, event['indexedHistory'].get('leafId'), canonical=True)
             else:
                 active = {record.compaction_event_id} if record.process and record.compaction_running else set()
-                record.messages = [compaction_status(message, active) for message in event["messages"]]
+                live = {identifier for identifier, row in record.subagents.items() if row.get("status") in ("queued", "running")}
+                record.messages = [subagent_status(compaction_status(message, active), live) for message in event["messages"]]
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True

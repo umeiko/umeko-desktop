@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createJiti } from "jiti";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
 import { chatboxItems } from "./chatbox.mjs";
@@ -148,6 +148,31 @@ export function projectSubagents(branch, messages) {
     return !launches.has(tool.id) || children.has(tool.id);
   });
   return messages;
+}
+
+// Finished tool results on the child's active branch. Compaction keeps earlier
+// entries as ancestors, so this matches the package's lifetime tool counter.
+// A kill during a write can leave an incomplete final line; it is skipped.
+export function childToolUses(file) {
+  let text;
+  try { text = readFileSync(file, "utf8"); } catch { return 0; }
+  const parents = new Map(), results = new Set();
+  let leaf;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (!entry || entry.type === "session" || typeof entry.id !== "string") continue;
+    parents.set(entry.id, entry.parentId);
+    leaf = entry.id;
+    if (entry.type === "message" && entry.message?.role === "toolResult") results.add(entry.id);
+  }
+  let count = 0;
+  for (const seen = new Set(); leaf && !seen.has(leaf); leaf = parents.get(leaf)) {
+    seen.add(leaf);
+    if (results.has(leaf)) count++;
+  }
+  return count;
 }
 
 export function subagentTool(previous, channel, event, record = {}, invocation = {}) {
@@ -405,7 +430,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       if (!child.outputFile && entry.data.outputFile) child.outputFile = entry.data.outputFile;
     }
     for (const [id,row] of rows) if (active.has(row.tool.subagent.status) && !getService?.()?.getRecord(id)) {
-      row.tool.state = "interrupted"; row.tool.subagent.status = "stopped";
+      const child = row.tool.subagent;
+      row.tool.state = "interrupted"; child.status = "stopped";
+      // The parent keeps durable transitions only. After a kill, the child's own
+      // transcript is the record of the calls that finished.
+      if (child.outputFile) child.toolUses = Math.max(child.toolUses || 0, childToolUses(child.outputFile));
     }
     emit({type:"subagents",agents:[...rows.values()].map(row=>row.tool.subagent)});
   }

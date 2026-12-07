@@ -347,3 +347,81 @@ test("subagent progress stays live and the parent stores only restorable state",
     assert.deepEqual(events.at(-1).agents, [last.subagent]);
   } finally { adapter.dispose(); }
 });
+
+// A child transcript with 12 finished calls on its active branch, an automatic
+// compaction between them and two results on an abandoned branch.
+const childTranscript = (directory, name = "child.jsonl") => {
+  const file = join(directory, name), lines = [{ type: "session", version: 3, id: "child-session", cwd: directory }];
+  let parent = null;
+  const add = (entry, from = parent) => { const id = `e${lines.length}`; lines.push({ ...entry, id, parentId: from }); parent = id; return id; };
+  add({ type: "message", message: { role: "user", content: "Inspect" } });
+  let fork;
+  for (let index = 0; index < 12; index++) {
+    add({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: `call-${index}`, name: "read" }] } });
+    add({ type: "message", message: { role: "toolResult", toolCallId: `call-${index}`, content: [] } });
+    if (index === 5) {
+      fork = parent;
+      add({ type: "message", message: { role: "toolResult", toolCallId: "abandoned-1", content: [] } });
+      add({ type: "message", message: { role: "toolResult", toolCallId: "abandoned-2", content: [] } });
+      parent = fork;
+      add({ type: "compaction", summary: "Earlier reads", firstKeptEntryId: fork });
+    }
+  }
+  writeFileSync(file, lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+  return file;
+};
+
+const runningSnapshot = (id, outputFile, toolUses = 0) => ({ type: "custom", customType: "umeko-subagent", data: { version: 1,
+  toolCallId: "launch-" + id, tool: { id: "subagent:" + id, name: "subagent", state: "running",
+    subagent: { id, status: "running", toolUses, outputFile } } } });
+
+test("reopening after a kill restores stopped children with the calls their transcripts finished", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "umeko-subagent-recovery-"));
+  const events = [], file = childTranscript(directory);
+  const truncated = join(directory, "truncated.jsonl");
+  writeFileSync(truncated, readFileSync(file, "utf8") + '{"type":"message","id":"partial","parentId":"e30","message":{"role":"toolRes');
+  const adapter = createSubagentExtension({ emit: event => events.push(event),
+    loadPackage: async () => ({ getService: () => ({ getRecord: id => id === "live" ? { id, status: "running" } : undefined }), factory() {} }) });
+  try {
+    await adapter.extension({ events: { on: () => () => {} }, on() {}, appendEntry() {} });
+    adapter.hydrate([runningSnapshot("killed", file), runningSnapshot("partial", truncated),
+      runningSnapshot("missing", join(directory, "missing.jsonl"), 5), runningSnapshot("empty", "", 3),
+      runningSnapshot("live", file, 4)]);
+    const agents = Object.fromEntries(events.at(-1).agents.map(row => [row.id, [row.status, row.toolUses]]));
+    assert.deepEqual(agents, { killed: ["stopped", 12], partial: ["stopped", 12], missing: ["stopped", 5],
+      empty: ["stopped", 3], live: ["running", 4] });
+  } finally { adapter.dispose(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("resuming a recovered child counts on from its transcript", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "umeko-subagent-resume-"));
+  const events = [], entries = [], file = childTranscript(directory);
+  const listeners = new Set(), send = event => { for (const listener of [...listeners]) listener(event); };
+  const session = { model: { id: "test" }, isIdle: true, isStreaming: false, messages: [],
+    getSteeringMessages: () => [], getFollowUpMessages: () => [], clearQueue: () => ({ steering: [], followUp: [] }),
+    sessionManager: { getSessionFile: () => file, getSessionId: () => "child-session", getCwd: () => directory },
+    getActiveToolNames: () => [], subscribe: handler => { listeners.add(handler); return () => listeners.delete(handler); },
+    prompt: async () => {
+      send({ type: "tool_execution_start", toolName: "read", args: { path: "README.md" } });
+      send({ type: "tool_execution_end", toolName: "read", args: { path: "README.md" } });
+      running = events.filter(event => event.subagent?.status === "running").at(-1).subagent.toolUses;
+      send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }], stopReason: "stop" } });
+    }, dispose: async () => {} };
+  let running;
+  const adapter = createSubagentExtension({ emit: event => events.push(event), restoreSession: async () => session,
+    loadPackage: async () => ({ getService: () => ({ getRecord: () => undefined }), factory() {} }) });
+  try {
+    await adapter.extension({ events: { on: () => () => {} }, on() {},
+      appendEntry: (customType, data) => entries.push({ customType, data }) });
+    adapter.hydrate([runningSnapshot("killed", file)]);
+    await adapter.command({ action: "send", id: "killed", text: "One more read" });
+    const deadline = Date.now() + 5000;
+    while (events.filter(event => event.subagent?.status === "completed").length === 0) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for the resumed child");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(running, 13);
+    const saved = entries.filter(entry => entry.customType === "umeko-subagent").at(-1).data.tool.subagent;
+    assert.deepEqual([saved.status, saved.toolUses], ["completed", 13]);
+  } finally { adapter.dispose(); rmSync(directory, { recursive: true, force: true }); }
+});

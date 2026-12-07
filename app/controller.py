@@ -628,13 +628,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _update_chat_model(self):
         count = self._chat_model.rowCount()
         active = frozenset({self._view.compaction_event_id}) if self._view.process and self._view.compaction_running else frozenset()
-        if self._view.transcript and self._view.transcript.active_compactions != active:
-            self._view.transcript = replace(self._view.transcript, active_compactions=active)
+        live = frozenset(identifier for identifier, row in self._view.subagents.items()
+                         if row.get("status") in ("queued", "running")) if self._view.process else frozenset()
+        if self._view.transcript and (self._view.transcript.active_compactions, self._view.transcript.live_subagents) != (active, live):
+            self._view.transcript = replace(self._view.transcript, active_compactions=active, live_subagents=live)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
         if not (snapshot is not None and old_snapshot is not None
                 and snapshot.database == old_snapshot.database
                 and snapshot.prefix_revision == old_snapshot.revision
                 and snapshot.active_compactions == old_snapshot.active_compactions
+                and snapshot.live_subagents == old_snapshot.live_subagents
                 and snapshot.prefix_rows
                 and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
             self._chat_model.set_snapshot(snapshot)

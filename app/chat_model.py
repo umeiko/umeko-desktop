@@ -462,7 +462,7 @@ class ChatModel(QAbstractListModel):
         if not message:
             return None
         if indexed:
-            revision_key = self.snapshot.key(row), self.snapshot.active_compactions
+            revision_key = self.snapshot.key(row), self.snapshot.active_compactions, self.snapshot.live_subagents
             value = self._indexed_content_keys.get(revision_key)
             if value is not None:
                 self._indexed_content_keys.move_to_end(revision_key)
