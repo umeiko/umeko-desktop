@@ -32,7 +32,7 @@ from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
-from .transcripts import CachedChildCounts, preview, resolve_cached, subagent_status
+from .transcripts import apply_child_counts, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel
 from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
@@ -637,8 +637,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                          if row.get("status") in ("queued", "running")) if self._view.process else frozenset()
         if self._view.transcript and self._view.transcript.active_compactions != active:
             self._view.transcript = replace(self._view.transcript, active_compactions=active)
-        # Live children are view state: only the rows that store them are re-read.
-        self._chat_model.set_live_subagents(live)
         old_snapshot, snapshot = self._chat_model.snapshot, self._view.transcript
         if not (snapshot is not None and old_snapshot is not None
                 and snapshot.database == old_snapshot.database
@@ -647,6 +645,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 and snapshot.prefix_rows
                 and self._chat_model.reconcile_snapshot(snapshot, snapshot.prefix_rows)):
             self._chat_model.set_snapshot(snapshot)
+        # Live children are view state: only the rows of the current snapshot
+        # that store them are re-read.
+        self._chat_model.set_live_subagents(live)
         dirty = self._view.projection_dirty_from
         if dirty is None and self._stream_projection:
             dirty = max(0, len(self._view.messages) - 1)
@@ -3102,29 +3103,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _resolve_children(self, record, rows, resolve):
         """Resolve unfinished children without reading their transcripts on this thread.
 
-        Missing counts are read on a worker thread; the rows they change are
-        then refreshed in place.
+        Missing counts are read on a worker thread and then applied to the
+        record's rows as they are at that time.
         """
-        messages, pending, files = resolve_cached(rows, resolve)
-        if not files:
+        messages, files = resolve_cached(rows, resolve)
+        if not files or self._closing:
             return messages
         if getattr(self, '_child_counts', None) is None:
             from .child_counts import ChildCounts
             self._child_counts = ChildCounts(self, self._children_counted)
-        self._child_counts.read(files, (record, pending, resolve))
+        self._child_counts.read(files, record)
         return messages
 
-    def _children_counted(self, job):
-        record, pending, resolve = job
+    def _children_counted(self, record, counts):
+        if self._closing:
+            return
+        # Tool and message events change rows in place and a state event
+        # replaces the list, so the counts go to the rows as they are now.
+        live = {identifier for identifier, row in record.subagents.items()
+                if row.get("status") in ("queued", "running")} if record.process else set()
         first = None
-        for resolved, raw in pending:
-            index = next((index for index, row in enumerate(record.messages) if row is resolved), None)
-            if index is None:
-                continue  # A newer state replaced this row.
-            value = resolve(raw, CachedChildCounts())
-            if value != resolved:
+        for index, row in enumerate(record.messages):
+            value = apply_child_counts(row, counts, live)
+            if value is not row:
                 record.messages[index] = value
-                first = index if first is None else min(first, index)
+                first = index if first is None else first
         if first is None:
             return
         record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
@@ -3442,6 +3445,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._conversation_views.close()
         self._document_preview.close()
         self._subagents.close()
+        if (child_counts := getattr(self, '_child_counts', None)) is not None:
+            child_counts.close()
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()

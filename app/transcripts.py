@@ -195,7 +195,8 @@ def child_tool_uses(file, *, cached_only=False):
 class CachedChildCounts:
     """Child counts for the UI thread: cache hits only, misses are collected.
 
-    The caller counts the missed files on another thread and resolves again.
+    The caller counts the missed files on another thread and applies them
+    with apply_child_counts().
     """
 
     def __init__(self):
@@ -212,19 +213,11 @@ class CachedChildCounts:
 def resolve_cached(rows, resolve):
     """Resolve rows on the UI thread without reading child transcripts.
 
-    resolve(row, counts) returns the resolved row. Returns the rows, the rows
-    whose child counts are not read yet as (resolved, raw) pairs, and the
+    resolve(row, counts) returns the resolved row. Returns the rows and the
     child files to count on another thread.
     """
-    result, pending, files = [], [], set()
-    for row in rows:
-        counts = CachedChildCounts()
-        value = resolve(row, counts)
-        if counts.misses:
-            pending.append((value, row))
-            files |= counts.misses
-        result.append(value)
-    return result, pending, files
+    counts = CachedChildCounts()
+    return [resolve(row, counts) for row in rows], counts.misses
 
 
 def _stopped_child(child, live_subagents, counts):
@@ -235,6 +228,52 @@ def _stopped_child(child, live_subagents, counts):
     # A child killed before its transcript path was saved keeps its saved count.
     counted = counts(child["outputFile"]) if child.get("outputFile") else 0
     return {**child, "status": "stopped", "toolUses": max(saved, counted or 0)}
+
+
+def _counted_child(child, counts, live_subagents):
+    """A still stopped child with its counted calls, or None when it keeps its value."""
+    if (not isinstance(child, dict) or child.get("resumeCall") or child.get("status") != "stopped"
+            or child.get("id") in live_subagents or not child.get("outputFile")):
+        return None
+    counted = counts.get(child["outputFile"])
+    if counted is None:
+        return None
+    saved = child.get("toolUses") if type(child.get("toolUses")) is int else 0
+    value = max(saved, counted)
+    return None if value == child.get("toolUses") else {**child, "toolUses": value}
+
+
+def apply_child_counts(row, counts, live_subagents=()):
+    """Apply counts read later ({file: count}) to the row as it is now.
+
+    Only children that still read as stopped and are not live take
+    max(saved, counted); resume link cards, children that started running or
+    finished meanwhile, and every other field of the row keep their current
+    values. Returns the same row when nothing changes.
+    """
+    if not isinstance(row, dict):
+        return row
+    changes = {}
+    tools = row.get("tools")
+    if isinstance(tools, list):
+        updated = [{**tool, "subagent": child}
+                   if isinstance(tool, dict) and (child := _counted_child(tool.get("subagent"), counts, live_subagents)) else tool
+                   for tool in tools]
+        if any(new is not old for new, old in zip(updated, tools)):
+            changes["tools"] = updated
+    activity = row.get("activity")
+    if isinstance(activity, list):
+        steps = []
+        for step in activity:
+            agents = step.get("agents") if isinstance(step, dict) and step.get("kind") == "subagents" else None
+            if isinstance(agents, list):
+                counted = [_counted_child(agent, counts, live_subagents) or agent for agent in agents]
+                if any(new is not old for new, old in zip(counted, agents)):
+                    step = {**step, "agents": counted}
+            steps.append(step)
+        if any(new is not old for new, old in zip(steps, activity)):
+            changes["activity"] = steps
+    return {**row, **changes} if changes else row
 
 
 def subagent_status(row, live_subagents=(), counts=child_tool_uses):

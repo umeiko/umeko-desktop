@@ -168,6 +168,7 @@ class ChatModel(QAbstractListModel):
         self._heights.clear()
         self._height_keys.clear()
         self.snapshot = snapshot
+        self._subagent_index = (None, {})
         self.rows, self._questions, self._source_starts = [], [], []
         self._live_hints = []
         self._reset_groups()

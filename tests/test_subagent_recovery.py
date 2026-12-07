@@ -10,7 +10,7 @@ import threading
 import unittest
 from collections import OrderedDict
 from concurrent.futures import Future
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -399,44 +399,345 @@ class StateEventTests(Temporary):
             "type": "state", "session": {}, "messages": raw, "tree": [], "resources": {}, "sessions": []})
         self.assertEqual(tool_children(record.messages), [("stopped", 12)])
 
+
+def child_snapshot(identifier, call, child, tool_uses, entry_id, parent):
+    return {"type": "custom", "customType": "umeko-subagent", "id": entry_id, "parentId": parent, "data": {
+        "version": 1, "toolCallId": call, "ownerEntryId": "launch", "tool": {
+            "id": "subagent:" + identifier, "name": "subagent",
+            "arguments": {"type": "Explore", "task": "Inspect " + identifier, "mode": "background"},
+            "state": "running", "result": "",
+            "subagent": {"id": identifier, "type": "Explore", "status": "running", "toolUses": tool_uses,
+                         "outputFile": str(child)}}}}
+
+
+def shared_row_entries(children_saved, resumed=True):
+    """One assistant row launching several children and, optionally, resuming an earlier child c."""
+    calls = [{"type": "toolCall", "id": "call-" + identifier, "name": "subagent", "arguments": {"prompt": "Inspect"}}
+             for identifier in children_saved]
+    if resumed:
+        calls.append({"type": "toolCall", "id": "resume-c", "name": "subagent",
+                      "arguments": {"prompt": "Continue", "subagent_id": "c"}})
+    entries = [{"type": "session", "version": 3, "id": "parent", "cwd": "."},
+               {"type": "message", "id": "ask", "parentId": None,
+                "message": {"role": "user", "content": [{"type": "text", "text": "Delegate"}]}},
+               {"type": "message", "id": "launch", "parentId": "ask", "message": {"role": "assistant", "content": [
+                   {"type": "thinking", "thinking": "Plan"}, {"type": "text", "text": "Starting"}, *calls]}}]
+    parent = "launch"
+    if resumed:
+        entries.append({"type": "custom", "customType": "umeko-subagent-link", "id": "link", "parentId": parent,
+                        "data": {"version": 1, "toolCallId": "resume-c", "subagentId": "subagent:c"}})
+        parent = "link"
+    for identifier, (child, saved) in children_saved.items():
+        entries.append(child_snapshot(identifier, "call-" + identifier, child, saved, "snapshot-" + identifier, parent))
+        parent = "snapshot-" + identifier
+    return entries
+
+
+def subagents_by_id(rows):
+    return {tool["subagent"]["id"] + ("+resume" if tool["subagent"].get("resumeCall") else ""): tool["subagent"]
+            for row in rows for tool in row.get("tools", ()) if isinstance(tool.get("subagent"), dict)}
+
+
+class BlockedCounts:
+    """Holds the child-count worker in front of each file until the test releases it.
+
+    The counts themselves come from the real child_tool_uses().
+    """
+
+    def __init__(self):
+        self.started, self.release = threading.Event(), threading.Event()
+        self.original = transcripts.child_tool_uses
+
+    def __call__(self, file, **options):
+        if not options.get("cached_only"):
+            self.started.set()
+            self.release.wait(30)
+        return self.original(file, **options)
+
+
+class Host(QObject):
+    """A controller with the real child-count, event and close paths; other services are stubs."""
+    chatChanged = Signal()
+    _resolve_children = Controller._resolve_children
+    _children_counted = Controller._children_counted
+    _handle_pi_event = PiControllerMixin._handle_pi_event
+    close = Controller.close
+
+    def __init__(self, record):
+        super().__init__()
+        self._closing, self._view, self._child_counts = False, record, None
+        self.store = SimpleNamespace(data={"projects": [], "sessionMeta": {}}, save=lambda: None)
+        self.public_server = None
+        self.changes = 0
+        self.chatChanged.connect(self._changed)
+
+    def _changed(self):
+        self.changes += 1
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        value = MagicMock(name=name)
+        setattr(self, name, value)
+        return value
+
+
+class BackgroundCountTests(Temporary):
+    """Counts read off the UI thread apply to the rows as they are when the counts arrive."""
+
+    def setUp(self):
+        super().setUp()
+        self.blocked = BlockedCounts()
+        tracking = patch("app.child_counts.child_tool_uses", self.blocked)
+        tracking.start()
+        self.addCleanup(tracking.stop)
+        self.addCleanup(self.blocked.release.set)
+        self.errors = []
+        hook = patch("sys.excepthook", lambda *error: self.errors.append(error))
+        hook.start()
+        self.addCleanup(hook.stop)
+
+    def reopen(self, entries, record=None):
+        """Reopen a small killed session as _saved_pi_record does."""
+        write_jsonl(self.parent, entries)
+        record = record or SessionState()
+        record.process, record.subagents = None, {}
+        host = getattr(self, "host", None) or Host(record)
+        self.host = host
+        raw, _ = preview(self.parent, live_subagents=None)
+        record.messages = host._resolve_children(record, raw, lambda row, counts: transcripts.subagent_status(row, (), counts))
+        self.assertTrue(self.blocked.started.wait(10))
+        return host, record
+
+    def settle(self, host):
+        """Let the worker finish every queued count, then deliver its results."""
+        self.blocked.release.set()
+        host._child_counts._pool.submit(lambda: None).result(timeout=30)
+        QCoreApplication.sendPostedEvents()
+        self.app.processEvents()
+
+    def child_file(self, name, calls):
+        file = self.root / (name + ".jsonl")
+        write_jsonl(file, child_entries(calls))
+        return file
+
+    def tool_event(self, identifier, child, state, status, tool_uses):
+        return {"type": "tool", "id": "subagent:" + identifier, "name": "subagent", "state": state,
+                "args": {"type": "Explore", "task": "Inspect " + identifier, "mode": "background"},
+                "subagent": {"id": identifier, "type": "Explore", "status": status, "toolUses": tool_uses,
+                             "outputFile": str(child)}}
+
     def test_small_session_counts_children_off_the_ui_thread(self):
-        write_jsonl(self.child, child_entries(12))
-        write_jsonl(self.parent, parent_entries(self.child))
         main = threading.get_ident()
         readers = []
-        original = transcripts.child_tool_uses
+        original = self.blocked.original
 
         def counted(file, **options):
-            if not options.get("cached_only"):
-                readers.append(threading.get_ident())
+            readers.append(threading.get_ident())
             return original(file, **options)
-        record = SimpleNamespace(projection_dirty_from=None, messages=[])
-        controller = MagicMock()
-        controller._view, controller._child_counts = record, None
-        applied = threading.Event()
-
-        def children_counted(job):
-            Controller._children_counted(controller, job)
-            applied.set()
-        controller._children_counted = children_counted
-        raw, _ = preview(self.parent, live_subagents=None)
-        with patch.object(transcripts, "child_tool_uses", counted), \
-                patch("app.child_counts.child_tool_uses", counted):
-            from app.child_counts import ChildCounts
-            owner = QObject()
-            controller._child_counts = ChildCounts(owner, children_counted)
-            record.messages = Controller._resolve_children(
-                controller, record, raw, lambda row, counts: transcripts.subagent_status(row, (), counts))
-            # The UI thread shows the saved count until the child is read.
-            self.assertEqual(tool_children(record.messages), [("stopped", 0)])
-            for _ in range(200):
-                self.app.processEvents()
-                if applied.wait(0.01):
-                    break
-        self.assertTrue(applied.is_set())
+        self.blocked.original = counted
+        child = self.child_file("a", 12)
+        host, record = self.reopen(shared_row_entries({"a": (child, 0)}, resumed=False))
+        # The UI thread shows the saved count until the child is read.
+        self.assertEqual(tool_children(record.messages), [("stopped", 0)])
+        self.settle(host)
         self.assertNotIn(main, readers)
         self.assertEqual(tool_children(record.messages), [("stopped", 12)])
-        self.assertIsNotNone(record.projection_dirty_from)
+        self.assertEqual(record.projection_dirty_from, len(record.messages) - 1)
+        self.assertEqual(host.changes, 1)
+
+    def test_a_child_resumed_while_counting_keeps_its_newer_state(self):
+        for state, status, tool_uses in (("running", "running", 13), ("done", "completed", 14)):
+            with self.subTest(status=status):
+                transcripts._child_tool_counts.clear()
+                self.blocked.started.clear()
+                self.blocked.release.clear()
+                self.host = None
+                child = self.child_file("a-" + status, 12)
+                host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
+                self.assertEqual(subagents_by_id(record.messages)["a"]["status"], "stopped")
+                record.process, record.subagents = object(), {"a": {"id": "a", "status": status}}
+                host._handle_pi_event(record, self.tool_event("a", child, state, status, tool_uses))
+                self.settle(host)
+                child_card = subagents_by_id(record.messages)["a"]
+                self.assertEqual((child_card["status"], child_card["toolUses"]), (status, tool_uses))
+                self.assertEqual(self.errors, [])
+
+    def test_counts_keep_newer_text_and_other_children_of_the_same_row(self):
+        child_a, child_b = self.child_file("a", 12), self.child_file("b", 9)
+        host, record = self.reopen(shared_row_entries({"a": (child_a, 5), "b": (child_b, 3)}))
+        row = record.messages[-1]
+        self.assertEqual(row["text"], "Starting")
+        record.process, record.subagents = object(), {"b": {"id": "b", "status": "running"}}
+        host._handle_pi_event(record, {"type": "message", "role": "assistant", "text": "Still working",
+                                       "thinking": "Newer plan", "stopReason": ""})
+        host._handle_pi_event(record, self.tool_event("b", child_b, "running", "running", 7))
+        self.settle(host)
+        row = record.messages[-1]
+        self.assertEqual((row["text"], row["thinking"]), ("Still working", "Newer plan"))
+        cards = subagents_by_id(record.messages)
+        self.assertEqual((cards["a"]["status"], cards["a"]["toolUses"]), ("stopped", 12))
+        self.assertEqual((cards["b"]["status"], cards["b"]["toolUses"]), ("running", 7))
+        self.assertNotIn("toolUses", cards["c+resume"])
+        self.assertEqual(cards["c+resume"]["status"], "stopped")
+        self.assertEqual(self.errors, [])
+
+    def test_counts_for_a_session_left_meanwhile_update_it_quietly(self):
+        child = self.child_file("a", 12)
+        host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
+        other = SessionState()
+        host._view = other
+        self.settle(host)
+        self.assertEqual(tool_children(record.messages), [("stopped", 12)])
+        self.assertEqual(record.projection_dirty_from, len(record.messages) - 1)
+        self.assertEqual(host.changes, 0)
+
+    def test_a_state_replacing_the_rows_keeps_its_values(self):
+        child = self.child_file("a", 12)
+        host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
+        old = record.messages
+        write_jsonl(self.parent, shared_row_entries({"a": (child, 20)}, resumed=False))
+        raw, _ = preview(self.parent, live_subagents=None)
+        raw[-1]["text"] = "Newer state"
+        record.process, record.subagents = object(), {}
+        host._handle_pi_event(record, {"type": "state", "session": {}, "messages": raw, "tree": [],
+                                       "resources": {}, "sessions": []})
+        self.assertIsNot(record.messages, old)
+        self.settle(host)
+        self.assertEqual(record.messages[-1]["text"], "Newer state")
+        self.assertEqual(tool_children(record.messages), [("stopped", 20)])
+        self.assertTrue(all(row is not stale for row in record.messages for stale in old))
+        self.assertEqual(self.errors, [])
+
+    def test_counts_for_more_children_than_the_cache_holds_still_apply(self):
+        saved = {f"k{index}": (self.child_file(f"k{index}", index % 5 + 1), 0) for index in range(transcripts.CHILD_COUNT_CACHE + 44)}
+        host, record = self.reopen(shared_row_entries(saved, resumed=False))
+        self.settle(host)
+        cards = subagents_by_id(record.messages)
+        self.assertEqual(len(cards), len(saved))
+        self.assertEqual({identifier: card["toolUses"] for identifier, card in cards.items()},
+                         {f"k{index}": index % 5 + 1 for index in range(len(saved))})
+
+    def test_close_while_counting_applies_and_emits_nothing(self):
+        child = self.child_file("a", 12)
+        host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
+        host.close()
+        self.blocked.release.set()
+        host._child_counts._pool.shutdown(wait=True)
+        QCoreApplication.sendPostedEvents()
+        self.app.processEvents()
+        self.assertEqual(host.changes, 0)
+        self.assertEqual(tool_children(record.messages), [("stopped", 5)])
+        host._child_counts.read({str(child)}, record)
+        self.assertEqual(self.errors, [])
+
+
+class IndexUpgradeTests(Temporary):
+    def test_a_schema_9_index_is_rebuilt_with_its_children(self):
+        import sqlite3
+        write_jsonl(self.child, child_entries(12))
+        write_jsonl(self.parent, parent_entries(self.child, padding=80))
+        cache = self.root / "cache"
+        built = TranscriptRepository(cache).open(self.parent)
+        # The index as schema 9 wrote it: no subagents table.
+        with closing(sqlite3.connect(built.database)) as db, db:
+            db.execute("DROP TABLE subagents")
+            db.execute("UPDATE meta SET value='9' WHERE key='schema'")
+        reopened = TranscriptRepository(cache).open(self.parent)
+        with closing(sqlite3.connect(reopened.database)) as db:
+            schema = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()[0]
+            stored = db.execute("SELECT seq,id FROM subagents").fetchall()
+        self.assertEqual(schema, "10")
+        self.assertEqual(stored, [(reopened.count - 1, "a")])
+        self.assertEqual(reopened.subagent_rows, ((reopened.count - 1, "a"),))
+        self.assertEqual(children([reopened.row(reopened.count - 1)]), [("stopped", 12)])
+
+
+def compaction(period):
+    return {"type": "custom", "customType": "umeko-compaction", "data": {
+        "version": 2, "eventId": f"00000000-0000-0000-0000-{period:012d}", "mode": "manual", "afterEstimated": True,
+        "error": "", "state": "success", "before": 1000, "after": 100, "summary": f"summary-{period}"}}
+
+
+class SnapshotViewTests(Temporary):
+    record, large_session, message = LiveChildrenTests.record, LiveChildrenTests.large_session, LiveChildrenTests.message
+
+    def interval_session(self):
+        """A session whose view starts at its second-to-last compaction (row_offset > 0)."""
+        write_jsonl(self.child, child_entries(12))
+        entries, parent = parent_entries(self.child, padding=6), None
+        head, launch = entries[:-3], entries[-3:]
+        for index, entry in enumerate(head[1:]):
+            entry["parentId"] = parent
+            parent = entry["id"]
+            if index % 4 == 3:
+                head.insert(head.index(entry) + 1, {**compaction(index), "id": f"compact-{index}", "parentId": parent})
+                parent = f"compact-{index}"
+        launch[0]["parentId"] = parent
+        write_jsonl(self.parent, head + launch)
+        complete = TranscriptRepository(self.root / "cache").open(self.parent)
+        interval = complete.recent_compaction_interval()
+        self.assertGreater(interval.row_offset, 0)
+        return complete, interval
+
+    def test_live_children_refresh_the_right_rows_of_an_interval_view(self):
+        complete, snapshot = self.interval_session()
+        record = self.record(snapshot)
+        view = View(record)
+        view.update_chat_model()
+        row = snapshot.count - 1
+        self.assertEqual(row, complete.count - 1 - snapshot.row_offset)
+        view._chat_model.requestRange(row, row)
+        self.assertEqual(self.message(view, row), [("running", 0)])
+        view.resets, view.changed = 0, []
+        record.process = None
+        view.update_chat_model()
+        self.assertEqual(view.resets, 0)
+        self.assertEqual(set(view.changed), {row})
+        self.assertEqual(self.message(view, row), [("stopped", 12)])
+
+    def test_switching_snapshots_with_a_live_change_refreshes_only_the_new_one(self):
+        first = self.large_session()
+        record = self.record(first)
+        view = View(record)
+        view.update_chat_model()
+        view._chat_model.requestRange(first.count - 1, first.count - 1)
+        other = self.root / "other.jsonl"
+        write_jsonl(other, parent_entries(self.child, padding=80))
+        second = TranscriptRepository(self.root / "cache").open(other)
+        old_rows = []
+        view._chat_model.dataChanged.connect(
+            lambda *_: old_rows.append(1) if view._chat_model.snapshot is first else None)
+        record.transcript, record.process = second, None
+        view.update_chat_model()
+        self.assertIs(view._chat_model.snapshot, second)
+        self.assertEqual(old_rows, [])
+
+    def test_clearing_the_snapshot_drops_its_child_rows(self):
+        snapshot = self.large_session()
+        view = View(self.record(snapshot))
+        view.update_chat_model()
+        self.assertTrue(view._chat_model._subagent_rows())
+        view._chat_model.set_snapshot(None)
+        self.assertEqual(view._chat_model._subagent_index, (None, {}))
+
+
+class ChildCountLimitTests(Temporary):
+    def test_the_cache_keeps_the_256_most_recently_used_counts(self):
+        limit = transcripts.CHILD_COUNT_CACHE
+        self.assertEqual(limit, 256)
+        self.child.write_bytes(b"")
+
+        def count(version):
+            # Each modification time is a new version of the file, so a new cache entry.
+            os.utime(self.child, ns=(version * 10**9, version * 10**9))
+            return child_tool_uses(self.child)
+        for version in range(1, limit + 1):
+            count(version)
+        count(1)  # Used again: now the most recent.
+        count(limit + 1)
+        versions = [key[2] // 10**9 for key in transcripts._child_tool_counts]
+        self.assertEqual(versions, list(range(3, limit + 1)) + [1, limit + 1])
 
 
 if __name__ == "__main__":
