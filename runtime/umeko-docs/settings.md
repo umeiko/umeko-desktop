@@ -33,7 +33,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
 
-Windows 图形兼容模式对应 `config.desktop.disableDxgiVblankThread`，默认关闭。请在设置中修改并从托盘退出后重开应用。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
+Windows 上 Umeko 在界面线程渲染 Qt Quick 窗口（`QSG_RENDER_LOOP=basic`）。排查图形问题时，可在启动 Umeko 前设置环境变量 `QSG_RENDER_LOOP=threaded` 换回 Qt 的渲染线程。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
 
 “设置 → Agent → Umeko Desktop”还提供“开机启动 Umeko”和“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
 

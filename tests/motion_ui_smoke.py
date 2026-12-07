@@ -64,7 +64,7 @@ try:
     # Retarget while moving: retain position, velocity and integral, including
     # the brief motion in the old direction before reversing.
     backend._view.id='2';backend.chatChanged.emit()
-    assert evaluate(find('projectList'),'model[selectedRow].id')=='2','Selection did not bind to row 2'
+    assert evaluate(find('projectList'),'sidebarRows[selectedRow].id')=='2','Selection did not bind to row 2'
     # syncSelection normally runs through Qt.callLater. Sample and consume the
     # changed selection in one GUI call, without a Python/event-loop gap between
     # observations of the same retarget.

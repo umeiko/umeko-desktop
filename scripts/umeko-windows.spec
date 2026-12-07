@@ -8,6 +8,7 @@ root = Path(SPECPATH).parent
 runtime_files = (
     'coordinator-skills.mjs',
     'cowork-tools.mjs',
+    'pi-web-network.mjs',
     'cowork-local.mjs',
     'study-pdf.mjs',
     'cowork-subagents.mjs',

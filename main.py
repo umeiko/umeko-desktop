@@ -74,7 +74,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     from app.data_location import resolve_data_location
     data_location = data_location or resolve_data_location()
     settings = startup_settings(data_location)
-    configure_graphics(settings)
+    render_loop = configure_graphics(settings)
+    if os.environ.get("UMEKO_DIAGNOSTICS"):
+        diagnostic("QSG_RENDER_LOOP:" + (render_loop or "default"))
     configure(root, enabled=settings['webDisplay'] == 'embedded')
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle("UmekoStyle")
@@ -132,6 +134,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.quick_wake import QuickWake
+    quick_wake = QuickWake(controller)
+    engine.rootContext().setContextProperty("quickWake", quick_wake)
     from app.math_render import shared as math_renderer
     formulas = math_renderer()
     engine.rootContext().setContextProperty("mathRenderer", formulas)
@@ -153,6 +158,14 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     controller.appearanceChanged.connect(lambda: controller._system_tray.set_language(controller.language))
     controller._system_tray.quitRequested.connect(app.quit)
     controller._system_tray.notificationRequested.connect(controller.toast)
+    quick_wake.tray = controller._system_tray
+
+    def sync_quick_wake():
+        quick_wake.set_enabled(owns_profile_lock and '--smoke' not in sys.argv
+                               and controller.desktopSettings['quickWakeEnabled'])
+
+    controller.desktopSettingsChanged.connect(sync_quick_wake)
+    sync_quick_wake()
     if controller.loginStartup.background or '--cli-host' in sys.argv:
         controller._system_tray.minimize_to_tray(notify=False)
     from app.notifications import TaskNotifications
