@@ -55,8 +55,12 @@ class PreviewChannel(QObject):
 
     def _environment(self):
         qt = update_environment()
-        environment = {key: qt.value(key) for key in qt.keys()}
-        environment.update({key: value for key, value in npm_environment(self.controller.store.data.get('agent', {})).items()
+        # Windows variable names ignore case and Qt keeps the stored spelling, such
+        # as Explorer's "Path". Use one spelling per name, as os.environ does there,
+        # so lookups and updates below reach the inherited value.
+        name = str.upper if os.name == 'nt' else str
+        environment = {name(key): qt.value(key) for key in qt.keys()}
+        environment.update({name(key): value for key, value in npm_environment(self.controller.store.data.get('agent', {})).items()
                             if key.lower().startswith('npm_config_')})
         # Provider network settings are deliberately not global update settings.
         proxy = system_proxy('https://github.com/umeiko/umeko-desktop.git')

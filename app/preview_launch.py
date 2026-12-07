@@ -52,6 +52,14 @@ def start_channel(directory, state, arguments=()):
         else:
             environment['LD_LIBRARY_PATH'] = original
     environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    if getattr(sys, 'frozen', False) and state.get('channel') == 'preview':
+        # The checkout has no Node of its own. Run it with the Node this release
+        # ships, the one the preflight checked and the setup script used.
+        from .pi_runtime import node_executable
+        try:
+            environment['PATH'] = str(Path(node_executable()).parent) + os.pathsep + environment.get('PATH', '')
+        except RuntimeError:
+            pass
     if Path(directory).resolve() != profile_directory():
         environment['UMEKO_DATA_DIR'] = str(directory)
     return subprocess.Popen(command + list(arguments), cwd=working, env=environment,

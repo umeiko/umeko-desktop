@@ -220,6 +220,30 @@ class PreviewChannelTests(unittest.TestCase):
         self.assertEqual([call[0] for call in actions.mock_calls], ["save", "launch", "close", "quit"])
         start.assert_called_once_with(self.directory, self.channel._state)
 
+    @unittest.skipUnless(os.name == "nt", "Windows variable names ignore case")
+    def test_packaged_setup_environment_keeps_explorer_path(self):
+        from PySide6.QtCore import QProcessEnvironment
+        inherited = QProcessEnvironment()
+        # Explorer and the Task Scheduler store the search path as "Path".
+        inherited.insert("Path", r"C:\umeko-missing-a;C:\umeko-missing-b")
+        inherited.insert("SystemRoot", r"C:\Windows")
+        bundled = r"C:\Umeko\_internal\runtime\node\node.exe"
+        with patch("app.preview_channel.update_environment", return_value=inherited), \
+             patch("app.preview_channel.npm_environment", return_value={"npm_config_registry": "mirror"}), \
+             patch("app.preview_channel.system_proxy", return_value=""), \
+             patch("app.pi_runtime.node_executable", return_value=bundled), \
+             patch.object(sys, "frozen", True, create=True):
+            environment = PreviewChannel._environment(self.channel)
+        paths = {key: value for key, value in environment.items() if key.lower() == "path"}
+        self.assertEqual(paths, {"PATH": r"C:\Umeko\_internal\runtime\node" + os.pathsep + r"C:\umeko-missing-a;C:\umeko-missing-b"})
+        self.assertEqual(environment["NPM_CONFIG_REGISTRY"], "mirror")
+        source = PreviewSource(self.directory, None, environment)
+        with tempfile.TemporaryDirectory(prefix="umeko-preview-path-") as folder:
+            python = Path(folder) / "python.exe"
+            python.touch()
+            source.environment["PATH"] += os.pathsep + folder
+            self.assertEqual(Path(source._which("python")), python)
+
     def test_unrelated_completion_and_closing_progress_are_ignored(self):
         self.controller.jobDone.emit("another-job", {"ok": True, "value": {"state": "unrelated"}})
         self.assertEqual(self.channel.status, {})
@@ -274,6 +298,18 @@ class PreviewLauncherTests(unittest.TestCase):
         self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
         if os.name == "nt":
             self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    def test_packaged_release_starts_preview_with_its_bundled_node(self):
+        node = self.directory / "release/_internal/runtime/node" / ("node.exe" if os.name == "nt" else "bin/node")
+        inherited = os.pathsep.join(["system-tools", "more-tools"])
+        with patch.dict(os.environ, {"PATH": inherited}), patch.object(sys, "frozen", True, create=True), \
+             patch("app.pi_runtime.node_executable", return_value=str(node)), \
+             patch("app.preview_launch.subprocess.Popen") as popen:
+            preview_launch.start_channel(self.directory, self.state)
+            self.assertEqual(popen.call_args.kwargs["env"]["PATH"], str(node.parent) + os.pathsep + inherited)
+            self.state["channel"] = "release"
+            preview_launch.start_channel(self.directory, self.state)
+            self.assertEqual(popen.call_args.kwargs["env"]["PATH"], inherited)
 
     def test_preview_restart_preserves_the_anchor_for_moved_data(self):
         identity = {"id": "1" * 32}
