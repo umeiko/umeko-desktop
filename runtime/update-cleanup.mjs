@@ -1,12 +1,38 @@
 // Called by a successfully started application, never by the installer launch button.
 import fs from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
+import {createReadStream, constants} from 'node:fs';
 import {createHash, randomUUID} from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const packageName = /^(?:Umeko-\d+\.\d+\.\d+-(?:windows|macos|linux)-(?:x64|arm64)-[a-f0-9]{7,40}|UmekoCpp-v\d+\.\d+\.\d+(?:-minimal)?-(?:windows|macos|linux)-(?:x64|arm64))(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/;
 const retention = 7 * 24 * 60 * 60 * 1000;
+// rimraf retries busy Windows files 10 times; the linear 300 ms backoff keeps
+// the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
+const removeRetries = {maxRetries:10, retryDelay:300};
+const busyCodes = new Set(['EBUSY','EMFILE','ENFILE','ENOTEMPTY','EPERM']);
+const sleep = milliseconds => new Promise(resolve=>setTimeout(resolve,milliseconds));
+// Total wait budget for busy files during one startup cleanup. The cleanup ends
+// when the app exits (via the Windows job object), and the installer waits up
+// to about 25 s for a running cleanup, so this bounds how long it can hold the lock.
+const cleanupRetryBudget = 20000;
+// fs.rm applies maxRetries again at every directory level of a recursive
+// delete, so one busy file deep in a backup multiplies the wait by the depth.
+// Retry the whole removal instead, which bounds the wait at about 16.5 s.
+// A budget shared by one startup cleanup bounds the waits of all busy items
+// together; once it is spent, each remaining item still gets one attempt.
+export async function removeTree(file, rm=fs.rm, wait=sleep, budget) {
+  for(let attempt=0;;attempt++) {
+    try {return await rm(file,{recursive:true,force:true});}
+    catch(error) {
+      const delay=(attempt+1)*removeRetries.retryDelay;
+      if(!busyCodes.has(error.code) || attempt>=removeRetries.maxRetries || budget && budget.left<delay)throw error;
+      if(budget)budget.left-=delay;
+      await wait(delay);
+    }
+  }
+}
 const read = async file => JSON.parse(await fs.readFile(file,'utf8'));
 const entries = directory => fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
 const inside = (root,file) => {const rel=path.relative(root,file);return rel!=='' && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);};
@@ -29,8 +55,7 @@ async function lastActivity(directory, ignore=[]) {
     .map(file=>fs.lstat(file).then(stat=>stat.mtimeMs)));
   return Math.max(...times);
 }
-function matchingArchive(name, context, info) {
-  const repo=context.repo || 'umeko-desktop';
+function matchingArchive(name, repo, info) {
   const match=repo==='umeko-desktop' ? /^Umeko-(\d+\.\d+\.\d+)-((?:windows|macos|linux)-(?:x64|arm64))-[a-f0-9]{7,40}(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/.exec(name) :
     /^UmekoCpp-v(\d+\.\d+\.\d+)(-minimal)?-((?:windows|macos|linux)-(?:x64|arm64))(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/.exec(name);
   if(!match || !noNewer(match[1],info.version))return false;
@@ -39,18 +64,116 @@ function matchingArchive(name, context, info) {
   return repo==='umeko-desktop' ? match[2]===platform : match[3]===platform && !!match[2]===(info.edition==='minimal');
 }
 
+// The install lock is the directory .<install>.update-lock, which older
+// versions create with mkdir and remove with rmdir. Its holder adds a uniquely
+// named owner file. On Windows that file stays open without sharing (libuv
+// UV_FS_O_EXLOCK, as Velopack and Squirrel.Windows hold their update locks), so
+// it can be deleted only after its process has exited; elsewhere the recorded
+// pid and boot time decide. Whoever deletes a dead owner file is the only one
+// that replaces the directory, so two processes never remove each other's lock.
+const unshared = process.platform==='win32' ? 0x10000000 : 0;
+const ownerName = /^owner\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/;
+// An empty lock belongs to an older installer, which may hold it while it
+// extracts or waits for a busy folder, or to a holder about to write its owner.
+export const ownerlessLockGrace = 15*60*1000;
+const bootTime = () => Date.now()-os.uptime()*1000;
+const absent = error => {if(error.code==='ENOENT')return null;throw error;};
+export const updateLockPath = install => path.join(path.dirname(install),'.'+path.basename(install)+'.update-lock');
+export function updateLockBusyMessage(language) {
+  return language==='en' ? 'Another Umeko update or cleanup is using the installation folder. The current version was not changed. Try again in a minute.' :
+    '另一个 Umeko 更新或清理任务正在使用安装目录，现有版本未修改。请稍等一分钟后重试。';
+}
+
+async function ownerGone(file) {
+  if(process.platform==='win32')return true; // decided by the deletion itself
+  const stat=await fs.lstat(file).catch(absent);
+  if(!stat)return false;
+  let owner;try{owner=JSON.parse(await fs.readFile(file,'utf8'));}catch(error){if(error.code==='ENOENT')return false;if(!(error instanceof SyntaxError))throw error;}
+  if(!owner)return Date.now()-stat.mtimeMs>=ownerlessLockGrace;
+  return !alive(owner.pid) || !(owner.createdAt>=bootTime()-120000);
+}
+
+async function writeOwner(lock, role) {
+  const token=randomUUID(), file=path.join(lock,'owner.'+token+'.json');
+  const handle=await fs.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared,0o600);
+  try {await handle.writeFile(JSON.stringify({pid:process.pid,token,role,createdAt:Date.now(),bootTime:bootTime()}));}
+  catch(error) {await handle.close();await fs.unlink(file).catch(()=>{});throw error;}
+  let released=false;
+  return {lock,file,token,role,async release(removeDirectory=true) {
+    if(released)return;released=true;
+    await handle.close();
+    try{await fs.unlink(file);}catch(error){if(error.code==='ENOENT')return;throw error;}
+    if(removeDirectory)await fs.rmdir(lock).catch(error=>{if(!['ENOENT','ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))throw error;});
+  }};
+}
+
+// One attempt; returns the held lock, or why it is not available.
+async function tryUpdateLock(lock, role, log) {
+  for(let round=0;round<4;round++) {
+    let created=true;
+    try{await fs.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
+    if(!created) {
+      const stat=await fs.lstat(lock).catch(absent);
+      if(!stat)continue;
+      // Never write into or replace a link at the lock's name.
+      if(stat.isSymbolicLink() || !stat.isDirectory())return {busy:'link'};
+      const names=await fs.readdir(lock).catch(absent);
+      if(!names)continue;
+      const owners=names.filter(name=>ownerName.test(name));
+      if(!owners.length) {
+        if(Date.now()-stat.mtimeMs<ownerlessLockGrace)return {busy:'ownerless'};
+      } else {
+        let reclaimed=false;
+        for(const name of owners) {
+          const file=path.join(lock,name);
+          if(!await ownerGone(file))continue;
+          try{await fs.unlink(file);reclaimed=true;}
+          catch(error){if(!['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))throw error;}
+        }
+        if(!reclaimed)return {busy:'owner'};
+        log?.({kind:'reclaimed',path:lock});
+      }
+      // Only the process that deleted the dead owner (or found the directory
+      // empty past the grace) replaces it; rmdir refuses a directory in use.
+      try{await fs.rmdir(lock);}catch(error){if(error.code==='ENOENT')continue;if(['ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))return {busy:'owner'};throw error;}
+      if(!owners.length)log?.({kind:'reclaimed',path:lock});
+      continue;
+    }
+    let held;
+    try{held=await writeOwner(lock,role);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+    // A late reclaimer may have written into this new directory; then neither keeps it.
+    const others=(await fs.readdir(lock)).filter(name=>ownerName.test(name) && name!==path.basename(held.file));
+    if(others.length){await held.release(false);return {busy:'owner'};}
+    return {held};
+  }
+  return {busy:'owner'};
+}
+
+// Waits up to `wait` ms for a lock taken by another process.
+export async function acquireUpdateLock(lock, role, {wait=0, log, onWait}={}) {
+  const deadline=Date.now()+wait;
+  for(let first=true;;first=false) {
+    const result=await tryUpdateLock(lock,role,log);
+    if(result.held || Date.now()>=deadline)return result;
+    if(first)onWait?.(result.busy);
+    await sleep(Math.min(250,Math.max(0,deadline-Date.now())));
+  }
+}
+
 async function canonical(file) {
   try {return await fs.realpath(file);}
   catch(error) {if(error.code!=='ENOENT')throw error;const parent=path.dirname(file);if(parent===file)throw error;return path.join(await canonical(parent),path.basename(file));}
 }
 
 export async function cleanupStartup(context, options={}) {
-  const remove=options.remove || (file=>fs.rm(file,{recursive:true,force:true,maxRetries:1,retryDelay:300}));
+  const repo=context.repo || 'umeko-desktop';
+  const budget={left:options.retryBudget ?? cleanupRetryBudget};
+  const remove=options.remove || (file=>removeTree(file,options.rm,undefined,budget));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
   const report={removed:[],failed:[],refused:[]}, cutoff=options.cutoff ?? Date.now();
   const staleCutoff=options.cutoff ?? Date.now()-retention;
   const note=(kind,file,error)=>{report[kind].push(file);log({kind,path:file,...(error?{message:error.message}:{})});};
-  let installLock;
+  let installLock, held;
   try {
     const install=await fs.realpath(context.installDir), profile=await canonical(context.profileDir);
     const updates=await canonical(context.updatesDir), downloads=await canonical(context.downloadsDir);
@@ -61,26 +184,40 @@ export async function cleanupStartup(context, options={}) {
     const info=await read(path.join(resources,'build-info.json'));
     if(String(info.version).replace(/^v/,'')!==String(context.version).replace(/^v/,''))throw Error('更新清理的启动版本不匹配');
     if(overlaps(install,profile)||overlaps(updates,profile)||overlaps(downloads,profile)||overlaps(updates,install)||overlaps(downloads,install))throw Error('更新清理目录与程序或用户数据重叠');
-    const parent=path.dirname(install), backupName=new RegExp('^'+path.basename(install).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\.previous-'+uuid+'$');
+    const parent=path.dirname(install), installName=path.basename(install).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const backupName=new RegExp('^'+installName+'\\.previous-'+uuid+'$');
+    // A backup is marked before deletion. The marker sits beside the folder, so a
+    // delete stopped by a busy file still leaves a folder the next start finishes.
+    const markerName=new RegExp('^\\.'+installName+'\\.previous-'+uuid+'\\.deleting$');
+    const marker=backup=>path.join(path.dirname(backup),'.'+path.basename(backup)+'.deleting');
     // Share install()'s lock for the entire sweep, including backup/job deletion.
-    const lock=path.join(parent,'.'+path.basename(install)+'.update-lock');
-    try{await fs.mkdir(lock);installLock=lock;}catch(error){if(error.code==='EEXIST')return report;throw error;}
+    installLock=updateLockPath(install);
+    ({held}=await acquireUpdateLock(installLock,'cleanup',{log}));
+    if(!held){log({kind:'skipped',path:installLock});return report;}
     const current=await read(path.join(resources,'build-info.json'));
     if(current.version!==info.version || current.edition!==info.edition)return report;
     const protectedPaths=[], handledBackups=new Set();
-    const isProtected=file=>protectedPaths.some(p=>overlaps(p,file));
-    async function erase(file, root, pattern) {
+    const isProtected=(file,owner)=>protectedPaths.some(p=>p!==owner && overlaps(p,file));
+    async function erase(file, root, pattern, {owner, mark}={}) {
       // Normalize parent aliases without following a symlink at the deletion leaf.
       const target=path.join(await canonical(path.dirname(path.resolve(file))),path.basename(file));
-      if(path.dirname(target)!==root || !pattern.test(path.basename(target)) || isProtected(target) || overlaps(target,profile)||overlaps(target,install)) {note('refused',target);return false;}
+      if(path.dirname(target)!==root || !pattern.test(path.basename(target)) || isProtected(target,owner) || overlaps(target,profile)||overlaps(target,install)) {note('refused',target);return false;}
       try {
         const stat=await fs.lstat(target);
         // Refuse directory aliases, including Windows junctions, even inside a trusted namespace.
         if(stat.isSymbolicLink() || path.dirname(await canonical(target))!==root)throw Error('拒绝更新目录之外的路径');
-        await remove(target);note('removed',target);return true;
+        if(mark) {
+          // Exclusive create never writes through an existing link of that name.
+          try{await (await fs.open(marker(target),'wx',0o600)).close();}
+          catch(error){if(error.code!=='EEXIST' || !(await fs.lstat(marker(target))).isFile())throw error;}
+        }
+        await remove(target);note('removed',target);
+        // The next start removes a marker left without its folder.
+        if(mark)await fs.rm(marker(target),{force:true}).catch(error=>note('failed',marker(target),error));
+        return true;
       } catch(error) {if(error.code==='ENOENT')return true;note('failed',target,error);return false;}
     }
-    const jobs=[];
+    const jobs=[], runtimes=[];
     for(const entry of await entries(updates)) {
       if(!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name))continue;
       const directory=path.join(updates,entry.name), file=path.join(directory,'job.json');
@@ -102,10 +239,16 @@ export async function cleanupStartup(context, options={}) {
         }
         let ready;try{ready=await read(file+'.ready');}catch(error){if(error.code!=='ENOENT')throw error;}
         // A completed replacement can still have a live installer holding its helper files.
-        if(alive(job.parentPid) || alive(ready?.pid) || !noNewer(job.version,info.version) ||
-            job.edition && job.edition!==info.edition || job.repo && context.repo && job.repo!==context.repo ||
+        const live=alive(job.parentPid) || alive(ready?.pid);
+        const sameEditionAndRepo=(!job.edition || job.edition===info.edition) && (!job.repo || job.repo===repo);
+        if(live || !noNewer(job.version,info.version) || !sameEditionAndRepo ||
             !result && await lastActivity(directory)>=staleCutoff) {
-          for(const value of [directory,job.archive,job.stage,result?.backup])if(value)protectedPaths.push(await canonical(value));
+          // A failed job keeps its receipt and log, not the copied application. Its
+          // package stays for a retry only while it is newer than this version.
+          const failed=!result && !live && sameEditionAndRepo;
+          for(const value of [directory,failed && noNewer(job.version,info.version)?null:job.archive,failed?null:job.stage,result?.backup])
+            if(value)protectedPaths.push(await canonical(value));
+          if(failed)runtimes.push(directory);
           continue;
         }
         if(result && (!result.installDir || await canonical(result.installDir)!==install || result.version!==job.version)) {
@@ -115,16 +258,26 @@ export async function cleanupStartup(context, options={}) {
         jobs.push({directory,file,job,result});
       } catch(error) {note('failed',directory,error);}
     }
+    for(const directory of runtimes)for(const name of ['installer-runtime','installer-runtime.app'])
+      await erase(path.join(directory,name),directory,/^installer-runtime(?:\.app)?$/,{owner:directory});
     // Old cleaners removed job records but left these uniquely named program backups.
+    const siblingNames=new Set((await entries(parent)).map(entry=>entry.name));
     for(const entry of await entries(parent)) {
-      if(!entry.isDirectory() || !backupName.test(entry.name))continue;
       const backup=path.join(parent,entry.name);
+      if(entry.isFile() && markerName.test(entry.name) && !siblingNames.has(entry.name.slice(1,-'.deleting'.length))) {
+        await erase(backup,parent,markerName);
+        continue;
+      }
+      if(!entry.isDirectory() || !backupName.test(entry.name))continue;
       try {
-        const old=await read(path.join(backup,context.resourceRelative,'build-info.json'));
-        if(!noNewer(old.version,info.version) || old.system!==info.system || old.architecture!==info.architecture || old.edition!==info.edition)continue;
-        await fs.access(path.join(backup,path.relative(install,executable)));
+        // A marked backup was verified before its deletion began.
+        if(!siblingNames.has('.'+entry.name+'.deleting')) {
+          const old=await read(path.join(backup,context.resourceRelative,'build-info.json'));
+          if(!noNewer(old.version,info.version) || old.system!==info.system || old.architecture!==info.architecture || old.edition!==info.edition)continue;
+          await fs.access(path.join(backup,path.relative(install,executable)));
+        }
         handledBackups.add(backup);
-        await erase(backup,parent,backupName);
+        await erase(backup,parent,backupName,{mark:true});
       } catch(error) {note('failed',backup,error);}
     }
     for(const item of jobs) {
@@ -185,7 +338,7 @@ export async function cleanupStartup(context, options={}) {
       } catch(error) {note('failed',directory,error);}
     }
     if(!downloading) {
-      for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,context,info)) {
+      for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,repo,info)) {
         const file=path.join(downloads,entry.name);
         if((await fs.stat(file)).mtimeMs<cutoff)await erase(file,downloads,packageName);
       }
@@ -198,6 +351,6 @@ export async function cleanupStartup(context, options={}) {
       }
     }
   } catch(error) {note('failed',context.installDir,error);}
-  finally {if(installLock)await fs.rmdir(installLock).catch(error=>{note('failed',installLock,error);});}
+  finally {if(held)await held.release().catch(error=>{note('failed',installLock,error);});}
   return report;
 }
