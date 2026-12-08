@@ -11,7 +11,8 @@ Item {
     property bool showBrowserNavigation: false
     property bool browserReady: false
     readonly property string previewUrl: state.previewUrl || ""
-    readonly property bool browserMode: state.fileType === "html" && state.mode === "rendered" && previewUrl.length > 0
+    readonly property bool pdf: state.fileType === "pdf"
+    readonly property bool browserMode: (pdf || state.fileType === "html") && state.mode === "rendered" && previewUrl.length > 0
     readonly property bool rich: state.mode !== "source" && !!state.html
     readonly property bool sourceMode: state.mode === "source" && ["markdown","html"].includes(state.fileType || "")
     onPreviewUrlChanged: browserReady = false
@@ -35,7 +36,7 @@ Item {
         id: scroll; objectName: "documentPreviewScroll"
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
         anchors.top: notices.bottom; anchors.topMargin: 4
-        visible: root.state.kind !== "xlsx" && !root.state.chunked && !root.browserMode && !root.state.busy && !root.state.error
+        visible: root.state.kind !== "xlsx" && !root.pdf && !root.state.chunked && !root.browserMode && !root.state.busy && !root.state.error
         contentWidth: availableWidth
         TextArea {
             id: editor; objectName: "documentPreviewText"
@@ -120,7 +121,7 @@ Item {
         browser: browserLoader.item
     }
     Loader {
-        id: browserLoader; objectName: "htmlPreviewBrowser"
+        id: browserLoader; objectName: root.pdf ? "pdfPreviewBrowser" : "htmlPreviewBrowser"
         anchors.fill: parent; anchors.margins: 8
         anchors.topMargin: browserNavigation.visible ? browserNavigation.y + browserNavigation.height + 4 : 8
         // Keep the native web surface clear of the macOS window resize grips.
@@ -132,7 +133,13 @@ Item {
         source: active ? "WebSurface.qml" : ""
         onLoaded: { item.followLinksInPlace = root.showBrowserNavigation; item.url = root.previewUrl }
     }
-    Text { font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width-40; visible: root.browserMode && (browserLoader.status === Loader.Error || !!browserLoader.item && !!browserLoader.item.errorMessage); text: I18n.t("网页加载失败") + (root.showBrowserNavigation ? "" : "\n" + I18n.t("可以切换到源码查看文件")); color: Theme.muted; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.font(12, visible) }
+    Text {
+        font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width - 40
+        visible: root.browserMode && (!root.webviewAvailable || browserLoader.status === Loader.Error || !!browserLoader.item && !!browserLoader.item.errorMessage)
+        text: root.pdf ? I18n.t("无法预览此 PDF，请打开原文件")
+              : I18n.t("网页加载失败") + (root.showBrowserNavigation ? "" : "\n" + I18n.t("可以切换到源码查看文件"))
+        color: Theme.muted; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.font(12, visible)
+    }
     BusyIndicator { anchors.centerIn: parent; visible: !!root.state.busy; running: visible; width: 30; height: 30 }
     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; width: parent.width - 40; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; visible: !!root.state.error; text: I18n.t(root.state.error || ""); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
 }

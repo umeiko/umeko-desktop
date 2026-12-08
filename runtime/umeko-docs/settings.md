@@ -9,7 +9,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 - 可以用 `appearance.fonts` 查询字体，再用 `appearance.fontFamily` 的 `family` 切换。先用 `operations.list` 判断当前版本是否提供此项。
 - `appearance.sidebar`：`width` 为 200–480，`collapsed` 为布尔值。
 - `appearance.lineSpacing`：`spacing` 为 `compact`、`standard` 或 `relaxed`，立即调整聊天正文、列表和思考内容的行距。
-- `themes.select`：选择内置或自定义主题，见 themes.md。
+- `themes.select` 选择内置或自定义主题。用 `wallpaper.get`、`wallpaper.set` 和 `wallpaper.reset` 管理聊天背景。[主题与背景指引](themes.md)
 - `sessions.reasoning`：`value` 为 `off` 或目标模型实际支持的思考强度；`sessionId` 可指定会话，省略时使用当前调用会话。
 - `agent.defaultReasoning`：`value` 设置新桌面会话的默认思考强度，已有会话继续使用各自设置。模型映射中的自动思考能力设置仍通过 `models.mappings` 配置。
 

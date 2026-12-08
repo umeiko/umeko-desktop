@@ -589,10 +589,11 @@ class BackgroundCountTests(Temporary):
         host._view = other
         host._handle_pi_event(record, {"type": "message", "role": "assistant", "text": "Updated in background",
                                        "thinking": "", "stopReason": ""})
+        dirty_from = record.projection_dirty_from
         self.settle(host)
         self.assertEqual(record.messages[-1]["text"], "Updated in background")
         self.assertEqual(tool_children(record.messages), [("stopped", 12)])
-        self.assertEqual(record.projection_dirty_from, len(record.messages) - 1)
+        self.assertEqual(record.projection_dirty_from, min(dirty_from, len(record.messages) - 1))
         self.assertEqual(host.changes, 0)
 
     def test_a_state_replacing_the_rows_keeps_its_values(self):

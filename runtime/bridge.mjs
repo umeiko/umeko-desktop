@@ -915,7 +915,7 @@ function exposeNativeTools(session) {
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
   }
-  if (config?.cowork) {
+  if (config?.cowork && !config.cowork.fullTools) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     const selected = coworkToolNames(config);
     session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name) && !blocked.has(name))
@@ -1113,15 +1113,16 @@ async function init(input) {
   modelRuntime.registerNativeProvider = reject;
   selectedModel = modelRuntime.getModel("umeko", input.model);
   if (!selectedModel) throw new Error("请选择已配置的模型");
+  const restrictedCowork = input.cowork && !input.cowork.fullTools;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
     // Load normal Pi settings/resources without importing auth.json or models.json.
     const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent });
     const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
     const nativeSettings = settingsManager.getSettings();
-    let selectedExtensions = input.piCapabilities && !input.globalCoordinator && !input.cowork ?
+    let selectedExtensions = input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
       await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : null;
-    if (input.cowork) {
+    if (restrictedCowork) {
       const owners = new Set(Object.values(input.cowork.toolOwners || {}));
       const external = !input.agent?.safeMode && [...owners].some(owner => !owner.startsWith("builtin:"));
       const ordinary = external ? await sessionExtensionPaths(Pi, {...input,cwd,agentDir,piCapabilities:null}, nativeManager) : [];
@@ -1139,7 +1140,7 @@ async function init(input) {
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
     }, { projectTrusted: !input.agent?.safeMode });
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
-    const desktopControlPrompt = input.cowork
+    const desktopControlPrompt = restrictedCowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
       : input.globalCoordinator || toolSelection(input.piCapabilities, { name: UMEKO_TOOL, source: "builtin:umeko-control" });
     const piPrompt = desktopControlPrompt && canRunPiCommand() ? DESKTOP_PI_PROMPT + " " : "";
@@ -1199,7 +1200,9 @@ async function init(input) {
           ...(sessionGroup ? [{name:"session-group",hidden:true,replaceable:false,
             factory:pi => umekoControl.sessionGroupExtension(pi)}] : []),
           ...(input.cowork ? [
-            {name:"cowork-tools",hidden:true,replaceable:false,factory:pi => coworkTools(pi, sideWorker ? [...coworkToolNames(input), SPEC_MAIN_CHAT] : coworkToolNames(input), webNetwork)},
+            {name:"cowork-tools",hidden:true,replaceable:false,factory:pi => coworkTools(
+              pi, sideWorker ? [...coworkToolNames(input), SPEC_MAIN_CHAT] : coworkToolNames(input),
+              {...webNetwork, keepOtherTools: !restrictedCowork && !sideWorker})},
             {name:"cowork-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
           ...(codingWeb && toolSelection(input.piCapabilities, {name:"web_tools_config", source:"builtin:umeko-control"}) ? [
@@ -1251,7 +1254,7 @@ async function init(input) {
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
-          ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: input.cowork
+          ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: restrictedCowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
               setMcpNetwork(mcpEntries);
@@ -1266,7 +1269,7 @@ async function init(input) {
     services.settingsManager = settings;
     const unavailable = [...blockedToolNames(input.blockedTools), ...excludedSessionTools(input.piCapabilities)];
     const result = await Pi.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: selectedModel,
-      excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || input.cowork ? [] : unavailable)])] });
+      excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || restrictedCowork ? [] : unavailable)])] });
     await promptController.attach(result.session, services.resourceLoader);
     promptControllers.set(result.session, promptController);
     auxiliaryVision.guardSession(result.session);

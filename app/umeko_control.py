@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
+from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
 from .system_snapshot import request_snapshot
 from .themes import BASES
@@ -211,6 +212,50 @@ class UmekoControl(QObject):
         if value.get('state') == 'error' or value.get('busy') is False:
             self._completed(identifier, ('installation', 'update'), {'ok': value.get('state') != 'error', 'value': value, **({'error': value.get('message', 'Update installation failed')} if value.get('state') == 'error' else {})})
 
+    def _wallpaper(self, operation, args, job_id):
+        service = self.b.chatWallpaper
+        if operation == 'wallpaper.get':
+            return {'wallpaper': service.settings, 'defaults': service.defaults,
+                    'maximumOpacity': service.maximumOpacity, 'theme': self.b.config['theme']}
+
+        service.require_idle()
+        reset = operation == 'wallpaper.reset'
+        patch = args.get('config', {})
+        validate_options(patch)
+        options = service.defaults if reset else {**service.settings, **patch}
+        source = args.get('path', '')
+        if not source:
+            if not reset and not patch:
+                raise ValueError('请提供图片路径或至少一项背景设置')
+            if not service.apply(reset, options):
+                raise ValueError(service.draft['error'])
+            return {'status': 'applied', 'wallpaper': service.settings}
+
+        path = Path(source).expanduser()
+        if not path.is_absolute() or path.drive.startswith('\\\\'):
+            raise ValueError('请提供 Umeko 所在设备上的本地图片绝对路径')
+        return self._appearance_job(
+            operation, job_id, lambda completed: service.replace_image(path, options, completed),
+        )
+
+    def _appearance_job(self, operation, job_id, start):
+        identifier = job_id or self._new_job(operation, 'running')
+        token = ('appearance', identifier)
+
+        def completed(error):
+            result = {'ok': False, 'error': error} if error else {
+                'ok': True, 'theme': self.b.config['theme'], 'wallpaper': self.b.chatWallpaper.settings,
+            }
+            self._completed(identifier, token, result)
+
+        try:
+            start(completed)
+        except (RuntimeError, ValueError) as error:
+            self._finish(identifier, {'ok': False, 'error': str(error)})
+            raise
+        self._observe(identifier, token)
+        return {'status': 'accepted', 'jobId': identifier}
+
     def execute(self, request, caller=None, queue=True, _job_id=None, *, reply=None):
         return self._dispatch(request, caller, queue, _job_id, reply=reply)
 
@@ -285,7 +330,8 @@ class UmekoControl(QObject):
             docs = b.store.directory/'agent-docs'
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
-                    'settings':'settings.md','widget':'widget-plugins.md','agents':'global-agents.md','command_rules':'command-rules.md'}
+                    'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
+                    'agents':'global-agents.md','command_rules':'command-rules.md'}
             topic=args.get('topic','')
             topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -293,7 +339,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','generation','settings'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','generation','settings','themes'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -413,6 +459,14 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if spec.get('target') == 'wallpaper':
+            return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
+        if operation == 'themes.import':
+            path = Path(values[0]).expanduser()
+            if path.suffix.lower() == '.zip':
+                return self._appearance_job(
+                    operation, job_id, lambda completed: b.import_theme_package(path.resolve(), completed),
+                )
         if operation in ('models.select', 'sessions.reasoning'):
             target = b._pool.find(args.get('sessionId', '')) if args.get('sessionId') else caller or b._view
             if not target: raise ValueError('Session is no longer loaded')

@@ -970,7 +970,7 @@ ApplicationWindow {
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
                 width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
-                text: backend.cowork.active ? I18n.t("编码（AICoding）") : I18n.t("协同办公（CoWork）")
+                text: backend.cowork.active ? I18n.t("返回Umeko") : I18n.t("协同办公")
                 Accessible.name: text
                 hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
                 onClicked: window.openCowork()
@@ -1180,9 +1180,9 @@ ApplicationWindow {
                 readonly property var settings: backend.chatWallpaper.settings
                 readonly property bool custom: settings.source !== ""
                 anchors.fill: parent
-                visible: custom || !window.coworkEmpty && (useCharacter || seaSaltDecorations)
-                source: custom ? settings.source : ""
-                useCharacter: !custom && strength > 0
+                visible: custom || !window.coworkEmpty && (Theme.defaultWallpaper !== "" || useCharacter || seaSaltDecorations)
+                source: custom ? settings.source : Theme.defaultWallpaper
+                useCharacter: !custom && Theme.defaultWallpaper === "" && strength > 0
                 seaSaltDecorations: Theme.yanami && !custom
                 mode: settings.mode
                 strength: Theme.wallpaperOpacity(settings.opacity, custom)
