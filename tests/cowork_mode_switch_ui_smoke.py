@@ -86,23 +86,23 @@ def run(output):
             assert backend.saveDesktopSettings('{"coworkEnabled":true}')
             encoding = backend._view
             width(300)
-            incoming("协同办公（CoWork）", "实验版", wrapped=False)
+            incoming("协同办公", "实验版", wrapped=False)
             capture("238-zh-enter-cowork.png")
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "enter")
-            assert not badge.isVisible() and button.property("hint") == "编码（AICoding）"
-            capture("238-zh-return-coding.png")
+            wait(lambda: backend.cowork.active and label.property("text") == "返回Umeko", "enter")
+            assert not badge.isVisible() and button.property("hint") == "返回Umeko"
+            capture("238-zh-return-umeko.png")
             assert not backend.cowork.saveInstance('', 'study', 'Resume fixture', str(base))
             study_view = backend._view
             assert study_view.cowork
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
             width(200)
-            incoming("协同办公（CoWork）", "实验版", wrapped=True)
+            incoming("协同办公", "实验版", wrapped=False)
             assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
             capture("238-zh-narrow-experimental.png")
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "narrow enter")
+            wait(lambda: backend.cowork.active and label.property("text") == "返回Umeko", "narrow enter")
             assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
             backend.cowork.showOverview()
             assert not backend.cowork.activeRole
@@ -113,7 +113,7 @@ def run(output):
             incoming("CoWork", "Experimental", wrapped=None)
             assert label.property("lineCount") == 1
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "AICoding", "English enter")
+            wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")
             assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
             assert not badge.isVisible()
             click()

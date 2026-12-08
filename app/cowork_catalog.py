@@ -81,10 +81,6 @@ def recipe(identifier, icon, tone, name, description, prompt, starters, tools=()
 
 
 BUILTINS = [
-    recipe('general', 'spark', 'blue', ('通用办公', 'General work'),
-           ('直接描述工作目标，无需先选角色。', 'Describe your task without choosing a role first.'),
-           'Complete the explicitly requested work using the selected folder and attachments. Preserve source files unless the user asks for changes. Deliver requested output files with submit_to_chatbox.',
-           [], ('read', 'find', 'grep', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
     recipe('study', 'bulb', 'sage', ('学习助手', 'Study Buddy'),
            ('拆解难点，陪你练习和复盘。', 'Work through tricky concepts and check your understanding.'),
            'Tutor with worked examples and short recall exercises. Start with the learner’s goal. Offer hints before revealing answers when practicing. Cite retrieved sources for factual research. For academic searches, use web_search with scope=papers and include the subject behind an acronym. '
@@ -95,15 +91,15 @@ BUILTINS = [
            ('evidence-citations', 'study-buddy-artifacts', 'study-buddy-mindmap', 'study-buddy-research',
             'study-buddy-video'), 'files'),
     recipe('office', 'file', 'blue', ('文档生成', 'Office creator'),
-           ('制作 Word 文档、Excel 表格和 PowerPoint 演示。', 'Create Word documents, Excel workbooks and PowerPoint decks.'),
-           'Use the Microsoft Office Skill to create real .docx, .xlsx, or .pptx deliverables. Infer the requested output format, inspect attachments as needed, check the finished artifact and deliver it with submit_to_chatbox.',
+           ('制作 Word、Excel、PowerPoint 或 HTML 展示。', 'Create Word, Excel, PowerPoint or HTML presentations.'),
+           'Create .docx, .xlsx, .pptx or offline HTML presentations using the configured Skills. Inspect the selected references, validate the finished artifact and deliver it with submit_to_chatbox.',
            [('写一份项目进度报告（Word）', 'Write a project status report in Word'), ('做一份季度汇报（PowerPoint）', 'Make a quarterly review deck'), ('制作月度预算表（Excel）', 'Build a monthly budget in Excel')],
            ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
     recipe('papers', 'globe', 'violet', ('论文翻译', 'Paper translator'),
-           ('翻译 PDF 论文，保留结构、术语和页码。', 'Translate PDF papers while preserving structure, terms and page references.'),
-           'Use read_pdf_text to extract the attached PDF page by page. Use the PDF Skill for more complex layouts or extraction fallbacks. Default to the user’s language when the source language differs. Preserve headings, equations, tables and citation markers. Add a short glossary and flag extraction uncertainty. For long papers translate in page ranges, offer a .md deliverable and submit completed files.',
-           [('逐节翻译这篇 PDF 论文', 'Translate this PDF paper section by section'), ('先翻译摘要并整理术语表', 'Translate the abstract and build a glossary')],
-           ('read_pdf_text', 'read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('pdf-paper-reading',), 'files'),
+           ('翻译 PDF 论文并生成保留原版式的单语和双语 PDF。', 'Translate papers into layout-preserving monolingual and bilingual PDFs.'),
+           'Preserve the structure, citations and formulas of academic papers. Deliver a translated PDF and a bilingual PDF using the configured translation Skill.',
+           [('翻译这篇 PDF 论文', 'Translate this PDF paper')],
+           ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), (), 'files'),
     recipe('ocr', 'eye', 'amber', ('快速 OCR', 'Quick OCR'),
            ('从截图或照片中提取可复制的文字。', 'Extract copyable text from screenshots and photos.'),
            'For an attached image, follow the local-image-ocr Skill and run its read-only readiness check. If setup is needed, first tell the user in chat to wait while local OCR components are prepared and that no re-upload is needed, then run setup. If ready, proceed silently. Transcribe the same original image in this conversation. Pass image paths only to local OCR commands. If there is no image, ask for one without running setup.',

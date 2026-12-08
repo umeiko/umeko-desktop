@@ -433,8 +433,8 @@ var strings = {
     "启用的请求头名称不能重复（不区分大小写）": "Enabled header names must be unique (case-insensitive)",
 
     "实验版": "Experimental",
-    "协同办公（CoWork）": "CoWork",
-    "编码（AICoding）": "AICoding",
+    "协同办公": "CoWork",
+    "返回Umeko": "Back to Umeko",
     "默认模型": "Default model",
     "这段历史仅供查看。请新建会话继续聊天。": "This history is read-only. Start a new chat to continue.",
     "已停止上一条请求": "Stopped the previous request",
@@ -1132,6 +1132,7 @@ var strings = {
   "暂时无法复制所选内容，请重新选择后再试": "Could not copy this selection. Please select the text and try again.",
   "聊天索引暂时无法更新，当前内容仍可继续浏览": "The chat index could not be updated. You can keep browsing the current content.",
   "网页加载失败": "Could not load this page",
+  "无法预览此 PDF，请打开原文件": "Could not preview this PDF. Open the original file to view it.",
   "网页组件加载失败，请重新安装最新版本。": "The browser component could not load. Please reinstall the latest version.",
   "系统代理": "System proxy",
   "直连": "Direct",

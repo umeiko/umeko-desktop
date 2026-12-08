@@ -1868,7 +1868,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _dangerous_allowed(self, record):
         if record.history_only: return False
         meta = self.store.data["sessionMeta"].get(record.id, {})
-        if not record.id or record.global_agent or record.cowork or meta.get("archived") or meta.get('pluginSession'):
+        if (not record.id or record.global_agent or record.cowork and not self._cowork.uses_main_tools(record)
+                or meta.get("archived") or meta.get('pluginSession')):
             return False
         return meta.get("dangerousAllowed") is True
 
@@ -1892,6 +1893,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         category = self._view.approval.get("dangerCategory")
         meta = self.store.data["sessionMeta"].get(self._view.id, {})
         return bool(self._view.id and not self._view.global_agent and not meta.get("archived") and not meta.get('pluginSession')
+                    and (not self._view.cowork or self._cowork.uses_main_tools(self._view))
                     and self._view.approval.get("method") == "confirm"
                     and type(category) is int and 1 <= category <= 7)
 

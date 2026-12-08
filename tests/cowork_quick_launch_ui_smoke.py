@@ -207,6 +207,8 @@ def run(output):
             wait(lambda:vis('conversationSearchInput') and prop('conversationSearchInput','activeFocus'), 'Coding search unchanged')
             key(Qt.Key_Escape)
             click('openCoworkButton')
+            wait(lambda:backend.cowork.activeRole == identifier, 'restore last Cowork view')
+            click('newChatButton')
             wait(lambda:backend.cowork.active and vis('coworkHome'), 'return to Cowork home')
             capture('Cowork-首页-已有实例.png')
             click('coworkInstanceCard_' + identifier)
@@ -239,17 +241,28 @@ def run(output):
             click('openCoworkButton')
             wait(lambda:not backend.cowork.active, 'narrow returns to coding')
             click('openCoworkButton')
+            wait(lambda:backend.cowork.activeRole == identifier, 'restore last Cowork view at narrow width')
+            click('newChatButton')
             wait(lambda:backend.cowork.active and vis('coworkHome'), 'narrow home')
             backend.setFontScale(1.5)
             QTest.qWait(300)
             create = vis('coworkHomeNewType')
             assert create.mapRectToScene(create.boundingRect()).right() < window.width()
-            click('coworkCard_general')
-            configure_instance('通用办公')
+            assert not vis('coworkCard_general')
+            office_settings = backend.cowork.typeDetails('office')
+            office_settings['disabledInheritedTools'] = ['grep']
+            assert backend.cowork.saveType(json.dumps(office_settings)) == 'office'
+            click('coworkCard_office')
+            configure_instance('文档生成')
             vis('promptInput').setProperty('text', '停止用例')
             key(Qt.Key_Return)
-            wait(lambda:backend.running and len(requests) == 3, 'general instance starts from its chat')
-            assert backend.cowork.role['typeId'] == 'general'
+            wait(lambda:backend.running and len(requests) == 3, 'document instance starts from its chat')
+            assert backend.cowork.role['typeId'] == 'office'
+            tools = {tool['function']['name'] for tool in requests[-1]['tools']}
+            assert {'bash', 'read', 'edit', 'find', 'codemode', 'tool_search', 'umeko_desktop'} <= tools, tools
+            assert 'grep' not in tools
+            system = '\n'.join(str(row['content']) for row in requests[-1]['messages'] if row['role'] == 'system')
+            assert 'office-artifacts' in system and 'frontend-slides' in system
             click('sendArea')
             wait(lambda:not backend.busy and backend.turnStatus.get('state') == 'stopped', 'actual cancellation', secs=25)
             assert not errors and not [x for x in warnings if 'Binding loop' in x or 'TypeError' in x], warnings

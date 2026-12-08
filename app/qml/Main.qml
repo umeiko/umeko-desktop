@@ -970,7 +970,7 @@ ApplicationWindow {
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
                 width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
-                text: backend.cowork.active ? I18n.t("编码（AICoding）") : I18n.t("协同办公（CoWork）")
+                text: backend.cowork.active ? I18n.t("返回Umeko") : I18n.t("协同办公")
                 Accessible.name: text
                 hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
                 onClicked: window.openCowork()

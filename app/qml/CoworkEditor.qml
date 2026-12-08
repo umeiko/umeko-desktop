@@ -11,6 +11,8 @@ Popup {
     property string typeId: ""
     property string skillTypeId: ""
     property var selectedTools: []
+    readonly property bool followsMainTools: typeId === "office" || typeId === "papers"
+    property var disabledInheritedTools: []
     property var selectedSkills: []
     property var studyResourceIds: []
     property var subagentOverrides: []
@@ -47,6 +49,7 @@ Popup {
         instructions.text = role.prompt || ""
         selectedSkills = (role.skills || []).slice()
         selectedTools = (role.tools || ["read"]).slice()
+        disabledInheritedTools = (role.disabledInheritedTools || []).slice()
         studyResourceIds = (role.studyResourceIds || []).slice()
         subagentOverrides = (role.subagents || []).slice()
         hiddenSubagents = (role.hiddenSubagents || []).slice()
@@ -57,7 +60,8 @@ Popup {
         const created = !typeId
         const id = service.saveType(JSON.stringify({id:skillTypeId, name:nameField.text, description:descriptionField.text,
             prompt:instructions.text, context:contextChoice.currentValue, tools:selectedTools, skills:selectedSkills,
-            studyResourceIds:studyResourceIds, subagents:subagentOverrides, hiddenSubagents:hiddenSubagents}))
+            disabledInheritedTools:disabledInheritedTools, studyResourceIds:studyResourceIds,
+            subagents:subagentOverrides, hiddenSubagents:hiddenSubagents}))
         saveFailed = !id
         if (id) {
             close()
@@ -204,6 +208,7 @@ Popup {
         id: picker
         property var options: []
         property var selection: []
+        property bool inheritedTools: false
         property string groupKind: ""
         property bool manageLibrary: false
         property string group: "bundled"
@@ -245,20 +250,21 @@ Popup {
                 onClicked: {
                     if (picker.groupKind === "tools") {
                         picker.group = "mcp"
-                        root.service.refreshMcp(root.skillTypeId)
+                        if (picker.inheritedTools) root.service.refreshTools("")
+                        else root.service.refreshMcp(root.skillTypeId)
                     } else picker.group = "library"
                 }
             }
             Item { Layout.fillWidth: true }
             ActionButton {
-                visible: picker.groupKind === "tools" && picker.group === "bundled"
+                visible: picker.groupKind === "tools" && (picker.group === "bundled" || picker.inheritedTools)
                 glyph: "refresh"; quiet: true; implicitWidth: 32; implicitHeight: 32
                 hint: root.tr("刷新工具", "Refresh tools"); Accessible.name: hint
                 onClicked: root.service.refreshTools("")
             }
             ActionButton {
                 objectName: "coworkRefreshMcp"
-                visible: picker.groupKind === "tools" && picker.group === "mcp"
+                visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools
                 glyph: "refresh"; quiet: true; implicitWidth: 32; implicitHeight: 32
                 hint: root.tr("刷新 MCP 工具", "Refresh MCP tools"); Accessible.name: hint
                 enabled: !root.service.mcpBusy
@@ -266,7 +272,7 @@ Popup {
             }
             ActionButton {
                 objectName: "coworkAddMcp"
-                visible: picker.groupKind === "tools" && picker.group === "mcp"
+                visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools
                 glyph: "plus"; implicitHeight: 32; text: root.tr("添加 JSON", "Add JSON")
                 enabled: !root.service.mcpBusy
                 onClicked: mcpInstaller.open()
@@ -274,7 +280,7 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
-            visible: picker.groupKind === "tools" && picker.group === "mcp" && !!text
+            visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools && !!text
             color: root.service.mcpError ? Theme.danger : Theme.muted
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
             wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText
@@ -320,9 +326,9 @@ Popup {
                         Layout.fillWidth: true
                         enabled: entry.modelData.valid !== false || checked
                         implicitHeight: Math.max(44, optionText.implicitHeight + 14)
-                        checked: picker.selection.includes(entry.modelData.id)
-                        onClicked: picker.selectionUpdated(checked ? picker.selection.concat([entry.modelData.id]) :
-                                                           picker.selection.filter(id => id !== entry.modelData.id))
+                        checked: picker.selection.includes(entry.modelData.id) !== picker.inheritedTools
+                        onClicked: picker.selectionUpdated(checked !== picker.inheritedTools
+                            ? picker.selection.concat([entry.modelData.id]) : picker.selection.filter(id => id !== entry.modelData.id))
                         Accessible.name: entry.modelData.label
                         indicator: UmekoStyle.SelectionIndicator {
                             checkState: option.checkState
@@ -346,7 +352,8 @@ Popup {
                             Text {
                                 objectName: "coworkOptionDescription"
                                 width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
-                                text: [entry.modelData.source, entry.modelData.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
+                                text: [picker.inheritedTools && entry.modelData.id !== entry.modelData.label ? entry.modelData.id : "",
+                                    entry.modelData.source, entry.modelData.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
                                 visible: !!text
                                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
                                 wrapMode: Text.Wrap; maximumLineCount: 2
@@ -548,7 +555,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true; spacing: 7
             Repeater {
-                model: [root.tr("角色", "Role"), "Tools (" + root.selectedTools.length + ")",
+                model: [root.tr("角色", "Role"), root.followsMainTools ? "Tools" : "Tools (" + root.selectedTools.length + ")",
                         "Skills (" + root.selectedSkills.length + ")", root.tr("子智能体", "Subagents") + " (" + root.subagentPool.filter(row => row.enabled).length + ")"]
                 delegate: ActionButton {
                     required property int index
@@ -556,7 +563,10 @@ Popup {
                     objectName: ["coworkRoleTab", "coworkToolsTab", "coworkSkillsTab", "coworkSubagentsTab"][index]
                     text: modelData; primary: tabs.currentIndex === index; quiet: !primary
                     implicitHeight: 34
-                    onClicked: tabs.currentIndex = index
+                    onClicked: {
+                        tabs.currentIndex = index
+                        if (index === 1 && root.followsMainTools) root.service.refreshTools("")
+                    }
                 }
             }
         }
@@ -633,10 +643,25 @@ Popup {
                 }
             }
 
-            CapabilityPicker {
-                options: root.service.toolOptions
-                selection: root.selectedTools; groupKind: "tools"
-                onSelectionUpdated: values => root.selectedTools = values
+            ColumnLayout {
+                Text {
+                    visible: root.followsMainTools
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: root.tr("默认启用主智能体可用的工具。此处的开关应用到所有实例，执行审批沿用主智能体设置。",
+                                  "Available main-agent tools are enabled by default. Changes apply to all instances. Approvals follow the main agent settings.")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                }
+                CapabilityPicker {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    inheritedTools: root.followsMainTools
+                    options: inheritedTools ? root.service.documentToolOptions : root.service.toolOptions
+                    selection: inheritedTools ? root.disabledInheritedTools : root.selectedTools
+                    groupKind: "tools"
+                    onSelectionUpdated: values => {
+                        if (inheritedTools) root.disabledInheritedTools = values
+                        else root.selectedTools = values
+                    }
+                }
             }
 
             ColumnLayout {
