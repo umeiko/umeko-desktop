@@ -30,6 +30,7 @@ runtime_files = (
     'background-jobs.mjs',
     'shell-snapshot.mjs',
     'command-process.mjs',
+    'powershell-script.mjs',
     'command-output.mjs',
     'recent-images.mjs',
     'auxiliary-vision.mjs',

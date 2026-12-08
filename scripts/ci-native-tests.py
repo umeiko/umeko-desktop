@@ -101,6 +101,10 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-script', 'PowerShell transports nested quotes and keeps Windows PowerShell errors as text'),
+    ('powershell-script', 'Windows PowerShell 5.1 transports Pi scripts through the native command host'),
+    ('powershell-script', 'PowerShell chooses a BOM script using the final Windows launcher argv length'),
+    ('powershell-script', 'PowerShell command sessions delete a temporary script after killing the command'),
     ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
     ('subagent-ui',

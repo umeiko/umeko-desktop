@@ -13,6 +13,8 @@ import { launchCommand } from "./command-process.mjs";
 import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
+const { preparePowerShellScript } = process.platform === "win32" ? await import("./powershell-script.mjs") : {};
+
 const modelBytesPerStream = 20_000;
 const monitorBytesPerStream = 32 * 1024;
 const monitorInputLimit = 16 * 1024;
@@ -116,10 +118,22 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
-    const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const wrap = (file, argv) => sandboxCommand({ file, args: argv, cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const usesPowerShellScript = process.platform === "win32" && shellName.toLowerCase() === "powershell" &&
+      args.at(-1)?.toLowerCase() === "-command";
+    const launch = usesPowerShellScript
+      ? preparePowerShellScript(shell, args, command, { wrap, directory: policy?.enabled ? policy.temp : directory })
+      : wrap(shell, [...args, command]);
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
-    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
-      file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
+    let child;
+    try {
+      child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth,
+        commandLogProfile, file: launch.file, fileArgs: launch.args, cwd: workingDirectory,
+        logPath, errPath, logId: id, env: launch.env, stdinOpen });
+    } catch (error) {
+      launch.cleanup?.();
+      throw error;
+    }
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
       status: "running", exitCode: null, signal: null, startedAt: Date.now(),
       sandboxNotice: [notice, launch.notice].filter(Boolean).join("\n") };
@@ -136,6 +150,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       await ready;
       job.exitCode = result.code; job.signal = result.signal ?? null; job.error = result.error;
       job.cleanup = { cleanup: result.cleanup, remaining: result.remaining };
+      try { launch.cleanup?.(); }
+      catch (error) { job.error ||= error.message; }
       if (launch.level !== "off" && result.code && !job.reason && !result.error) {
         let stderr = "";
         try {
