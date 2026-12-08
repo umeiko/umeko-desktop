@@ -4,6 +4,7 @@ Item {
     id: root
     property bool running: true
     property color color: Theme.muted
+    readonly property bool presentationPaused: typeof backend !== "undefined" && !!backend.presentationPaused
     implicitWidth: Theme.icon(15); implicitHeight: Theme.icon(15)
     Canvas {
         id: wheel
@@ -20,6 +21,6 @@ Item {
                 ctx.beginPath(); ctx.moveTo(0, -radius * 0.5); ctx.lineTo(0, -radius * 0.85); ctx.stroke(); ctx.restore()
             }
         }
-        RotationAnimator on rotation { from: 0; to: 360; duration: 960; loops: Animation.Infinite; running: root.running && root.visible }
+        RotationAnimator on rotation { from: 0; to: 360; duration: 960; loops: Animation.Infinite; running: root.running && root.visible && !root.presentationPaused }
     }
 }
