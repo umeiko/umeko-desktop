@@ -41,7 +41,7 @@
 
 用 `status` 读取 `config`，用 `configure` 局部修改。保存后跨重启生效。
 
-- `speechSoundEnabled`，默认 `false`。开启后，桌宠回复逐字出现并伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。
+- `speechSoundEnabled`，默认 `true`。开启后，桌宠回复和模型不可用提示逐字出现并伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。
 - `speechVoice`，`fish` 为轻快（默认），`lumo` 为正常。
 - `speechPitch`，−12 到 +12 的整数半音，默认 0。
 - `speechIntervalMs`，50 到 140 的整数毫秒，默认 95。值越大越慢。

@@ -106,6 +106,10 @@ ApplicationWindow {
             else petReminderWindowLoader.active=true
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
+        function onAssistantSettingsRequested() {
+            onRestoreRequested()
+            backend.desktopPlugins.openPetAssistantSettings()
+        }
         function onSettingsRequested() {
             window.showNormal();window.raise();window.requestActivate()
             window.settingsTab=3;window.page="settings"

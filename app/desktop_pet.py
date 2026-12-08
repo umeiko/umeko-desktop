@@ -23,7 +23,7 @@ from .pet_voice import PetVoice
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
-            'reminderNotificationsEnabled': True, 'speechSoundEnabled': False, 'speechPitch': 0,
+            'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
             'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
 
 
@@ -59,8 +59,10 @@ class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
     assistantSpeech = Signal(str)
+    assistantModelUnavailable = Signal(bool)
     restoreRequested = Signal()
     settingsRequested = Signal()
+    assistantSettingsRequested = Signal()
     remindersRequested = Signal()
     resetPositionRequested = Signal()
     imported = Signal(str, object)
