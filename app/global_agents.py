@@ -282,7 +282,10 @@ class GlobalAgents(QObject):
         if not record:
             info = next((v for v in self.b._sessions if v['id']==key),None)
             if not info: raise ValueError('目标会话不存在')
-            record = SessionState(id=key, file=info.get('file',''), workspace=info.get('workspace',''), title=info.get('title',''), model=info.get('model') or self.b.store.data.get('selectedModel',''), provider=info.get('provider','umeko'))
+            if info.get('cowork'):
+                record = self.b._saved_pi_record(info, read_transcript=False)
+            else:
+                record = SessionState(id=key, file=info.get('file',''), workspace=info.get('workspace',''), title=info.get('title',''), model=info.get('model') or self.b.store.data.get('selectedModel',''), provider=info.get('provider','umeko'))
             self.b._pool.touch(record)
         return record
     def ensure(self, identifier):

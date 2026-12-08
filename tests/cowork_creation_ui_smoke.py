@@ -62,6 +62,13 @@ def test():
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
             QTest.qWait(140)
 
+        def check_skill_delete(identifier, query, deletable=False):
+            find('coworkCapabilityFilter_skills').setProperty('text', query)
+            option = 'coworkOption_' + identifier
+            wait(lambda: find(option) and find(option).isVisible(), option)
+            trash = find('coworkDeleteSkill_' + identifier)
+            assert bool(trash and trash.isVisible()) is deletable, identifier
+
         def expression(source, object_name='coworkEditor'):
             editor = window.findChild(QObject, object_name)
             value = QQmlExpression(QQmlEngine.contextForObject(editor), editor, source)
@@ -123,6 +130,11 @@ def test():
             click('coworkInstanceConfirm')
             identifier = cowork.activeRole
             assert identifier.startswith('custom-')
+            with patch('app.cowork_study.hyperframes_supported', return_value=False), \
+                    patch.object(backend, '_send') as send, patch.object(cowork.study, '_notify') as notify:
+                assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
+                send.assert_not_called()
+                assert 'Windows x64' in notify.call_args.args[0]
             assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier]
             assert cowork.role['workspace'] == str(workspace)
             assert cowork.rows[0]['title'] == cowork.rows[1]['title'] == '学习助手'
@@ -135,10 +147,27 @@ def test():
             click('editCoworkType_study')
             assert find('coworkNameField').property('text') == '学习助手'
             assert not find('coworkWebTab')
+            click('coworkSkillsTab')
+            wait(lambda: not cowork.skillsLoading, 'Study Skill inventory')
+            check_skill_delete('frontend-slides', 'frontend-slides')
+            check_skill_delete('bundled:skill-creator', 'skill-creator')
+            for builtin_skill in ('frontend-slides', 'bundled:skill-creator'):
+                cowork.deleteSkill('study', builtin_skill)
+                assert not cowork.importingSkill
+            sample = workspace / 'trash-fixture'
+            sample.mkdir()
+            (sample / 'SKILL.md').write_text('---\nname: trash-fixture\ndescription: Test Skill.\n---\nA user upload.\n', encoding='utf-8')
+            cowork.importSkill('study', '', str(sample))
+            wait(lambda: not cowork.importingSkill, 'Upload Skill')
+            assert not cowork.resourceError, cowork.resourceError
+            upload = cowork.root / 'skill-library/trash-fixture/SKILL.md'
+            check_skill_delete(str(upload), 'trash-fixture', deletable=True)
             click('coworkToolsTab')
             assert find('coworkToolsTab').property('text').startswith('Tools')
-            assert find('coworkToolGroup_bundled').isVisible()
-            tool_results = find('coworkCapabilityList_tools')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_tools_' + source).isVisible()
+            tool_results = find('coworkCapabilityList_tools_public')
+            assert find('coworkCapabilityList_tools_builtin').property('count') > 0
             assert tool_results.property('count') > 0
             editor = window.findChild(QObject, 'coworkEditor')
             results_on_close = []
@@ -158,7 +187,6 @@ def test():
                     assert details.mapToItem(option, details.boundingRect().topRight()).x() <= option.property('indicator').x()
             backend.setFontScale(1.0)
             search.setProperty('text', '')
-            click('coworkToolGroup_mcp')
             click('coworkAddMcp')
             find('coworkMcpJson').setProperty('text', '{"mcpServers":')
             click('coworkConfirmMcp')
@@ -171,14 +199,14 @@ def test():
             assert not (base / 'agent/mcp.json').exists()
             mcp_option = next(row['id'] for row in cowork.toolOptions if row['label'] == 'parent-note')
             click('coworkOption_' + mcp_option)
-            click('coworkToolGroup_bundled')
             search.setProperty('text', '管理 Umeko')
             assert find('coworkOption_umeko_desktop').property('checked')
             click('coworkOption_umeko_desktop')
             assert not find('coworkOption_umeko_desktop').property('checked')
             click('coworkOption_umeko_desktop')
             click('coworkSubagentsTab')
-            click('coworkSubagentEnabled_researcher')
+            assert find('coworkSubagentEnabled_researcher').property('checked')
+            click('coworkSubagentEnabled_reviewer')
             click('coworkSubagentEdit_reviewer')
             assert '副本' not in find('coworkSubagentName').property('text')
             find('coworkSubagentName').setProperty('text', '文献复核')
@@ -193,13 +221,25 @@ def test():
             find('coworkSubagentName').setProperty('text', '本地复核')
             find('coworkSubagentPrompt').setProperty('text', 'Review paper citations.')
             click('coworkSubagentTab_1')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_tools_' + source).isVisible()
+            find('coworkCapabilityFilter_tools').setProperty('text', 'grep')
+            wait(lambda: find('coworkOption_grep') and find('coworkOption_grep').isVisible(), 'child grep')
             option = find('coworkOption_grep')
             assert option.property('indicator').objectName() == 'umekoCheckIndicator'
             assert option.property('checked')
             click('coworkOption_grep')
-            click('coworkToolGroup_mcp')
+            find('coworkCapabilityFilter_tools').setProperty('text', '')
             child_mcp_option = next(row['id'] for row in cowork.subagentToolOptions if row['label'] == 'child-note')
             click('coworkOption_' + child_mcp_option)
+            click('coworkSubagentTab_2')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_skills_' + source).isVisible()
+            check_skill_delete('frontend-slides', 'frontend-slides')
+            check_skill_delete(str(upload), 'trash-fixture', deletable=True)
+            click('coworkDeleteSkill_' + str(upload))
+            click('coworkConfirmDeleteSkill')
+            wait(lambda: not cowork.importingSkill and not upload.exists(), 'Delete uploaded Skill')
             click('coworkSubagentTab_3')
             find('coworkSubagentModel').setProperty('currentIndex', 1)
             click('coworkSubagentTab_4')
@@ -219,7 +259,7 @@ def test():
             assert cowork.role['hiddenSubagents'] == ['planner']
             assert not cowork.role['subagents'][1]['enabled']
             child = cowork.role['subagents'][2]
-            assert child['name'] == '本地复核' and child['enabled']
+            assert child['name'] == '本地复核' and child['enabled'], child
             assert 'grep' not in child['tools']
             assert child['prompt'] == 'Review paper citations.'
             assert child['skills'] == ['evidence-citations']
@@ -326,13 +366,13 @@ def test():
                 assert not find('coworkOption_grep').property('checked')
                 click('coworkSkillsTab')
                 for skill in ('office-artifacts', 'frontend-slides'):
-                    find('coworkCapabilityFilter_skills').setProperty('text', skill)
+                    check_skill_delete(skill, skill)
                     wait(lambda: find('coworkOption_' + skill) and find('coworkOption_' + skill).property('checked'), skill)
                 click('coworkSaveRole')
                 assert cowork.typeDetails('office')['disabledInheritedTools'] == ['grep']
                 click('coworkCardEdit_papers')
                 click('coworkSkillsTab')
-                find('coworkCapabilityFilter_skills').setProperty('text', 'haidass-pdf-translate')
+                check_skill_delete('haidass-pdf-translate', 'haidass-pdf-translate')
                 wait(lambda: find('coworkOption_haidass-pdf-translate') and find('coworkOption_haidass-pdf-translate').property('checked'), 'HAIDASS listed before install')
                 assert any('首次翻译时安装' in row['source'] for row in cowork.skillOptions if row['id'] == 'haidass-pdf-translate')
                 click('coworkSaveRole')
@@ -347,7 +387,8 @@ def test():
                 prompt = send.call_args.args[0]
                 data = json.loads(prompt.split('Task details: ', 1)[1])
                 output = Path(data['outputPath'])
-                assert 'frontend-slides' in prompt and output.name == 'index.html'
+                assert 'frontend-slides' in prompt and 'ship with Umeko' in prompt and output.name == 'index.html'
+                assert 'with its own navigation' in prompt
                 assert output.parent.suffix == '.umeko-slides' and output.parent.parent == Path(cowork.study.workspacePath) / 'output'
                 output.write_text('<!doctype html><html><title>项目状态</title></html>', encoding='utf-8')
                 cowork.study._on_agent_event(backend._view, {'type': 'done', 'action': 'prompt'})
@@ -365,6 +406,7 @@ def test():
                 click('studyConfirmGeneration')
                 prompt = send.call_args.args[0]
                 assert 'pdf-translate-v0.1.1' in prompt and '--version' in prompt
+                assert '共享安装流程' in prompt and '--help' in prompt
                 assert str(legacy['model']) in prompt
                 for key, target in translation_paths().items():
                     if key != 'root':
@@ -385,6 +427,7 @@ def test():
                 assert 'pdf-translate-v0.1.1' not in prompt and str(legacy['root']) not in prompt
                 assert legacy['engine'].read_text(encoding='utf-8') == 'previous installation'
                 assert '-zh-mono.pdf' in prompt and '-zh-dual.pdf' in prompt and '{vN}' in prompt
+                assert 'first use read on' in prompt and str(translation_paths()['skill']) in prompt
             assert not [warning for warning in notices if 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:

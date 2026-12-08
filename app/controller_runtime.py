@@ -294,6 +294,13 @@ class PiControllerMixin:
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             mcpEnv=self._mcp_environment(record.workspace), webview=webview_configuration(self.store.data.get('desktop')), loopReview=True)
+        if self._cowork.image_paths_only(record):
+            visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
+            payload['auxiliaryVision']['ocrFallback'] = {
+                'targets': [row for row in self.auxiliaryVisionModels
+                            if (row['providerId'], row['model']) in visible_models],
+                'canConfigure': self._cowork.allows_desktop_control(record),
+            }
         remote_workspace = self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
             Path(record.workspace).mkdir(parents=True, exist_ok=True)
@@ -709,16 +716,16 @@ class PiControllerMixin:
             self._pool.trim()
             return
         if kind == 'umeko_request':
-            if record.cowork and not self._cowork.allows_desktop_control(record):
-                self._write_pi({"type": "umeko_response", "id": event.get("id"),
-                                "result": {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}}, record)
-                return
             def respond(result):
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
+            elif record.cowork and not self._cowork.allows_desktop_control(record):
+                result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
+            elif record.cowork and request['operation'] == 'cowork.skills.import':
+                result = self._cowork.import_agent_skill(record, request['arguments'], respond)
             else:
                 result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
