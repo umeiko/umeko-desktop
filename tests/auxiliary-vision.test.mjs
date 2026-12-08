@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {createAuxiliaryVision,textOnlyPayload} from '../runtime/auxiliary-vision.mjs';
 
 const image={type:'image',data:Buffer.from('fixture image').toString('base64'),mimeType:'image/png'};
 const config=()=>({gateway:'http://127.0.0.1:8787/',token:'private-token',models:[{id:'text',input:['text']},{id:'native',input:['text','image']}],
   auxiliaryVision:{providerId:'vision-provider',model:'eyes',modelName:'vision-upstream-model',providerName:'Vision',label:'Vision / eyes',autoAnalyze:true,toolEnabled:true}});
 const reply=text=>new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: [DONE]\n\n');
-function fixture(entries = []) {
+function fixture(entries = [], configureTarget) {
   const value=config(),events=[],requests=[];
-  const host=createAuxiliaryVision({getConfig:()=>value,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
+  const host=createAuxiliaryVision({getConfig:()=>value,configureTarget,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
     requests.push({url:String(url),...options,body:JSON.parse(options.body)});return reply('The screenshot says ERROR 123.');
   }});
   let context;
@@ -78,6 +81,61 @@ test('tool toggle is independent of automatic analysis and has a real schema',()
   assert.deepEqual(tools.map(tool=>tool.name),['analyze_image']);
   f.value.auxiliaryVision.toolEnabled=false;
   f.host.toolExtension({registerTool:()=>assert.fail('disabled tool registered')});
+});
+test('Quick OCR asks before enabling a vision model and sending the latest attached image', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'umeko-ocr-vision-'));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  const path = join(cwd, 'attachment.png');
+  writeFileSync(path, Buffer.from(image.data, 'base64'));
+  const branch = [{type:'message', message:{role:'user', content:`Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: ${path}`}},
+    {type:'message', message:{role:'user', content:'Please continue.'}}];
+  const configured = [], prompts = [];
+  const f = fixture(branch, async value => { configured.push(value); return {ok:true}; });
+  f.value.auxiliaryVision = {autoAnalyze:true, toolEnabled:false, ocrFallback:{canConfigure:true, targets:[
+    {providerId:'a', model:'other', modelName:'other-upstream', providerName:'Other'},
+    {providerId:'b', model:'native', modelName:'native-upstream', providerName:'Chosen'},
+  ]}};
+  const ctx = {cwd, model:{id:'native'}, sessionManager:{getBranch:()=>branch}, ui:{confirm:async (title, detail) => {
+    prompts.push({title, detail});
+    return prompts.length > 1;
+  }}};
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
+  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}), true);
+  const run = paths => tool.execute('ocr', {paths, question:'Transcribe the exact text.'}, undefined, null, ctx);
+  await assert.rejects(run([join(cwd, 'unrelated.png')]), /latest image attachments/);
+  assert.equal(prompts.length, 0);
+  await assert.rejects(run([path]), /did not confirm/);
+  assert.equal(f.requests.length, 0);
+  assert.equal(configured.length, 0);
+  const result = await run([path]);
+  assert.match(prompts[1].detail, /Chosen \/ native-upstream/);
+  assert.match(result.content[0].text, /ERROR 123/);
+  assert.deepEqual(configured, [{providerId:'b', model:'native', toolEnabled:true, autoAnalyze:false}]);
+  assert.equal(f.requests[0].body._umeko_provider, 'b');
+  assert.equal(f.requests[0].body.messages[1].content.at(-1).image_url.url, 'data:image/png;base64,' + image.data);
+  await run([path]);
+  assert.equal(prompts.length, 3, 'A new request still asks when the model has been configured');
+  assert.equal(configured.length, 1);
+});
+
+test('Quick OCR leaves vision off without a candidate and keeps attachments out of normal model requests', async () => {
+  const branch = [{type:'message', message:{role:'user', content:'Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: example.png'}}];
+  const f = fixture(branch);
+  f.value.auxiliaryVision = {autoAnalyze:true, ocrFallback:{targets:[], canConfigure:true}};
+  let tool;
+  f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
+  await assert.rejects(tool.execute('ocr', {paths:['example.png'], question:'Read'}, undefined, null, {
+    cwd:tmpdir(), model:{id:'text'}, sessionManager:{getBranch:()=>branch},
+    ui:{confirm:()=>assert.fail('No candidate to approve')},
+  }), /Image understanding/);
+  const messages = [{role:'user',content:[image]}];
+  assert.equal(await f.context({messages},{model:{id:'text'}}), undefined);
+  const session = {model:{id:'native'}, agent:{}};
+  f.host.guardSession(session);
+  const payload = await session.agent.onPayload({messages});
+  assert.match(payload.messages[0].content, /Quick OCR uses local image paths/);
+  assert.equal(f.requests.length, 0);
 });
 test('failed or incomplete analysis aborts the turn and preserves a failed tool receipt',async()=>{
   const value=config(),events=[];let aborted=false;

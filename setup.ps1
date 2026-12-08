@@ -19,4 +19,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Pi dependency installation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi search tool preparation failed' }
+& '.venv/Scripts/python.exe' scripts/build-pet-speech.py --optional
 Write-Output 'Ready. Double-click Start-Umeko.cmd.'

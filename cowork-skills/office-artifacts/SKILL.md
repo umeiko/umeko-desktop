@@ -62,21 +62,26 @@ Deeper notes: `references/revisions-and-comments.md` (Word review markup) and
 
 ## Prerequisites and preflight
 
-Use a user-accessible Python 3.10+ interpreter; a frozen Umeko executable is
-not a general-purpose Python CLI. If the task already has a `.umeko-tools`
-environment, use its interpreter. Otherwise choose the task's existing Python,
-and do not assume that the desktop's packaged environment contains these packages.
-Set `PY` to that interpreter and check once per task environment:
+Use an available Python 3.10+ interpreter. Reuse the `.umeko-tools` environment
+in the current workspace if present, or start with the user's existing Python.
+Check only the packages needed for the requested formats. The following example
+checks Excel support. Set `PY` to the chosen interpreter. In PowerShell, invoke
+it as `& $PY` with the same Python code and package arguments.
 
 ```bash
-"$PY" -c "import sys, importlib.metadata as m; print(sys.version); [print(p, m.version(p)) for p in ('python-docx', 'python-pptx', 'openpyxl')]"
-command -v soffice || command -v libreoffice
-command -v pdftoppm
+"$PY" -c 'import sys
+from importlib.metadata import PackageNotFoundError, version
+print(sys.version)
+for package in sys.argv[1:]:
+    try:
+        print(package, version(package))
+    except PackageNotFoundError:
+        print(package, "missing")' openpyxl
 ```
 
-The required package versions are `python-docx==1.2.0`,
-`python-pptx==1.0.2`, and `openpyxl==3.1.5`. LibreOffice is needed only for PDF
-conversion and formula recalculation; Poppler is needed for PNG render checks.
+Check `python-docx==1.2.0` for Word, `python-pptx==1.0.2` for PowerPoint, or
+`openpyxl==3.1.5` for Excel. For PDF conversion or formula recalculation,
+check for LibreOffice. For PNG render checks, check for Poppler's `pdftoppm`.
 Report missing versions and which operations are unavailable, and continue only
 the supported parts. Never claim an unperformed conversion or render.
 
@@ -102,8 +107,8 @@ from the task workspace and inspect `--help` before choosing arguments.
 
 Every helper lives in `scripts/`, is an argparse CLI with `--help`, prints
 JSON to stdout, and exits non-zero on failure. Run them with `bash` from
-the skill directory. Author JSON specs with `write_file`; read results with
-`read_file` or straight from stdout.
+the skill directory. Author JSON specs with `write` and inspect results with
+`read` or directly from stdout.
 
 ```bash
 "$PY" scripts/docx_create.py spec.json out.docx
@@ -152,7 +157,7 @@ so rather than approximating. For other sheets use
 
 - **Never unzip-and-edit the XML.** These files are zip packages; raw text
   substitution corrupts them. Edit through the helpers (or the libraries) and
-  use `patch`/`write_file` only for JSON inputs.
+  use `edit` or `write` only for JSON inputs.
 - **Text is split into runs.** Word and PowerPoint fragment text at edit
   boundaries; the replace helpers merge equal-format runs first, but a match
   across differently formatted runs takes the first run's formatting.

@@ -95,11 +95,15 @@ def unpack_hyperframes(archive, directory):
         raise ValueError('Incomplete HyperFrames skill package')
 
 
+def hyperframes_supported():
+    return sys.platform == 'win32' and platform.machine().lower() in ('amd64', 'x86_64')
+
+
 def ensure_hyperframes(library, resolve_route):
     installed = installed_hyperframes(library)
     if installed:
         return installed
-    if sys.platform != 'win32' or platform.machine().lower() not in ('amd64', 'x86_64'):
+    if not hyperframes_supported():
         raise ValueError('The current HyperFrames release provides Windows x64 only')
     if library.resolve() != library:
         raise ValueError('Study Buddy skill storage cannot be redirected')

@@ -350,8 +350,8 @@ Popup {
                     Text {
                         visible: setup.requiresSetup
                         Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: setup.tr("首次使用会由智能体部署 HAIDASS PDF Translate。后续论文翻译实例共用本机安装。",
-                                       "The agent sets up HAIDASS PDF Translate on first use. Future Paper Translator instances share that installation.")
+                        text: setup.tr("首次部署需要翻译引擎、约 72 MB 的版面权重和官方 Skill。各论文翻译实例共用安装，可复用已校验的本机权重。",
+                                       "First-time setup requires the translation engine, about 72 MB of layout weights, and the official Skill. Paper Translator instances share the installation and can reuse verified local weights.")
                         color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                     }
                 }

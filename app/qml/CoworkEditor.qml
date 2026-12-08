@@ -21,10 +21,11 @@ Popup {
         .map(row => subagentOverrides.find(item => item.id === row.id) || Object.assign({}, row, {enabled:false}))
         .concat(subagentOverrides.filter(row => row.id.startsWith("child-")))
     property bool saveFailed: false
+    property bool toolSourcesRequested: false
     signal saved(string typeId, bool created)
 
     modal: true; focus: true; padding: 21
-    width: Math.min(650, parent.width - 42)
+    width: Math.min(910, parent.width - 42)
     height: Math.min(570, parent.height - 54)
     x: (parent.width - width) / 2; y: (parent.height - height) / 2
     closePolicy: service.importingSkill ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -38,10 +39,17 @@ Popup {
         service.selectMcpScope(skillTypeId)
         applyRole(service.typeDetails(typeId))
         saveFailed = false
+        toolSourcesRequested = false
         tabs.currentIndex = 0
         service.loadSkills(skillTypeId, "")
         open()
         Qt.callLater(nameField.forceActiveFocus)
+    }
+    function loadToolSources() {
+        if (toolSourcesRequested) return
+        toolSourcesRequested = true
+        service.refreshTools("")
+        service.refreshMcp(skillTypeId)
     }
     function applyRole(role) {
         nameField.text = role.name || ""
@@ -53,7 +61,6 @@ Popup {
         studyResourceIds = (role.studyResourceIds || []).slice()
         subagentOverrides = (role.subagents || []).slice()
         hiddenSubagents = (role.hiddenSubagents || []).slice()
-        typeSkillsPicker.group = "bundled"
         contextChoice.currentIndex = Math.max(0, service.contextOptions.findIndex(value => value.id === (role.context || "files")))
     }
     function save() {
@@ -89,10 +96,11 @@ Popup {
         target: root.service
         function onMcpAdded() { mcpInstaller.close() }
         function onSkillImportFinished(ids) {
-            const chosen = root.selectedSkills.slice()
+            const child = childEditor.visible && childEditor.tab === 2
+            const chosen = (child ? childEditor.draft.skills : root.selectedSkills).slice()
             for (const id of ids) if (!chosen.includes(id)) chosen.push(id)
-            root.selectedSkills = chosen
-            typeSkillsPicker.group = "library"
+            if (child) childEditor.draft = Object.assign({}, childEditor.draft, {skills:chosen})
+            else root.selectedSkills = chosen
         }
         function onSkillRemoved(id) {
             root.selectedSkills = root.selectedSkills.filter(skill => skill !== id)
@@ -211,76 +219,70 @@ Popup {
         property bool inheritedTools: false
         property string groupKind: ""
         property bool manageLibrary: false
-        property string group: "bundled"
+        property bool delegationEnabled: false
         readonly property var filtered: {
-            // Cancel delegate creation before the closing popup's Loader releases it.
-            if (!root.visible) return []
+            if (!root.visible || !picker.visible) return []
             const query = filter.text.trim().toLowerCase()
             const known = new Set(options.map(row => row.id))
             const missing = selection.filter(id => !known.has(id)).map(id => ({
                 id:id, label:id.split(/[\\/]/).slice(-2).join("/"),
                 source:"", description:root.tr("当前不可用", "Unavailable"),
-                group:id.startsWith("mcp__") ? "mcp" : id.endsWith("SKILL.md") ? "library" : "bundled", unavailable:true
+                sourceGroup:id.startsWith("mcp__") || id.endsWith("SKILL.md") ? "custom"
+                    : groupKind === "skills" && !id.startsWith("bundled:") ? "builtin" : "public",
+                unavailable:true
             }))
-            const rows = options.concat(missing).filter(row =>
+            return options.concat(missing).filter(row =>
                 (row.id + " " + row.label + " " + row.source + " " + row.description).toLowerCase().includes(query))
-            const visibleRows = groupKind ? rows.filter(row => row.group === group) : rows
-            if (!groupKind || visibleRows.length) return visibleRows
-            return [{empty:true, label:query ? root.tr("没有匹配的结果", "No results")
-                : groupKind === "tools" ? (group === "mcp" ? root.tr("暂无可选 MCP 工具", "No MCP tools available") : root.tr("暂无工具", "No tools"))
-                : group === "library" ? root.tr("还没有上传的 Skill", "No uploaded Skills yet")
-                : root.tr("暂无内置 Skill", "No bundled Skills")}]
-
         }
         signal selectionUpdated(var values)
-        spacing: 6
+        spacing: 8
         RowLayout {
-            Layout.fillWidth: true; visible: !!picker.groupKind
-            spacing: 5
-            ActionButton {
-                objectName: picker.groupKind === "tools" ? "coworkToolGroup_bundled" : "coworkSkillGroup_bundled"
-                text: "umeko-desktop"; implicitHeight: 32
-                primary: picker.group === "bundled"; quiet: !primary
-                onClicked: picker.group = "bundled"
-            }
-            ActionButton {
-                objectName: picker.groupKind === "tools" ? "coworkToolGroup_mcp" : "coworkSkillGroup_library"
-                text: picker.groupKind === "tools" ? "MCP" : root.tr("用户自定义 Skill 库", "User Skill library")
-                implicitHeight: 32; primary: picker.group !== "bundled"; quiet: !primary
-                onClicked: {
-                    if (picker.groupKind === "tools") {
-                        picker.group = "mcp"
-                        if (picker.inheritedTools) root.service.refreshTools("")
-                        else root.service.refreshMcp(root.skillTypeId)
-                    } else picker.group = "library"
-                }
-            }
+            Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             ActionButton {
-                visible: picker.groupKind === "tools" && (picker.group === "bundled" || picker.inheritedTools)
-                glyph: "refresh"; quiet: true; implicitWidth: 32; implicitHeight: 32
-                hint: root.tr("刷新工具", "Refresh tools"); Accessible.name: hint
-                onClicked: root.service.refreshTools("")
-            }
-            ActionButton {
-                objectName: "coworkRefreshMcp"
-                visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools
-                glyph: "refresh"; quiet: true; implicitWidth: 32; implicitHeight: 32
-                hint: root.tr("刷新 MCP 工具", "Refresh MCP tools"); Accessible.name: hint
-                enabled: !root.service.mcpBusy
-                onClicked: root.service.refreshMcp(root.skillTypeId)
+                objectName: "coworkRefreshTools"
+                visible: picker.groupKind === "tools"
+                glyph: "refresh"; quiet: true; implicitHeight: 32
+                text: root.tr("刷新工具", "Refresh tools")
+                onClicked: {
+                    root.service.refreshTools("")
+                    if (!picker.inheritedTools) root.service.refreshMcp(root.skillTypeId)
+                }
             }
             ActionButton {
                 objectName: "coworkAddMcp"
-                visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools
-                glyph: "plus"; implicitHeight: 32; text: root.tr("添加 JSON", "Add JSON")
+                visible: picker.groupKind === "tools" && !picker.inheritedTools
+                glyph: "plus"; implicitHeight: 32; text: root.tr("添加 MCP", "Add MCP")
                 enabled: !root.service.mcpBusy
                 onClicked: mcpInstaller.open()
+            }
+            ActionButton {
+                objectName: "coworkImportSkillFolder"
+                visible: picker.groupKind === "skills"
+                text: root.tr("导入文件夹", "Import folder"); glyph: "folder"
+                enabled: !root.service.importingSkill
+                onClicked: skillFolder.open()
+            }
+            ActionButton {
+                objectName: "coworkImportSkillArchive"
+                visible: picker.groupKind === "skills"
+                text: root.tr("导入压缩包", "Import archive"); glyph: "plus"
+                enabled: !root.service.importingSkill
+                onClicked: skillArchive.open()
             }
         }
         Text {
             Layout.fillWidth: true
-            visible: picker.groupKind === "tools" && picker.group === "mcp" && !picker.inheritedTools && !!text
+            visible: picker.groupKind === "skills" && (root.service.skillsLoading || !!root.service.resourceError)
+            text: root.service.resourceError || (root.service.importingSkill
+                ? root.tr("正在更新 Skill 库…", "Updating the Skill library…")
+                : root.tr("正在读取 Skills…", "Loading Skills…"))
+            color: root.service.resourceError ? Theme.danger : Theme.muted
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: picker.groupKind === "tools" && !picker.inheritedTools && !!text
             color: root.service.mcpError ? Theme.danger : Theme.muted
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
             wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText
@@ -298,81 +300,114 @@ Popup {
             Layout.fillWidth: true
             placeholderText: root.tr("按名称或来源搜索…", "Search by name or source…")
         }
-        ListView {
-            objectName: "coworkCapabilityList_" + picker.groupKind
+        RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
-            clip: true; spacing: 2
-            model: picker.filtered
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            delegate: Item {
-                id: entry
-                required property var modelData
-                readonly property bool empty: !!modelData.empty
-                width: ListView.view.width - 10
-                height: empty ? 32 : option.implicitHeight
-                Text {
-                    anchors.left: parent.left; anchors.leftMargin: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: entry.empty
-                    text: entry.empty ? entry.modelData.label : ""
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                    color: Theme.muted
-                }
-                RowLayout {
-                    anchors.fill: parent; spacing: 3; visible: !entry.empty
-                    CheckDelegate {
-                        id: option
-                        objectName: "coworkOption_" + entry.modelData.id
-                        Layout.fillWidth: true
-                        enabled: entry.modelData.valid !== false || checked
-                        implicitHeight: Math.max(44, optionText.implicitHeight + 14)
-                        checked: picker.selection.includes(entry.modelData.id) !== picker.inheritedTools
-                        onClicked: picker.selectionUpdated(checked !== picker.inheritedTools
-                            ? picker.selection.concat([entry.modelData.id]) : picker.selection.filter(id => id !== entry.modelData.id))
-                        Accessible.name: entry.modelData.label
-                        indicator: UmekoStyle.SelectionIndicator {
-                            checkState: option.checkState
-                            pressed: option.down
-                            hovered: option.hovered
-                            focused: option.visualFocus
-                            x: option.mirrored ? option.leftPadding : option.width - option.rightPadding - width
-                            y: option.topPadding + (option.availableHeight - height) / 2
+            spacing: 8
+            Repeater {
+                model: [
+                    {id:"public", label:root.tr("Umeko 公共能力", "Umeko shared")},
+                    {id:"builtin", label:root.tr("CoWork 内置能力", "CoWork built-in")},
+                    {id:"custom", label:root.tr("用户自定义上传", "User uploads")}
+                ]
+                delegate: Rectangle {
+                    id: column
+                    required property var modelData
+                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
+                    radius: 9; color: Theme.bg; border.color: Theme.line
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 7
+                        spacing: 5
+                        Text {
+                            Layout.fillWidth: true; Layout.preferredHeight: 30
+                            verticalAlignment: Text.AlignVCenter
+                            text: column.modelData.label
+                            color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                            font.weight: Font.DemiBold; elide: Text.ElideRight; leftPadding: 5
                         }
-                        contentItem: Column {
-                            id: optionText
-                            leftPadding: option.mirrored ? option.indicator.width + option.spacing : 8
-                            rightPadding: option.mirrored ? 8 : option.indicator.width + option.spacing
-                            spacing: 2
-                            Text {
-                                width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
-                                text: entry.modelData.label
-                                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                                textFormat: Text.PlainText; elide: Text.ElideRight
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
+                        Item {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            ListView {
+                                id: sourceList
+                                objectName: "coworkCapabilityList_" + picker.groupKind + "_" + column.modelData.id
+                                anchors.fill: parent; clip: true; spacing: 2
+                                model: picker.filtered.filter(row => row.sourceGroup === column.modelData.id)
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                delegate: Item {
+                                    id: entry
+                                    required property var modelData
+                                    width: Math.max(0, ListView.view.width - 8)
+                                    height: option.implicitHeight
+                                    RowLayout {
+                                        anchors.fill: parent; spacing: 2
+                                        CheckDelegate {
+                                            id: option
+                                            objectName: "coworkOption_" + entry.modelData.id
+                                            Layout.fillWidth: true
+                                            enabled: !entry.modelData.managed && (entry.modelData.valid !== false || checked)
+                                            implicitHeight: Math.max(44, optionText.implicitHeight + 14)
+                                            checked: entry.modelData.managed ? picker.delegationEnabled
+                                                : picker.selection.includes(entry.modelData.id) !== picker.inheritedTools
+                                            onClicked: picker.selectionUpdated(checked !== picker.inheritedTools
+                                                ? picker.selection.concat([entry.modelData.id]) : picker.selection.filter(id => id !== entry.modelData.id))
+                                            Accessible.name: entry.modelData.label
+                                            indicator: UmekoStyle.SelectionIndicator {
+                                                checkState: option.checkState
+                                                pressed: option.down
+                                                hovered: option.hovered
+                                                focused: option.visualFocus
+                                                x: option.mirrored ? option.leftPadding : option.width - option.rightPadding - width
+                                                y: option.topPadding + (option.availableHeight - height) / 2
+                                            }
+                                            contentItem: Column {
+                                                id: optionText
+                                                leftPadding: option.mirrored ? option.indicator.width + option.spacing : 8
+                                                rightPadding: option.mirrored ? 8 : option.indicator.width + option.spacing
+                                                spacing: 2
+                                                Text {
+                                                    width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
+                                                    text: entry.modelData.label
+                                                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                                                    textFormat: Text.PlainText; elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    objectName: "coworkOptionDescription"
+                                                    width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
+                                                    text: [picker.inheritedTools && entry.modelData.id !== entry.modelData.label ? entry.modelData.id : "",
+                                                        entry.modelData.source, entry.modelData.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
+                                                    visible: !!text
+                                                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                                    wrapMode: Text.Wrap; maximumLineCount: 2
+                                                    textFormat: Text.PlainText; elide: Text.ElideRight
+                                                }
+                                            }
+                                            background: Rectangle {
+                                                radius: 7
+                                                color: option.hovered || option.activeFocus ? Theme.hover : option.checked ? Theme.accentBg : "transparent"
+                                            }
+                                        }
+                                        ActionButton {
+                                            visible: picker.manageLibrary && entry.modelData.sourceGroup === "custom"
+                                                && entry.modelData.removable === true
+                                            objectName: "coworkDeleteSkill_" + entry.modelData.id
+                                            implicitWidth: 28; implicitHeight: 32
+                                            glyph: "trash"; quiet: true; destructive: true
+                                            hint: root.tr("从用户库删除", "Delete from user library"); Accessible.name: hint
+                                            enabled: !root.service.importingSkill
+                                            onClicked: { skillDelete.skill = entry.modelData; skillDelete.open() }
+                                        }
+                                    }
+                                }
                             }
                             Text {
-                                objectName: "coworkOptionDescription"
-                                width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
-                                text: [picker.inheritedTools && entry.modelData.id !== entry.modelData.label ? entry.modelData.id : "",
-                                    entry.modelData.source, entry.modelData.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
-                                visible: !!text
+                                visible: sourceList.count === 0
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.margins: 5
+                                text: filter.text.trim() ? root.tr("没有匹配项", "No matches") : root.tr("暂无能力", "No capabilities")
                                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
-                                wrapMode: Text.Wrap; maximumLineCount: 2
-                                textFormat: Text.PlainText; elide: Text.ElideRight
+                                elide: Text.ElideRight
                             }
                         }
-                        background: Rectangle {
-                            radius: 7
-                            color: option.hovered || option.activeFocus ? Theme.hover : option.checked ? Theme.accentBg : "transparent"
-                        }
-                    }
-                    ActionButton {
-                        visible: picker.manageLibrary && entry.modelData.group === "library" && !entry.modelData.unavailable
-                        objectName: "coworkDeleteSkill_" + entry.modelData.id
-                        implicitWidth: 34; implicitHeight: 34
-                        glyph: "trash"; quiet: true; destructive: true
-                        hint: root.tr("从用户库删除", "Delete from user library"); Accessible.name: hint
-                        enabled: !root.service.importingSkill
-                        onClicked: { skillDelete.skill = entry.modelData; skillDelete.open() }
                     }
                 }
             }
@@ -433,7 +468,10 @@ Popup {
                         required property string modelData
                         objectName: "coworkSubagentTab_" + index
                         text: modelData; primary: childEditor.tab === index; quiet: !primary
-                        onClicked: childEditor.tab = index
+                        onClicked: {
+                            childEditor.tab = index
+                            if (index === 1) root.loadToolSources()
+                        }
                     }
                 }
             }
@@ -478,7 +516,7 @@ Popup {
                     onSelectionUpdated: values => childEditor.draft = Object.assign({}, childEditor.draft, {tools:values})
                 }
                 CapabilityPicker {
-                    options: root.service.skillOptions.filter(row => !row.studyManaged); selection: childEditor.draft.skills; groupKind: "skills"
+                    options: root.service.skillOptions; selection: childEditor.draft.skills; groupKind: "skills"; manageLibrary: true
                     onSelectionUpdated: values => childEditor.draft = Object.assign({}, childEditor.draft, {skills:values})
                 }
                 ColumnLayout {
@@ -565,7 +603,7 @@ Popup {
                     implicitHeight: 34
                     onClicked: {
                         tabs.currentIndex = index
-                        if (index === 1 && root.followsMainTools) root.service.refreshTools("")
+                        if (index === 1) root.loadToolSources()
                     }
                 }
             }
@@ -654,7 +692,8 @@ Popup {
                 CapabilityPicker {
                     Layout.fillWidth: true; Layout.fillHeight: true
                     inheritedTools: root.followsMainTools
-                    options: inheritedTools ? root.service.documentToolOptions : root.service.toolOptions
+                    options: inheritedTools ? root.service.toolOptions.filter(row => !row.scopedMcp) : root.service.toolOptions
+                    delegationEnabled: root.subagentPool.some(row => row.enabled)
                     selection: inheritedTools ? root.disabledInheritedTools : root.selectedTools
                     groupKind: "tools"
                     onSelectionUpdated: values => {
@@ -664,41 +703,11 @@ Popup {
                 }
             }
 
-            ColumnLayout {
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text {
-                        Layout.fillWidth: true
-                        text: root.tr("为此 Coworker 的所有实例启用 Skills", "Choose Skills shared by this Coworker’s instances")
-                        wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                    }
-                    ActionButton {
-                        objectName: "coworkImportSkillFolder"
-                        text: root.tr("导入文件夹", "Import folder"); glyph: "folder"
-                        enabled: !root.service.importingSkill
-                        onClicked: skillFolder.open()
-                    }
-                    ActionButton {
-                        objectName: "coworkImportSkillArchive"
-                        text: root.tr("导入压缩包", "Import archive"); glyph: "plus"
-                        enabled: !root.service.importingSkill
-                        onClicked: skillArchive.open()
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true; visible: root.service.skillsLoading || !!root.service.resourceError
-                    text: root.service.resourceError || (root.service.importingSkill ?
-                              root.tr("正在更新 Skill 库…", "Updating the Skill library…") : root.tr("正在读取 Pi Skills…", "Loading Pi Skills…"))
-                    color: root.service.resourceError ? Theme.danger : Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-                }
-                CapabilityPicker {
-                    id: typeSkillsPicker
-                    Layout.fillWidth: true; Layout.fillHeight: true
-                    options: root.service.skillOptions
-                    selection: root.selectedSkills; groupKind: "skills"; manageLibrary: true
-                    onSelectionUpdated: values => root.selectedSkills = values
-                }
+            CapabilityPicker {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                options: root.service.skillOptions
+                selection: root.selectedSkills; groupKind: "skills"; manageLibrary: true
+                onSelectionUpdated: values => root.selectedSkills = values
             }
             ScrollView {
                 id: poolView

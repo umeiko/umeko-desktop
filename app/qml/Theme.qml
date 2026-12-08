@@ -17,7 +17,8 @@ QtObject {
     readonly property string base: style.base || backend.config.theme
     readonly property bool dark: base === "dark"
     readonly property bool yanami: base === "yanami"
-    readonly property real defaultWallpaperOpacity: yanami ? 5.5 : 0
+    readonly property string defaultWallpaper: base === "lemon-yellow" ? String(Qt.resolvedUrl("wallpapers/lemon-yellow.png")) : ""
+    readonly property real defaultWallpaperOpacity: defaultWallpaper !== "" ? 32 : yanami ? 5.5 : 0
     function wallpaperOpacity(configured, custom) {
         return typeof configured === "number" ? configured : custom ? 24 : defaultWallpaperOpacity
     }

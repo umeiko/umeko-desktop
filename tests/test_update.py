@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication, QObject, QProcess
 from PySide6.QtTest import QTest
-from app.update import AppUpdater
+from app.update import AppUpdater, UpdateInstaller
 from app.pi_runtime import node_executable
 
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -67,5 +67,95 @@ class UpdateTests(unittest.TestCase):
             self.wait(lambda: updater.process is None)
             self.assertEqual(updater.state, 'ready')
             self.assertEqual(json.loads(updater.job_file.read_text())['sha256'], 'a'*64)
+
+
+class InstallerArchiveTests(unittest.TestCase):
+    def completed_installer(self, root, filename='update.zip', **job_fields):
+        archive = root / filename
+        archive.write_bytes(b'verified package')
+        installer = UpdateInstaller(root, root / 'job.json')
+        installer.job = dict(archive=str(archive), executable=str(root / 'Umeko'), installDir=str(root), **job_fields)
+        installer.remember_archive()
+        installer._status = dict(state='complete')
+        return installer, archive
+
+    def test_launch_only_deletes_the_selected_package(self):
+        for remove in (False, True):
+            with self.subTest(remove=remove), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                installer, archive = self.completed_installer(root)
+                unrelated = root / 'older.zip'
+                unrelated.write_bytes(b'old package')
+                self.assertTrue(installer.hasArchive)
+                installer.setDeleteArchiveOnExit(remove)
+                with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                    def start():
+                        self.assertTrue(archive.is_file())
+                        return True
+                    process.return_value.startDetached.side_effect = start
+                    installer.finish()
+                    app.return_value.quit.assert_called_once()
+                self.assertEqual(archive.exists(), not remove)
+                self.assertEqual(unrelated.read_bytes(), b'old package')
+
+    def test_reveal_opens_the_installed_zip_and_does_not_delete_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer, archive = self.completed_installer(Path(temp))
+            with patch('app.update.reveal_file', return_value=True) as reveal:
+                installer.revealArchive()
+                reveal.assert_called_once_with(archive.resolve())
+            self.assertTrue(archive.exists())
+
+    def test_keeps_selected_package_if_launch_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer, archive = self.completed_installer(Path(temp))
+            installer.setDeleteArchiveOnExit(True)
+            with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                process.return_value.startDetached.return_value = False
+                installer.finish()
+                app.return_value.quit.assert_not_called()
+            self.assertTrue(archive.is_file())
+            self.assertIn('launchError', installer.status)
+
+    def test_replacement_at_same_path_is_not_deleted_or_revealed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer, archive = self.completed_installer(Path(temp))
+            archive.rename(archive.with_name('moved.zip'))
+            archive.write_bytes(b'replacement')
+            with patch('app.update.reveal_file') as reveal:
+                installer.revealArchive()
+                reveal.assert_not_called()
+            installer.setDeleteArchiveOnExit(True)
+            with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as app:
+                process.return_value.startDetached.return_value = True
+                installer.finish()
+                app.return_value.quit.assert_not_called()
+                self.assertTrue(installer.status['launched'])
+                self.assertIn('archiveError', installer.status)
+                installer.setDeleteArchiveOnExit(False)
+                installer.finish()
+                process.return_value.startDetached.assert_called_once()
+                app.return_value.quit.assert_called_once()
+            self.assertEqual(archive.read_bytes(), b'replacement')
+
+    def test_quit_cleans_up_a_checked_package_exactly_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer, archive = self.completed_installer(Path(temp))
+            installer.setDeleteArchiveOnExit(True)
+            with patch.object(installer, 'remove_archive', wraps=installer.remove_archive) as remove:
+                installer.cleanupOnQuit()
+                installer.cleanupOnQuit()
+                remove.assert_called_once()
+            self.assertFalse(archive.exists())
+
+    def test_quit_cleans_up_a_collision_renamed_tarball(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer, archive = self.completed_installer(
+                Path(temp), 'update.tar-1.gz', archiveName='update.tar.gz')
+            self.assertTrue(installer.hasArchive)
+            installer.setDeleteArchiveOnExit(True)
+            self.assertTrue(installer.prepareClose())
+            self.assertFalse(archive.exists())
+
 
 if __name__ == '__main__': unittest.main()

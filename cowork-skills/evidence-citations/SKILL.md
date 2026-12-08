@@ -47,9 +47,8 @@ the fetched page text), claims from model knowledge are flagged `[unverified]`,
 and `verify --evidence` fails any draft whose cited sources carry no evidence.
 
 This skill covers answers in chat, written documents (markdown, PDF, docx,
-slides), and research reports. It does not cover academic BibTeX pipelines —
-for conference papers use the `arxiv` skill, which this skill
-feeds (see `references/citation-formats.md`).
+slides), and research reports. For BibTeX exports, see
+`references/citation-formats.md` and use any bibliography tooling already available.
 
 ## When to Use
 
@@ -68,9 +67,9 @@ Mention a URL only if the user would plausibly want the link.
 
 ## Prerequisites
 
-None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3.
-Use a unique `--ledger <task-output>/citations.json` for concurrent tasks. Retrieval comes from whatever is configured: `web_search`, `web_extract`,
-`browser_exec`, or `terminal` (curl, CLIs).
+`scripts/sources.py` uses the standard library of an available Python 3 interpreter.
+Use a unique `--ledger <task-output>/citations.json` for concurrent tasks.
+Read the selected local sources and use `web_search` and `web_fetch` when the task includes web research.
 
 Ledger location: ``.umeko-citations/ledger.json` in the task workspace` (profile-aware).
 Override per task with `--ledger <path>` or `UMEKO_CITATION_LEDGER`.
@@ -112,8 +111,8 @@ id within a ledger, so ids stay stable across many search/extract rounds.
 answer or document. Skip the reset when continuing work whose ids are already
 in a draft — reusing the ledger keeps the numbering stable.
 
-② **Register every source at retrieval time.** After each `web_search` /
-`web_extract` / `browser_exec` / fetch, pass the URLs to `sources.py add`
+② **Register every source at retrieval time.** After each `web_search` or
+`web_fetch`, pass the URLs to `sources.py add`
 (or pipe the raw JSON through `sources.py ingest`). Do this *before* writing
 prose. Registering later, from memory, is the failure mode this skill exists to
 prevent.
@@ -156,16 +155,13 @@ with every claim attributed to the platform it came from:
 
 | Source type | Route | What it adds |
 |---|---|---|
-| Open web | `web_search` → `web_extract` | official docs, articles, announcements |
-| Community discussion | `reddit-reading` (`search`, `thread`) | real user experience, complaints, workarounds |
-| Blogs / releases / changelogs | `rss-feeds` (`read`, `discover`) | dated primary posts, version history |
-| Video | `youtube-content` | walkthroughs, demos, talks |
-| Code | `terminal` with `gh search repos` / `gh search issues` | implementations, open bugs |
-| X/Twitter | `xurl` (needs API access) | announcements, developer chatter |
+| Open web | `web_search` and `web_fetch` | official docs, articles, announcements |
+| Community discussion | public threads or an already configured community tool | reported experiences and workarounds |
+| Blogs / releases / changelogs | public pages or an already configured feed tool | dated primary posts and version history |
+| Video | public descriptions, transcripts, or an already configured video tool | walkthroughs, demos, talks |
+| Code | repository pages or an already available `gh` CLI | implementations and open bugs |
 
-The `reddit-reading` and `rss-feeds` skills are optional. If absent, install with
-`hermes skills install official/social-media/reddit-reading` or
-`hermes skills install official/research/rss-feeds` before using them.
+Use the sources the user authorized and report any coverage gaps.
 
 Register every URL from every route in the ledger as it arrives (step ②). Keep
 opinion and measurement apart: a Reddit thread is evidence that users *report*

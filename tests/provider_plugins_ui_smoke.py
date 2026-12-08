@@ -13,7 +13,7 @@ os.environ.setdefault('UMEKO_LANGUAGE','zh')
 os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-provider-ui-")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QObject, QMetaObject, Qt, QUrl, QMimeData, QPointF
+from PySide6.QtCore import QObject, QMetaObject, Qt, QUrl, QMimeData, QPointF, QRectF
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QEnterEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQml import QQmlExpression
@@ -90,6 +90,55 @@ def drop_package(paths):
     app.sendEvent(window, event)
     QTest.qWait(120)
     return event.isAccepted()
+
+
+def check_multimodal_account_layout(entries, folder):
+    manifest = json.loads(entries['manifest.json'])
+    manifest.update(id='speech-layout-fixture', name='Umeko Local TTS', generationCapabilities=['speech'],
+                    defaultGenerationModels=['umeko-local-tts'])
+    manifest['auth']['fields'] = [
+        {'key': 'model_directory', 'label': 'Model directory / 权重目录', 'secret': False},
+        {'key': 'engine_path', 'label': 'Engine path / 引擎路径（umeko-local 或 umeko-local.exe）', 'secret': False},
+    ]
+    archive = folder / 'speech-layout.zip'
+    with zipfile.ZipFile(archive, 'w') as output:
+        for name, data in entries.items():
+            output.writestr(name, json.dumps(manifest, ensure_ascii=False) if name == 'manifest.json' else data)
+    identifier = backend.providerPlugins.importGenerationZip(archive.as_uri(), 'speech')
+    assert identifier, backend.providerPlugins.importError
+    click('multimodalSettingsEntry')
+    click('multimodalCategory_speech')
+    click('editGenerationProvider_' + identifier)
+    card = item('pluginAccountCard_' + identifier)
+    weights = item(f'pluginAuth_{identifier}_model_directory')
+    engine_path = item(f'pluginAuth_{identifier}_engine_path')
+    weights.setProperty('text', r'D:\Umeko-workspace\tts-deploy\models\large-local-narrator-model')
+    engine_path.setProperty('text', r'D:\Umeko-workspace\tts-deploy\models\umeko-local.exe')
+    buttons = [item(name + identifier) for name in ('renamePluginAccount_', 'removePluginAccount_', 'refreshPluginModels_', 'loginPlugin_')]
+    assert all(buttons)
+
+    for width, scale, language in ((1320, 1.0, 'zh'), (1320, 1.25, 'zh'), (1060, 1.7, 'en')):
+        window.resize(width, 860 if width == 1320 else 700)
+        backend.setFontScale(scale)
+        backend.setLanguage(language)
+        QTest.qWait(240)
+        window.grabWindow()
+        rectangles = []
+        for control in [weights, engine_path, *buttons]:
+            # TextInput's boundingRect can include horizontally scrolled glyphs.
+            rect = control.mapRectToItem(card, QRectF(0, 0, control.width(), control.height()))
+            assert rect.left() >= card.property('leftPadding') - 1 and rect.right() <= card.width() - card.property('rightPadding') + 1, (
+                scale, language, control.objectName(), rect, card.width())
+            rectangles.append(rect)
+        first, second = rectangles[:2]
+        assert not first.intersects(second)
+        if scale == 1.0:
+            assert abs(first.top() - second.top()) <= 1, (first, second)
+        if scale == 1.7:
+            assert second.top() >= first.bottom(), (first, second)
+    assert weights.property('text').endswith('large-local-narrator-model')
+    assert engine_path.property('text').endswith('umeko-local.exe')
+    click('closeGenerationPluginEditor')
 
 
 try:
@@ -211,8 +260,11 @@ try:
     assert "./scripts/../outside.py" in error_text.property("text")
     assert "PARENT_PATH" in error_text.property("text")
     click("closeProviderImportErrorButton")
+    QMetaObject.invokeMethod(popup, "close")
+    QTest.qWait(150)
+    check_multimodal_account_layout(entries, archive.parent)
     assert not warnings, "\n".join(warnings)
-    print("Provider UI: ZIP drop, login/models/inference, exports, independent account deletion, plugin uninstall/reinstall and selectable path diagnostics passed")
+    print("Provider UI: ZIP drop, login/models/inference, exports, account lifecycle, path diagnostics and responsive multimodal settings passed")
 finally:
     backend.close()
     window.close()
