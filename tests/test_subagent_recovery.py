@@ -587,7 +587,10 @@ class BackgroundCountTests(Temporary):
         host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
         other = SessionState()
         host._view = other
+        host._handle_pi_event(record, {"type": "message", "role": "assistant", "text": "Updated in background",
+                                       "thinking": "", "stopReason": ""})
         self.settle(host)
+        self.assertEqual(record.messages[-1]["text"], "Updated in background")
         self.assertEqual(tool_children(record.messages), [("stopped", 12)])
         self.assertEqual(record.projection_dirty_from, len(record.messages) - 1)
         self.assertEqual(host.changes, 0)
@@ -596,16 +599,19 @@ class BackgroundCountTests(Temporary):
         child = self.child_file("a", 12)
         host, record = self.reopen(shared_row_entries({"a": (child, 5)}, resumed=False))
         old = record.messages
-        write_jsonl(self.parent, shared_row_entries({"a": (child, 20)}, resumed=False))
+        write_jsonl(self.parent, shared_row_entries({"a": (child, 7)}, resumed=False))
         raw, _ = preview(self.parent, live_subagents=None)
         raw[-1]["text"] = "Newer state"
+        # This state already marks the child stopped, so it does not start its own count.
+        subagents_by_id(raw)["a"]["status"] = "stopped"
         record.process, record.subagents = object(), {}
         host._handle_pi_event(record, {"type": "state", "session": {}, "messages": raw, "tree": [],
                                        "resources": {}, "sessions": []})
         self.assertIsNot(record.messages, old)
+        self.assertEqual(tool_children(record.messages), [("stopped", 7)])
         self.settle(host)
         self.assertEqual(record.messages[-1]["text"], "Newer state")
-        self.assertEqual(tool_children(record.messages), [("stopped", 20)])
+        self.assertEqual(tool_children(record.messages), [("stopped", 12)])
         self.assertTrue(all(row is not stale for row in record.messages for stale in old))
         self.assertEqual(self.errors, [])
 
