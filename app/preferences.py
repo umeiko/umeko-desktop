@@ -224,11 +224,19 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveDesktopSettings(self, raw):
-        from .desktop_preferences import validate_patch, normalize
+        from .desktop_preferences import validate_patch
+        try:
+            patch = validate_patch(json.loads(raw))
+        except ValueError as error:
+            self.toast.emit(str(error))
+            return False
+        return self._save_desktop_settings(patch)
+
+    def _save_desktop_settings(self, patch):
+        from .desktop_preferences import normalize
         from .webview import configuration
         old = self.store.data['desktop']
         try:
-            patch = validate_patch(json.loads(raw))
             value = normalize({**old, **patch})
             if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
                 from .git_for_windows import find_git_bash
@@ -250,6 +258,9 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
+        if (old.get('taskCompletionSoundEnabled') and not value['taskCompletionSoundEnabled']
+                and (sound := getattr(self, '_task_completion_sound', None)) is not None and not sound.selecting):
+            sound.stop()
         if sys.platform == 'win32':
             power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
             if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):

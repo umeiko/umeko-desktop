@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -74,6 +74,38 @@ try:
                             return candidate
             QTest.qWait(20)
         raise AssertionError('No visible pet silhouette inside the current mouse area')
+
+    lifts = []
+    window.speechLiftChanged.connect(lambda: lifts.append(window.property('speechLift')))
+    with patch.object(pet._voice, 'play', return_value=[]) as speak:
+        pet.configure({'speechSoundEnabled': True})
+        with patch('app.desktop_pet.random.random', return_value=0):
+            pet.idleCycle()
+        easter_egg = pet._packs['yanami']['rareIdle']['line']
+        wait(lambda: window.property('revealedCaption') == easter_egg, 'Easter egg did not reveal its text')
+        assert not any(lifts), 'Easter egg bounced'
+        speak.assert_not_called()
+
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, pet_click_point())
+        wait(lambda: window.property('revealedCaption') and
+             window.property('caption') != easter_egg and
+             window.property('revealedCaption') == window.property('caption'), 'Tap did not show its reaction')
+        assert not window.property('assistantCaption')
+        assert not any(lifts), 'Mouse reaction bounced'
+        speak.assert_not_called()
+
+        reply = '我已经检查完这项任务，结果已经准备好了。'
+        pet.assistantSpeech.emit(reply)
+        wait(lambda: window.property('speechLift') < 0, 'Assistant reply did not bounce')
+        speak.assert_called_once_with(reply, pet.speechBoundaries(reply), 'fish', 0, 95)
+        pet.configure({'speechSoundEnabled': False})
+        assert window.property('speechLift') == 0, 'Muting did not stop the active bounce'
+        lifts.clear()
+        speak.reset_mock()
+        wait(lambda: window.property('revealedCaption') == reply, 'Muted reply stopped revealing text')
+        assert not any(lifts), 'Muted reply bounced'
+        speak.assert_not_called()
+        pet.assistantSpeech.emit('')
 
     composer = window.findChild(QObject, 'desktopPetTaskComposer')
     field = composer.findChild(QObject, 'desktopPetTaskInput')

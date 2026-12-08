@@ -12,6 +12,11 @@ Window {
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
     property bool assistantCaption: false
+    property var captionBoundaries: []
+    property var speechTimeline: []
+    property int revealedGlyphs: 0
+    property real speechLift: 0
+    readonly property string revealedCaption: revealedGlyphs ? caption.slice(0, captionBoundaries[revealedGlyphs - 1]) : ""
     property bool placed: false
     property bool dragged: false
     property real pressX: 0
@@ -26,6 +31,8 @@ Window {
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
     readonly property bool presentationPaused: typeof backend !== "undefined" && !!backend.presentationPaused
+    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
+    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused && !presentationPaused
     function updateInputMask() {
         if (visible) pet.inputMask.update(root, spriteSource, artRect, tilt, bubbleRect, reminderRect)
     }
@@ -34,6 +41,7 @@ Window {
     onBubbleRectChanged: Qt.callLater(updateInputMask)
     onReminderRectChanged: Qt.callLater(updateInputMask)
     onTiltChanged: Qt.callLater(updateInputMask)
+    onSpeechBounceEnabledChanged: if (!speechBounceEnabled && bounce) stopSpeechBounce()
     Connections {
         target: root.pet.inputMask
         function onChanged() { Qt.callLater(root.updateInputMask) }
@@ -41,10 +49,56 @@ Window {
     function syncReminderCard() {
         if(!speech)return
         const keys=reminderCard.map(item=>item.id+":"+item.occurrence).join("|")
-        if(keys && keys!==reminderKeys){caption="";speech.stop()}
+        if(keys && keys!==reminderKeys)clearCaption()
         reminderKeys=keys
     }
-    function closeReminderCard(){caption="";speech.stop();pet.dismissReminders()}
+    function clearCaption() {
+        typing.stop()
+        speech.stop()
+        speech.waitedForTyping = false
+        stopSpeechBounce()
+        revealedGlyphs = 0
+        captionBoundaries = []
+        speechTimeline = []
+        caption = ""
+        assistantCaption = false
+        pet.stopSpeechSound()
+    }
+    function stopSpeechBounce() {
+        bounce.stop()
+        speechLift = 0
+    }
+    function showCaption(text, assistant) {
+        clearCaption()
+        if (!text) return
+        assistantCaption = assistant
+        captionBoundaries = pet.speechBoundaries(text)
+        speechTimeline = replySoundEnabled ? pet.speakReply(text, captionBoundaries) : []
+        caption = text
+        typing.interval = speechTimeline.length ? 16 : assistant ? config.speechIntervalMs : 52
+        revealGlyphs()
+        if (revealedGlyphs < captionBoundaries.length) typing.start()
+        speech.restart()
+    }
+    function revealGlyphs() {
+        let next = revealedGlyphs
+        if (speechTimeline.length) {
+            const elapsed = pet.speechElapsedMs()
+            while (next < speechTimeline.length && speechTimeline[next] <= elapsed) next++
+        } else {
+            next = Math.min(next + 1, captionBoundaries.length)
+        }
+        if (next === revealedGlyphs) return
+        const start = revealedGlyphs ? captionBoundaries[revealedGlyphs - 1] : 0
+        revealedGlyphs = next
+        if (bubble.visible && speechBounceEnabled && caption.slice(start, captionBoundaries[next - 1]).trim())
+            bounce.restart()
+        if (revealedGlyphs >= captionBoundaries.length) {
+            typing.stop()
+            if (speech.waitedForTyping) speech.restart()
+        }
+    }
+    function closeReminderCard(){clearCaption();pet.dismissReminders()}
     function viewReminderCard(){const id=reminderCard.length===1?reminderCard[0].id:"";closeReminderCard();pet.openReminders(id,false)}
     function localTime(value){return value?new Date(value).toLocaleString(Qt.locale(),"yyyy-MM-dd HH:mm"):I18n.t("无提醒时间")}
     onReminderCardChanged:syncReminderCard()
@@ -81,7 +135,10 @@ Window {
     }
     onVisibleChanged: {
         if (visible) { if (!placed) place(false); else constrain(); Qt.callLater(updateInputMask) }
-        else if (taskComposer) taskComposer.close()
+        else {
+            if (speech) clearCaption()
+            if (taskComposer) taskComposer.close()
+        }
     }
     onAssistantChanged: {
         if (taskComposer && (!assistant.bound || taskComposer.targetId !== assistant.id)) taskComposer.close()
@@ -92,14 +149,14 @@ Window {
     Connections {
         target: root.pet
         function onReaction(text) {
-            if(!text){root.caption="";root.assistantCaption=false;speech.stop();return}
+            if(!text){root.clearCaption();return}
             if(root.reminderCard.length || root.assistantCaption && speech.running)return
-            root.assistantCaption=false;root.caption=text;speech.restart()
+            root.showCaption(text, false)
         }
         function onAssistantSpeech(text) {
-            if(!text){root.assistantCaption=false;root.caption="";speech.stop();return}
+            if(!text){root.clearCaption();return}
             if(root.reminderCard.length)return
-            root.assistantCaption=true;root.caption=text.slice(0,1024);speech.restart()
+            root.showCaption(text.slice(0,1024), true)
         }
         function onResetPositionRequested() { root.place(true) }
     }
@@ -110,7 +167,26 @@ Window {
         function onVirtualXChanged(){if(root.visible)root.constrain()}
         function onVirtualYChanged(){if(root.visible)root.constrain()}
     }
-    Timer { id:speech; objectName:"desktopPetSpeechTimer"; interval:root.assistantCaption ? root.pet.speechDuration(root.caption) : root.state.rareIdle ? 4200 : 2600; onTriggered:{root.caption="";root.assistantCaption=false} }
+    Timer {
+        id:speech; objectName:"desktopPetSpeechTimer"
+        property bool waitedForTyping: false
+        interval: waitedForTyping ? 900 : root.assistantCaption ? root.pet.speechDuration(root.caption)
+                  : Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
+        onTriggered: {
+            if (typing.running) waitedForTyping = true
+            else root.clearCaption()
+        }
+    }
+    Timer {
+        id:typing
+        repeat:true
+        onTriggered:root.revealGlyphs()
+    }
+    SequentialAnimation {
+        id:bounce
+        NumberAnimation { target:root; property:"speechLift"; to:-Math.min(5,root.config.size*.025); duration:22; easing.type:Easing.OutQuad }
+        NumberAnimation { target:root; property:"speechLift"; to:0; duration:36; easing.type:Easing.InOutQuad }
+    }
     // Owned by the window so hiding it cancels pending loop callbacks.
     Timer { id:idleCycleCompletion; interval:0; onTriggered:root.pet.idleCycle() }
     // Compatibility for imported still images; built-in rare scenes are animated.
@@ -123,9 +199,20 @@ Window {
         id:bubble; objectName:"desktopPetSpeechBubble"; anchors.horizontalCenter:parent.horizontalCenter
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        width:Math.min(root.width,spoken.implicitWidth+24);height:spoken.implicitHeight+16;radius:12
+        width:Math.min(root.width,captionMeasure.implicitWidth+24);height:captionMeasure.implicitHeight+16;radius:12
         color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
-        Text { font.family: Theme.fontFamily;id:spoken;anchors.centerIn:parent;width:Math.min(implicitWidth,root.width-24);text:root.caption;textFormat:Text.PlainText;wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight;color:Theme.ink;font.pixelSize: Theme.font(11, visible)}
+        Text {
+            id:captionMeasure; visible:false
+            width:Math.min(implicitWidth,root.width-24);text:root.caption;textFormat:Text.PlainText
+            wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight
+            font.family:Theme.fontFamily;font.pixelSize:Theme.font(11,bubble.visible)
+        }
+        Text {
+            objectName:"desktopPetSpeechText"
+            anchors.left:parent.left;anchors.leftMargin:12;anchors.top:parent.top;anchors.topMargin:8
+            width:captionMeasure.width;text:root.revealedCaption;textFormat:Text.PlainText
+            wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight;color:Theme.ink;font:captionMeasure.font
+        }
     }
     Rectangle {
         id:reminder;objectName:"desktopPetReminderCard";z:4;anchors.horizontalCenter:parent.horizontalCenter
@@ -159,6 +246,7 @@ Window {
         sourceComponent:Component {
             Item {
                 rotation:root.tilt
+                transform: Translate { y:root.speechLift }
                 readonly property real paintedHeight:picture.item && picture.item.paintedHeight>0?picture.item.paintedHeight:height
                 Loader {
                     id:picture
@@ -175,7 +263,7 @@ Window {
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused && !root.presentationPaused;mipmap:false;onStatusChanged:if(status===Image.Error)root.caption=I18n.t("形象加载失败，请在桌宠设置中更换形象")}
+                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused && !root.presentationPaused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }

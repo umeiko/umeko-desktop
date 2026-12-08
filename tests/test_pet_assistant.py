@@ -188,9 +188,11 @@ class PetAssistantTests(unittest.TestCase):
 
     def test_reading_duration_tracks_text_and_visible_graphemes(self):
         record=self.bind()
-        for text,duration in [('Done.',1800),('One two three.',1978),('字'*30,5200),('字'*80,12200),('👩‍💻'*80,12200)]:
+        for text,duration in [('Done.',1800),('One two three.',2454),('字'*30,5200),('字'*80,12200),('👩‍💻'*80,12200)]:
             self.assertEqual(self.pet.speechDuration(text),duration,text)
             self.assertEqual(self.speak(record,text)['reading_ms'],duration)
+        self.pet.configure({'speechIntervalMs': 140})
+        self.assertEqual(self.speak(record, 'a'*80)['reading_ms'], 13380)
 
     def test_pet_timer_capture_and_delivery_are_bound_to_itself_after_restart(self):
         record = self.bind()

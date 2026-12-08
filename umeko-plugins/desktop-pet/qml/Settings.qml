@@ -61,6 +61,98 @@ ColumnLayout {
         Switch {objectName:"desktopPetVisibleSwitch";checked:!!root.cfg.visible;enabled:root.sdk.active;onToggled:root.call("configure",{visible:checked})}
     }
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌宠时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+    RowLayout {
+        Layout.fillWidth:true
+        Label {text:root.sdk.t("说话时有声音");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
+        Switch {
+            objectName:"desktopPetSpeechSoundSwitch"
+            checked:!!root.cfg.speechSoundEnabled
+            enabled:root.sdk.active && root.cfg.speechSoundEnabled !== undefined
+            onToggled:root.call("configure",{speechSoundEnabled:checked})
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        ComboBox {
+            id:voice
+            objectName:"desktopPetSpeechVoice"
+            Layout.fillWidth:true
+            model:[
+                {label:root.sdk.t("正常"),value:"lumo"},
+                {label:root.sdk.t("轻快"),value:"fish"}
+            ]
+            textRole:"label"
+            valueRole:"value"
+            currentIndex:root.cfg.speechVoice==="lumo"?0:1
+            enabled:root.sdk.active
+            Accessible.name:root.sdk.t("声线")
+            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
+            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:voice.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+            onActivated:root.call("configure",{speechVoice:currentValue})
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        Slider {
+            id:speechPitch
+            objectName:"desktopPetSpeechPitchSlider"
+            Layout.fillWidth:true
+            from:-12
+            to:12
+            stepSize:1
+            snapMode:Slider.SnapAlways
+            value:root.cfg.speechPitch ?? 0
+            enabled:root.sdk.active
+            function savePitch() {
+                const pitch = Math.round(value)
+                if (pitch !== root.cfg.speechPitch) root.call("configure", {speechPitch:pitch})
+            }
+            onPressedChanged:if(!pressed)savePitch()
+            onMoved:if(!pressed)savePitch()
+            Accessible.name:root.sdk.t("音高")
+        }
+        Label {
+            text:(speechPitch.value>0?"+":"")+Math.round(speechPitch.value)
+            color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("语速");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        Slider {
+            id:speechInterval
+            objectName:"desktopPetSpeechIntervalSlider"
+            Layout.fillWidth:true
+            from:50
+            to:140
+            stepSize:5
+            snapMode:Slider.SnapAlways
+            value:root.cfg.speechIntervalMs ?? 95
+            enabled:root.sdk.active
+            function saveInterval() {
+                const interval = Math.round(value)
+                if (interval !== root.cfg.speechIntervalMs) root.call("configure", {speechIntervalMs:interval})
+            }
+            onPressedChanged:if(!pressed)saveInterval()
+            onMoved:if(!pressed)saveInterval()
+            Accessible.name:root.sdk.t("语速")
+        }
+        Label {
+            text:root.sdk.t("每字 {ms} 毫秒").replace("{ms}", Math.round(speechInterval.value))
+            color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+        }
+        PetButton {
+            objectName:"desktopPetSpeechPreviewButton"
+            text:root.sdk.t("试听")
+            enabled:root.sdk.active && root.snapshot.visible
+            onClicked:root.call("previewSpeech",{})
+        }
+    }
     Rectangle {Layout.fillWidth:true;implicitHeight:1;color:root.sdk.colors.line}
     RowLayout {
         Layout.fillWidth:true

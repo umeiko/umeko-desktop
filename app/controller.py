@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import urllib.request
 import uuid
 from collections import deque
@@ -92,6 +93,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
@@ -139,6 +141,100 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @Property('QVariantMap', notify=taskCompletionSoundChanged)
+    def taskCompletionSoundState(self):
+        value = self.store.data['desktop']['taskCompletionSoundFile']
+        sound = self._task_completion_sound
+        return {'name': Path(value).name, 'selecting': sound.selecting or self._completion_sound_importing,
+                'error': sound.error}
+
+    @Slot(QUrl)
+    def selectTaskCompletionSound(self, url):
+        if url.isLocalFile() and not self.taskCompletionSoundState['selecting']:
+            self.start_completion_sound_import(url)
+
+    def start_completion_sound_import(self, url, completed=None):
+        if self.taskCompletionSoundState['selecting']:
+            raise ValueError('已有提示音正在导入。')
+        self._completion_sound_import_callback = completed
+        self._task_completion_sound.select(url.toString())
+
+    def _completion_sound_changed(self):
+        if self._task_completion_sound.error and self._completion_sound_import_callback is not None:
+            self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _complete_completion_sound_import(self):
+        completed = self._completion_sound_import_callback
+        self._completion_sound_import_callback = None
+        if completed is not None:
+            completed(self.taskCompletionSoundState)
+
+    def _import_completion_sound(self, source):
+        source = Path(source)
+        folder = self.store.directory / 'task-completion-sound'
+        self._completion_sound_importing = True
+        self.taskCompletionSoundChanged.emit()
+
+        def copy_clip():
+            folder.mkdir(parents=True, exist_ok=True)
+            staging = TemporaryDirectory(prefix='import-', dir=folder, ignore_cleanup_errors=True)
+            shutil.copyfile(source, Path(staging.name) / source.name)
+            return staging, source.name
+
+        self._job('import-completion-sound', copy_clip)
+
+    def _finish_completion_sound_import(self, result):
+        self._completion_sound_importing = False
+        sound = self._task_completion_sound
+        if not result['ok']:
+            sound.error = '无法保存提示音。'
+            self._complete_completion_sound_import()
+            self.taskCompletionSoundChanged.emit()
+            return
+        staging, name = result['value']
+        folder = Path(staging.name).parent
+        relative = f'{uuid.uuid4().hex}/{name}'
+        target = folder / relative
+        old = self.store.data['desktop']['taskCompletionSoundFile']
+        try:
+            Path(staging.name).rename(target.parent)
+            if not self._save_desktop_settings({'taskCompletionSound': 'custom', 'taskCompletionSoundFile': relative}):
+                target.unlink(missing_ok=True)
+                target.parent.rmdir()
+                sound.error = '无法保存提示音。'
+            elif old:
+                previous = folder / old
+                try:
+                    previous.unlink(missing_ok=True)
+                    previous.parent.rmdir()
+                except OSError:
+                    pass  # The new clip is already saved.
+        except OSError:
+            sound.error = '无法保存提示音。'
+        finally:
+            staging.cleanup()
+        self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _play_desktop_completion_sound(self, *, preview=False):
+        settings = self.store.data['desktop']
+        if not (preview or settings['taskCompletionSoundEnabled']):
+            return
+        preset = settings['taskCompletionSound']
+        if preset == 'custom':
+            relative = settings['taskCompletionSoundFile']
+            if not relative:
+                return
+            path = self.store.directory / 'task-completion-sound' / relative
+        else:
+            path = self.root / 'app/qml/sounds' / (preset + '.wav')
+        self._task_completion_sound.play(str(path), restart=preview)
+
+    @Slot()
+    def previewTaskCompletionSound(self):
+        self._play_desktop_completion_sound(preview=True)
 
     @Property(bool, notify=presentationPausedChanged)
     def presentationPaused(self):
@@ -418,6 +514,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
+        from .completion_sound import CompletionSound
+        self._task_completion_sound = CompletionSound(self)
+        self._completion_sound_importing = False
+        self._completion_sound_import_callback = None
+        self._task_completion_sound.changed.connect(self._completion_sound_changed)
+        self._task_completion_sound.selected.connect(self._import_completion_sound)
+        self.desktopSettingsChanged.connect(self.taskCompletionSoundChanged)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -3273,6 +3376,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
+        if name == 'import-completion-sound':
+            return self._finish_completion_sound_import(result)
         if name.startswith(('composer-history:', 'composer-suggestion:')):
             return
         if name.startswith('desktop-git-bash-check:'):
@@ -3466,6 +3571,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._closing = True
         self._voice_input.close()
+        self._task_completion_sound.stop()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()

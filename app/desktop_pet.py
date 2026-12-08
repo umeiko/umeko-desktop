@@ -18,11 +18,13 @@ from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, 
 
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
+from .pet_voice import PetVoice
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
-            'reminderNotificationsEnabled': True, 'personas': {}}
+            'reminderNotificationsEnabled': True, 'speechSoundEnabled': False, 'speechPitch': 0,
+            'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
 
 
 class PetMotion:
@@ -78,6 +80,7 @@ class DesktopPet(QObject):
         self.last_error = ''
         self._packs = {}
         self._config = dict(DEFAULTS)
+        self._voice = PetVoice(self)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
@@ -98,8 +101,12 @@ class DesktopPet(QObject):
         self.timer.timeout.connect(self.sample)
         self.imported.connect(self.finish_import)
         self.load_packs()
+        stored = manager.settings.get('config', {}).get(ID, {})
+        if isinstance(stored, dict):
+            stored.pop('taskCompletionSoundEnabled', None)
+            stored.pop('taskCompletionSoundPath', None)
         try:
-            self.configure(manager.settings.get('config', {}).get(ID, {}), persist=False)
+            self.configure(stored, persist=False)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
@@ -147,7 +154,32 @@ class DesktopPet(QObject):
         spaces=sum(char.isspace() for char in text)
         minor=sum(char in ',，;；' for char in text);major=sum(char in '.!?。！？' for char in text)
         other=max(0,graphemes-latin-spaces-minor-major)
-        return max(1800,min(14000,1000+latin*18+words*160+other*140+minor*180+major*300))
+        duration = 1000 + latin*18 + words*160 + other*140 + minor*180 + major*300
+        nominal = min(14000, max(1800, duration, 900 + graphemes*(self._config['speechIntervalMs'] + 16)))
+        return min(16000, max(nominal, self._voice.reading_ms(text)))
+
+    @Slot(str, result='QVariantList')
+    def speechBoundaries(self, text):
+        finder = QTextBoundaryFinder(QTextBoundaryFinder.Grapheme, text)
+        boundaries = []
+        while (offset := finder.toNextBoundary()) != -1:
+            boundaries.append(offset)
+        return boundaries
+
+    @Slot(str, 'QVariantList', result='QVariantList')
+    def speakReply(self, text, boundaries):
+        if self.visible and self._config['speechSoundEnabled']:
+            return self._voice.play(text, boundaries, self._config['speechVoice'],
+                                    self._config['speechPitch'], self._config['speechIntervalMs'])
+        return []
+
+    @Slot(result=int)
+    def speechElapsedMs(self):
+        return self._voice.elapsed()
+
+    @Slot()
+    def stopSpeechSound(self):
+        self._voice.stop()
 
     @Property('QVariantList', notify=changed)
     def appearances(self):
@@ -180,6 +212,7 @@ class DesktopPet(QObject):
 
     def stop(self):
         self.running = False
+        self._voice.stop()
         self._rare_idle = False
         self.reaction.emit('')
         self.dismissReminders()
@@ -198,12 +231,15 @@ class DesktopPet(QObject):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
             raise ValueError('未知的桌宠配置项')
         value = {**self._config, **patch}
-        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled'):
+        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled'):
             if type(value[name]) is not bool:
                 raise ValueError(name + ' 必须是布尔值')
-        for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000), ('minimumStateMs', 3000, 30000)):
+        for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000),
+                                ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
+        if value['speechVoice'] not in ('fish', 'lumo'):
+            raise ValueError('所选声线不可用。')
         if not isinstance(value['appearance'], str) or value['appearance'] not in self._packs:
             raise ValueError('形象不存在，请先导入并通过 appearances 查询可用 id')
         if (not isinstance(value['personas'], dict) or len(value['personas']) > 128
@@ -220,6 +256,8 @@ class DesktopPet(QObject):
             if self._rare_idle:
                 self.reaction.emit('')
             self._rare_idle = False
+        if not value['visible'] or not value['speechSoundEnabled']:
+            self._voice.stop()
         self._config = value
         if not self.visible or not value['reminderNotificationsEnabled']:
             self.dismissReminders()
@@ -384,6 +422,10 @@ class DesktopPet(QObject):
     def handle(self, method, args):
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
+        if method == 'previewSpeech':
+            if self.visible and self._config['speechSoundEnabled']:
+                self.assistantSpeech.emit('你好，我是桌面小宠物。')
+            return self.status()
         specification=self.manager.entries[ID].get('agent',{}).get('methods',{}).get(method)
         if not specification or not isinstance(args,dict):
             raise ValueError('未知的桌宠方法或无效参数，请读取 widgets.docs')
