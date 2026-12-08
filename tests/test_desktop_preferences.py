@@ -5,7 +5,7 @@ import unittest
 import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
-from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QSignalSpy, QTest
 from app.desktop_preferences import COMPLETION_SOUND_PRESETS, DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
 from app.storage import Store
@@ -39,18 +39,35 @@ class DesktopPreferencesTests(unittest.TestCase):
                 clip.writeframes(bytes(1600))
             controller = Controller(ROOT)
             try:
-                controller.selectTaskCompletionSound(QUrl.fromLocalFile(str(source)))
+                def execute(operation, **arguments):
+                    return controller._umeko_control.execute({'operation': operation, 'arguments': arguments})
+
+                self.assertTrue(execute('desktop.configure', config={
+                    'taskCompletionSoundEnabled': True, 'taskCompletionSound': 'bell',
+                })['ok'])
+                pending = execute('desktop.importCompletionSound', path=str(source))
+                self.assertEqual(pending['status'], 'accepted', pending)
+                self.assertFalse(execute('desktop.importCompletionSound', path=str(source))['ok'])
                 for _ in range(500):
-                    if not controller.taskCompletionSoundState['selecting']:
+                    job = execute('jobs.get', id=pending['jobId'])['jobs'][0]
+                    if job['status'] != 'running':
                         break
                     QTest.qWait(10)
+                self.assertEqual(job['status'], 'done', job)
+                self.assertEqual(job['result']['name'], source.name)
                 self.assertEqual(controller.taskCompletionSoundState['name'], source.name)
-                self.assertEqual(controller.desktopSettings['taskCompletionSound'], 'custom')
+                settings = execute('settings.get')['config']['desktop']
+                self.assertEqual(settings['taskCompletionSound'], 'custom')
+                self.assertTrue(settings['taskCompletionSoundEnabled'])
                 name = Store(profile).data['desktop']['taskCompletionSoundFile']
                 imported = profile / 'task-completion-sound' / name
                 self.assertEqual(imported.read_bytes(), source.read_bytes())
                 source.unlink()
                 self.assertTrue(imported.is_file())
+                rejected = execute('desktop.importCompletionSound', path=str(source))
+                failed = execute('jobs.get', id=rejected['jobId'])['jobs'][0]
+                self.assertEqual(failed['status'], 'failed', failed)
+                self.assertTrue(failed['result']['error'])
                 self.assertFalse(controller.saveDesktopSettings('{"taskCompletionSoundFile":"evil.wav"}'))
                 self.assertEqual(controller.desktopSettings['taskCompletionSoundFile'], name)
             finally:

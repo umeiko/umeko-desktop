@@ -151,8 +151,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(QUrl)
     def selectTaskCompletionSound(self, url):
-        if url.isLocalFile() and not self._completion_sound_importing:
-            self._task_completion_sound.select(url.toString())
+        if url.isLocalFile() and not self.taskCompletionSoundState['selecting']:
+            self.start_completion_sound_import(url)
+
+    def start_completion_sound_import(self, url, completed=None):
+        if self.taskCompletionSoundState['selecting']:
+            raise ValueError('已有提示音正在导入。')
+        self._completion_sound_import_callback = completed
+        self._task_completion_sound.select(url.toString())
+
+    def _completion_sound_changed(self):
+        if self._task_completion_sound.error and self._completion_sound_import_callback is not None:
+            self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _complete_completion_sound_import(self):
+        completed = self._completion_sound_import_callback
+        self._completion_sound_import_callback = None
+        if completed is not None:
+            completed(self.taskCompletionSoundState)
 
     def _import_completion_sound(self, source):
         source = Path(source)
@@ -173,6 +190,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         sound = self._task_completion_sound
         if not result['ok']:
             sound.error = '无法保存提示音。'
+            self._complete_completion_sound_import()
             self.taskCompletionSoundChanged.emit()
             return
         staging, name = result['value']
@@ -197,6 +215,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             sound.error = '无法保存提示音。'
         finally:
             staging.cleanup()
+        self._complete_completion_sound_import()
         self.taskCompletionSoundChanged.emit()
 
     def _play_desktop_completion_sound(self, *, preview=False):
@@ -498,7 +517,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
         self._completion_sound_importing = False
-        self._task_completion_sound.changed.connect(self.taskCompletionSoundChanged)
+        self._completion_sound_import_callback = None
+        self._task_completion_sound.changed.connect(self._completion_sound_changed)
         self._task_completion_sound.selected.connect(self._import_completion_sound)
         self.desktopSettingsChanged.connect(self.taskCompletionSoundChanged)
         from .controller_tasks import TaskRecords

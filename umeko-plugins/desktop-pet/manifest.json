@@ -74,6 +74,15 @@
               "minimum": -12,
               "maximum": 12
             },
+            "speechIntervalMs": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 140
+            },
+            "speechVoice": {
+              "type": "string",
+              "enum": ["fish", "lumo"]
+            },
             "alwaysOnTop": {
               "type": "boolean"
             },

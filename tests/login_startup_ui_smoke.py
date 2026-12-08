@@ -53,6 +53,7 @@ class FakeLoginStartup(QObject):
 
 class FakeBackend(QObject):
     changed = Signal()
+    gitBashChecked = Signal(int, "QVariantMap")
 
     def __init__(self):
         super().__init__()
@@ -60,7 +61,8 @@ class FakeBackend(QObject):
         self._language = "zh"
         self._config = {
             "theme": "light", "fontFamily": "",
-            "desktop": {"chatWidthHints": True, "autoOpenSubmissions": True, "webDisplay": "embedded"},
+            "desktop": {"chatWidthHints": True, "autoOpenSubmissions": True, "webDisplay": "embedded",
+                        "powerShellEnabled": True, "taskCompletionSound": "beep"},
         }
 
     @Property(bool, constant=True)
@@ -84,6 +86,10 @@ class FakeBackend(QObject):
     @Property("QVariantMap", notify=desktopSettingsChanged)
     def desktopSettings(self):
         return self._config['desktop']
+
+    @Property("QVariantMap", constant=True)
+    def taskCompletionSoundState(self):
+        return {"name": "", "selecting": False, "error": ""}
 
     @Property(str, notify=changed)
     def language(self):

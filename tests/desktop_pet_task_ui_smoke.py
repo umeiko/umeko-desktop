@@ -77,7 +77,7 @@ try:
 
     lifts = []
     window.speechLiftChanged.connect(lambda: lifts.append(window.property('speechLift')))
-    with patch.object(pet._voice, 'play') as speak:
+    with patch.object(pet._voice, 'play', return_value=[]) as speak:
         pet.configure({'speechSoundEnabled': True})
         with patch('app.desktop_pet.random.random', return_value=0):
             pet.idleCycle()
@@ -97,7 +97,7 @@ try:
         reply = '我已经检查完这项任务，结果已经准备好了。'
         pet.assistantSpeech.emit(reply)
         wait(lambda: window.property('speechLift') < 0, 'Assistant reply did not bounce')
-        speak.assert_any_call('我', 7)
+        speak.assert_called_once_with(reply, pet.speechBoundaries(reply), 'fish', 0, 95)
         pet.configure({'speechSoundEnabled': False})
         assert window.property('speechLift') == 0, 'Muting did not stop the active bounce'
         lifts.clear()

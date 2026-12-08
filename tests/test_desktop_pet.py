@@ -96,12 +96,21 @@ class PetTests(unittest.TestCase):
 
     def test_speech_settings_and_unicode_glyph_boundaries(self):
         self.assertFalse(self.pet.config['speechSoundEnabled'])
-        self.assertEqual(self.pet.config['speechPitch'], 7)
+        self.assertEqual(self.pet.config['speechPitch'], 0)
+        self.assertEqual(self.pet.config['speechIntervalMs'], 95)
+        self.assertEqual(self.pet.config['speechVoice'], 'fish')
         self.assertEqual(self.pet.speechBoundaries('你好👩‍🚀é'), [1, 2, 7, 9])
         with self.assertRaises(ValueError):
             self.pet.configure({'speechPitch': 13})
-        self.pet.configure({'speechSoundEnabled': True, 'speechPitch': -6})
-        self.assertEqual(self.pet.config['speechPitch'], -6)
+        with self.assertRaises(ValueError):
+            self.pet.configure({'speechIntervalMs': 49})
+        with self.assertRaises(ValueError):
+            self.pet.configure({'speechVoice': 'unknown'})
+        control = self.control()
+        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120}
+        self.assertTrue(self.rpc(control, 'configure', changes)['ok'])
+        state = self.rpc(control, 'status')['result']['config']
+        self.assertEqual({name: state[name] for name in changes}, changes)
     def test_whale_builtin_has_all_animated_states_and_cannot_be_replaced(self):
         appearances = {row['id']: row for row in self.pet.appearances}
         self.assertTrue(appearances['yanami']['builtin'])

@@ -137,7 +137,8 @@ class ToolPermissionTests(unittest.TestCase):
         (backend._release / "bridge.mjs").write_text("// fixture", encoding="utf-8")
         backend.private_server = SimpleNamespace(port=1)
         backend.private_token = "fixture"
-        backend._cowork = SimpleNamespace(webNetwork=SimpleNamespace(coding_scope="coding-fixture"))
+        backend._cowork = SimpleNamespace(webNetwork=SimpleNamespace(coding_scope="coding-fixture"),
+                                          image_paths_only=Mock(return_value=False))
         backend.gateway = SimpleNamespace(models=Mock(return_value=[]))
         widget_prompts = [{"id":"fixture-widget", "name":"Fixture Widget", "text":"Fixture Widget instructions."}]
         widget_tools = [{"name": "widget_fixture", "widget": "fixture-widget", "scope": "session"}]

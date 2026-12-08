@@ -23,7 +23,8 @@ from .pet_voice import PetVoice
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
-            'reminderNotificationsEnabled': True, 'speechSoundEnabled': False, 'speechPitch': 7, 'personas': {}}
+            'reminderNotificationsEnabled': True, 'speechSoundEnabled': False, 'speechPitch': 0,
+            'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
 
 
 class PetMotion:
@@ -154,7 +155,8 @@ class DesktopPet(QObject):
         minor=sum(char in ',，;；' for char in text);major=sum(char in '.!?。！？' for char in text)
         other=max(0,graphemes-latin-spaces-minor-major)
         duration = 1000 + latin*18 + words*160 + other*140 + minor*180 + major*300
-        return min(14000, max(1800, duration, 900 + graphemes*68))
+        nominal = min(14000, max(1800, duration, 900 + graphemes*(self._config['speechIntervalMs'] + 16)))
+        return min(16000, max(nominal, self._voice.reading_ms(text)))
 
     @Slot(str, result='QVariantList')
     def speechBoundaries(self, text):
@@ -164,10 +166,16 @@ class DesktopPet(QObject):
             boundaries.append(offset)
         return boundaries
 
-    @Slot(str)
-    def speakGlyph(self, glyph):
+    @Slot(str, 'QVariantList', result='QVariantList')
+    def speakReply(self, text, boundaries):
         if self.visible and self._config['speechSoundEnabled']:
-            self._voice.play(glyph, self._config['speechPitch'])
+            return self._voice.play(text, boundaries, self._config['speechVoice'],
+                                    self._config['speechPitch'], self._config['speechIntervalMs'])
+        return []
+
+    @Slot(result=int)
+    def speechElapsedMs(self):
+        return self._voice.elapsed()
 
     @Slot()
     def stopSpeechSound(self):
@@ -227,9 +235,11 @@ class DesktopPet(QObject):
             if type(value[name]) is not bool:
                 raise ValueError(name + ' 必须是布尔值')
         for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000),
-                                ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12)):
+                                ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
+        if value['speechVoice'] not in ('fish', 'lumo'):
+            raise ValueError('所选声线不可用。')
         if not isinstance(value['appearance'], str) or value['appearance'] not in self._packs:
             raise ValueError('形象不存在，请先导入并通过 appearances 查询可用 id')
         if (not isinstance(value['personas'], dict) or len(value['personas']) > 128

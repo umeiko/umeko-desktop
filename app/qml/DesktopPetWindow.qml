@@ -13,6 +13,7 @@ Window {
     property string caption: ""
     property bool assistantCaption: false
     property var captionBoundaries: []
+    property var speechTimeline: []
     property int revealedGlyphs: 0
     property real speechLift: 0
     readonly property string revealedCaption: revealedGlyphs ? caption.slice(0, captionBoundaries[revealedGlyphs - 1]) : ""
@@ -54,9 +55,11 @@ Window {
     function clearCaption() {
         typing.stop()
         speech.stop()
+        speech.waitedForTyping = false
         stopSpeechBounce()
         revealedGlyphs = 0
         captionBoundaries = []
+        speechTimeline = []
         caption = ""
         assistantCaption = false
         pet.stopSpeechSound()
@@ -69,22 +72,31 @@ Window {
         clearCaption()
         if (!text) return
         assistantCaption = assistant
-        caption = text
         captionBoundaries = pet.speechBoundaries(text)
-        revealGlyph()
+        speechTimeline = replySoundEnabled ? pet.speakReply(text, captionBoundaries) : []
+        caption = text
+        typing.interval = speechTimeline.length ? 16 : assistant ? config.speechIntervalMs : 52
+        revealGlyphs()
         if (revealedGlyphs < captionBoundaries.length) typing.start()
         speech.restart()
     }
-    function revealGlyph() {
-        const start = revealedGlyphs ? captionBoundaries[revealedGlyphs - 1] : 0
-        const end = captionBoundaries[revealedGlyphs]
-        const glyph = caption.slice(start, end)
-        revealedGlyphs++
-        if (bubble.visible && replySoundEnabled && glyph.trim()) {
-            if (speechBounceEnabled) bounce.restart()
-            pet.speakGlyph(glyph)
+    function revealGlyphs() {
+        let next = revealedGlyphs
+        if (speechTimeline.length) {
+            const elapsed = pet.speechElapsedMs()
+            while (next < speechTimeline.length && speechTimeline[next] <= elapsed) next++
+        } else {
+            next = Math.min(next + 1, captionBoundaries.length)
         }
-        if (revealedGlyphs >= captionBoundaries.length) typing.stop()
+        if (next === revealedGlyphs) return
+        const start = revealedGlyphs ? captionBoundaries[revealedGlyphs - 1] : 0
+        revealedGlyphs = next
+        if (bubble.visible && speechBounceEnabled && caption.slice(start, captionBoundaries[next - 1]).trim())
+            bounce.restart()
+        if (revealedGlyphs >= captionBoundaries.length) {
+            typing.stop()
+            if (speech.waitedForTyping) speech.restart()
+        }
     }
     function closeReminderCard(){clearCaption();pet.dismissReminders()}
     function viewReminderCard(){const id=reminderCard.length===1?reminderCard[0].id:"";closeReminderCard();pet.openReminders(id,false)}
@@ -157,11 +169,19 @@ Window {
     }
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
-        interval: root.assistantCaption ? root.pet.speechDuration(root.caption)
+        property bool waitedForTyping: false
+        interval: waitedForTyping ? 900 : root.assistantCaption ? root.pet.speechDuration(root.caption)
                   : Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
-        onTriggered:root.clearCaption()
+        onTriggered: {
+            if (typing.running) waitedForTyping = true
+            else root.clearCaption()
+        }
     }
-    Timer { id:typing; interval:52; repeat:true; onTriggered:root.revealGlyph() }
+    Timer {
+        id:typing
+        repeat:true
+        onTriggered:root.revealGlyphs()
+    }
     SequentialAnimation {
         id:bounce
         NumberAnimation { target:root; property:"speechLift"; to:-Math.min(5,root.config.size*.025); duration:22; easing.type:Easing.OutQuad }

@@ -74,6 +74,28 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        ComboBox {
+            id:voice
+            objectName:"desktopPetSpeechVoice"
+            Layout.fillWidth:true
+            model:[
+                {label:root.sdk.t("正常"),value:"lumo"},
+                {label:root.sdk.t("轻快"),value:"fish"}
+            ]
+            textRole:"label"
+            valueRole:"value"
+            currentIndex:root.cfg.speechVoice==="lumo"?0:1
+            enabled:root.sdk.active
+            Accessible.name:root.sdk.t("声线")
+            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
+            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:voice.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+            onActivated:root.call("configure",{speechVoice:currentValue})
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
         Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         Slider {
             id:speechPitch
@@ -83,7 +105,7 @@ ColumnLayout {
             to:12
             stepSize:1
             snapMode:Slider.SnapAlways
-            value:root.cfg.speechPitch ?? 7
+            value:root.cfg.speechPitch ?? 0
             enabled:root.sdk.active
             function savePitch() {
                 const pitch = Math.round(value)
@@ -95,6 +117,33 @@ ColumnLayout {
         }
         Label {
             text:(speechPitch.value>0?"+":"")+Math.round(speechPitch.value)
+            color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("语速");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        Slider {
+            id:speechInterval
+            objectName:"desktopPetSpeechIntervalSlider"
+            Layout.fillWidth:true
+            from:50
+            to:140
+            stepSize:5
+            snapMode:Slider.SnapAlways
+            value:root.cfg.speechIntervalMs ?? 95
+            enabled:root.sdk.active
+            function saveInterval() {
+                const interval = Math.round(value)
+                if (interval !== root.cfg.speechIntervalMs) root.call("configure", {speechIntervalMs:interval})
+            }
+            onPressedChanged:if(!pressed)saveInterval()
+            onMoved:if(!pressed)saveInterval()
+            Accessible.name:root.sdk.t("语速")
+        }
+        Label {
+            text:root.sdk.t("每字 {ms} 毫秒").replace("{ms}", Math.round(speechInterval.value))
             color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
         }
         PetButton {
