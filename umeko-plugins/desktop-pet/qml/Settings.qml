@@ -61,6 +61,49 @@ ColumnLayout {
         Switch {objectName:"desktopPetVisibleSwitch";checked:!!root.cfg.visible;enabled:root.sdk.active;onToggled:root.call("configure",{visible:checked})}
     }
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌宠时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+    RowLayout {
+        Layout.fillWidth:true
+        Label {text:root.sdk.t("说话时有声音");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
+        Switch {
+            objectName:"desktopPetSpeechSoundSwitch"
+            checked:!!root.cfg.speechSoundEnabled
+            enabled:root.sdk.active && root.cfg.speechSoundEnabled !== undefined
+            onToggled:root.call("configure",{speechSoundEnabled:checked})
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        Slider {
+            id:speechPitch
+            objectName:"desktopPetSpeechPitchSlider"
+            Layout.fillWidth:true
+            from:-12
+            to:12
+            stepSize:1
+            snapMode:Slider.SnapAlways
+            value:root.cfg.speechPitch ?? 7
+            enabled:root.sdk.active
+            function savePitch() {
+                const pitch = Math.round(value)
+                if (pitch !== root.cfg.speechPitch) root.call("configure", {speechPitch:pitch})
+            }
+            onPressedChanged:if(!pressed)savePitch()
+            onMoved:if(!pressed)savePitch()
+            Accessible.name:root.sdk.t("音高")
+        }
+        Label {
+            text:(speechPitch.value>0?"+":"")+Math.round(speechPitch.value)
+            color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+        }
+        PetButton {
+            objectName:"desktopPetSpeechPreviewButton"
+            text:root.sdk.t("试听")
+            enabled:root.sdk.active && root.snapshot.visible
+            onClicked:root.call("previewSpeech",{})
+        }
+    }
     Rectangle {Layout.fillWidth:true;implicitHeight:1;color:root.sdk.colors.line}
     RowLayout {
         Layout.fillWidth:true

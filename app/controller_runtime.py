@@ -88,8 +88,15 @@ class PiControllerMixin:
         if getattr(record, 'stop_detail', ''):
             status['detail'] = record.stop_detail
         plugins = getattr(self, '_desktop_plugins', None)
-        helper = getattr(getattr(plugins, '_pet', None), 'assistant', None)
+        pet = getattr(plugins, '_pet', None)
+        helper = getattr(pet, 'assistant', None)
         if helper: helper.completed(record, status)
+        if state == 'finished' and record.action in ('prompt', 'staged-continue', 'resume-model'):
+            last = record.messages[-1] if record.messages else {}
+            if last.get('stopReason') not in ('aborted', 'length'):
+                desktop_sound = getattr(self, '_play_desktop_completion_sound', None)
+                if desktop_sound:
+                    desktop_sound()
         if record.id:
             self.store.data['sessionMeta'].setdefault(record.id, {})['lastTurn'] = status
             self.store.save()

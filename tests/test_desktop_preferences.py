@@ -2,11 +2,12 @@ import json
 import os
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtTest import QSignalSpy
-from app.desktop_preferences import DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
+from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtTest import QSignalSpy, QTest
+from app.desktop_preferences import COMPLETION_SOUND_PRESETS, DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
 from app.storage import Store
 from app.controller import Controller
 
@@ -15,6 +16,46 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class DesktopPreferencesTests(unittest.TestCase):
+    def test_completion_sound_settings_and_bundled_audio(self):
+        self.assertFalse(normalize({})['taskCompletionSoundEnabled'])
+        self.assertEqual(normalize({'taskCompletionSound': []})['taskCompletionSound'], 'beep')
+        for preset in COMPLETION_SOUND_PRESETS:
+            with self.subTest(preset=preset):
+                patch = validate_patch({'taskCompletionSoundEnabled': True, 'taskCompletionSound': preset})
+                self.assertEqual(normalize(patch)['taskCompletionSound'], preset)
+                with wave.open(str(ROOT / 'app/qml/sounds' / (preset + '.wav')), 'rb') as clip:
+                    self.assertGreater(clip.getnframes(), 0)
+                    self.assertLessEqual(clip.getnframes() / clip.getframerate(), 10)
+        for patch in ({'taskCompletionSoundEnabled': 1}, {'taskCompletionSound': '../test.wav'}):
+            with self.assertRaises(ValueError):
+                validate_patch(patch)
+
+    def test_custom_completion_sound_persists_a_local_copy(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            profile = Path(temp)
+            source = profile / '我自己的提示音.wav'
+            with wave.open(str(source), 'wb') as clip:
+                clip.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                clip.writeframes(bytes(1600))
+            controller = Controller(ROOT)
+            try:
+                controller.selectTaskCompletionSound(QUrl.fromLocalFile(str(source)))
+                for _ in range(500):
+                    if not controller.taskCompletionSoundState['selecting']:
+                        break
+                    QTest.qWait(10)
+                self.assertEqual(controller.taskCompletionSoundState['name'], source.name)
+                self.assertEqual(controller.desktopSettings['taskCompletionSound'], 'custom')
+                name = Store(profile).data['desktop']['taskCompletionSoundFile']
+                imported = profile / 'task-completion-sound' / name
+                self.assertEqual(imported.read_bytes(), source.read_bytes())
+                source.unlink()
+                self.assertTrue(imported.is_file())
+                self.assertFalse(controller.saveDesktopSettings('{"taskCompletionSoundFile":"evil.wav"}'))
+                self.assertEqual(controller.desktopSettings['taskCompletionSoundFile'], name)
+            finally:
+                controller.close()
+
     def test_power_shell_remains_enabled_for_existing_profiles(self):
         self.assertTrue(normalize({})['powerShellEnabled'])
         self.assertFalse(normalize(validate_patch({'powerShellEnabled': False}))['powerShellEnabled'])

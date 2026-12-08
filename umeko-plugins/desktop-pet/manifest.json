@@ -66,6 +66,14 @@
             "reminderNotificationsEnabled": {
               "type": "boolean"
             },
+            "speechSoundEnabled": {
+              "type": "boolean"
+            },
+            "speechPitch": {
+              "type": "integer",
+              "minimum": -12,
+              "maximum": 12
+            },
             "alwaysOnTop": {
               "type": "boolean"
             },
