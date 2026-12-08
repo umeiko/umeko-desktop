@@ -157,6 +157,38 @@ class PreferencesMixin:
         self.changed.emit()
         return True
 
+    def configure_speech_voice(self, config):
+        from .generation import selection
+        from .multimodal_settings import speech_voices
+
+        if not isinstance(config, dict) or set(config) - {'voice'}:
+            raise ValueError('语音配置仅支持 voice / Speech config only supports voice')
+        provider, model, speech = selection(self.store.data, 'speech')
+        if not speech['toolEnabled']:
+            raise ValueError('语音生成工具已关闭 / Speech generation is disabled')
+        voices = list(speech_voices(provider).get(model, []))
+        current = speech['voice']
+        if current and not any(row['id'] == current for row in voices):
+            voices.append({'id': current, 'name': current})
+        provider_default = provider.get('api') == 'plugin'
+        if 'voice' in config:
+            voice = config['voice']
+            if not isinstance(voice, str) or not (any(row['id'] == voice for row in voices) or (voice == '' and provider_default)):
+                raise ValueError('请选择当前模型的音色 ID / Select a voice ID for the current model')
+            if voice != current:
+                # Only save the voice so this can take effect during a running tool turn.
+                previous = self.store.data['multimodal']
+                self.store.data['multimodal'] = {**previous, 'speech': {**previous['speech'], 'voice': voice}}
+                try:
+                    self.store.save()
+                except (OSError, ValueError, RuntimeError):
+                    self.store.data['multimodal'] = previous
+                    raise
+                self.changed.emit()
+                current = voice
+        return {'provider': provider['name'], 'model': model, 'voice': current,
+                'voices': voices, 'providerDefaultAvailable': provider_default}
+
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw):
         from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
