@@ -94,7 +94,7 @@ export async function cleanupStartup(context, options={}) {
         }
         let result;try {result=await read(file+'.result');}catch(error){if(error.code!=='ENOENT')throw error;}
         // Preserve a package changed since installation, even when its name is recognized.
-        if(job.archive && /^[a-f0-9]{64}$/.test(job.sha256 || '')) {
+        if(!context.keepDownloadedArchives && job.archive && /^[a-f0-9]{64}$/.test(job.sha256 || '')) {
           try {
             const stat=await fs.lstat(job.archive);
             if(!stat.isFile() || stat.isSymbolicLink() || await digest(job.archive)!==job.sha256)protectedPaths.push(await canonical(job.archive));
@@ -185,9 +185,11 @@ export async function cleanupStartup(context, options={}) {
       } catch(error) {note('failed',directory,error);}
     }
     if(!downloading) {
-      for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,context,info)) {
-        const file=path.join(downloads,entry.name);
-        if((await fs.stat(file)).mtimeMs<cutoff)await erase(file,downloads,packageName);
+      if(!context.keepDownloadedArchives) {
+        for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,context,info)) {
+          const file=path.join(downloads,entry.name);
+          if((await fs.stat(file)).mtimeMs<cutoff)await erase(file,downloads,packageName);
+        }
       }
       if(temporary)for(const entry of await entries(temporary))if(entry.isDirectory() && /^umeko-download-job-[a-z0-9_-]{8}$/.test(entry.name)) {
         const directory=path.join(temporary,entry.name);

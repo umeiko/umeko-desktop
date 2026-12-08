@@ -1201,14 +1201,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("文件已移动或不存在")
             return
         try:
-            if reveal and path.is_file() and sys.platform == "win32":
-                subprocess.Popen(["explorer.exe", "/select,", str(path)], creationflags=CREATE_NO_WINDOW)
-            elif reveal and path.is_file() and sys.platform == "darwin":
-                subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+            if reveal and path.is_file():
+                from .plugin_file_actions import reveal_file
+                opened = reveal_file(path)
             else:
-                target = path.parent if reveal and path.is_file() else path
-                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
-                    self.toast.emit("无法打开，请检查文件关联")
+                opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            if not opened:
+                self.toast.emit("无法打开，请检查文件关联")
         except OSError:
             self.toast.emit("无法打开文件或文件夹")
 
