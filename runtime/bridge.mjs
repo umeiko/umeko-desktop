@@ -1349,7 +1349,8 @@ async function forkSession(entryId, options) {
   const manager = runtime.session.sessionManager;
   const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
-  const sessions = await Pi.SessionManager.listAll(config.sessionDir);
+  const { listSessionMetadata } = await import('./session-files.mjs');
+  const { entries: sessions } = await listSessionMetadata(config.sessionDir, undefined, true);
   let number = 1;
   for (const session of sessions) {
     const match = /^\(Fork(\d+)\)\s+(.*)$/i.exec(session.name || "");
@@ -1419,11 +1420,10 @@ async function state() {
     });
     return row;
   }).filter(row => row.text || row.thinking || row.tools?.length || row.backgroundJobs?.length || row.customType === "umeko-compaction"));
-  const list = config.cowork ? [] : await Pi.SessionManager.listAll(config.sessionDir);
   const file = manager.getSessionFile();
   emit({ type: "state", session: { id: manager.getSessionId(), file: file && existsSync(file) ? file : undefined,
     title: manager.getSessionName() || messages.find(m => m.role === "user")?.text.slice(0, 28) || "新会话", workspace: manager.getCwd() },
-    sessions: (config.globalCoordinator ? [] : list).map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })), messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities(),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
@@ -2118,8 +2118,9 @@ else if (process.argv.includes("--session-action")) {
 }
 else if (process.argv.includes("--list-sessions")) {
   const directory = process.argv[process.argv.indexOf("--list-sessions") + 1];
-  const sessions = await Pi.SessionManager.listAll(directory);
-  emit({ sessions: sessions.map(s => ({ id: s.id, title: s.name || s.firstMessage.slice(0, 28) || "新会话", file: s.path, workspace: s.cwd })) });
+  const { listSessionMetadata } = await import('./session-files.mjs');
+  const { entries } = await listSessionMetadata(directory);
+  emit({ sessions: entries.map(entry => entry.session) });
 }
 else if (process.argv.includes("--self-test")) await selfTest();
 else {

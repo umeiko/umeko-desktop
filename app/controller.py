@@ -3310,17 +3310,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             paused=lambda: self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
-        directory = self.store.directory / "pi/sessions"
-        if not directory.is_dir():
-            return
-        def load():
-            from .windows_job import run_managed
-            result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
-                capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("原生会话索引暂时无法读取")
-            return json.loads(result.stdout)["sessions"]
-        self._job("index", load)
+        self._session_files.load_native_index()
 
     @Slot(str, result=bool)
     def send(self, text):
@@ -3476,13 +3466,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit(str(result["value"]))
             self._refresh_chat()
         elif name == "index":
-            if result["ok"]:
-                native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-                self._merge_native_sessions(native)
-                self.store.save()
-                self._save_session()
+            if self._session_files.complete_native_index(result):
                 self._refresh_chat()
+                self.changed.emit()
             self._schedule_transcript_warmup()
+            return
         elif name == "check":
             self._kernel_busy = False
             if result["ok"]:

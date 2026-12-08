@@ -1,6 +1,7 @@
 """User-visible session lifecycle; all transcript filesystem work is off-thread."""
 import json
 import os
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ import shiboken6
 
 from .pi_runtime import node_executable, CREATE_NO_WINDOW
 from .legacy_history import is_history_only
+from .filesystem_paths import filesystem_path
 
 
 class SessionFiles(QObject):
@@ -24,6 +26,11 @@ class SessionFiles(QObject):
         self._busy = False
         self._failure = {}
         self._job = None
+        self._native_files = {}
+        self._native_pending = None
+        self._native_timer = QTimer(self)
+        self._native_timer.setInterval(5000)
+        self._native_timer.timeout.connect(self._refresh_native_index)
 
     @Property(bool, notify=changed)
     def busy(self): return self._busy
@@ -41,6 +48,85 @@ class SessionFiles(QObject):
             (str(row.get('name', '')) + '\n' + str(row.get('error', '操作失败'))).strip()
             for row in errors[:20])}
         self.failureChanged.emit()
+
+    def load_native_index(self):
+        self._native_timer.start()
+        self._refresh_native_index(full=True)
+
+    @staticmethod
+    def _row_version(row):
+        return row.get('file'), row.get('workspace'), row.get('title')
+
+    def _refresh_native_index(self, full=False):
+        b = self.b
+        if b._closing:
+            self._native_timer.stop()
+            return
+        if self._native_pending is not None:
+            return
+        rows = {row['id']: self._row_version(row) for row in b._sessions}
+        self._native_pending = rows, full
+        known = {os.path.normcase(file) for file, _, _ in rows.values() if file}
+        active = {os.path.normcase(record.file) for record in b._pool.records.values() if record.process and record.file} & known
+        directory = b.store.directory / 'pi/sessions'
+        previous = {} if full else self._native_files
+        b._job('index', lambda: self._read_native_index(directory, previous, active))
+
+    def _read_native_index(self, directory, previous, active):
+        current, changed = {}, []
+        try:
+            entries = os.scandir(filesystem_path(directory))
+        except FileNotFoundError:
+            return current, []
+        with entries:
+            for entry in entries:
+                if not entry.name.endswith('.jsonl'):
+                    continue
+                try:
+                    info = entry.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                version = (info.st_mtime_ns, info.st_size, info.st_ino)
+                current[entry.name] = version
+                if previous.get(entry.name) != version and os.path.normcase(directory / entry.name) not in active:
+                    changed.append(entry.name)
+        if not changed:
+            return current, []
+        from .windows_job import run_managed
+        result = run_managed([node_executable(), str(self.b.root / 'runtime/session-files.mjs'), '--list-sessions', str(directory)],
+            input=json.dumps(changed), capture_output=True, text=True, encoding='utf-8', timeout=25, creationflags=CREATE_NO_WINDOW)
+        if result.returncode:
+            raise RuntimeError('原生会话索引暂时无法读取')
+        output = json.loads(result.stdout)
+        for name in output.get('retry', ()):
+            current.pop(name, None)
+        return current, output['sessions']
+
+    def complete_native_index(self, result):
+        request, self._native_pending = self._native_pending, None
+        if not result['ok'] or request is None:
+            return False
+        before, full = request
+        self._native_files, rows = result['value']
+        b = self.b
+        active = {record.id for record in b._pool.records.values() if record.process}
+        pending = self.pending | b._management_jobs
+        current = {row['id']: self._row_version(row) for row in b._sessions}
+        for row in rows:
+            if row['id'] in pending or (row['id'] in active and row['id'] not in current):
+                self._native_files.pop(Path(row['file']).name, None)
+        # A background read can finish after a rename, deletion or live state update.
+        changed = [row for row in rows if row['id'] not in pending and row['id'] not in self.deleted and row['id'] not in active
+                   and before.get(row['id']) == current.get(row['id'])
+                   and (full or current.get(row['id']) != self._row_version(row))]
+        if not changed:
+            return False
+        b._merge_native_sessions(changed)
+        b.store.save()
+        b._save_session()
+        return True
 
     def _workspace(self, value):
         return self.b._project_workspace_key(value) if value else ''

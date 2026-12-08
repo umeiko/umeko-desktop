@@ -162,11 +162,12 @@ class PiControllerMixin:
         self._desktop_plugins.sessionChanged.emit()
 
     def _merge_native_sessions(self, native):
-        native = [row for row in native if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
         existing = {session["id"]: session for session in self._sessions}
         known_projects = {os.path.normcase(project['path']) for project in self.store.data['projects']}
         for session in native:
-            session_id = session['id']
+            session_id = session.get('id')
+            if not session_id or session_id in self._session_files.deleted or session_id in self._session_files.pending:
+                continue
             previous = existing.get(session_id)
             previous_workspace = previous.get('workspace') if previous is not None else None
             workspace = session.get('workspace')
@@ -180,7 +181,7 @@ class PiControllerMixin:
             if previous is not None:
                 previous.update(session)
             else:
-                row = dict(session)
+                row = {'title': '新会话', **session}
                 self._sessions.append(row)
                 existing[session_id] = row
 
@@ -1057,11 +1058,14 @@ class PiControllerMixin:
             if visible:
                 self.contextUsageChanged.emit()
             projects_before = len(self.store.data["projects"])
-            if not record.global_agent and not record.cowork: self._merge_native_sessions(event["sessions"])
-            # A stale list captured by another process must not overwrite a live view.
-            for live in self._pool.records.values():
-                if live.id and (live.file or live.messages):
-                    self._index_record(live)
+            if event.get('sessions') and not record.global_agent and not record.cowork:
+                self._merge_native_sessions(event['sessions'])
+                # Older kernels may send a list captured before a live view changed.
+                for live in self._pool.records.values():
+                    if live.id and (live.file or live.messages):
+                        self._index_record(live)
+            elif record.id and not record.file and record.action != 'prompt' and record.messages:
+                self._index_record(record)
             self.store.save()
             if record.cowork:
                 self.store.save_sessions(self._sessions)

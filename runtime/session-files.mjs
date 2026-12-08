@@ -14,6 +14,71 @@ const text = value => typeof value === 'string' && value.length > 0;
 const kinds = new Set(['message', 'model_change', 'thinking_level_change', 'usage', 'compaction',
   'branch_summary', 'custom', 'custom_message', 'context_edit', 'label', 'session_info']);
 const roles = new Set(['user', 'assistant', 'toolResult', 'system', 'bashExecution', 'custom', 'hookMessage']);
+
+async function readSessionMetadata(file, titlesOnly) {
+  const input = createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let header, name, firstUser = '', modified = 0;
+  try {
+    for await (const line of lines) {
+      // Ignore entry types that cannot change the title or last activity time.
+      if (header && !line.includes('"session_info"') && (titlesOnly || !line.includes('"message"'))) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!object(entry)) continue;
+      if (!header) {
+        if (entry.type !== 'session' || !text(entry.id)) return null;
+        header = entry;
+        continue;
+      }
+      if (entry.type === 'session_info') {
+        name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        continue;
+      }
+      const message = entry.message;
+      if (titlesOnly || entry.type !== 'message' || !['user', 'assistant'].includes(message?.role) || !('content' in message)) continue;
+      const timestamp = typeof message.timestamp === 'number' ? message.timestamp : Date.parse(entry.timestamp);
+      if (Number.isFinite(timestamp)) modified = Math.max(modified, timestamp);
+      if (!firstUser && message.role === 'user') {
+        const body = message.content;
+        if (typeof body === 'string') firstUser = body.slice(0, 28);
+        else if (Array.isArray(body)) firstUser = body.filter(block => block?.type === 'text').map(block => block.text).join(' ').slice(0, 28);
+      }
+    }
+    if (!header) return null;
+    if (titlesOnly) return { name };
+    const created = Date.parse(header.timestamp);
+    return { name, modified: modified || (Number.isFinite(created) ? created : (await fs.stat(file)).mtimeMs),
+      session: { id: header.id, title: name || firstUser || '(no messages)', file,
+        workspace: typeof header.cwd === 'string' ? header.cwd : '' } };
+  } finally {
+    lines.close(); input.destroy();
+  }
+}
+
+export async function listSessionMetadata(directory, selectedFiles, titlesOnly = false) {
+  if (!directory) return { entries: [], retry: [] };
+  const names = selectedFiles ?? await fs.readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const files = names.filter(name => typeof name === 'string' && basename(name) === name && name.endsWith('.jsonl'))
+    .sort((a, b) => b.localeCompare(a));
+  const entries = new Array(files.length), retry = [];
+  let next = 0;
+  // Match Pi's limit on concurrent session readers.
+  await Promise.all(Array.from({ length: Math.min(10, files.length) }, async () => {
+    while (next < files.length) {
+      const index = next++;
+      try { entries[index] = await readSessionMetadata(join(directory, files[index]), titlesOnly); }
+      catch { retry.push(files[index]); }
+    }
+  }));
+  const available = entries.filter(Boolean);
+  if (!titlesOnly) available.sort((a, b) => b.modified - a.modified);
+  return { entries: available, retry };
+}
+
 function content(value) {
   return typeof value === 'string' || Array.isArray(value) && value.every(block => object(block) &&
     (block.type === 'text' ? typeof block.text === 'string' :
@@ -298,6 +363,10 @@ export async function execute(input) {
 if (import.meta.main) {
   try {
     let raw = ''; for await (const chunk of process.stdin) raw += chunk;
-    console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));
+    const option = process.argv.indexOf('--list-sessions');
+    if (option >= 0) {
+      const { entries, retry } = await listSessionMetadata(process.argv[option + 1], raw ? JSON.parse(raw) : undefined);
+      console.log(JSON.stringify({ sessions: entries.map(entry => entry.session), retry }));
+    } else console.log(JSON.stringify({ ok: true, ...await execute(JSON.parse(raw)) }));
   } catch (error) { console.log(JSON.stringify({ ok: false, error: error.message })); process.exitCode = 1; }
 }

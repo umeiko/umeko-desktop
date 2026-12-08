@@ -65,6 +65,49 @@ class SessionFilesTests(unittest.TestCase):
     def finished(self):
         wait(lambda:not self.files.busy)
 
+    def test_state_keeps_saved_rows_with_absent_or_partial_catalog(self):
+        saved = self.session('saved')
+        record = self.b._view
+        record.action = 'prompt'
+        event = {'type': 'state', 'session': {'id': 'current', 'title': 'Current', 'workspace': str(self.workspace)},
+                 'messages': [], 'tree': [], 'resources': {}}
+        self.b._handle_pi_event(record, event)
+        indexed = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(indexed['saved'], saved)
+        self.assertEqual(indexed['current']['title'], 'Current')
+        self.b._handle_pi_event(record, {**event, 'sessions': [{'id': 'saved', 'title': 'Renamed'}]})
+        indexed = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(indexed['saved'], {**saved, 'title': 'Renamed'})
+        self.assertEqual(indexed['current']['title'], 'Current')
+
+    def test_native_discovery_imports_external_metadata_and_keeps_a_newer_local_title(self):
+        from app.windows_job import run_managed
+
+        existing = self.session('existing')
+        self.b.loadNativeIndex()
+        wait(lambda: self.files._native_pending is None)
+        self.assertTrue(existing['title'].startswith('private '))
+        directory = self.profile / 'pi/sessions'
+        external = directory / 'external.jsonl'
+        external.write_text(history('external', self.workspace) + '{"type":"session_info","name":" External name "}\n', encoding='utf-8')
+        child = directory / 'existing/tasks/child.jsonl'
+        child.parent.mkdir(parents=True)
+        child.write_text(history('child', self.workspace), encoding='utf-8')
+        with patch('app.windows_job.run_managed', wraps=run_managed) as worker:
+            self.files._refresh_native_index()
+            wait(lambda: self.files._native_pending is None)
+            self.assertEqual(json.loads(worker.call_args.kwargs['input']), ['external.jsonl'])
+        rows = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(rows['external']['title'], 'External name')
+        self.assertNotIn('child', rows)
+
+        with Path(existing['file']).open('a', encoding='utf-8') as output:
+            output.write('{"type":"session_info","name":"Earlier disk title"}\n')
+        self.files._refresh_native_index()
+        existing['title'] = 'Newer local title'
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(existing['title'], 'Newer local title')
+
     def test_project_delete_erases_archived_and_unindexed_sessions_and_keeps_source_files(self):
         a=self.session('first');b=self.session('archived');self.b.store.data['sessionMeta']['archived']={'archived':True,'dangerousAllowed':True}
         hidden=self.profile/'pi/sessions/unindexed.jsonl';hidden.write_text(history('unindexed',self.workspace))
