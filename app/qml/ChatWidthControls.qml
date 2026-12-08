@@ -42,14 +42,22 @@ Item {
     }
     readonly property real edgeInset: Math.max(108, Theme.control(76) + 32)
     readonly property bool expandable: width >= 850 + 2 * (edgeInset + 64)
-    readonly property real defaultComposerMargin: Math.max(Math.min(47, Math.max(12, (width - 280) / 4)), (width - 850) / 2)
-    readonly property real defaultConversationMargin: Math.max(Math.min(38, Math.max(12, (width - 280) / 4)), (width - 830) / 2)
     property real leftReveal: expandable && expandedLeft ? 1 : 0
     property real rightReveal: expandable && expandedRight ? 1 : 0
-    readonly property real composerLeft: defaultComposerMargin - leftReveal * (defaultComposerMargin - edgeInset)
-    readonly property real composerRight: defaultComposerMargin - rightReveal * (defaultComposerMargin - edgeInset)
-    readonly property real conversationLeft: defaultConversationMargin - leftReveal * (defaultConversationMargin - edgeInset - 10)
-    readonly property real conversationRight: defaultConversationMargin - rightReveal * (defaultConversationMargin - edgeInset - 10)
+    // Sample width and both reveals together. Subtracting separately bound
+    // margins from the page width would momentarily mix old and new geometry.
+    function horizontalLayout(available, maxWidth, normalInset, revealInset, left, right) {
+        const baseInset = Math.min(normalInset, Math.max(12, (available - 280) / 4))
+        const margin = Math.max(baseInset, (available - maxWidth) / 2)
+        const leftGain = left * (margin - revealInset)
+        const rightGain = right * (margin - revealInset)
+        return Qt.rect(margin - leftGain, margin - rightGain,
+                       Math.min(maxWidth, available - 2 * baseInset) + leftGain + rightGain, 0)
+    }
+    readonly property rect composerLayout: horizontalLayout(width, 850, 47, edgeInset, leftReveal, rightReveal)
+    readonly property rect conversationLayout: horizontalLayout(width, 830, 38, edgeInset + 10, leftReveal, rightReveal)
+    readonly property real composerLeft: composerLayout.x
+    readonly property real composerRight: composerLayout.y
     Behavior on leftReveal { enabled: root.expandable; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
     Behavior on rightReveal { enabled: root.expandable; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 

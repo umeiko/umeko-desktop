@@ -59,6 +59,7 @@ smokes=(
   tests/scheduled_tasks_ui_smoke.py
   tests/pi_management_ui_smoke.py
   tests/side_chat_ui_smoke.py
+  tests/chat_resize_ui_smoke.py
   tests/subagent_collection_ui_smoke.py
   tests/thinking_stream_ui_smoke.py
   tests/activity_fold_ui_smoke.py

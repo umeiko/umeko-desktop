@@ -1217,9 +1217,9 @@ ApplicationWindow {
                 property int fillGeneration: -1
                 property string fillKey: ""
                 readonly property bool revealPending: !!currentPane && currentPane.concealed
-                x: chatWidth.conversationLeft
+                x: chatWidth.conversationLayout.x
                 Binding on width {
-                    value: chatPage.width - chatWidth.conversationLeft - chatWidth.conversationRight
+                    value: chatWidth.conversationLayout.width
                     when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
@@ -1400,7 +1400,7 @@ ApplicationWindow {
                 onConfigureProvider: window.settings(0)
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
                 anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
-                width: parent.width - chatWidth.composerLeft - chatWidth.composerRight
+                width: chatWidth.composerLayout.width
                 modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
                 onChooseFiles: attachmentDialog.open()
