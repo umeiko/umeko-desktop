@@ -50,6 +50,7 @@ from .pi_management import PiManagement
 from .message_attachments import split_attachments
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
+from .theme_packages import prepare_theme_package
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .document_preview import DocumentPreview
@@ -2618,15 +2619,36 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def themeStyle(self):
         return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
 
+    def _theme_config(self, item):
+        rows = theme_library(self.store.data.get('themes'))
+        if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
+            raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
+        return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
+                'theme': 'custom:' + item['id'], 'dark': item['base'] == 'dark'}
+
+    def import_theme_package(self, path, completed):
+        def finish(error):
+            if error:
+                self.toast.emit('主题导入失败：' + error)
+            else:
+                self.changed.emit()
+                self.toast.emit('主题和聊天背景已导入')
+            completed(error)
+
+        def prepare(directory):
+            return prepare_theme_package(path, directory)
+
+        self.chatWallpaper.prepare_replacement(prepare, finish, self._theme_config)
+
     @Slot(str, result=bool)
     def importTheme(self, url):
         previous = dict(self.store.data)
         try:
-            item = read_theme(QUrl(url).toLocalFile() or url)
-            rows = theme_library(self.store.data.get('themes'))
-            if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
-                raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
-            self.store.data.update(themes=[row for row in rows if row['id'] != item['id']] + [item], theme='custom:' + item['id'], dark=item['base'] == 'dark')
+            path = Path(QUrl(url).toLocalFile() or url)
+            if path.suffix.lower() == '.zip':
+                self.import_theme_package(path, lambda error: None)
+                return True
+            self.store.data.update(self._theme_config(read_theme(path)))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous

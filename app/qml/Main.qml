@@ -1180,9 +1180,9 @@ ApplicationWindow {
                 readonly property var settings: backend.chatWallpaper.settings
                 readonly property bool custom: settings.source !== ""
                 anchors.fill: parent
-                visible: custom || !window.coworkEmpty && (useCharacter || seaSaltDecorations)
-                source: custom ? settings.source : ""
-                useCharacter: !custom && strength > 0
+                visible: custom || !window.coworkEmpty && (Theme.defaultWallpaper !== "" || useCharacter || seaSaltDecorations)
+                source: custom ? settings.source : Theme.defaultWallpaper
+                useCharacter: !custom && Theme.defaultWallpaper === "" && strength > 0
                 seaSaltDecorations: Theme.yanami && !custom
                 mode: settings.mode
                 strength: Theme.wallpaperOpacity(settings.opacity, custom)
