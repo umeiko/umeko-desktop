@@ -244,12 +244,13 @@ def test():
 
             assert not cowork.saveInstance('', 'ocr', 'Quick OCR', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
-            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'local-image-ocr', 'skill-creator'}
+            ocr_skills = {'local-image-ocr', 'complex-document-ocr', 'skill-creator'}
+            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == ocr_skills
             record = backend._view
             record.provider = record.model = 'fixture'
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Quick OCR Pi resources')
-            assert {skill['name'] for skill in record.resources['skills']} == {'local-image-ocr', 'skill-creator'}
+            assert {skill['name'] for skill in record.resources['skills']} == ocr_skills
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
             assert 'analyze_image' in record.resources['tools']
@@ -288,7 +289,7 @@ def test():
             names = {row['name'] for row in prop(skills_widget, 'skills')}
             assert 'standard-guide' in names and 'private-guide' not in names
             assert not names.intersection({'evidence-citations', 'office-artifacts', 'pdf-paper-reading',
-                                           'document-to-action-items', 'local-image-ocr'})
+                                           'document-to-action-items', 'local-image-ocr', 'complex-document-ocr'})
             assert backend.addAttachments(attachment)
             assert backend._view.attachments[0]['data']
             assert not (workspace / '.umeko/quick-ocr').exists()
