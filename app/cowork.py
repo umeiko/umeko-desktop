@@ -14,12 +14,16 @@ from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from .cowork_catalog import BUILTINS, CONTEXT_GUIDANCE, CONTEXTS, LEGACY_SKILLS, SKILL_LABELS, SUBAGENT_POOL, TOOL_LABELS
 from .cowork_catalog import STUDY_EXECUTION_TOOLS, STUDY_PROJECT_TOOLS
+from .cowork_documents import (DOCUMENT_ROLES, DOCUMENT_SKILLS, FRONTEND_SLIDES_SKILL, OFFICE_SKILL, TRANSLATOR_NAME,
+                               TRANSLATOR_VERSION, WORKSPACE_ROLES, translation_guidance, translation_paths,
+                               translation_ready, translation_setup_prompt)
 from .cowork_study import CoworkStudy, study_folder
 from .cowork_web import CoworkWeb
 from .generation import generation_config
 from .npm_config import npm_environment
 from .pi_capabilities import CORE, catalog
 from .pi_runtime import CREATE_NO_WINDOW, node_executable
+from .sidebar_model import SidebarModel
 
 MAX_CUSTOM = 32
 MAX_INSTANCES = 128
@@ -34,7 +38,6 @@ CHARACTER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,47}')
 DESKTOP_TOOL = 'umeko_desktop'
 AUXILIARY_VISION_TOOL = 'analyze_image'
 SUBAGENT_TOOL_LABELS = TOOL_LABELS.keys() - {DESKTOP_TOOL}
-FRONTEND_SLIDES_SKILL = 'frontend-slides'
 SHARED_STUDY_SKILLS = ('study-shared:hyperframes', 'study-shared:hyperframes-cli', 'study-shared:hyperframes-registry')
 FRONTEND_SLIDES_TOOLS = ('mcp__study_frontend_slides__validate_slide_html',
                          'mcp__study_frontend_slides__extract_pptx_offline')
@@ -79,6 +82,8 @@ class Cowork(QObject):
         self._collapsed_types = set()
         self._rows = []
         self._recent = []
+        self._rows_model = SidebarModel(self)
+        self._recent_model = SidebarModel(self)
         self._drafts = {}
         self._visible_drafts = {}
         self._skills = []
@@ -146,8 +151,9 @@ class Cowork(QObject):
             if 'types' not in saved:
                 legacy_ids = {row['cowork'] for row in self.b._sessions if row.get('cowork')} | set(saved.get('sessions', {}))
                 for identifier in legacy_ids:
-                    if identifier in self.defaults and identifier not in self.profiles:
-                        self.profiles[identifier] = self._instance(identifier, identifier, self.defaults[identifier]['name'], '')
+                    type_id = 'office' if identifier == 'general' else identifier
+                    if type_id in self.defaults and identifier not in self.profiles:
+                        self.profiles[identifier] = self._instance(identifier, type_id, self.defaults[type_id]['name'], '')
             self._migrate_conversations(saved.get('sessions', {}))
             if saved and 'types' not in saved:
                 self._save()
@@ -166,7 +172,7 @@ class Cowork(QObject):
     @staticmethod
     def _instance(identifier, type_id, name, workspace, study_directory=''):
         row = {'id': identifier, 'typeId': type_id, 'name': name, 'workspace': workspace}
-        if type_id == 'study':
+        if type_id in WORKSPACE_ROLES:
             default = study_folder(name[0], identifier)
             row['studyFolder'] = study_directory if (
                 isinstance(study_directory, str) and study_folder(study_directory.rsplit('-', 1)[0], identifier) == study_directory
@@ -178,12 +184,19 @@ class Cowork(QObject):
             return
         identifier, type_id = values.get('id', ''), values.get('typeId', '')
         name, workspace = values.get('name', ''), values.get('workspace', '')
-        if (isinstance(identifier, str) and (identifier in self.defaults or PROFILE_ID.fullmatch(identifier))
+        if type_id == 'general':
+            type_id = 'office'
+            if name in ('通用办公', 'General work'):
+                name = self._local(self.defaults['office']['name'])
+        if (isinstance(identifier, str) and (identifier == 'general' or identifier in self.defaults or PROFILE_ID.fullmatch(identifier))
                 and isinstance(type_id, str) and type_id in self.categories and isinstance(name, str)
                 and 0 < len(name) <= 60 and isinstance(workspace, str) and (not workspace or Path(workspace).is_absolute())):
             self.profiles[identifier] = self._instance(identifier, type_id, (name, name), workspace, values.get('studyFolder'))
 
     def _migrate_roles(self, values):
+        for raw in values:
+            if isinstance(raw, dict) and raw.get('id') == 'general':
+                self._read_instance({**raw, 'typeId': 'general'})
         legacy = [(raw, row) for raw in values[:MAX_CUSTOM + len(BUILTINS)] if (row := self._read_category(raw))]
         for raw, row in legacy:
             if row['id'] in self.defaults:
@@ -297,7 +310,7 @@ class Cowork(QObject):
         if not self.b.store.data.get('selectedModel') and not self.b.modelGroupSelected:
             self.b.toast.emit(self._local(('请先选择可用的模型', 'Choose an available model first')))
             return False
-        type_id = self._launch_type or 'general'
+        type_id = self._launch_type or 'office'
         category = self.categories.get(type_id)
         if not category:
             self.b.toast.emit(self._local(('所选能力已不可用，请重新选择', 'This capability is no longer available')))
@@ -360,6 +373,14 @@ class Cowork(QObject):
     def recent(self):
         return self._recent
 
+    @Property(QObject, constant=True)
+    def rowsModel(self):
+        return self._rows_model
+
+    @Property(QObject, constant=True)
+    def recentModel(self):
+        return self._recent_model
+
     @Property('QVariantMap', notify=changed)
     def role(self):
         return self.roleDetails(self.activeRole)
@@ -380,6 +401,7 @@ class Cowork(QObject):
             'icon': row.get('icon', 'spark'),
             'tone': row.get('tone', 'blue'),
             'custom': bool(row.get('custom')),
+            'fullTools': key in DOCUMENT_ROLES,
             'toolCount': len(self._effective_selection(row, 'tools')),
             'skillCount': len(self._effective_selection(row, 'skills')),
             'subagentCount': len(self._enabled_subagents(row)),
@@ -429,6 +451,11 @@ class Cowork(QObject):
 
     def _effective_selection(self, row, field):
         selection = row[field]
+        if field == 'skills' and row['id'] in DOCUMENT_SKILLS:
+            managed = DOCUMENT_SKILLS[row['id']]
+            disabled = row.get('disabledDocumentSkills', ())
+            selection = [*(name for name in managed if name not in disabled),
+                         *(name for name in selection if name not in managed)][:32]
         if row['id'] == 'study':
             managed = self._managed_study_paths() if field == 'skills' else FRONTEND_SLIDES_TOOLS
             disabled = row.get('disabledStudyResources', ())
@@ -530,8 +557,14 @@ class Cowork(QObject):
             if not collapsed:
                 rows.extend(sorted(grouped[type_id], key=lambda child: not child.get('pinned', False)))
         recent.sort(key=lambda row: not row.get('pinned', False))
-        if rows != self._rows or recent != self._recent:
-            self._rows, self._recent = rows, recent
+        rows_changed, recent_changed = rows != self._rows, recent != self._recent
+        if rows_changed:
+            self._rows = rows
+            self._rows_model.update(rows)
+        if recent_changed:
+            self._recent = recent
+            self._recent_model.update(recent)
+        if rows_changed or recent_changed:
             self.rowsChanged.emit()
 
     def _conversation_row(self, role, path, title):
@@ -554,10 +587,18 @@ class Cowork(QObject):
         role = self.profiles.get(record.cowork, {})
         return self.categories.get(role.get('typeId'), {}).get('imagePathsOnly', False)
 
+    def uses_main_tools(self, record):
+        return self.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES
+
     def allows_desktop_control(self, record):
         role = self.profiles.get(record.cowork, {})
         category = self.categories.get(role.get('typeId'), {})
-        return self.b.desktopSettings['coworkEnabled'] and DESKTOP_TOOL in category.get('tools', ())
+        return self.b.desktopSettings['coworkEnabled'] and (
+            DESKTOP_TOOL not in self._disabled_tools(record) if self.uses_main_tools(record)
+            else DESKTOP_TOOL in category.get('tools', ()))
+
+    def _disabled_tools(self, record):
+        return list(dict.fromkeys([*record.blocked_tools, *self._category(record).get('disabledInheritedTools', ())]))
 
     def revision(self, identifier):
         return self._revisions.get(self.profiles.get(identifier, {}).get('typeId'), 0)
@@ -896,6 +937,10 @@ class Cowork(QObject):
             selected.add('read')
         active = set(record.resources.get('tools', [])) if 'allTools' in record.resources and not record.stale else None
         tools = self._tool_rows(record, category['id'])
+        if category['id'] in DOCUMENT_ROLES:
+            tools.update({row['name']: row for row in catalog(record.resources)})
+            selected.update(active if active is not None else CORE)
+            selected.difference_update(self._disabled_tools(record))
         owners = category.get('toolOwners', {})
         for name in selected:
             tools.setdefault(name, {'name': name, 'owner': owners.get(name, 'builtin:cowork-tools'), 'description': ''})
@@ -905,11 +950,28 @@ class Cowork(QObject):
 
     @Property('QVariantList', notify=resourcesChanged)
     def toolOptions(self):
+        return self._tool_options(self._tool_rows(type_id=self._mcp_scope))
+
+    @Property('QVariantList', notify=resourcesChanged)
+    def documentToolOptions(self):
+        rows = self._tool_rows()
+        ordinary = self._standard_view if self.active else self.b._view
+        for view in (ordinary, self.b._view):
+            if view:
+                rows.update({row['name']: row for row in catalog(view.resources)
+                             if row['name'] in ROLE_INCOMPATIBLE})
+        for name in ('study_images', 'study_install_skill', 'web_download_pdf'):
+            rows.pop(name, None)
+        for name in ('codemode', 'tool_search'):
+            rows.setdefault(name, {'name': name, 'owner': 'Pi'})
+        return self._tool_options(rows)
+
+    def _tool_options(self, rows):
         return [{'id': name, 'label': row.get('label') or self._local(TOOL_LABELS.get(name, (name, name))),
                  'source': row.get('displaySource') or row['owner'].removeprefix('cowork:mcp:'),
                  'description': row.get('description', ''),
                  'group': 'mcp' if name.startswith('mcp__') else 'bundled'}
-                for name, row in self._tool_rows(type_id=self._mcp_scope).items() if row.get('exposure') != 'hidden']
+                for name, row in rows.items() if row.get('exposure') != 'hidden']
 
     def _mcp_directory(self, identifier):
         if identifier not in self.defaults and not PROFILE_ID.fullmatch(identifier):
@@ -1008,7 +1070,7 @@ class Cowork(QObject):
         self._tool_probe = record
         if record.process and record.ready:
             self.b._write_pi({'type': 'resources'}, record)
-        else:
+        elif self.b.gateway.models():
             self.b._command_pi('inspect', record=record)
 
     @Property('QVariantList', notify=resourcesChanged)
@@ -1021,6 +1083,23 @@ class Cowork(QObject):
                                  else self._local(('学习助手共享 Skill', 'Shared Study Buddy skill'))),
                       'description': '', 'group': 'bundled', 'valid': True, 'studyManaged': True}
                      for key in self._managed_study_paths()]
+        if identifier == 'office':
+            rows = [row for row in rows if row['id'] != OFFICE_SKILL]
+            rows[:0] = [
+                {'id': OFFICE_SKILL, 'label': 'Microsoft Office', 'source': 'office-artifacts',
+                 'description': self._local(('生成和编辑 Word、Excel、PowerPoint。', 'Create and edit Word, Excel, and PowerPoint files.')),
+                 'group': 'bundled', 'valid': True},
+                {'id': FRONTEND_SLIDES_SKILL, 'label': FRONTEND_SLIDES_SKILL, 'source': 'Umeko Desktop',
+                 'description': self._local(('使用内置样式和模板生成离线 HTML 展示。', 'Build offline HTML presentations with bundled styles and templates.')),
+                 'group': 'bundled', 'valid': True, 'studyManaged': True},
+            ]
+        elif identifier == 'papers':
+            status = (('已安装', 'Installed') if translation_ready(translation_paths())
+                      else ('首次翻译时安装', 'Installs on first translation'))
+            rows.insert(0, {'id': TRANSLATOR_NAME, 'label': TRANSLATOR_NAME,
+                            'source': f'HAIDASS PDF Translate {TRANSLATOR_VERSION} · ' + self._local(status),
+                            'description': self._local(('原版式论文翻译，生成单语和双语 PDF。', 'Preserve the paper layout in monolingual and bilingual PDFs.')),
+                            'group': 'bundled', 'valid': True, 'studyManaged': True})
         return rows
 
     @Slot()
@@ -1314,8 +1393,25 @@ class Cowork(QObject):
             allowed_skills.update(STUDY_MANAGED_RESOURCES.difference(FRONTEND_SLIDES_TOOLS))
         else:
             allowed_skills.difference_update(STUDY_MANAGED_RESOURCES)
+        if identifier != 'papers':
+            allowed_skills.discard(TRANSLATOR_NAME)
         skills = selection('skills', lambda value: isinstance(value, str) and len(value) <= 4096 and
-                           (value in allowed_skills or loading and Path(value).is_absolute()), 32)
+                           (value in allowed_skills or value in DOCUMENT_SKILLS.get(identifier, ())
+                            or loading and Path(value).is_absolute()), 32)
+        document_skills = DOCUMENT_SKILLS.get(identifier, ())
+        disabled_inherited_tools = []
+        disabled_document_skills = []
+        if document_skills:
+            if 'disabledInheritedTools' in values:
+                disabled_inherited_tools = selection('disabledInheritedTools',
+                    lambda value: isinstance(value, str) and bool(TOOL_ID.fullmatch(value)), 2000)
+            else:
+                disabled_inherited_tools = current.get('disabledInheritedTools', [])
+            if loading:
+                disabled_document_skills = selection('disabledDocumentSkills', lambda value: value in document_skills, len(document_skills))
+            else:
+                disabled_document_skills = [name for name in document_skills if name not in skills]
+            skills = [name for name in skills if name not in document_skills]
         disabled_study_resources = []
         if identifier == 'study':
             previous = values.get('disabledStudyResources', []) if loading else current.get('disabledStudyResources', [])
@@ -1340,6 +1436,7 @@ class Cowork(QObject):
                 'name': localized('name', name), 'description': localized('description', description),
                 'prompt': field('prompt', 8000, True), 'context': context,
                 'tools': tools, 'toolOwners': owners, 'skills': skills,
+                **({'disabledInheritedTools': disabled_inherited_tools, 'disabledDocumentSkills': disabled_document_skills} if document_skills else {}),
                 **({'auxiliaryVisionEnabled': False} if not auxiliary_vision_enabled else {}),
                 **({'disabledStudyResources': disabled_study_resources} if identifier == 'study' else {}),
                 'subagents': [row for row in subagents if row['id'] not in hidden], 'hiddenSubagents': hidden,
@@ -1449,6 +1546,12 @@ class Cowork(QObject):
 
     def set_skill_enabled(self, record, selection, enabled):
         role = self._category(record)
+        if selection in DOCUMENT_SKILLS.get(role['id'], ()):
+            disabled = set(role.get('disabledDocumentSkills', ()))
+            (disabled.discard if enabled else disabled.add)(selection)
+            self._save_category({**role, 'disabledDocumentSkills': sorted(disabled)})
+            self.changed.emit()
+            return
         if role['id'] == 'study' and selection in self._managed_study_paths():
             disabled = set(role.get('disabledStudyResources', ()))
             selected = self.selected_skills(record)
@@ -1486,7 +1589,7 @@ class Cowork(QObject):
     def skill_paths(self, record):
         if not self.b.desktopPlugins.skills_enabled(record):
             return []
-        return self._resolve_skill_paths(record, self.selected_skills(record))
+        return self._resolve_skill_paths(record, self.selected_skills(record))[:32]
 
     def _frontend_slides(self, record):
         if (self.profiles.get(record.cowork, {}).get('typeId') != 'study' or
@@ -1502,7 +1605,14 @@ class Cowork(QObject):
         except (ValueError, OSError, RuntimeError):
             return []
         paths = []
-        managed = self._managed_study_paths() if self.profiles.get(record.cowork, {}).get('typeId') == 'study' else {}
+        role = self._category(record)['id']
+        managed = self._managed_study_paths() if role == 'study' else {}
+        if role == 'office' and FRONTEND_SLIDES_SKILL in selected:
+            managed[FRONTEND_SLIDES_SKILL] = roots['builtin'] / FRONTEND_SLIDES_SKILL / 'SKILL.md'
+        if role == 'papers' and TRANSLATOR_NAME in selected:
+            translator = translation_paths()
+            if translation_ready(translator):
+                managed[TRANSLATOR_NAME] = translator['skill']
         for name in selected:
             if name in managed:
                 path = managed[name]
@@ -1523,10 +1633,15 @@ class Cowork(QObject):
 
     def runtime_config(self, record, agent):
         row = self._category(record)
+        full_tools = row['id'] in DOCUMENT_ROLES
+        disabled_tools = self._disabled_tools(record) if full_tools else []
         skills_enabled = self.b.desktopPlugins.skills_enabled(record)
         study_scope = self._study.scope(record, skills_enabled)
         tools = [name for name in self._effective_selection(row, 'tools') if (name != 'study_images' or study_scope)
-                 and (name != 'study_install_skill' or study_scope and skills_enabled)]
+                 and (name != 'study_install_skill' or study_scope and skills_enabled) and name not in disabled_tools]
+        coordinator_tools = tools
+        if full_tools and 'read' not in disabled_tools and 'read' not in tools:
+            coordinator_tools = [*tools, 'read']
         study_reference = self._study.reference_directory(record)
         presentation_mcp = None
         if row['id'] == 'study' and study_reference and not agent.get('safeMode') and any(name in tools for name in FRONTEND_SLIDES_TOOLS):
@@ -1547,6 +1662,24 @@ class Cowork(QObject):
                 "Save an HTML presentation as <name>.umeko-slides/index.html with its local dependencies in that folder "
                 "so the Study Buddy artifact list can show the whole presentation. Follow the attached generation "
                 "requirements when the user starts a task from a Study Buddy generation button.")
+        elif full_tools:
+            workspace = self._study.document_workspace(record)
+            if workspace:
+                guidance += ('\n\nUse the document workspace for selected references and put final files in '
+                             + json.dumps(str(workspace / 'output'), ensure_ascii=False) + '.')
+            default_prompt = self.defaults[row['id']]['prompt']
+            if row['prompt'] != default_prompt:
+                guidance += '\n\n' + default_prompt
+            document_skills = self.selected_skills(record) if skills_enabled else []
+            if TRANSLATOR_NAME in document_skills:
+                translator = translation_paths()
+                guidance += '\n\n' + translation_guidance(translator)
+                if not translation_ready(translator):
+                    guidance += '\n\nOnly when the user asks to translate a PDF or to deploy the engine, follow these installation steps:\n'
+                    guidance += translation_setup_prompt(translator)
+            if FRONTEND_SLIDES_SKILL in document_skills:
+                guidance += ('\n\nFor HTML presentations, use the frontend-slides Skill and save a complete '
+                             'index.html with its local dependencies inside a <name>.umeko-slides directory in the output folder.')
         subagents = [{**child, 'prompt': CONTEXT_GUIDANCE[child['context']] + '\n\n' + child['prompt'],
                       'skillPaths': self._resolve_skill_paths(record, child['skills']) if skills_enabled else []}
                      for child in self._enabled_subagents(row)]
@@ -1554,17 +1687,18 @@ class Cowork(QObject):
         mcp_dir = self._mcp_directory(row['id']) if any(MCP_OWNER.fullmatch(owner) for owner in mcp_owners) else None
         environments = self.b._mcp_environment(record.workspace, extra=(mcp_dir / 'mcp.json',) if mcp_dir else (),
                                                ordinary='builtin:mcp' in mcp_owners) if mcp_owners and not agent.get('safeMode') else {}
-        return dict(cowork={'allowedTools': tools, 'toolOwners': owners, 'skillPaths': self.skill_paths(record),
+        return dict(cowork={'allowedTools': tools, 'toolOwners': owners, 'skillPaths': self.skill_paths(record), 'fullTools': full_tools,
                             'subagents': subagents, 'mcpDir': str(mcp_dir) if mcp_dir else '',
                             'studyReferenceDir': study_reference,
                             'presentationMcp': presentation_mcp,
                             'studyScope': study_scope,
                             'studyPdfWorker': self._study.pdf_worker_command() if study_reference else [],
                             'webScope': self._web.scope},
-                    systemPromptEnabled=False, widgetPrompts=[], mcpEnv=environments, dangerousAllowed=False,
+                    systemPromptEnabled=False, widgetPrompts=[],
+                    **({'blockedTools': disabled_tools} if full_tools else {'mcpEnv': environments, 'dangerousAllowed': False}),
                     generation=generation_config(self.b.store.data),
                     sessionDir=str(self.session_directory(record.cowork)),
-                    coordinatorTools=tools,
+                    coordinatorTools=coordinator_tools,
                     agent={**agent, 'instructions': guidance})
 
     def _observe(self, record, event):

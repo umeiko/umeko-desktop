@@ -17,8 +17,8 @@ TEXT_EXTENSIONS = {'txt', 'log', 'csv', 'tsv', 'rst', 'text'}
 
 
 def document_kind(path, kind=''):
-    if kind == 'xlsx':
-        return 'xlsx' if Path(path).suffix.lower() == '.xlsx' else ''
+    if kind in ('xlsx', 'pdf'):
+        return kind if Path(path).suffix.lower() == '.' + kind else ''
     if kind in ('markdown', 'code', 'text'):
         return kind
     if kind not in ('', 'auto', 'file'):
@@ -72,6 +72,10 @@ def read_preview(path, kind='', cancelled=lambda: False):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return fail('文件不存在或不支持文本预览')
+            if kind == 'pdf':
+                if b'%PDF-' not in stream.read(1024):
+                    return fail('无法预览此 PDF，请打开原文件')
+                return {**result, 'kind': kind, 'fileType': kind, 'bytes': info.st_size}
             if kind == 'xlsx':
                 from .sheet_preview import read_first_sheet, SHEET_ERRORS
                 try:
@@ -210,28 +214,32 @@ class DocumentPreview(QObject):
     def _presentation(self):
         from .static_preview import HTML_LIMIT, StaticPreview
         kind = self._state.get('fileType', '')
-        self._state['mode'] = self._modes.get(kind, 'rendered' if kind in ('markdown', 'html') else 'source')
+        self._state['mode'] = self._modes.get(kind, 'rendered' if kind in ('markdown', 'html', 'pdf') else 'source')
         self._state['previewUrl'] = ''
         self._blocks.set_mode(self._state['mode'])
-        if kind == 'html':
+        if kind in ('html', 'pdf'):
             self._state.pop('renderNote', None)
-        if kind == 'html' and not self._state.get('error') and not self._state.get('busy'):
+        if kind in ('html', 'pdf') and not self._state.get('error') and not self._state.get('busy'):
             from .webview import configuration
+            pdf = kind == 'pdf'
             available = configuration(self._store.data.get('desktop'))['available'] if self._store else configuration()['available']
-            self._state['renderable'] = available and self._state.get('bytes', 0) <= HTML_LIMIT
+            self._state['renderable'] = available and (pdf or self._state.get('bytes', 0) <= HTML_LIMIT)
             if self._state['mode'] == 'rendered' and self._state['renderable']:
                 try:
                     if self._static is None:
                         self._static = StaticPreview()
-                    self._state['previewUrl'] = self._static.open(self._state['path'])
-                except OSError:
+                    self._state['previewUrl'] = self._static.open(self._state['path'], pdf=pdf)
+                except (OSError, RuntimeError, ValueError):
                     self._state['renderable'] = False
             if not self._state['renderable']:
                 self._state['mode'] = 'source'
-                self._state['renderNote'] = 'HTML 较大，已使用源码预览' if available else '网页预览组件尚未安装或无法加载'
+                if pdf:
+                    self._state['renderNote'] = '无法预览此 PDF，请打开原文件'
+                else:
+                    self._state['renderNote'] = 'HTML 较大，已使用源码预览' if available else '网页预览组件尚未安装或无法加载'
 
     def refreshWebPolicy(self):
-        if self._state.get('fileType') == 'html':
+        if self._state.get('fileType') in ('html', 'pdf'):
             if self._static: self._static.revoke()
             self._presentation()
             self.changed.emit()
@@ -265,6 +273,8 @@ class DocumentPreview(QObject):
         self._generation += 1
         self._copy_serial += 1
         self._pending = (self._generation, path, kind)
+        if self._static:
+            self._static.revoke()
         # Reset blocks before emitting busy=True so PagedDocument's ListView cancels
         # pending cacheBuffer delegate incubators before its Loader destroys the context.
         self._text = ''

@@ -128,7 +128,7 @@ ApplicationWindow {
     property real projectDragY: -1
     property real projectDragStartScroll: 0
     function projectDropSlot(y) {
-        const rows = sessionList.model
+        const rows = sessionList.sidebarRows
         let top = sessionList.originY, matched = false, groupEnd = -1
         for (let i = 0; i < rows.length; ++i) {
             const row = rows[i], height = sessionList.rowHeight(row)
@@ -633,11 +633,14 @@ ApplicationWindow {
                 }
                 x: 12; y: sidebarSectionHeader.y + sidebarSectionHeader.height + 9; width: parent.width - 24; height: apiStatus.y - y - 16
                 acceptedButtons: Qt.NoButton
-                spacing: 2; clip: true; model: backend.cowork.active ? (backend.showArchived || window.coworkRoleGroups ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
+                spacing: 2; clip: true
+                readonly property bool groupedCowork: backend.showArchived || window.coworkRoleGroups
+                readonly property var sidebarRows: backend.cowork.active ? (groupedCowork ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
+                model: backend.cowork.active ? (groupedCowork ? backend.cowork.rowsModel : backend.cowork.recentModel) : backend.projectModel
                 // Edge auto-scroll moves the dragged row out of the default
                 // buffer; grow it so the row keeps ownership of the pointer.
                 cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
-                readonly property int selectedRow: model.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
+                readonly property int selectedRow: sidebarRows.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 function rowHeight(row) {
                     if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
@@ -649,18 +652,17 @@ ApplicationWindow {
                     sidebarHighlight.updateTarget()
                 }
                 onModelChanged: Qt.callLater(syncSelection)
+                onSidebarRowsChanged: Qt.callLater(syncSelection)
                 onSelectedRowChanged: Qt.callLater(syncSelection)
                 highlightFollowsCurrentItem: false
-                // A model reset briefly clears currentItem and selects row zero.
-                // Derive the target from stable row data, after pending updates,
-                // and let the content item handle scrolling without animation.
+                // Compute the highlight even if its row is outside the viewport.
                 Rectangle {
                     id: sidebarHighlight
                     parent: sessionList.contentItem
                     objectName: "sidebarHighlight"
                     property bool positioned: false
                     function updateTarget() {
-                        const index = sessionList.selectedRow, rows = sessionList.model
+                        const index = sessionList.selectedRow, rows = sessionList.sidebarRows
                         if (index < 0 || index >= rows.length) return
                         let top = sessionList.originY
                         for (let i = 0; i < index; ++i) top += sessionList.rowHeight(rows[i]) + sessionList.spacing
@@ -693,7 +695,8 @@ ApplicationWindow {
                 Text { font.family: Theme.fontFamily; visible: sessionList.count === 0 && (!backend.cowork.active || backend.showArchived); x: 17; y: 8; text: backend.showArchived ? I18n.t("暂无归档会话") : I18n.t("暂无项目"); font.pixelSize: Theme.font(11, visible); color: Theme.muted }
                 delegate: Item {
                     id: sidebarItem
-                    required property var modelData
+                    required property var row
+                    readonly property var modelData: row
                     readonly property bool coworkType: modelData.kind === "coworkType"
                     readonly property bool project: modelData.kind === "project"
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
@@ -928,8 +931,9 @@ ApplicationWindow {
                     const edge = 28, step = 10
                     const delta = window.projectDragY < edge ? -step : window.projectDragY > sessionList.height - edge ? step : 0
                     if (!delta) return
-                    const limit = Math.max(0, sessionList.contentHeight - sessionList.height)
-                    const next = Math.min(limit, Math.max(0, sessionList.contentY + delta))
+                    const start = sessionList.originY
+                    const end = start + Math.max(0, sessionList.contentHeight - sessionList.height)
+                    const next = Math.min(end, Math.max(start, sessionList.contentY + delta))
                     if (next === sessionList.contentY) return
                     sessionList.contentY = next
                     window.updateProjectDrag(window.projectDragY)
@@ -966,7 +970,7 @@ ApplicationWindow {
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
                 width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
-                text: backend.cowork.active ? I18n.t("编码（AICoding）") : I18n.t("协同办公（CoWork）")
+                text: backend.cowork.active ? I18n.t("返回Umeko") : I18n.t("协同办公")
                 Accessible.name: text
                 hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
                 onClicked: window.openCowork()

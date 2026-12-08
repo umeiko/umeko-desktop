@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Column {
     id: root
     objectName: "umekoDesktopSettings"
+    readonly property string quickWakeState: typeof quickWake === "undefined" ? "" : quickWake.state
     spacing: 16
     signal requestHeadersRequested()
     property bool startupSettingsReady: false
@@ -267,6 +268,50 @@ Column {
                 visible: !backend.loginStartup.state.available && text.length > 0
                 text: I18n.t(backend.loginStartup.state.reason)
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        ColumnLayout {
+            width: parent.width; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    Text {
+                        Layout.fillWidth: true; text: I18n.t("快捷唤醒")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: I18n.t(Qt.platform.os === "osx" ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+                    }
+                }
+                Toggle {
+                    id: quickWakeToggle
+                    objectName: "desktopQuickWake"
+                    checked: backend.desktopSettings.quickWakeEnabled !== false
+                    Accessible.name: I18n.t("快捷唤醒")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
+                        backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: quickWakeToggle.checked && text.length > 0
+                text: I18n.t(root.quickWakeState === "wayland" ? "Wayland 会话暂不支持双击 Alt。"
+                    : root.quickWakeState === "unavailable" ? "当前桌面环境无法启用快捷唤醒。" : "")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+            }
+            ActionButton {
+                visible: quickWakeToggle.checked && root.quickWakeState === "permission"
+                text: I18n.t("允许输入监控")
+                onClicked: quickWake.requestPermission()
             }
         }
     }

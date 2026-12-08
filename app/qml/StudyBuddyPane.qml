@@ -9,6 +9,10 @@ FocusScope {
     objectName: "studyBuddyWidget"
     property bool browserAllowed: false
     readonly property var study: backend.cowork.study
+    readonly property string workspaceType: study.workspaceType
+    readonly property string roleTitle: workspaceType === "office" ? tr("文档生成", "Office creator")
+        : workspaceType === "papers" ? tr("论文翻译", "Paper translator") : tr("学习助手", "Study Buddy")
+    readonly property string roleGlyph: workspaceType === "office" ? "file" : workspaceType === "papers" ? "globe" : "bulb"
     readonly property string workspacePath: study.workspacePath
     readonly property var sources: study.sources
     readonly property int selectedCount: sources.filter(row => row.selected).length
@@ -16,7 +20,14 @@ FocusScope {
     property var current: ({})
     readonly property bool filesBusy: study.importing || !!study.refreshing || !!study.generating
     signal attachFileRequested(string path)
-    readonly property var actions: [
+    readonly property var actions: workspaceType === "office" ? [
+        {id: "word", label: tr("生成 Word", "Create Word"), icon: "file", hue: Theme.accent},
+        {id: "excel", label: tr("生成 Excel", "Create Excel"), icon: "grid", hue: Theme.accent},
+        {id: "powerpoint", label: tr("生成 PowerPoint", "Create PowerPoint"), icon: "layout", hue: Theme.accent},
+        {id: "html", label: tr("HTML 展示", "HTML presentation"), icon: "globe", hue: Theme.accent}
+    ] : workspaceType === "papers" ? [
+        {id: "translate", label: tr("翻译文稿", "Translate manuscript"), icon: "file", hue: Theme.accent}
+    ] : [
         {id: "slides", label: tr("演示文稿", "Presentation"), icon: "layout", hue: Theme.accent},
         {id: "map", label: tr("思维导图", "Mind map"), icon: "chat-fork", hue: Theme.dark ? "#b5a3ed" : "#7152be"},
         {id: "report", label: tr("报告", "Report"), icon: "file", hue: Theme.accent},
@@ -196,18 +207,18 @@ FocusScope {
                 visible: root.route === "home"
                 Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: width
                 color: Theme.accentBg; radius: 8
-                Glyph { anchors.centerIn: parent; name: "bulb"; color: Theme.accent; width: Theme.icon(17); height: width }
+                Glyph { anchors.centerIn: parent; name: root.roleGlyph; color: Theme.accent; width: Theme.icon(17); height: width }
             }
             Text {
                 visible: root.route === "home"
-                text: root.tr("学习助手", "Study Buddy")
+                text: root.roleTitle
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
                 color: Theme.ink
             }
             ActionButton {
                 objectName: "studyBackHome"
-                visible: root.route !== "home"; quiet: true; glyph: "arrow-left"; text: root.tr("学习助手", "Study Buddy")
-                hint: root.tr("返回学习助手主页", "Back to Study Buddy")
+                visible: root.route !== "home"; quiet: true; glyph: "arrow-left"; text: root.roleTitle
+                hint: root.tr("返回主页", "Back to home")
                 onClicked: root.home()
             }
             Glyph {
@@ -229,7 +240,7 @@ FocusScope {
                 visible: root.route === "home"
                 glyph: "settings"; quiet: true
                 Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: width
-                hint: root.tr("学习助手设置", "Study Buddy settings")
+                hint: root.tr("工作区设置", "Workspace settings")
                 Accessible.name: hint
                 onClicked: settingsMenu.openAt(mapToItem(root, width - settingsMenu.width, height))
             }
@@ -268,7 +279,8 @@ FocusScope {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: root.tr("生成", "Create"); color: Theme.muted
+                            text: root.workspaceType === "study" ? root.tr("生成", "Create") : root.tr("操作", "Actions")
+                            color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
@@ -612,6 +624,13 @@ FocusScope {
                     color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(17); font.weight: Font.DemiBold
                 }
                 ActionButton {
+                    objectName: "studyOpenPdfExternal"
+                    visible: !!root.current.pdfPreview
+                    quiet: true; glyph: "external-link"
+                    text: root.tr("打开原文件", "Open original file")
+                    onClicked: backend.openChatboxPath(root.current.path, false)
+                }
+                ActionButton {
                     objectName: "studyOpenPresentation"
                     visible: !!root.current.entryPath
                     quiet: true; glyph: "external-link"
@@ -681,7 +700,8 @@ FocusScope {
         id: documentPage
         DocumentSurface {
             objectName: "studyDocumentSurface"
-            preview: root.study.preview; webviewAvailable: root.study.webviewAvailable
+            preview: root.study.preview
+            webviewAvailable: root.current.pdfPreview ? backend.webviewAvailable : root.study.webviewAvailable
             browserAllowed: root.browserAllowed
             showBrowserNavigation: ["map", "report", "research"].includes(root.current.kind)
         }
