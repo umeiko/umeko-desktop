@@ -12,6 +12,7 @@ Window {
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
     property bool assistantCaption: false
+    property bool modelFailureCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []
     property int revealedGlyphs: 0
@@ -62,16 +63,18 @@ Window {
         speechTimeline = []
         caption = ""
         assistantCaption = false
+        modelFailureCaption = false
         pet.stopSpeechSound()
     }
     function stopSpeechBounce() {
         bounce.stop()
         speechLift = 0
     }
-    function showCaption(text, assistant) {
+    function showCaption(text, assistant, modelFailure = false) {
         clearCaption()
         if (!text) return
         assistantCaption = assistant
+        modelFailureCaption = modelFailure
         captionBoundaries = pet.speechBoundaries(text)
         speechTimeline = replySoundEnabled ? pet.speakReply(text, captionBoundaries) : []
         caption = text
@@ -158,6 +161,13 @@ Window {
             if(root.reminderCard.length)return
             root.showCaption(text.slice(0,1024), true)
         }
+        function onAssistantModelUnavailable(needsModel) {
+            if (taskComposer.sending) taskComposer.close()
+            if (root.reminderCard.length) return
+            root.showCaption(needsModel
+                ? I18n.t("还没有可用的模型，帮我选一个吧！")
+                : I18n.t("模型服务暂时不可用，帮帮我吧！"), true, true)
+        }
         function onResetPositionRequested() { root.place(true) }
     }
     Connections {
@@ -170,7 +180,8 @@ Window {
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
         property bool waitedForTyping: false
-        interval: waitedForTyping ? 900 : root.assistantCaption ? root.pet.speechDuration(root.caption)
+        interval: root.modelFailureCaption ? Math.max(12000, root.pet.speechDuration(root.caption))
+                  : waitedForTyping ? 900 : root.assistantCaption ? root.pet.speechDuration(root.caption)
                   : Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         onTriggered: {
             if (typing.running) waitedForTyping = true
@@ -199,7 +210,10 @@ Window {
         id:bubble; objectName:"desktopPetSpeechBubble"; anchors.horizontalCenter:parent.horizontalCenter
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        width:Math.min(root.width,captionMeasure.implicitWidth+24);height:captionMeasure.implicitHeight+16;radius:12
+        z: root.modelFailureCaption ? 2 : 0
+        width: Math.min(root.width, Math.max(captionMeasure.implicitWidth, root.modelFailureCaption ? modelSettings.implicitWidth : 0) + 24)
+        height: captionMeasure.implicitHeight + 16 + (root.modelFailureCaption ? modelSettings.height + 6 : 0)
+        radius:12
         color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
         Text {
             id:captionMeasure; visible:false
@@ -212,6 +226,22 @@ Window {
             anchors.left:parent.left;anchors.leftMargin:12;anchors.top:parent.top;anchors.topMargin:8
             width:captionMeasure.width;text:root.revealedCaption;textFormat:Text.PlainText
             wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight;color:Theme.ink;font:captionMeasure.font
+        }
+        ActionButton {
+            id: modelSettings
+            objectName: "desktopPetModelSettings"
+            visible: root.modelFailureCaption
+            anchors.right: parent.right; anchors.rightMargin: 12
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+            height: Theme.control(28)
+            width: Math.min(implicitWidth, parent.width - 24)
+            primary: true
+            text: I18n.t("去设置")
+            onClicked: {
+                taskComposer.close()
+                root.clearCaption()
+                root.pet.assistantSettingsRequested()
+            }
         }
     }
     Rectangle {
@@ -382,7 +412,7 @@ Window {
                 const result = root.pet.sendTask(taskInput.text, targetId)
                 sending = false
                 if (result.ok) { taskInput.clear(); close() }
-                else { error = I18n.t(result.error); taskInput.forceActiveFocus() }
+                else if (result.status !== "model_unavailable") { error = I18n.t(result.error); taskInput.forceActiveFocus() }
             }
             component ComposerButton: Button {
                 id:key

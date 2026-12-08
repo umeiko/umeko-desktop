@@ -136,6 +136,46 @@ class PetAssistantTests(unittest.TestCase):
         self.assertFalse(result['ok']); self.assertIn('启动失败', result['error'])
         self.assertEqual(record.messages, [{'role':'user', 'text':'原有历史'}])
 
+    def test_pet_task_without_a_model_prompts_for_settings_before_dispatch(self):
+        record = self.bind()
+        self.host.gateway.models = lambda **_: []
+        notices = []
+        self.pet.assistantModelUnavailable.connect(notices.append)
+        self.assertEqual(self.pet.sendTask('检查', record.global_agent),
+                         {'ok': False, 'status': 'model_unavailable'})
+        self.assertEqual(notices, [True])
+        self.assertEqual(record.messages, [])
+        self.host._command_pi.assert_not_called()
+
+    def test_pet_model_errors_speak_only_for_the_bound_assistant(self):
+        record = self.bind()
+        notices = []
+        self.pet.assistantModelUnavailable.connect(notices.append)
+        failed = {'state': 'failed', 'elapsed': 2}
+        self.helper.completed(self.host._view, failed)
+        self.helper.completed(record, {'state': 'finished', 'elapsed': 2})
+        record.cancelled = True
+        self.helper.completed(record, failed)
+        record.cancelled = False
+        self.helper.completed(record, failed)
+        self.bus.agents[record.global_agent]['quotaPaused'] = True
+        self.assertEqual(self.pet.sendTask('检查', record.global_agent)['status'], 'model_unavailable')
+        self.assertEqual(notices, [False, False])
+        self.host._command_pi.assert_not_called()
+
+    def test_background_retries_do_not_keep_speaking_during_one_outage(self):
+        record = self.bind()
+        record.action = 'widget-notify'
+        notices = []
+        self.pet.assistantModelUnavailable.connect(notices.append)
+        failed = {'state': 'failed', 'elapsed': 1}
+        self.helper.completed(record, failed)
+        self.helper.completed(record, failed)
+        self.assertEqual(notices, [False])
+        self.helper.completed(record, {'state': 'finished', 'elapsed': 1})
+        self.helper.completed(record, failed)
+        self.assertEqual(notices, [False, False])
+
     def test_persona_changes_invalidate_old_tool_binding_and_keep_user_preferences(self):
         record = self.bind(); old = self.helper.binding
         self.assertIn('八奈见', self.helper.prompt(record))
