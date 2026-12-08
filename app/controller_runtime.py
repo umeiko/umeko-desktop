@@ -733,7 +733,8 @@ class PiControllerMixin:
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
-            elif record.cowork and not self._cowork.allows_desktop_control(record):
+            elif (record.cowork and not self._cowork.allows_desktop_control(record)
+                  and request != {'operation': 'generation.speechVoice', 'arguments': {'config': {}}}):
                 result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
             elif record.cowork and request['operation'] == 'cowork.skills.import':
                 result = self._cowork.import_agent_skill(record, request['arguments'], respond)

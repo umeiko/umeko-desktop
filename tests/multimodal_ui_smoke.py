@@ -137,6 +137,10 @@ class FakeProvider(BaseHTTPRequestHandler):
         completed = {m.get('tool_call_id') for m in body['messages'] if m['role'] == 'tool'}
         if 'image-call' not in completed:
             call = {'id': 'image-call', 'name': 'image_gen', 'arguments': {'prompt': 'A calm green studio illustration', 'output_filename': 'generated-image.png'}}
+        elif 'voice-list' not in completed:
+            call = {'id': 'voice-list', 'name': 'voice_gen', 'arguments': {'config': {}}}
+        elif 'voice-switch' not in completed:
+            call = {'id': 'voice-switch', 'name': 'voice_gen', 'arguments': {'config': {'voice': 'new-voice'}}}
         elif 'voice-call' not in completed:
             call = {'id': 'voice-call', 'name': 'voice_gen', 'arguments': {'text': 'Welcome to your creative workspace.', 'format': 'wav', 'output_filename': 'generated-voice.wav'}}
         else:
@@ -405,6 +409,9 @@ def run():
             find(window, 'newSpeechVoiceId').setProperty('text', 'test-voice')
             find(window, 'newSpeechVoiceName').setProperty('text', 'Studio voice')
             click('addSpeechVoice')
+            find(window, 'newSpeechVoiceId').setProperty('text', 'new-voice')
+            find(window, 'newSpeechVoiceName').setProperty('text', 'Narrator voice')
+            click('addSpeechVoice')
             click('saveImageProvider')
             assert backend.store.data['multimodal']['speech']['voice'] == 'test-voice'
             voice_picker = find(window, 'speechGenerationVoicePicker')
@@ -464,6 +471,7 @@ def run():
             if capture:
                 screenshot_dir.mkdir(parents=True, exist_ok=True)
             for language, permission in (('zh', 'auto'), ('en', 'ask')):
+                assert backend.saveMultimodalSettings(json.dumps({'speech': {'voice': 'test-voice'}}))
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)
                 window.setProperty('page', 'settings')
@@ -515,11 +523,16 @@ def run():
                     FakeProvider.releases[kind].set()
                     until(lambda: not card_visible(card), lambda: str(warnings))
                 until(lambda: not backend.busy, lambda: backend.toolStatus + '; ' + str(warnings))
-                assert len(approvals) == (2 if permission == 'ask' else 0), approvals
-                assert all(a['method'] == 'confirm' and 'Test provider' in a['detail'] for a in approvals)
+                assert len(approvals) == (3 if permission == 'ask' else 0), approvals
+                if permission == 'ask':
+                    assert all(a['method'] == 'confirm' for a in approvals)
+                    assert 'Change the default speech generation voice' in approvals[1]['detail']
+                    assert all('Test provider' in a['detail'] for a in (approvals[0], approvals[2]))
                 assert [kind for kind, _ in FakeProvider.generated] == ['image', 'speech'], FakeProvider.generated
                 assert FakeProvider.generated[0][1]['model'] == 'test-image-model'
                 assert FakeProvider.generated[1][1]['model'] == 'test-voice-model'
+                assert FakeProvider.generated[1][1]['voice'] == 'new-voice'
+                assert Store(Path(profile)).data['multimodal']['speech']['voice'] == 'new-voice'
                 first_request = FakeProvider.model_requests[0]
                 assert 'voice_gen' in {tool['function']['name'] for tool in first_request['tools']}
                 assert any('Use voice_gen when the user asks to synthesize speech' in message['content']
@@ -530,6 +543,10 @@ def run():
                 assert all(Path(item['path']).is_file() and Path(item['path']).parent == workspace for item in media)
                 # Real provider context receives paths and no base64 or image blocks.
                 last = FakeProvider.model_requests[-1]
+                voice_results = {m.get('tool_call_id'): json.dumps(m.get('content'), ensure_ascii=False)
+                                 for m in last['messages'] if m['role'] == 'tool'}
+                assert all(voice in voice_results['voice-list'] for voice in ('test-voice', 'new-voice'))
+                assert 'new-voice' in voice_results['voice-switch']
                 assert all(not isinstance(m.get('content'), list) or all(c.get('type') != 'image_url' for c in m['content']) for m in last['messages'])
                 assert not any(base64.b64encode(FakeProvider.image).decode() in json.dumps(m) for m in last['messages'])
                 until(lambda: find(window, 'chatboxImage_image-call_0').property('loaded'), lambda: str(warnings))

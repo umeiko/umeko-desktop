@@ -330,6 +330,11 @@ const umekoControl = createUmekoControl({
     }
   },
 });
+const generationExtension = createGenerationExtension({
+  getConfig: () => config,
+  requestVoiceConfig: (options, signal) => umekoControl.request("generation.speechVoice", {config: options}, signal),
+  onDelivery: (id, items) => taskDelivery("generated", id, items),
+});
 const remoteEnvironments = createRemoteEnvironments({
   request: umekoControl.request, emit, getConfig: () => config,
   getNetworkConfig: () => config?.remoteNetwork,
@@ -1078,7 +1083,7 @@ async function init(input) {
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
       factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) }] : []),
     ...(profile.tools.some(tool => ["image_gen", "voice_gen", "video_gen", "audio_recognition"].includes(tool)) ? [{ name: "generation", builtin: true, replaceable: false,
-      factory: createGenerationExtension({getConfig: () => config, onDelivery: (id, items) => taskDelivery("generated", id, items)}) }] : []),
+      factory: generationExtension }] : []),
   ], webNetwork);
   globalThis[Symbol.for("umeko:auxiliary-vision")] = auxiliaryVision;
   globalThis[Symbol.for("umeko:recent-images-policy")] = { getLimit: () => config.agent?.maxContextImages };
@@ -1250,7 +1255,7 @@ async function init(input) {
               input.models.some(row => row.applyPatch === true) ? [{name:"apply-patch", hidden:true, replaceable:false,
                 factory:createApplyPatchExtension(applyPatchEnabled)}] : []),
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
-          { name: "generation", builtin: true, replaceable: false, factory: createGenerationExtension({getConfig: () => config, onDelivery: (id, items) => taskDelivery("generated", id, items)}) },
+          { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
             umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
