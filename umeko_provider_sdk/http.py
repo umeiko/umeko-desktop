@@ -1,4 +1,5 @@
 """Optional standard-library HTTP helpers with TLS and scoped redirects."""
+import http.client
 import http.cookiejar
 import json
 import urllib.error
@@ -8,10 +9,11 @@ import traceback
 from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 
-from . import ProviderError
+from . import ProviderError, current_request_cancelled
 from .errors import format_http_error, safe_text
 from .compatibility import compatible_open
-from .network import proxy_handler, tls_context, trace, TracedResponse, secret_values
+from .network import (CancellableHTTPHandler, CancellableHTTPSHandler, RequestCancelled, check_cancelled,
+                      proxy_handler, tls_context, trace, TracedResponse, secret_values)
 
 
 def response_cookies(headers):
@@ -58,7 +60,7 @@ class HttpSession:
                 return result
         handlers = [Redirect(), urllib.request.HTTPCookieProcessor(self.cookies)]
         handlers.append(proxy_handler(environment_proxy=environment_proxy))
-        handlers.append(urllib.request.HTTPSHandler(context=tls_context()))
+        handlers.extend((CancellableHTTPHandler(), CancellableHTTPSHandler(context=tls_context())))
         self.opener = urllib.request.build_opener(*handlers)
 
     def _origin(self, url):
@@ -110,15 +112,30 @@ class HttpSession:
             record['response'].update(status=response.status, headers=dict(response.headers))
             return TracedResponse(response, record) if records is not None else response
         except urllib.error.HTTPError as error:
-            record['response'].update(status=error.code, headers=dict(error.headers), body=error.read().decode('utf-8', 'replace'))
-            error.close()
+            try:
+                check_cancelled(current_request_cancelled())
+                try:
+                    body = error.read()
+                except (OSError, http.client.HTTPException):
+                    check_cancelled(current_request_cancelled())
+                    raise
+                check_cancelled(current_request_cancelled())
+                record['response'].update(status=error.code, headers=dict(error.headers), body=body.decode('utf-8', 'replace'))
+            finally:
+                error.close()
             raise ProviderError(format_http_error(error.code, record['response']['body'], error.headers,
                                                  request_secrets)) from None
+        except RequestCancelled:
+            raise
         except OSError as error:
+            check_cancelled(current_request_cancelled())
             record['exception'] = traceback.format_exc()
             if isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError):
                 raise ProviderError('等待模型输出超时，请检查网络或在供应商的网络设置中调大流式空闲超时') from None
             raise ProviderError('无法连接服务：' + safe_text(str(error), request_secrets)) from None
+        except http.client.HTTPException:
+            check_cancelled(current_request_cancelled())
+            raise
 
 
 class ConsentForm(HTMLParser):
