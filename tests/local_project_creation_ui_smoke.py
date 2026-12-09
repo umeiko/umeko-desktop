@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QObject, Qt, QMetaObject, Q_ARG, QUrl
+from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
 
 
@@ -22,6 +22,7 @@ def test(screenshots=None):
         profile = base / 'profile'
         os.environ.update(UMEKO_DATA_DIR=str(profile), PI_CODING_AGENT_DIR=str(base / 'agent'), UMEKO_LANGUAGE='zh')
         app, engine, backend = create_application()
+        assert backend.dismissProviderWelcome()
         window = engine.rootObjects()[0]
         window.resize(1320, 860)
 
@@ -34,8 +35,8 @@ def test(screenshots=None):
                 pending.extend(item.childItems())
             return None
 
-        def wait(check, label):
-            deadline = monotonic() + 8
+        def wait(check, label, seconds=8):
+            deadline = monotonic() + seconds
             while monotonic() < deadline:
                 QTest.qWait(25)
                 if value := check():
@@ -180,7 +181,112 @@ def test(screenshots=None):
             wait(lambda: not find('localPathInput'), 'Picker did not close after starting the conversation')
             assert conversation.is_dir() and projects() == opened | {str(conversation)}
             assert backend._view is not visit_before and backend._view.workspace == str(conversation)
-            print('LOCAL_PROJECT_CREATE_UI_OK: project leaf, conversation parent folders, unchanged existing files, retry and cancel')
+
+            project = next(row for row in backend.projectRows if row.get('path') == str(conversation))
+            directory = profile / 'pi/sessions'
+            directory.mkdir(parents=True, exist_ok=True)
+            saved = {}
+            for index, title in enumerate(('原项目会话', '已归档的会话', '暂时无法迁移的会话'), 1):
+                sid = f'018faaaa-0000-7000-8000-{index:012d}'
+                transcript = directory / f'2026-11-27T00-00-00Z_{sid}.jsonl'
+                header = {'type': 'session', 'version': 3, 'id': sid, 'cwd': str(conversation),
+                          'timestamp': '2026-11-27T00:00:00Z'}
+                body = json.dumps({'type': 'session_info', 'id': '1a2b3c4d', 'name': title}).encode() + b'\n'
+                transcript.write_bytes((json.dumps(header).encode() if index != 3 else b'{}') + b'\n' + body)
+                backend._sessions.append({'id': sid, 'file': str(transcript), 'workspace': str(conversation),
+                                          'title': title, 'backend': 'pi'})
+                backend.store.data['sessionMeta'][sid] = {'archived': index == 2, 'lastTurn': {'state': 'finished'}}
+                saved[sid] = (transcript, transcript.read_bytes())
+            backend.store.save_sessions(backend._sessions)
+            backend._refresh_chat()
+
+            conversation.rmdir()
+            conversation.parent.rmdir()
+            conversation.parent.parent.rmdir()
+            backend.setWorkspace(str(existing))
+            visit_before = backend._view
+            project_title = 'sidebarRow_' + project['id']
+            click(project_title)
+            wait(lambda: find('projectRecoveryRebuild'), 'project title did not offer recovery')
+            assert backend._view is visit_before and not conversation.parent.parent.exists()
+            save('项目目录恢复选项.png')
+            click('projectRecoveryCancel')
+            assert backend._view is visit_before and not conversation.parent.parent.exists()
+
+            click('newProjectSession_' + project['id'])
+            assert find('projectRecoveryRebuild') and not conversation.parent.parent.exists()
+            click('projectRecoveryCancel')
+            click(project_title)
+            click('projectRecoveryRebuild')
+            assert conversation.is_dir() and backend._view.workspace == str(conversation)
+            assert all(path.read_bytes() == before for path, before in saved.values())
+
+            conversation.rmdir()
+            conversation.parent.rmdir()
+            conversation.parent.parent.rmdir()
+            click(project_title)
+            wait(lambda: find('projectRecoveryRebuild'), 'already selected project skipped recovery')
+            assert not conversation.parent.parent.exists()
+            click('projectRecoveryCancel')
+
+            click('newChatButton')
+            recent = wait(lambda: find('workspaceRecentLocal'), 'missing saved project picker')
+            choices = [row for row in backend.projectRows if row['kind'] == 'project' and not row['isRemote']]
+            choice = next(i for i, row in enumerate(choices, 1) if row['id'] == project['id'])
+            assert QMetaObject.invokeMethod(recent, 'activated', Q_ARG(int, choice))
+            wait(lambda: not find('localPathInput'), 'choosing saved project did not close the picker')
+            assert find('projectRecoveryRebuild') and not conversation.parent.parent.exists()
+            click('projectRecoveryRebuild')
+            assert conversation.is_dir() and backend._view.workspace == str(conversation)
+
+            conversation.rmdir()
+            conversation.parent.rmdir()
+            conversation.parent.write_text('fixture occupying the parent path', encoding='utf-8')
+            backend.setWorkspace(str(existing))
+            visit_before = backend._view
+            click(project_title)
+            wait(lambda: find('projectRecoveryRebuild'), 'missing recovery actions')
+            assert backend._view is visit_before and not conversation.is_dir()
+            assert all(path.read_bytes() == before for path, before in saved.values())
+            click('projectRecoveryRebuild')
+            assert find('projectRecoveryError') and backend._view is visit_before
+            save('项目目录恢复失败.png')
+
+            click('projectRecoveryMove')
+            dialog = window.findChild(QObject, 'projectMigrationFolder')
+            assert dialog and dialog.property('visible')
+            dialog.setProperty('selectedFolder', QUrl.fromLocalFile(str(existing)))
+            assert dialog.property('selectedFolder').toLocalFile() == str(existing).replace('\\', '/')
+            accepted = QSignalSpy(dialog.accepted)
+            assert QMetaObject.invokeMethod(dialog, 'accept')
+            QTest.qWait(125)
+            assert accepted.count() == 1, (dialog.property('visible'), dialog.property('sourceId'))
+            wait(lambda: backend.sessionFiles.failure.get('title'), 'migration did not report an error', 30)
+            assert backend.sessionFiles.failure['title'] == '部分会话未能迁移', backend.sessionFiles.failure
+            for index, row in enumerate(backend._sessions, 1):
+                path, before = saved[row['id']]
+                if index == 3:
+                    assert row['workspace'] == str(conversation) and path.read_bytes() == before
+                else:
+                    assert row['workspace'] == str(existing)
+                    head, body = path.read_bytes().split(b'\n', 1)
+                    assert json.loads(head)['cwd'] == str(existing) and json.loads(head)['id'] == row['id']
+                    assert body == before.split(b'\n', 1)[1]
+            assert backend.store.data['sessionMeta'][backend._sessions[1]['id']]['archived']
+            assert QMetaObject.invokeMethod(window.findChild(QObject, 'sessionFilesFailurePopup'), 'close')
+
+            click('newProjectSession_' + project['id'])
+            click('projectRecoveryDelete')
+            wait(lambda: find('confirmDeleteProjectButton'), 'missing delete confirmation')
+            failed = backend._sessions[-1]['id']
+            assert saved[failed][0].is_file()
+            click('confirmDeleteProjectButton')
+            wait(lambda: not backend.sessionFiles.busy and len(backend._sessions) == 2,
+                 'clearing the unavailable project did not finish')
+            assert str(conversation) in projects() and not conversation.is_dir()
+            assert not saved[failed][0].exists() and len(backend._sessions) == 2
+            assert conversation.parent.read_text(encoding='utf-8') == 'fixture occupying the parent path'
+            print('LOCAL_PROJECT_CREATE_UI_OK: confirmation from title, plus and recent picker, recursive rebuild, partial migration and confirmed clear retaining the project')
         finally:
             window.hide()
             backend.close()
