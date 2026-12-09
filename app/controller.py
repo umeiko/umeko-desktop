@@ -82,12 +82,6 @@ GREETINGS = (
 
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
-    # Presentation gating state. Set here so tests that construct the
-    # controller without __init__ (Controller.__new__) can call the gated
-    # refresh helpers before the flags are assigned.
-    _presentation_paused = False
-    _presentation_pending = False
-    _streaming_was_active = False
     changed = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
@@ -105,7 +99,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
-    presentationPausedChanged = Signal(bool)
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -239,48 +232,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def previewTaskCompletionSound(self):
         self._play_desktop_completion_sound(preview=True)
-
-    @Property(bool, notify=presentationPausedChanged)
-    def presentationPaused(self):
-        return self._presentation_paused
-
-    def _refresh_chat(self):
-        if self._presentation_paused:
-            self._presentation_pending = True
-            return
-        self.chatChanged.emit()
-
-    def _refresh_transcript(self):
-        if self._presentation_paused:
-            self._presentation_pending = True
-            return
-        self.transcriptChanged.emit()
-
-    @Slot(bool)
-    def setPresentationPaused(self, paused):
-        """Gate QML-facing refresh work while nothing can be presented.
-
-        Record state keeps updating normally; only the streaming timer and the
-        chatChanged/transcriptChanged emissions are deferred, and one catch-up
-        refresh runs when the display returns.
-        """
-        paused = bool(paused)
-        if paused == self._presentation_paused:
-            return
-        self._presentation_paused = paused
-        if paused:
-            self._streaming_was_active = self._streaming_timer.isActive()
-            self._streaming_timer.stop()
-        else:
-            pending = self._presentation_pending
-            self._presentation_pending = False
-            if pending:
-                self._publish_stream()
-            if self._streaming_was_active:
-                self._streaming_was_active = False
-                if not self._closing:
-                    self._streaming_timer.start()
-        self.presentationPausedChanged.emit(paused)
 
     @Property(bool, constant=True)
     def packagedCliAvailable(self):
@@ -454,9 +405,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
-        self._presentation_paused = False
-        self._presentation_pending = False
-        self._streaming_was_active = False
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
         self._owns_profile_lock = owns_profile_lock
@@ -760,7 +708,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cowork.view_changed(previous)
         if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
             self.changed.emit()
-        self._refresh_chat()
+        self.chatChanged.emit()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
         self.editorText.emit(record.draft)
@@ -860,7 +808,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if visible:
             self._mark_read(self._view)
             self.store.save()
-            self._refresh_chat()
+            self.chatChanged.emit()
 
     @Slot(str)
     def setDraft(self, text):
@@ -1400,7 +1348,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def toggleArchived(self):
         self._show_archived = not self._show_archived
-        self._refresh_chat()
+        self.chatChanged.emit()
 
     @Slot(str, str)
     def togglePinned(self, kind, item_id):
@@ -1408,7 +1356,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if item is not None:
             item["pinned"] = not item.get("pinned", False)
             self.store.save()
-            self._refresh_chat()
+            self.chatChanged.emit()
 
     def _clear_current(self):
         if self._view.cowork:
@@ -1437,7 +1385,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and record and not self._pool.protected(record):
             self._pool._clear_body(record)
         self.store.save()
-        self._refresh_chat()
+        self.chatChanged.emit()
 
     @Slot(str, bool)
     def archiveProject(self, project_id, archived):
@@ -1458,7 +1406,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if record.id in ids and not self._pool.protected(record):
                     self._pool._clear_body(record)
         self.store.save()
-        self._refresh_chat()
+        self.chatChanged.emit()
 
     @Property(QObject, constant=True)
     def sessionFiles(self):
@@ -1489,7 +1437,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             project["name"] = title
             self.store.save()
             self.changed.emit()
-            self._refresh_chat()
+            self.chatChanged.emit()
 
     @Slot(str, str)
     def renameSession(self, session_id, title):
@@ -1533,7 +1481,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if session_id in self._management_jobs or session_id in self._session_files.pending:
             return
         self._management_jobs.add(session_id)
-        self._refresh_chat()
+        self.chatChanged.emit()
         def execute():
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--session-action"],
@@ -1564,7 +1512,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         projects[:] = ordered
         self.store.save()
-        self._refresh_chat()
+        self.chatChanged.emit()
         return True
 
     @Slot(str)
@@ -1573,7 +1521,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.remove(project_id)
         else:
             self._collapsed_projects.add(project_id)
-        self._refresh_chat()
+        self.chatChanged.emit()
 
     @Slot(str, result=bool)
     @Slot(str, bool, result=bool)
@@ -2326,7 +2274,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.operation = True
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
-        self._refresh_chat()
+        self.chatChanged.emit()
         global_raw = raw if scope == "global" else self.readMcp("global")
         project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace else '{"mcpServers":{}}'
         def save():
@@ -2384,7 +2332,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._view
         if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
-        self._refresh_chat()
+        self.chatChanged.emit()
 
     @Slot()
     def pollCapabilities(self):
@@ -2987,7 +2935,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.store.save()
         self.reasoningDetectionChanged.emit()
         self.changed.emit()
-        self._refresh_chat()
+        self.chatChanged.emit()
         self.contextUsageChanged.emit()
 
     @Property(bool, notify=chatChanged)
@@ -3463,7 +3411,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.tail_characters = sum(len(message.get('text', '')) + len(message.get('thinking', '')) for message in record.messages)
                 record.body_dirty = True
                 if record is self._view:
-                    self._refresh_chat()
+                    self.chatChanged.emit()
                     self._chat_model.viewportChanged.emit()
                 self._pool.trim_bodies()
             elif not result['ok'] and not self._closing:
@@ -3482,7 +3430,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
-            self._refresh_chat()
+            self.chatChanged.emit()
         elif name.startswith("session-action:"):
             self._management_jobs.discard(name.split(":", 1)[1])
             if result["ok"]:
@@ -3503,14 +3451,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("会话已导出" if value["action"] == "export" else "会话已重命名")
             else:
                 self.toast.emit(str(result["value"]))
-            self._refresh_chat()
+            self.chatChanged.emit()
         elif name == "index":
             if result["ok"]:
                 native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
                 self._merge_native_sessions(native)
                 self.store.save()
                 self._save_session()
-                self._refresh_chat()
+                self.chatChanged.emit()
             self._schedule_transcript_warmup()
         elif name == "check":
             self._kernel_busy = False

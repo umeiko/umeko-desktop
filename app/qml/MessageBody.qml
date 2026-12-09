@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import Umeko.Text 1.0
 import "markdown.js" as Markdown
 
@@ -64,8 +65,18 @@ Column {
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
+                    readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
                     // The width lets a display formula wider than a narrow pane shrink to fit.
-                    TextSpacing { document: proseText.textDocument; factor: Theme.proseLineHeight; width: proseText.width - proseText.leftPadding - proseText.rightPadding }
+                    TextSpacing {
+                        document: proseText.textDocument
+                        factor: Theme.proseLineHeight
+                        width: 0
+                        Binding on width {
+                            value: proseText.hasFormula ? proseText.width - proseText.leftPadding - proseText.rightPadding : 0
+                            when: !proseText.hasFormula || !proseText.Window.window || !proseText.Window.window.paneResizing
+                            restoreMode: Binding.RestoreNone
+                        }
+                    }
                     // Selected formulas are drawn again in the selection text colour.
                     FormulaSelection {
                         id: formulaSelection
