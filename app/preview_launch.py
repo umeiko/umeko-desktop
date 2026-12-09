@@ -100,7 +100,7 @@ def start_channel(directory, state, arguments=(), *, restart_parent_pid=None):
                             start_new_session=os.name != 'nt')
 
 
-def wait_for_previous_process(pid):
+def wait_for_previous_process(pid, *, timeout=30):
     """Allow Windows to release the source venv executable before removing it."""
     if not pid: return
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
@@ -118,30 +118,45 @@ def wait_for_previous_process(pid):
             if ctypes.get_last_error() == 87: return  # Process already exited.
             raise OSError('无法确认预览版已退出，暂时保留源码。')
         try:
-            if kernel.WaitForSingleObject(handle, 30000) != 0:
+            if kernel.WaitForSingleObject(handle, int(timeout * 1000)) != 0:
                 raise OSError('预览版仍在运行，暂时保留源码。')
         finally:
             kernel.CloseHandle(handle)
         return
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + timeout
     while True:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             return
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise OSError('预览版仍在运行，暂时保留源码。')
-        time.sleep(.1)
+        time.sleep(min(.1, remaining))
+
+
+def _wait_for_channel_restart(parent_pid):
+    # The old desktop normally owns the profile lock until Qt teardown.
+    # If the wait fails, normal startup can still handle a held lock.
+    try:
+        wait_for_previous_process(int(parent_pid))
+    except (OSError, ValueError, OverflowError) as error:
+        log = os.environ.get('UMEKO_DIAGNOSTICS')
+        if log:
+            try:
+                with open(log, 'a', encoding='utf-8', errors='backslashreplace') as stream:
+                    stream.write(f'Channel restart wait failed: {error!r}\n')
+            except OSError:
+                pass
 
 
 def route_start(root):
     """Run before loading Qt; helper/worker invocations keep their own entry point."""
     parent_pid = os.environ.pop(CHANNEL_RESTART_PID, None)
-    if parent_pid is not None:
-        # The old desktop owns the profile lock through Qt teardown.
-        wait_for_previous_process(int(parent_pid))
     if any(flag in sys.argv for flag in ('--install-update', '--umeko-plugin-worker')):
         return False
+    if parent_pid is not None:
+        _wait_for_channel_restart(parent_pid)
     directory = profile_directory()
     state = channel_state(directory)
     if '--release-channel' in sys.argv and getattr(sys, 'frozen', False):

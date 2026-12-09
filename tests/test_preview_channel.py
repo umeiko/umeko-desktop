@@ -1,6 +1,9 @@
 """Isolated Qt job integration and launcher contracts; no application services."""
 from __future__ import annotations
 
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from functools import partial
+import io
 import json
 import os
 from pathlib import Path
@@ -193,7 +196,10 @@ class PreviewChannelTests(unittest.TestCase):
             with self.subTest(remove=remove):
                 self.manager.switch_to_release.return_value = {"state": "restart-required"}
                 self.channel.switchToRelease(remove)
+                self.assertFalse(self.channel.canSelectChannel)
+                self.channel.switchToRelease(not remove)
                 self.controller.finish()
+                self.assertEqual(self.controller.jobs, [])
                 self.assertEqual(self.manager.switch_to_release.call_args.kwargs, {"remove_checkout": remove})
         self.controller.store.save.assert_not_called()
         self.controller.close.assert_not_called()
@@ -319,6 +325,96 @@ class PreviewLauncherTests(unittest.TestCase):
             self.assertIsNone(os.environ.get("UMEKO_CHANNEL_RESTART_PID"))
         self.assertEqual(actions.mock_calls, [unittest.mock.call.wait(12345), unittest.mock.call.profile()])
 
+    @contextmanager
+    def windows_wait(self, *, open_result=1, wait_result=0):
+        kernel = Mock()
+        kernel.OpenProcess.return_value = open_result
+        kernel.WaitForSingleObject.return_value = wait_result
+        windows = SimpleNamespace(name="nt", environ=os.environ, getpid=os.getpid)
+        with patch.object(preview_launch, "os", windows), \
+             patch("ctypes.WinDLL", return_value=kernel, create=True), \
+             patch("ctypes.get_last_error", return_value=5, create=True):
+            yield kernel
+
+    def assert_restart_routes(self, parent="12345", *, diagnostics=""):
+        (self.directory / "preview-channel.json").write_text(json.dumps(self.state), encoding="utf-8")
+        with patch.dict(os.environ, {"UMEKO_CHANNEL_RESTART_PID": parent, "UMEKO_DIAGNOSTICS": str(diagnostics)}), \
+             patch.object(sys, "frozen", True, create=True), \
+             patch.object(sys, "argv", ["Umeko.exe", "--open", "conversation"]), \
+             patch("app.preview_launch.start_channel") as start:
+            self.assertTrue(preview_launch.route_start(self.release.parent))
+            self.assertIsNone(os.environ.get("UMEKO_CHANNEL_RESTART_PID"))
+            start.assert_called_once_with(self.directory, self.state, ["--open", "conversation"])
+
+    def test_channel_restart_continues_after_windows_timeout(self):
+        log = self.directory / "startup.log"
+        log.write_text("existing entry\n", encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with self.windows_wait(wait_result=258) as kernel, redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assert_restart_routes(diagnostics=log)
+        kernel.WaitForSingleObject.assert_called_once_with(1, 30000)
+        kernel.CloseHandle.assert_called_once_with(1)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "existing entry")
+        self.assertIn("Channel restart wait failed", lines[1])
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_channel_restart_continues_after_windows_access_denied(self):
+        with self.windows_wait(open_result=0) as kernel:
+            self.assert_restart_routes()
+        kernel.OpenProcess.assert_called_once_with(0x00100000, False, 12345)
+        kernel.WaitForSingleObject.assert_not_called()
+
+    def test_channel_restart_continues_after_posix_permission_error(self):
+        kill = Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        posix = SimpleNamespace(name="posix", environ=os.environ, getpid=os.getpid, kill=kill)
+        with patch.object(preview_launch, "os", posix):
+            self.assert_restart_routes()
+        kill.assert_called_once_with(12345, 0)
+
+    def test_channel_restart_continues_after_posix_timeout(self):
+        kill = Mock()
+        posix = SimpleNamespace(name="posix", environ=os.environ, getpid=os.getpid, kill=kill)
+        with patch.object(preview_launch, "os", posix), patch("app.preview_launch.time.monotonic", side_effect=(0, 30)):
+            self.assert_restart_routes()
+        kill.assert_called_once_with(12345, 0)
+
+    def test_channel_restart_continues_for_non_numeric_pid(self):
+        self.assert_restart_routes("broken\nvalue")
+
+    def test_channel_restart_continues_for_pid_at_or_below_zero_or_own_pid(self):
+        for pid in (0, -1, os.getpid()):
+            with self.subTest(pid=pid):
+                self.assert_restart_routes(str(pid))
+
+    def test_cleanup_wait_remains_fail_closed(self):
+        for fail in ({"open_result": 0}, {"wait_result": 258}):
+            with self.subTest(fail=fail), self.windows_wait(**fail), self.assertRaises(OSError):
+                preview_launch.wait_for_previous_process(12345)
+        posix = SimpleNamespace(name="posix", getpid=os.getpid, kill=Mock())
+        with patch.object(preview_launch, "os", posix), patch("app.preview_launch.time.monotonic", side_effect=(0, 30)), \
+             self.assertRaises(OSError):
+            preview_launch.wait_for_previous_process(12345)
+
+    def test_channel_restart_continues_when_diagnostics_cannot_be_written(self):
+        with self.windows_wait(wait_result=258):
+            self.assert_restart_routes(diagnostics=self.directory)
+
+    def test_channel_restart_continues_when_a_real_child_outlives_short_wait(self):
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        with REAL_POPEN([sys.executable, "-c", "import time; time.sleep(3)"], creationflags=flags) as child:
+            try:
+                short_wait = partial(preview_launch.wait_for_previous_process, timeout=0.02)
+                with patch.object(preview_launch, "wait_for_previous_process", short_wait):
+                    self.assert_restart_routes(str(child.pid))
+                self.assertIsNone(child.poll())
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(timeout=5)
+
     def test_packaged_release_starts_preview_with_its_bundled_node(self):
         node = self.directory / "release/_internal/runtime/node" / ("node.exe" if os.name == "nt" else "bin/node")
         inherited = os.pathsep.join(["system-tools", "more-tools"])
@@ -384,8 +480,13 @@ class PreviewLauncherTests(unittest.TestCase):
 
     def test_route_bypasses_installer_and_plugin_worker(self):
         for argument in ("--install-update", "--umeko-plugin-worker"):
-            with self.subTest(argument=argument), patch.object(sys, "argv", ["main.py", argument]), patch("app.preview_launch.start_channel") as start:
+            with self.subTest(argument=argument), patch.object(sys, "argv", ["main.py", argument]), \
+                 patch.dict(os.environ, {"UMEKO_CHANNEL_RESTART_PID": "12345"}), \
+                 patch("app.preview_launch.start_channel") as start, \
+                 patch("app.preview_launch.wait_for_previous_process") as wait:
                 self.assertFalse(preview_launch.route_start(self.source))
+                self.assertIsNone(os.environ.get("UMEKO_CHANNEL_RESTART_PID"))
+                wait.assert_not_called()
                 start.assert_not_called()
 
     def test_release_recovery_flag_selects_retained_release_without_changing_user_data(self):
