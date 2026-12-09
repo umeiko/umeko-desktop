@@ -61,7 +61,8 @@ def generate():
                   '', 'Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`widgets.result`、`widgets.resource`。',
                   '', '`generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。',
                   '', '`wallpaper.*` 管理聊天背景。`themes.import` 导入 ZIP 时会同时应用配色与背景图片。详见 [主题和聊天背景](themes.md)。',
-                  '', '`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 或 `command_rules`。'])
+                  '', '`localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。',
+                  '', '`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 或 `local-capabilities`。'])
     lines.extend(['', SYSTEM_SNAPSHOT.rstrip()])
     return '\n'.join(lines) + '\n'
 

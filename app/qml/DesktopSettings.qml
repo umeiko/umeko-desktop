@@ -26,6 +26,44 @@ Column {
         if (remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     }
     Loader {
+        id: capabilitiesDialog
+        active: false
+        sourceComponent: LocalCapabilitiesDialog {}
+        onLoaded: item.open()
+    }
+    SectionCard {
+        width: parent.width
+        contentItem: RowLayout {
+            spacing: 12
+            Glyph {
+                name: "layers"
+                Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20)
+                color: Theme.accent
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                Text {
+                    text: I18n.t("本地能力管理")
+                    color: Theme.ink; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: I18n.t("安装和校验 Cowork、语音及生图使用的本地引擎与权重。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+            }
+            ActionButton {
+                objectName: "openLocalCapabilities"
+                text: I18n.t("管理")
+                onClicked: {
+                    if (capabilitiesDialog.active) capabilitiesDialog.item.open()
+                    else capabilitiesDialog.active = true
+                }
+            }
+        }
+    }
+    Loader {
         id: coworkWeb
         active: false
         sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }

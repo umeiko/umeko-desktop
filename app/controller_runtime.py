@@ -300,7 +300,10 @@ class PiControllerMixin:
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
-            mcpEnv=self._mcp_environment(record.workspace), webview=webview_configuration(self.store.data.get('desktop')), loopReview=True)
+            mcpEnv=self._mcp_environment(record.workspace),
+            webview={**webview_configuration(self.store.data.get('desktop')),
+                     'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
+            loopReview=True)
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -734,6 +737,7 @@ class PiControllerMixin:
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
             elif (record.cowork and not self._cowork.allows_desktop_control(record)
+                  and not self._umeko_control.allows_ocr_asset_request(record, request)
                   and request != {'operation': 'generation.speechVoice', 'arguments': {'config': {}}}):
                 result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
             elif record.cowork and request['operation'] == 'cowork.skills.import':

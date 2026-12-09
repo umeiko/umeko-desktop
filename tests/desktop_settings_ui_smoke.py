@@ -116,8 +116,8 @@ try:
         assert desktop['preferGitBash'] and desktop['gitBashPath'] == git_path
         assert backend.saveDesktopSettings(json.dumps({'preferGitBash': False, 'gitBashPath': ''}))
     assert not find('desktopAutoOpenSubmissions').property('checked')
-    assert not find('desktopCoworkEnabled').property('checked')
-    assert not find('openCoworkButton').isVisible()
+    assert find('desktopCoworkEnabled').property('checked')
+    assert find('openCoworkButton').isVisible()
     assert find('teamCollaborationSettings') is None
     assert not find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
@@ -134,9 +134,10 @@ try:
     assert retention.property('displayText') == '24 小时'
     assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 24
     click('desktopCoworkEnabled')
-    assert find('coworkSidebarExperimentalBadge').isVisible()
-    click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
+    assert Store(store.directory).data['desktop']['coworkEnabled'] is False
+    click('desktopCoworkEnabled')
+    assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput').isVisible()
     assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']

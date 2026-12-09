@@ -21,12 +21,11 @@ export async function webviewStatus(config = {}) {
       return {status:'restart_required', message:'Qt WebEngine 组件已安装，请告知用户在方便时重启 Umeko，然后重新提交网址；不要自动结束 Agent 任务。'};
     }
   } catch {}
-  const folder = componentSpec.id + '-' + componentSpec.sha256.slice(0,16);
+  if (config.managedInstalled) {
+    return {status:'restart_required', message:'网页预览引擎已安装。请在方便时重启 Umeko。'};
+  }
   return {
-    status:'component_required', releaseUrl:componentSpec.releaseUrl, downloadUrl:componentSpec.url,
-    filename:componentSpec.filename, bytes:componentSpec.bytes, sha256:componentSpec.sha256,
-    installDirectory:path.join(directory, folder), activationFile:path.join(directory, 'active.json'),
-    activation:{id:componentSpec.id,sha256:componentSpec.sha256,directory:folder},
-    instructions:'This URL was delivered as a chat link, but the Linux side WebView needs an optional Qt WebEngine component. Tell the user why the pane did not open and provide the official release page and ZIP URL above. If GitHub access is blocked, the user can download using an accessible network or another device and give you the local ZIP path. You may use your existing tools to obtain the package. To install: verify the ZIP size and SHA-256 exactly against the values above before extracting; extract its contents into installDirectory, keeping lib/, libexec/, plugins/, qml/, resources/ and manifest.json directly inside that directory. Ensure libexec/QtWebEngineProcess has executable permission (chmod 755). Then atomically write the activation JSON above to activationFile. Do not modify system Qt or require sudo. Tell the user to restart Umeko when convenient, then resubmit the URL. Do not stop agents or restart the app automatically.'
+    status:'component_required', asset:'html-webview',
+    instructions:'This link is available in chat. For embedded Linux previews, prepare html-webview in Settings → Agent → Umeko Desktop → Local capability manager or call umeko_desktop localCapabilities.download with id html-webview. Wait for jobs.get to report completion, then tell the user that the component is available after restarting Umeko. Keep the current task running.'
   };
 }

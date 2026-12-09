@@ -52,6 +52,7 @@ class UmekoControl(QObject):
         self._plugins = {}
         backend.jobStarted.connect(self._job_started)
         backend.jobDone.connect(self._job_finished)
+        backend.localCapabilities.operationFinished.connect(self._worker_finished)
         backend.piCommandStarted.connect(self._native_started)
         backend._pool.event.connect(self._native_event)
         backend.providerPlugins.finished.connect(self._plugin_finished)
@@ -91,6 +92,22 @@ class UmekoControl(QObject):
         if mode == 'session':
             record = self.b._pool.find(args['id'])
             return bool(record and record.busy or args['id'] in self.b._management_jobs)
+        return False
+
+    def allows_ocr_asset_request(self, caller, request):
+        from .local_capabilities import OCR_CAPABILITIES
+        args = request.get('arguments')
+        if not isinstance(args, dict):
+            return False
+        operation = request.get('operation')
+        if operation in ('localCapabilities.get', 'localCapabilities.download'):
+            selector = args.get('id')
+            return isinstance(selector, str) and selector in OCR_CAPABILITIES and self.b.cowork.allows_ocr_assets(caller, selector)
+        if operation == 'jobs.get' and isinstance(args.get('id'), str):
+            job = self.jobs.get(args['id'], {})
+            selector = job.get('assetSelector')
+            return (job.get('assetCaller') == caller.key and selector in OCR_CAPABILITIES
+                    and self.b.cowork.allows_ocr_assets(caller, selector))
         return False
 
     def _new_job(self, operation, status):
@@ -155,7 +172,8 @@ class UmekoControl(QObject):
         self._observe(identifier, ('worker', name))
 
     def _job_finished(self, name, result):
-        if name.startswith('pi-admin:'): return  # Wait for management's apply result.
+        if name.startswith(('pi-admin:', 'local-capabilities:')):
+            return  # Wait until the owning controller applies the result.
         self._worker_finished(name, result)
 
     def _worker_finished(self, name, result):
@@ -331,7 +349,8 @@ class UmekoControl(QObject):
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
-                    'agents':'global-agents.md','command_rules':'command-rules.md'}
+                    'agents':'global-agents.md','command_rules':'command-rules.md',
+                    'local-capabilities':'local-capabilities.md'}
             topic=args.get('topic','')
             topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
             if topic and topic not in topics:raise ValueError('topic 请选择 ' + '、'.join(topics))
@@ -339,7 +358,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','generation','settings','themes'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','generation','settings','themes','local-capabilities'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):
@@ -463,6 +482,31 @@ class UmekoControl(QObject):
                      'json': isinstance(value, dict if name in ('config', 'fields') else list)}[kind]
             if not valid: raise ValueError(name + ' must be ' + kind)
             values.append(value)
+        if spec.get('target') == 'local-capabilities':
+            manager = b.localCapabilities
+            action = operation.split('.', 1)[1]
+            if action in ('list', 'get'):
+                return manager.snapshot(*values)
+            if spec.get('idle') and self._blocked(spec, args, caller):
+                if queue:
+                    return self._queue(operation, args, caller)
+                raise ValueError('请等待当前任务结束后管理供应商')
+            identifier = job_id or self._new_job(operation, 'running')
+            if action == 'download' and caller:
+                self.jobs[identifier].update(assetCaller=caller.key, assetSelector=values[0])
+            previous = self._dispatching
+            self._dispatching = identifier
+            try:
+                if action == 'setRoot':
+                    manager.change_root(values[0])
+                else:
+                    manager.enqueue(action, *values)
+            except Exception as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            finally:
+                self._dispatching = previous
+            return {'status': 'accepted', 'jobId': identifier}
         if spec.get('target') == 'wallpaper':
             return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
         if operation == 'desktop.importCompletionSound':

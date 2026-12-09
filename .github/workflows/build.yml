@@ -249,6 +249,10 @@ jobs:
           cargo test --locked --manifest-path native/system-snapshot/Cargo.toml --target-dir build/system-snapshot/target
           python scripts/build-system-snapshot.py
 
+      - name: Local capability asset manager
+        shell: bash
+        run: cargo test --locked --manifest-path native/local-capabilities/Cargo.toml --target-dir build/local-capabilities/target
+
       - name: Native platform regressions
         shell: bash
         run: |
