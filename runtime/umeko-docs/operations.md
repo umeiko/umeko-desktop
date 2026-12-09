@@ -15,6 +15,16 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `localCapabilities.list`（仅 python） | 无 | 无 | 否 |
+| `localCapabilities.get`（仅 python） | `id: string` | 无 | 否 |
+| `localCapabilities.download`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.import`（仅 python） | `id: string`, `path: string` | 无 | 是 |
+| `localCapabilities.verify`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.installProvider`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.uninstallProvider`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.deploy`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.setRoot`（仅 python） | `path: string` | 无 | 是 |
+| `plugins.installBundled`（仅 python） | `plugin: string` | 无 | 否 |
 | `generation.get` | 无 | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
@@ -170,7 +180,9 @@ Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`wi
 
 `wallpaper.*` 管理聊天背景。`themes.import` 导入 ZIP 时会同时应用配色与背景图片。详见 [主题和聊天背景](themes.md)。
 
-`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 或 `command_rules`。
+`localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。
+
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 或 `local-capabilities`。
 
 ### `system.get`
 

@@ -11,7 +11,7 @@ from .subagent_admission import valid_subagent_limit
 COMPLETION_SOUND_PRESETS = ('beep', 'chime', 'bell', 'smile')
 COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
-            'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
+            'coworkEnabled': True, 'remoteWorkspaceEnabled': False,
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
@@ -39,7 +39,7 @@ def normalize(value):
             'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
             'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
-            'coworkEnabled': value.get('coworkEnabled') is True,
+            'coworkEnabled': value.get('coworkEnabled') is not False,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,

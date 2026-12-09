@@ -133,11 +133,13 @@ def repair_edited_voice(row, provider, edits):
     return {**row, 'voice': default_speech_voice(provider, row['model'])}
 
 
-def clear_selections(settings, provider_ids):
+def clear_selections(settings, provider_ids, *, disable_tools=()):
     cleared = {}
     for kind, row in settings.items():
         if row['providerId'] in provider_ids:
             updated = {**row, 'providerId': '', 'model': ''}
+            if row['providerId'] in disable_tools:
+                updated['toolEnabled'] = False
             if kind == 'transcription':
                 updated['voiceInputEnabled'] = False
             cleared[kind] = updated

@@ -135,6 +135,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property(QObject, constant=True)
+    def localCapabilities(self):
+        return self._local_capabilities
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
@@ -491,7 +495,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._viewport_save.setInterval(800)
         self._viewport_save.timeout.connect(self.store.save)
         self.adapter = load_adapter(self.store.directory)
+        from .local_capabilities import LocalCapabilities
+        self._local_capabilities = LocalCapabilities(self)
         self._provider_plugins = ProviderPlugins(self)
+        self._local_capabilities.connect_providers(self._provider_plugins)
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
@@ -1568,13 +1575,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.add(project_id)
         self._refresh_chat()
 
-    @Slot(str)
-    def openProject(self, project_id):
-        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
-        if project:
-            if project.get("environment") and project.get("remotePath"):
-                Path(project["path"]).mkdir(parents=True, exist_ok=True)
-            self.setWorkspace(QUrl.fromLocalFile(project["path"]).toString())
+    @Slot(str, result=bool)
+    @Slot(str, bool, result=bool)
+    def openProject(self, project_id, fresh=False, *, rebuild=False):
+        project = next((p for p in self.store.data['projects'] if p['id'] == project_id), None)
+        if not project or self._cowork.active or self._view.cowork:
+            return False
+        path = Path(project['path'])
+        is_remote = bool(project.get('environment') and project.get('remotePath'))
+        try:
+            if not path.is_absolute():
+                return False
+            if is_remote or rebuild:
+                path.mkdir(parents=True, exist_ok=True)
+            resolved = path.resolve(strict=True)
+            if not resolved.is_dir():
+                return False
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+            return True
+        project = self._ensure_project(str(resolved), reopen=True)
+        self._use_project(project, fresh=fresh)
+        return True
+
+    @Slot(str, bool, result=bool)
+    def rebuildProject(self, project_id, fresh):
+        return self.openProject(project_id, fresh, rebuild=True)
 
     @Slot(str, result=bool)
     @Slot(str, str, result=bool)
@@ -2484,14 +2511,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        project = self._ensure_project(str(path), reopen=True)
+        self._use_project(self._ensure_project(str(path), reopen=True))
+        return True
+
+    def _use_project(self, project, *, fresh=False):
         self._collapsed_projects.discard(project["id"])
         record = self._project_drafts.get(project["path"])
-        if record is None or record.messages or record.busy:
+        if fresh or record is None or record.messages or record.busy:
             record = self._new_view(project["path"])
             self._project_drafts[project["path"]] = record
         self._activate(record)
-        return True
 
     @staticmethod
     def _normalize_remote_workspace_path(remote_path: str, platform: str) -> str:
@@ -3377,7 +3406,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}

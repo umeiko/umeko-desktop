@@ -77,7 +77,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     render_loop = configure_graphics(settings)
     if os.environ.get("UMEKO_DIAGNOSTICS"):
         diagnostic("QSG_RENDER_LOOP:" + (render_loop or "default"))
-    configure(root, enabled=settings['webDisplay'] == 'embedded')
+    configure(root, enabled=settings['webDisplay'] == 'embedded', profile=data_location.directory)
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle("UmekoStyle")
     QQuickStyle.setFallbackStyle("Basic")
@@ -220,16 +220,7 @@ if __name__ == "__main__":
     is_installer = "--install-update" in sys.argv
     if not is_installer and migration_in_progress(data_location.anchor):
         sys.exit(0)
-    trace_startup = '--smoke' not in sys.argv and bool(os.environ.get('UMEKO_DIAGNOSTICS'))
-    if trace_startup:
-        from PySide6.QtCore import QLockFile
-        owner_pid, _, _ = QLockFile(str(data_location.directory / 'desktop-instance.lock')).getLockInfo()
-        diagnostic(f'PROFILE_START:pid={os.getpid()} parentPid={os.getppid()} lockOwnerPid={owner_pid}')
     instance_lock, continue_launch = instance_for_launch(data_location.directory, sys.argv)
-    owns_profile_lock = instance_lock is not None
-    if trace_startup:
-        diagnostic(f'PROFILE_INSTANCE:pid={os.getpid()} instance_lock={int(owns_profile_lock)} '
-                   f'continue={int(continue_launch)}')
     if not is_installer and (migration_in_progress(data_location.anchor)
                              or resolve_data_location().directory != data_location.directory):
         sys.exit(0)
@@ -238,8 +229,6 @@ if __name__ == "__main__":
     if instance_lock is None and not any(arg in sys.argv for arg in (
             "--install-update", "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
         # If a terminal start already owns this profile, reveal that desktop.
-        if trace_startup:
-            diagnostic(f'PROFILE_TERMINAL_CLIENT:pid={os.getpid()}')
         from app.terminal_client import TerminalClient
         from PySide6.QtCore import QCoreApplication
         try:
@@ -248,21 +237,15 @@ if __name__ == "__main__":
         except (OSError, ValueError):
             core = QCoreApplication.instance()
             if core is not None:
-                if trace_startup:
-                    diagnostic(f'PROFILE_CORE_SHUTDOWN:pid={os.getpid()}')
                 core.shutdown()
         else:
-            if trace_startup:
-                diagnostic(f'PROFILE_TERMINAL_SHOW:pid={os.getpid()}')
             peer.close()
             sys.exit(0)
     try:
         if sys.platform == 'win32' and '--install-update' not in sys.argv:
             from app.windows_job import ensure_managed_job
             ensure_managed_job()
-        app, engine, controller = create_application(data_location, owns_profile_lock=owns_profile_lock)
-        if trace_startup:
-            diagnostic(f'PROFILE_DESKTOP:pid={os.getpid()} owns_profile_lock={int(owns_profile_lock)}')
+        app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
     except Exception as exc:
         diagnostic(str(exc))
         if not remote_smoke and not workdir_smoke and "--smoke" not in sys.argv and os.name == "nt":

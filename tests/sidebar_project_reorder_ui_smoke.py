@@ -210,8 +210,14 @@ try:
         wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
         listing = find("projectList")
         wait(lambda: listing.property("contentHeight") > listing.height() + 100, "long sidebar did not lay out")
-        assert QMetaObject.invokeMethod(listing, "positionViewAtEnd")
-        wait(lambda: listing.property("atYEnd"), "sidebar did not reach the end")
+
+        def position_at_end():
+            # ListView refines the scroll extent as it lays out the new delegates.
+            assert QMetaObject.invokeMethod(listing, "forceLayout")
+            assert QMetaObject.invokeMethod(listing, "positionViewAtEnd")
+            return listing.property("atYEnd")
+
+        wait(position_at_end, "sidebar did not reach the end")
         bottom = listing.property("contentY")
         edge = listing.mapToScene(QPointF(listing.width() / 2, 6)).toPoint()
         start = row_point(extras[-1]["name"])

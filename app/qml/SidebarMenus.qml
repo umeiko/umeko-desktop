@@ -8,6 +8,7 @@ Item {
     property var target: ({})
     property string exportId: ""
     signal coworkInstanceRequested(string id, string action)
+    signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {
         target = item
@@ -22,6 +23,18 @@ Item {
         transferDialog.projectId = projectId
         transferDialog.destination = title
         transferDialog.open()
+    }
+    function recoverProject(row, newSession) {
+        recoveryPopup.project = row
+        recoveryPopup.newSession = newSession
+        recoveryPopup.rebuildFailed = false
+        recoveryPopup.open()
+    }
+    function confirmDeleteProject(clearOnly) {
+        deleteProjectPopup.cowork = false
+        deleteProjectPopup.clearOnly = !!clearOnly
+        deleteProjectPopup.summary = backend.sessionFiles.projectSummary(target.id)
+        deleteProjectPopup.open()
     }
     function rename(instance) {
         renamePopup.instance = !!instance
@@ -73,7 +86,7 @@ Item {
         ContextAction { objectName: "contextRevealProject"; text: root.target.ssh ? (backend.language === "en" ? "Copy remote folder path" : "复制远程目录路径") : I18n.t("在资源管理器中打开"); glyph: root.target.ssh ? "copy" : "folder"; onTriggered: backend.revealProject(root.target.id) }
         ContextAction { objectName: "contextArchiveProject"; text: backend.showArchived ? I18n.t("恢复项目会话") : I18n.t("归档项目会话"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveProject(root.target.id, !backend.showArchived) }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextRemoveProject"; text: I18n.t("删除项目"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: { deleteProjectPopup.cowork = false; deleteProjectPopup.summary = backend.sessionFiles.projectSummary(root.target.id); deleteProjectPopup.open() } }
+        ContextAction { objectName: "contextRemoveProject"; text: I18n.t("删除项目"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteProject() }
     }
     Popup {
         id: renamePopup; objectName: "renamePopup"; parent: Overlay.overlay
@@ -108,15 +121,105 @@ Item {
             }
         }
     }
+    FolderDialog {
+        id: migrationFolder
+        objectName: "projectMigrationFolder"
+        property string sourceId: ""
+        title: I18n.t("选择会话迁移的目标目录")
+        onAccepted: backend.sessionFiles.moveProjectSessions(sourceId, selectedFolder.toString())
+    }
+    Popup {
+        id: recoveryPopup; objectName: "projectRecoveryPopup"; parent: Overlay.overlay
+        property var project: ({})
+        property bool newSession: false
+        property bool rebuildFailed: false
+        anchors.centerIn: parent
+        width: Math.min(500, parent.width - 40)
+        height: recoveryContent.implicitHeight + 44
+        padding: 22; modal: true; focus: true
+        background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+        ColumnLayout {
+            id: recoveryContent
+            anchors.fill: parent
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("项目目录已失效")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.Medium
+            }
+            Text {
+                Layout.fillWidth: true
+                text: recoveryPopup.project.path || ""; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3; elide: Text.ElideRight
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("重建目录会一并创建缺失的上级目录，并保留原有会话。")
+                wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+            }
+            Text {
+                objectName: "projectRecoveryError"
+                Layout.fillWidth: true
+                visible: recoveryPopup.rebuildFailed
+                text: I18n.t("无法重建目录。请检查磁盘、目录权限，以及路径是否被文件占用。")
+                wrapMode: Text.Wrap; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+            }
+            ActionButton {
+                objectName: "projectRecoveryRebuild"
+                Layout.fillWidth: true
+                primary: true; text: I18n.t("重建目录")
+                onClicked: {
+                    if (backend.rebuildProject(recoveryPopup.project.id, recoveryPopup.newSession)) {
+                        recoveryPopup.close()
+                        root.projectRebuilt(recoveryPopup.newSession)
+                    } else {
+                        recoveryPopup.rebuildFailed = true
+                    }
+                }
+            }
+            ActionButton {
+                objectName: "projectRecoveryMove"
+                Layout.fillWidth: true
+                text: I18n.t("迁移全部会话"); enabled: !backend.sessionFiles.busy
+                onClicked: {
+                    migrationFolder.sourceId = recoveryPopup.project.id
+                    recoveryPopup.close()
+                    migrationFolder.open()
+                }
+            }
+            ActionButton {
+                objectName: "projectRecoveryDelete"
+                Layout.fillWidth: true
+                text: I18n.t("清空此目录的会话"); destructive: true; enabled: !backend.sessionFiles.busy
+                onClicked: {
+                    root.target = recoveryPopup.project
+                    recoveryPopup.close()
+                    root.confirmDeleteProject(true)
+                }
+            }
+            ActionButton {
+                Layout.alignment: Qt.AlignRight
+                objectName: "projectRecoveryCancel"
+                text: I18n.t("取消"); quiet: true
+                onClicked: recoveryPopup.close()
+            }
+        }
+    }
     Popup {
         id: deleteProjectPopup; objectName: "deleteProjectPopup"; parent: Overlay.overlay
         property var summary: ({})
         property bool cowork: false
+        property bool clearOnly: false
         width: Math.min(460, parent.width - 40); height: Math.min(parent.height - 40, deleteProjectContent.implicitHeight + 44); padding: 22; modal: true; focus: true
         x: (parent.width-width)/2; y: (parent.height-height)/2
         background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
         ColumnLayout { id: deleteProjectContent; anchors.fill: parent; spacing: 16
-            Text { text: deleteProjectPopup.cowork ? root.tr("删除 Coworker 实例及其会话？", "Delete Coworker instance and its conversations?") : I18n.t("删除项目及其会话？"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.Medium }
+            Text {
+                text: deleteProjectPopup.cowork ? root.tr("删除 Coworker 实例及其会话？", "Delete Coworker instance and its conversations?")
+                    : deleteProjectPopup.clearOnly ? I18n.t("清空此目录的会话？") : I18n.t("删除项目及其会话？")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.Medium
+            }
             Text { Layout.fillWidth: true; text: (deleteProjectPopup.cowork ? root.target.instanceName : root.target.title) || ""; elide: Text.ElideRight; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible) }
             Text { Layout.fillWidth: true; text: deleteProjectPopup.cowork ? root.tr("将永久删除此实例的全部会话和归档。工作目录中的文件会保留。", "This permanently deletes this instance’s conversations and archives. Files in the working folder are kept.") : I18n.t("将永久删除项目下的全部会话（含归档），以及会话历史、附件副本、子智能体记录和缓存。项目文件夹和源文件会保留。此操作无法撤销。"); wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             Text { Layout.fillWidth: true; visible: deleteProjectPopup.summary.busy === true; text: I18n.t("项目仍有任务运行，请先停止任务。"); wrapMode: Text.Wrap; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
@@ -125,6 +228,7 @@ Item {
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: deleteProjectPopup.close() }
                 ActionButton { objectName: "confirmDeleteProjectButton"; text: I18n.t("永久删除"); destructive: true; enabled: !deleteProjectPopup.summary.busy && !backend.sessionFiles.busy; onClicked: {
                     if (deleteProjectPopup.cowork) backend.sessionFiles.deleteCoworker(root.target.instanceId)
+                    else if (deleteProjectPopup.clearOnly) backend.sessionFiles.clearProjectSessions(root.target.id)
                     else backend.removeProject(root.target.id)
                     deleteProjectPopup.close()
                 } }

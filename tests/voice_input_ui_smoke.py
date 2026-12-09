@@ -147,9 +147,8 @@ def main():
                              deploy.mapToScene(deploy.boundingRect().center()).toPoint())
             draft = prompt.property("text")
             assert "原有草稿" not in draft
-            assert "https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip" in draft
-            assert "umeko-asr.zip.sha256" in draft and "https://github.com/umeiko/umeko-desktop" in draft
-            assert "generation.configure" in draft and "transcription.voiceInputEnabled" in draft
+            assert "localCapabilities.installProvider" in draft and "speech-input" in draft
+            assert "jobs.get" in draft and "generation.get" in draft
             assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
             backend.sideChat.open()
             side_pane = find(window, "webPane")

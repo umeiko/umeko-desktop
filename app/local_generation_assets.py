@@ -1,0 +1,116 @@
+"""Adapt the official local Providers to verified desktop-managed assets."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from threading import Lock
+
+from umeko_provider_sdk import ProviderError
+
+ASR = 'haidass-asr'
+IMAGE = 'haidass-image-q8'
+TTS = 'umeko-tts-provider'
+_tts_paths = ContextVar('umeko_tts_asset_paths', default=None)
+
+
+def missing_capability(error, capability, language, voice=''):
+    if not str(error).startswith('MODEL_NOT_READY'):
+        return None
+    subject = capability + (f' · {voice}' if voice else '')
+    if language == 'en':
+        return ProviderError(f'MODEL_NOT_READY: Prepare {subject} in Settings → Agent → Umeko Desktop → Local capability manager. '
+                             f'Use umeko_desktop localCapabilities.get with id {capability} for asset IDs and status.')
+    return ProviderError(f'MODEL_NOT_READY: 请到设置 → Agent → Umeko Desktop → 本地能力管理准备 {subject}。'
+                         f'可通过 umeko_desktop 的 localCapabilities.get 查询 {capability} 的资产 ID 和状态。')
+
+
+class ManagedProviderSecrets:
+    def __init__(self, secrets, assets, plugin):
+        self.secrets = secrets
+        self.assets = assets
+        self.plugin = plugin
+
+    def get(self, key, default=None):
+        saved = self.secrets.get(key, default)
+        if self.plugin == ASR and not saved:
+            if key == 'engine_path':
+                return self.assets.paths('asr-engine').get('engine', saved)
+            if key == 'model_directory':
+                return self.assets.paths('asr-weights').get('models', saved)
+        if self.plugin == TTS and key == 'local_tts_paths' and _tts_paths.get():
+            return {**(saved or {}), **_tts_paths.get()}
+        return saved
+
+    def set(self, key, value):
+        return self.secrets.set(key, value)
+
+    def delete(self, key):
+        return self.secrets.delete(key)
+
+
+class ManagedImageWeights:
+    def __init__(self, original, model, writing):
+        self.original = original
+        self.files = {path.name: path for path in (Path(model), Path(writing))}
+
+    def archive_dir(self, value):
+        return self.original.archive_dir(value)
+
+    def path(self, asset):
+        return self.files[asset['model']]
+
+    def check_available(self, _folder):
+        if not self.ready():
+            raise ProviderError('MODEL_NOT_READY: Managed image weights are missing')
+
+    def ready(self):
+        return all(path.is_file() for path in self.files.values())
+
+    def install(self, folder):
+        self.check_available(folder)
+
+
+class ManagedGeneration:
+    def __init__(self, assets):
+        self.assets = assets
+        self._image_lock = Lock()
+
+    @contextmanager
+    def use(self, plugin, version, client, credentials, parameters):
+        if plugin == TTS:
+            selected = {}
+            engine = self.assets.paths('tts-engine').get('engine')
+            if engine and not credentials.get('engine_path'):
+                selected['engine_path'] = engine
+            voice = str(parameters.get('voice') or 'narrator_female')
+            voice_asset = 'tts-' + voice.replace('_', '-')
+            if (not credentials.get('model_directory') and self.assets.paths('tts-shared')
+                    and self.assets.paths(voice_asset)):
+                selected['model_directory'] = self.assets.tts_directory(voice_asset)
+            token = _tts_paths.set(selected)
+            try:
+                yield
+            finally:
+                _tts_paths.reset(token)
+            return
+        if plugin != IMAGE or version not in ('0.1.1', '0.1.2', '0.1.3') or not (
+            hasattr(client, 'weights') and callable(getattr(client, 'engine', None))
+        ):
+            yield
+            return
+        with self._image_lock:
+            engine = self.assets.paths('image-q8-engine').get('engine')
+            main = self.assets.paths('image-q8-main').get('model')
+            writing = self.assets.paths('image-q8-writing').get('model')
+            if not (main and writing) or credentials.get('archive_dir'):
+                yield
+                return
+            original_weights, original_engine = client.weights, client.engine
+            client.weights = ManagedImageWeights(original_weights, main, writing)
+            if engine:
+                client.engine = lambda: Path(engine)
+            try:
+                yield
+            finally:
+                client.weights = original_weights
+                if engine:
+                    client.engine = original_engine

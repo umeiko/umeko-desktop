@@ -450,6 +450,12 @@ def main():
     collector_version = subprocess.check_output([str(snapshot), "--version"], timeout=10, text=True)
     if not collector_version.startswith("umeko-system-snapshot "):
         raise RuntimeError("系统信息采集程序未返回版本")
+    assets_binary = resources / "local-capabilities" / ("umeko-local-capabilities.exe" if os.name == "nt" else "umeko-local-capabilities")
+    request = {"operation": "list", "root": str((report_dir / "asset-fixture").resolve()), "resources": str(resources.resolve())}
+    check = subprocess.run([str(assets_binary)], input=json.dumps(request), encoding="utf-8", capture_output=True, timeout=15, check=True)
+    asset_rows = {row["id"]: row for row in json.loads(check.stdout)["result"]["assets"]}
+    if asset_rows["frontend-slides"]["state"] != "bundled" or asset_rows["quick-ocr-engine"]["state"] != "missing":
+        raise RuntimeError("Packaged capability catalog did not resolve application resources")
     pet_speech = ("umeko_pet_speech.dll" if sys.platform == "win32" else
                   "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
     if not (resources / "pet-speech" / pet_speech).is_file():
