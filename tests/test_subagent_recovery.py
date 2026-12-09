@@ -460,12 +460,8 @@ class Host(QObject):
     """A controller with the real child-count, event and close paths; other services are stubs."""
     chatChanged = Signal()
     transcriptChanged = Signal()
-    presentationPausedChanged = Signal(bool)
     viewChanged = Signal()
     changed = Signal()
-    _refresh_chat = Controller._refresh_chat
-    _refresh_transcript = Controller._refresh_transcript
-    setPresentationPaused = Controller.setPresentationPaused
     _publish_stream = PiControllerMixin._publish_stream
     _resolve_children = Controller._resolve_children
     _children_counted = Controller._children_counted
@@ -475,7 +471,6 @@ class Host(QObject):
     def __init__(self, record):
         super().__init__()
         self._closing, self._view, self._child_counts = False, record, None
-        self._presentation_paused = self._presentation_pending = False
         self._streaming_was_active = self._stream_projection = False
         self._streaming_timer = QTimer(self)
         self.store = SimpleNamespace(data={"projects": [], "sessionMeta": {}}, save=lambda: None)
@@ -574,17 +569,6 @@ class BackgroundCountTests(Temporary):
                 child_card = subagents_by_id(record.messages)["a"]
                 self.assertEqual((child_card["status"], child_card["toolUses"]), (status, tool_uses))
                 self.assertEqual(self.errors, [])
-
-    def test_count_refresh_waits_until_presentation_resumes(self):
-        child = self.child_file("a", 12)
-        host, record = self.reopen(shared_row_entries({"a": (child, 0)}, resumed=False))
-        host.setPresentationPaused(True)
-        self.settle(host)
-        self.assertEqual(self.errors, [])
-        self.assertEqual(tool_children(record.messages), [("stopped", 12)])
-        self.assertEqual(host.changes, 0)
-        host.setPresentationPaused(False)
-        self.assertEqual(host.changes, 1)
 
     def test_roster_counts_update_even_if_the_chat_rows_already_have_the_count(self):
         statuses = {"a": "stopped", "queued": "queued", "running": "running", "done": "completed"}

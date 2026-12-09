@@ -3291,7 +3291,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
         if record is self._view:
-            self._refresh_chat()
+            self.chatChanged.emit()
 
     @Slot(str)
     def deleteSession(self, session_id):
