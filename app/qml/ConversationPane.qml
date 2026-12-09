@@ -1173,7 +1173,7 @@ Item {
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
-            height: bodyReady && measuredHeight > 0 ? measuredHeight : Math.max(64, modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
+            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
             Loader {
                 id: bodyLoader
                 width: parent.width
