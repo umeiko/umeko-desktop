@@ -1100,6 +1100,7 @@ ApplicationWindow {
         cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
         readonly property bool resizing: sidebarGesture.active
         readonly property real dragWidth: sidebarGesture.dragWidth
+        property real webWidthAtPress: 0
         PanelResizeGesture {
             id: sidebarGesture
             minimumWidth: window.sidebarMinimumWidth; maximumWidth: window.sidebarMaximumWidth
@@ -1128,6 +1129,7 @@ ApplicationWindow {
             window.showSidebarCollapseHint()
         }
         onPressed: mouse => {
+            webWidthAtPress = webPane.opened ? webPane.width : 0
             sidebarGesture.begin(mapToItem(window.contentItem, mouse.x, mouse.y).x, sidebar.width)
             window.sidebarCollapseHintPending = false; sidebarToggle.stopCollapseHint()
             sidebarWidthMotion.snapTo(Qt.rect(0, 0, sidebar.width + 1, 1))
@@ -1289,7 +1291,7 @@ ApplicationWindow {
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
-                    when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
+                    when: !conversation.visible || (!sidebarWidthMotion.moving && !webPane.moving) || window.paneResizing
                     restoreMode: Binding.RestoreNone
                 }
                 anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
@@ -1544,7 +1546,7 @@ ApplicationWindow {
             Component.onCompleted: width = mainArea.width
             Binding on width {
                 value: mainArea.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
-                when: window.groupPageOpen
+                when: window.groupPageOpen && ((!sidebarWidthMotion.moving && !webPane.moving) || window.paneResizing)
                 restoreMode: Binding.RestoreNone
             }
             visible: window.groupPageOpen
@@ -1564,9 +1566,11 @@ ApplicationWindow {
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
-            preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.resizing ? webResizeHandle.dragWidth : window.webPreferredWidth > 0 ? window.webPreferredWidth : Math.min(540, Math.max(350, parent.width * 0.46))))
+            preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, window.webPreferredWidth > 0 ? window.webPreferredWidth : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress : Math.min(540, Math.max(350, parent.width * 0.46))))
+            dragWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.dragWidth))
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
+            passiveResizing: sidebarResizeHandle.resizing
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
@@ -1587,21 +1591,31 @@ ApplicationWindow {
             }
             function finishResize(collapse) {
                 if (!resizing) return
+                const releasedWidth = webPane.dragWidth
                 if (collapse) {
+                    webPane.snapWidthTo(releasedWidth)
                     if (window.webPreferredWidth <= 0) window.webPreferredWidth = webGesture.pressWidth
                     if (webPane.mode === "study") window.studySidebarExpanded = false
                     webPane.dismiss()
-                } else window.webPreferredWidth = webGesture.settledWidth
-                webGesture.end()
+                    webGesture.end()
+                    if (releasedWidth >= 0.5) webPane.startWidthMotion()
+                } else {
+                    const settled = webGesture.settledWidth
+                    const rebound = Math.abs(releasedWidth - settled) >= 0.5
+                    window.webPreferredWidth = settled
+                    if (rebound) webPane.snapWidthTo(releasedWidth)
+                    else webPane.snapWidth()
+                    webGesture.end()
+                    if (rebound) webPane.startWidthMotion()
+                }
             }
             onPressed: mouse => {
                 webGesture.begin(mapToItem(window.contentItem,mouse.x,mouse.y).x,webPane.width)
-                webPane.snapWidth()
+                webPane.snapWidthTo(webPane.width)
             }
             onPositionChanged: mouse => {
                 if (!pressed || !resizing) return
                 webGesture.move(mapToItem(window.contentItem,mouse.x,mouse.y).x)
-                webPane.snapWidth()
             }
             onReleased: finishResize(webGesture.collapseReady)
             onCanceled: finishResize(false)
