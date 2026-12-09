@@ -7,6 +7,7 @@ Rectangle {
     property bool opened: false
     property bool blocked: false
     property bool resizing: false
+    property bool passiveResizing: false
     property bool surfaceReady: false
     onOpenedChanged: if (!opened) surfaceReady = false
     property string pageUrl: ""
@@ -23,9 +24,12 @@ Rectangle {
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
-    readonly property real animatedWidth: Math.max(0, motion.value.width - 1)
-    readonly property bool moving: motion.moving && !resizing
+    property real dragWidth: 0
+    readonly property real contentWidth: resizing && opened ? dragWidth : preferredWidth
+    readonly property real animatedWidth: resizing && opened ? dragWidth : Math.max(0, motion.value.width - 1)
+    readonly property bool moving: motion.moving && !resizing && !passiveResizing
     readonly property bool live: opened && !moving && !blocked && visible
+    onPreferredWidthChanged: if (opened && passiveResizing) motion.snap()
     width: animatedWidth
     visible: animatedWidth > 0.5
     color: Theme.surface
@@ -93,6 +97,8 @@ Rectangle {
     function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
     function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
     function snapWidth() { motion.snap() }
+    function snapWidthTo(targetWidth) { motion.snapTo(Qt.rect(0, 0, Math.max(0, targetWidth) + 1, 1)) }
+    function startWidthMotion() { motion.moving = true }
     function navigate() {
         const url = backend.normalizeWebUrl(address.text)
         if (!opened || !url) { address.text = pageUrl; return }
@@ -194,7 +200,7 @@ Rectangle {
     Loader {
         id: documentSurface; objectName: "documentSurfaceLoader"
         x: 1; y: fileToolbar.y + fileToolbar.height + 1
-        width: Math.max(0, pane.preferredWidth - 1); height: parent.height - y
+        width: Math.max(0, pane.contentWidth - 1); height: parent.height - y
         active: pane.opened && pane.mode === "document"; visible: !pane.blocked
         source: active ? "DocumentSurface.qml" : ""
         onLoaded: item.browserAllowed = Qt.binding(function() { return pane.live })
@@ -205,7 +211,7 @@ Rectangle {
     }
     Loader {
         id: pluginSurface; objectName: "desktopPluginSurfaceLoader"
-        x: 1; y: heading.height; width: Math.max(0,pane.preferredWidth-1); height: parent.height-y
+        x: 1; y: heading.height; width: Math.max(0,pane.contentWidth-1); height: parent.height-y
         active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget)
         visible: pane.mode === "plugin"
         source: active ? "DesktopPluginSurface.qml" : ""
@@ -214,7 +220,7 @@ Rectangle {
     Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin") { pane.opened = false } } }
     Loader {
         id: studySurface
-        x: 1; y: 0; width: Math.max(0, pane.preferredWidth - 1); height: parent.height
+        x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
         active: pane.opened && pane.mode === "study"
         sourceComponent: StudyBuddyPane {
             browserAllowed: pane.live
@@ -223,7 +229,7 @@ Rectangle {
     }
     Loader {
         id: agentSurface; objectName: "subagentSurfaceLoader"
-        x: 1; y: 0; width: Math.max(0,pane.preferredWidth-1); height: parent.height
+        x: 1; y: 0; width: Math.max(0,pane.contentWidth-1); height: parent.height
         active: pane.opened && pane.mode === "subagent"
         source: active ? "SubagentPane.qml" : ""
     }
@@ -233,7 +239,7 @@ Rectangle {
     }
     Loader {
         id: sideSurface; objectName: "sideSurfaceLoader"
-        x: 1; y: 0; width: Math.max(0,pane.preferredWidth-1); height: parent.height
+        x: 1; y: 0; width: Math.max(0,pane.contentWidth-1); height: parent.height
         active: pane.opened && pane.mode === "side"
         source: active ? "SidePane.qml" : ""
     }
