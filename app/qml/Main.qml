@@ -7,6 +7,7 @@ import QtQuick.Window
 ApplicationWindow {
     id: window
     objectName: "mainWindow"
+    readonly property bool paneResizing: sidebarResizeHandle.resizing || webResizeHandle.resizing
     readonly property var appWindow: window
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
     property bool wallpaperDialogVisible: false
@@ -540,7 +541,7 @@ ApplicationWindow {
 
     PidMotion {
         id: sidebarWidthMotion; objectName: "sidebarWidthMotion"
-        targetRect: Qt.rect(0, 0, (sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : window.sidebarLayoutCollapsed ? 0 : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth)) + 1, 1)
+        targetRect: Qt.rect(0, 0, (window.sidebarLayoutCollapsed ? 0 : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth)) + 1, 1)
         onMovingChanged: if (!moving) window.showSidebarCollapseHint()
     }
     Connections {
@@ -1106,26 +1107,34 @@ ApplicationWindow {
         }
         function finishResize(collapse) {
             if (!resizing) return
+            const releasedWidth = sidebarGesture.dragWidth
+            const settled = sidebarGesture.settledWidth
             if (collapse) {
                 // Preserve the last committed width for the next expansion.
+                sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
                 window.sidebarCollapseHintPending = true
                 window.sidebarCollapsed = true
+                sidebarGesture.end()
+                if (releasedWidth >= 0.5) sidebarWidthMotion.moving = true
             } else {
-                window.sidebarPreferredWidth = sidebarGesture.settledWidth
+                const rebound = Math.abs(releasedWidth - settled) >= 0.5
+                if (rebound) sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
+                window.sidebarPreferredWidth = settled
+                sidebarGesture.end()
+                if (rebound) sidebarWidthMotion.moving = true
+                else sidebarWidthMotion.snap()
             }
-            sidebarGesture.end()
             window.saveSidebarLayout()
             window.showSidebarCollapseHint()
         }
         onPressed: mouse => {
             sidebarGesture.begin(mapToItem(window.contentItem, mouse.x, mouse.y).x, sidebar.width)
             window.sidebarCollapseHintPending = false; sidebarToggle.stopCollapseHint()
-            sidebarWidthMotion.snap()
+            sidebarWidthMotion.snapTo(Qt.rect(0, 0, sidebar.width + 1, 1))
         }
         onPositionChanged: mouse => {
             if (!pressed || !resizing) return
             sidebarGesture.move(mapToItem(window.contentItem, mouse.x, mouse.y).x)
-            sidebarWidthMotion.snap()
         }
         onReleased: finishResize(sidebarGesture.collapseReady)
         onCanceled: finishResize(false)
@@ -1279,7 +1288,7 @@ ApplicationWindow {
                 readonly property bool revealPending: !!currentPane && currentPane.concealed
                 x: chatWidth.conversationLeft
                 Binding on width {
-                    value: chatPage.width - chatWidth.conversationLeft - chatWidth.conversationRight
+                    value: chatWidth.conversationWidth
                     when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
@@ -1424,7 +1433,16 @@ ApplicationWindow {
                 }
                 Component {
                     id: conversationComponent
-                    ConversationPane { anchors.fill: parent; openAtBottom: true; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible }
+                    ConversationPane {
+                        x: 0; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        Component.onCompleted: width = conversationHost.width
+                        Binding on width {
+                            value: conversationHost.width
+                            when: visible
+                            restoreMode: Binding.RestoreNone
+                        }
+                        openAtBottom: true; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
+                    }
                 }
             }
 
@@ -1460,7 +1478,7 @@ ApplicationWindow {
                 onConfigureProvider: window.settings(0)
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
                 anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
-                width: parent.width - chatWidth.composerLeft - chatWidth.composerRight
+                width: chatWidth.composerWidth
                 modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
                 onChooseFiles: attachmentDialog.open()
@@ -1523,7 +1541,12 @@ ApplicationWindow {
             id: workspaceGroupLoader
             property bool visited: false
             anchors { left: parent.left; top: header.bottom; bottom: parent.bottom }
-            width: parent.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
+            Component.onCompleted: width = mainArea.width
+            Binding on width {
+                value: mainArea.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
+                when: window.groupPageOpen
+                restoreMode: Binding.RestoreNone
+            }
             visible: window.groupPageOpen
             active: visited
             sourceComponent: SessionGroupPage {
@@ -1590,7 +1613,13 @@ ApplicationWindow {
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
-            anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width
+            anchors.top: header.bottom; anchors.bottom: parent.bottom
+            Component.onCompleted: width = mainArea.width
+            Binding on width {
+                value: mainArea.width
+                when: window.page === "settings"
+                restoreMode: Binding.RestoreNone
+            }
             active: window.settingsPreload || window.page === "settings"
             asynchronous: window.page !== "settings"
             sourceComponent: Component {
