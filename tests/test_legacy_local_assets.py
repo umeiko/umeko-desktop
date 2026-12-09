@@ -3,15 +3,36 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from PySide6.QtCore import QObject, Signal
 
 from app.local_capabilities import LocalCapabilities
 from app.local_generation_assets import ASR, IMAGE, TTS
-from app.local_provider_deployment import PROVIDERS
+from app.local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_tts_prepares_default_and_downloads_other_voices_on_request(self):
+        root = Path('/library')
+        default = {'id': DEFAULT_VOICE, 'paths': {'voice': 'voices/narrator_female.refpack'},
+                   'names': ['女声旁白', 'Female narrator']}
+        optional = {'id': 'tts-mambo', 'paths': {'voice': 'voices/mambo.refpack'},
+                    'names': ['曼波', 'Mambo']}
+        package = {'version': '1', 'paths': {'package': 'provider.zip'}}
+        assets = SimpleNamespace(b=None, prepare=Mock(), _request=Mock())
+        deployment = LocalProviderDeployment(assets)
+        for voice_id, expected in (('', default), ('tts-mambo', optional)):
+            with self.subTest(voice=voice_id):
+                assets.prepare.reset_mock()
+                prepared = {'speech-output': [default], 'tts-mambo': [optional], 'provider-tts': [package]}
+                assets.prepare.side_effect = lambda selector, root, publish: {'assets': prepared[selector]}
+                result = deployment.prepare('speech-output', root, weight_id=voice_id)
+                self.assertEqual(result['deployment']['voice'], Path(expected['paths']['voice']).stem)
+                assets._request.assert_called_with(root, 'tts-view', id=expected['id'])
+                selectors = [call.args[0] for call in assets.prepare.call_args_list]
+                self.assertEqual(selectors, ['speech-output', *([voice_id] if voice_id else []), 'provider-tts'])
+
     def test_old_assets_are_discovered_without_changing_the_new_install_root(self):
         for platform in ('macos-arm64', 'windows-x64'):
             with self.subTest(platform=platform):
@@ -50,6 +71,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                          'langs/lang-zh.gsvpack', 'langs/lang-en.gsvpack', 'langs/lang-ja.gsvpack'):
                 write(custom / name)
             voice = write(custom / 'voices/narrator_female.refpack')
+            optional_voice = write(custom / 'voices/mambo.gsvpack')
             asr = profile / 'model-assets' / ASR
             revision = 'a' * 64
             write(asr / 'weights.txt', revision)
@@ -75,7 +97,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 'asr-engine': {'engine': asr_engine}, 'asr-weights': {'models': str(asr_weights)},
                 'image-q8-engine': {'engine': image_engine}, 'image-q8-main': {'model': image_model},
                 'tts-engine': {'engine': speech_engine}, 'tts-shared': {'models': str(custom)},
-                'tts-narrator-female': {'voice': voice},
+                'tts-narrator-female': {'voice': voice}, 'tts-mambo': {'voice': optional_voice},
             }
             host = Host()
             host.store = SimpleNamespace(directory=profile, data={'providers': accounts, 'multimodal': {

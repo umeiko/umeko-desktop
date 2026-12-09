@@ -101,9 +101,12 @@ def _tts(sources, state, secrets, target, ids):
     )):
         sources.setdefault('tts-shared', {'models': str(directory)})
     for identifier in ids - {'tts-shared', 'tts-engine'}:
-        voice = directory / 'voices' / (identifier.removeprefix('tts-').replace('-', '_') + '.refpack')
-        if _file(voice):
-            sources.setdefault(identifier, {'voice': str(voice)})
+        name = identifier.removeprefix('tts-').replace('-', '_')
+        for extension in ('.refpack', '.gsvpack'):
+            voice = directory / 'voices' / (name + extension)
+            if _file(voice):
+                sources.setdefault(identifier, {'voice': str(voice)})
+                break
 
 
 def _image(sources, package, state, secrets, target):
