@@ -2204,6 +2204,7 @@ var strings = {
   "会话历史、附件副本、子智能体记录和缓存将被删除，无法撤销。": "Conversation history, attachment copies, subagent records and caches will be permanently deleted.",
   "删除项目及其会话？": "Delete the project and its conversations?",
   "项目目录已失效": "Project folder unavailable",
+  "工作目录不存在": "Working folder does not exist",
   "重建目录会一并创建缺失的上级目录，并保留原有会话。": "Recreating the folder also creates missing parent folders and keeps your conversations.",
   "无法重建目录。请检查磁盘、目录权限，以及路径是否被文件占用。": "Could not recreate the folder. Check the drive, folder permissions, and whether a file is using the path.",
   "重建目录": "Recreate folder",
