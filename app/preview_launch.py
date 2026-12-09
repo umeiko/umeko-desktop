@@ -15,6 +15,7 @@ from .data_location import resolve_data_location
 
 # The lowest Node.js the Preview preflight accepts (app/preview_source.py).
 NODE_MINIMUM = (22, 19, 0)
+CHANNEL_RESTART_PID = 'UMEKO_CHANNEL_RESTART_PID'
 
 
 def node_version(executable):
@@ -67,9 +68,12 @@ def launch_command(directory, state):
     return [str(release)], release.parent
 
 
-def start_channel(directory, state, arguments=()):
+def start_channel(directory, state, arguments=(), *, restart_parent_pid=None):
     command, working = launch_command(directory, state)
     environment = os.environ.copy()
+    environment.pop(CHANNEL_RESTART_PID, None)
+    if restart_parent_pid is not None:
+        environment[CHANNEL_RESTART_PID] = str(restart_parent_pid)
     # A source Python must not inherit the frozen application's library paths.
     for key in ('QT_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'PYTHONHOME', 'PYTHONPATH'):
         environment.pop(key, None)
@@ -132,6 +136,10 @@ def wait_for_previous_process(pid):
 
 def route_start(root):
     """Run before loading Qt; helper/worker invocations keep their own entry point."""
+    parent_pid = os.environ.pop(CHANNEL_RESTART_PID, None)
+    if parent_pid is not None:
+        # The old desktop owns the profile lock through Qt teardown.
+        wait_for_previous_process(int(parent_pid))
     if any(flag in sys.argv for flag in ('--install-update', '--umeko-plugin-worker')):
         return False
     directory = profile_directory()

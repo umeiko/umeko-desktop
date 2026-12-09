@@ -193,7 +193,7 @@ class PreviewChannel(QObject):
         try:
             self.controller.store.save()
             from .windows_job import detach_subprocess
-            detach_subprocess(start_channel(self.directory, self._state))
+            detach_subprocess(start_channel(self.directory, self._state, restart_parent_pid=os.getpid()))
         except OSError as error:
             self._status = {'state': 'error', 'message': '无法启动所选通道，当前应用保持运行。', 'detail': str(error)}
             self.changed.emit()

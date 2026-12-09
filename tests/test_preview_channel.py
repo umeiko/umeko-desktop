@@ -204,7 +204,7 @@ class PreviewChannelTests(unittest.TestCase):
             start.assert_not_called()
             self.channel._status = {"state": "restart-required"}
             self.channel.restart()
-            start.assert_called_once_with(self.directory, self.channel._state)
+            start.assert_called_once_with(self.directory, self.channel._state, restart_parent_pid=os.getpid())
             self.controller.store.save.assert_called_once_with()
             self.assertEqual(self.channel.status["state"], "error")
             self.assertIn("launch unavailable", self.channel.status["detail"])
@@ -220,7 +220,7 @@ class PreviewChannelTests(unittest.TestCase):
         with patch("app.preview_channel.start_channel", side_effect=actions.launch) as start, patch("app.preview_channel.QGuiApplication.instance", return_value=application):
             self.channel.restart()
         self.assertEqual([call[0] for call in actions.mock_calls], ["save", "launch", "close", "quit"])
-        start.assert_called_once_with(self.directory, self.channel._state)
+        start.assert_called_once_with(self.directory, self.channel._state, restart_parent_pid=os.getpid())
 
     @unittest.skipUnless(os.name == "nt", "Windows variable names ignore case")
     def test_packaged_setup_environment_keeps_explorer_path(self):
@@ -300,6 +300,24 @@ class PreviewLauncherTests(unittest.TestCase):
         self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
         if os.name == "nt":
             self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    def test_restart_passes_parent_pid_to_the_new_channel_only(self):
+        with patch("app.preview_launch.subprocess.Popen") as popen:
+            preview_launch.start_channel(self.directory, self.state, restart_parent_pid=12345)
+            self.assertEqual(popen.call_args.kwargs["env"]["UMEKO_CHANNEL_RESTART_PID"], "12345")
+            preview_launch.start_channel(self.directory, self.state)
+            self.assertIsNone(popen.call_args.kwargs["env"].get("UMEKO_CHANNEL_RESTART_PID"))
+
+    def test_channel_restart_waits_before_routing_the_new_process(self):
+        actions = Mock()
+        actions.profile.return_value = self.directory
+        with patch.dict(os.environ, {"UMEKO_CHANNEL_RESTART_PID": "12345"}), \
+             patch("app.preview_launch.wait_for_previous_process", side_effect=actions.wait), \
+             patch("app.preview_launch.profile_directory", side_effect=actions.profile), \
+             patch.object(sys, "argv", ["Umeko.exe"]):
+            self.assertFalse(preview_launch.route_start(self.release.parent))
+            self.assertIsNone(os.environ.get("UMEKO_CHANNEL_RESTART_PID"))
+        self.assertEqual(actions.mock_calls, [unittest.mock.call.wait(12345), unittest.mock.call.profile()])
 
     def test_packaged_release_starts_preview_with_its_bundled_node(self):
         node = self.directory / "release/_internal/runtime/node" / ("node.exe" if os.name == "nt" else "bin/node")
