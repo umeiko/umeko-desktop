@@ -889,6 +889,27 @@ test('a failed install of the version now running no longer keeps its package',a
   assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
 });
 
+test('a failed install still removes installer-runtime while keeping archives when keepDownloadedArchives is set',async t=>{
+  const {job,context,backup}=await cleanupFixture(t);
+  const directory=path.join(context.updatesDir,randomUUID().replaceAll('-',''));
+  const runtime=path.join(directory,'installer-runtime');
+  await fs.mkdir(runtime,{recursive:true});
+  await fs.writeFile(path.join(runtime,'app'),'copied app');
+  await fs.writeFile(path.join(directory,'job.json'),JSON.stringify({...job,cache:directory}));
+  await fs.writeFile(path.join(directory,'job.json.log'),'failed log');
+  const older=path.join(context.downloadsDir,`Umeko-0.2.0-${platformKey()}-123abcd.zip`);
+  await fs.writeFile(older,'older package');
+  const past=new Date(Date.now()-60_000);
+  await fs.utimes(older,past,past);
+  await fs.utimes(job.archive,past,past);
+  const result=await cleanupStartup({...context,keepDownloadedArchives:true},{log:()=>{}});
+  assert.deepEqual(result.failed,[]);
+  for(const item of [backup,job.cache,runtime])assert.equal(await present(item),false,item);
+  for(const name of ['job.json','job.json.log'])await fs.access(path.join(directory,name));
+  assert.equal(await fs.readFile(job.archive,'utf8'),'downloaded package');
+  assert.equal(await fs.readFile(older,'utf8'),'older package');
+});
+
 test('a busy file is retried by whole removals, so the wait does not grow with folder depth',async()=>{
   const {removeTree}=await import(cleanupModule.href);
   const calls=[], waits=[];
