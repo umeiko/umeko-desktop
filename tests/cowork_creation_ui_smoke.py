@@ -89,8 +89,8 @@ def test():
 
         try:
             QTest.qWait(450)
-            assert not find('openCoworkButton').isVisible()
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
+            assert backend.desktopSettings['coworkEnabled']
+            assert find('openCoworkButton').isVisible()
             click('settingsButton')
             click('settingsTab_3')
             click('openUmekoDesktopSettingsButton')
