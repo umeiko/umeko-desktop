@@ -101,14 +101,13 @@ def test():
         tools_widget = 'piManagerWidget'
         try:
             QTest.qWait(450)
-            assert not backend.desktopSettings['coworkEnabled']
-            assert not find('openCoworkButton').isVisible()
+            assert backend.desktopSettings['coworkEnabled']
+            assert find('openCoworkButton').isVisible()
             migrated = base / 'profile/cowork/skill-library/migrated/papers/legacy-guide/SKILL.md'
             wait(lambda: str(migrated) in cowork.roleDetails('papers')['skills'], 'Legacy role Skill migration')
             assert previous.read_bytes() == migrated.read_bytes()
             assert (registry.parent / 'skill-library/migrated/study/dormant-guide/SKILL.md').read_bytes() == dormant.read_bytes()
             assert 'pdf-paper-reading' in cowork.roleDetails('papers')['skills']
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
             assert not cowork.saveInstance('', 'study', 'Study Buddy', str(workspace))
 
             # Both widgets work before a provider or model has been selected.
@@ -244,12 +243,13 @@ def test():
 
             assert not cowork.saveInstance('', 'ocr', 'Quick OCR', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
-            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'local-image-ocr', 'skill-creator'}
+            ocr_skills = {'local-image-ocr', 'complex-document-ocr', 'skill-creator'}
+            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == ocr_skills
             record = backend._view
             record.provider = record.model = 'fixture'
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Quick OCR Pi resources')
-            assert {skill['name'] for skill in record.resources['skills']} == {'local-image-ocr', 'skill-creator'}
+            assert {skill['name'] for skill in record.resources['skills']} == ocr_skills
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
             assert 'analyze_image' in record.resources['tools']
@@ -288,7 +288,7 @@ def test():
             names = {row['name'] for row in prop(skills_widget, 'skills')}
             assert 'standard-guide' in names and 'private-guide' not in names
             assert not names.intersection({'evidence-citations', 'office-artifacts', 'pdf-paper-reading',
-                                           'document-to-action-items', 'local-image-ocr'})
+                                           'document-to-action-items', 'local-image-ocr', 'complex-document-ocr'})
             assert backend.addAttachments(attachment)
             assert backend._view.attachments[0]['data']
             assert not (workspace / '.umeko/quick-ocr').exists()

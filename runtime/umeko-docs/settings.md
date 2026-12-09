@@ -19,7 +19,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `coworkEnabled` | `false` | 在侧栏显示 Cowork，按角色管理不同目录的任务。 |
+| `coworkEnabled` | `true` | 在侧栏显示 Cowork，按角色管理不同目录的任务。已有的关闭设置会保留。 |
 | `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
 | `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
