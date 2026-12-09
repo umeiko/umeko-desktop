@@ -101,7 +101,7 @@ async function readVideoResult(response, signal, onUpdate, language) {
   }
 }
 
-export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, onDelivery = () => {}} = {}) {
+export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}} = {}) {
   return pi => {
     const audioSelection = generationSelection(getConfig(), "transcription");
     if (audioSelection && !getConfig().remoteWorkspace) {
@@ -157,9 +157,13 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       ["image", "image_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
         size: optionalString(64), count: Type.Optional(Type.Integer({minimum: 1, maximum: 10})),
         format: formats(["png", "jpeg", "webp"]), output_filename: filename})],
-      ["speech", "voice_gen", Type.Object({text: Type.String({minLength: 1, maxLength: 32000}),
+      ["speech", "voice_gen", Type.Object({text: Type.Optional(Type.String({minLength: 1, maxLength: 32000, description: "Required for synthesis. Omit for config."})),
         voice: optionalString(120), format: formats(["mp3", "opus", "aac", "flac", "wav", "pcm"]),
-        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})), output_filename: filename})],
+        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})), output_filename: filename,
+        config: Type.Optional(Type.Object({voice: Type.Optional(Type.String({maxLength: 200}))}, {
+          additionalProperties: false,
+          description: "Use {} to list the current model's voices and default. Use {voice: voiceId} to save a default voice. An empty voice selects the provider default when supported. Send config by itself.",
+        }))})],
       ["video", "video_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
         seconds: Type.Optional(Type.String({pattern: "^[1-9][0-9]*$"})),
         size: Type.Optional(Type.String({pattern: "^[1-9][0-9]*x[1-9][0-9]*$"})), output_filename: filename})],
@@ -179,12 +183,22 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           promptSnippet: "Synthesize speech or read text aloud with the configured voice provider and deliver playable audio in chat.",
           promptGuidelines: [
             "Use voice_gen when the user asks to synthesize speech or read text aloud, including follow-up requests to synthesize another clip after an earlier command-line generation. Use the configured defaults unless the user requests overrides.",
+            "Use voice_gen with config: {} to list voices and the current default. Save a default with config: {voice: voiceId} when asked to switch. To use a voice for only one clip, pass it alongside text.",
             "For speech synthesis in chat, call voice_gen directly so Umeko can apply the user's permission mode, show progress and deliver the audio. If generation fails, report the tool error instead of silently calling the provider engine with a shell command.",
           ],
         } : {}),
         annotations: {readOnlyHint: false, destructiveHint: false}, parameters: toolParameters,
         async execute(id, params, signal, onUpdate, ctx) {
           signal?.throwIfAborted();
+          if (kind === "speech" && params.config !== undefined) {
+            if (Object.keys(params).length !== 1) throw new Error("Use config without synthesis arguments");
+            if (!requestVoiceConfig) throw new Error("Speech voice configuration requires Umeko Desktop");
+            const result = await requestVoiceConfig(params.config, signal);
+            if (!result.ok) throw new Error(result.error || "Speech voice configuration failed");
+            return {content: [{type: "text", text: JSON.stringify(result)}]};
+          }
+          if (kind === "speech" && (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32000))
+            throw new Error("text must be a nonempty string of at most 32000 characters");
           checkFilename(params.output_filename);
           if (kind === "video") {
             if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)

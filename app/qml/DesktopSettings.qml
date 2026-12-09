@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Column {
@@ -340,6 +341,113 @@ Column {
                 checked: backend.desktopSettings.composerSuggestions !== false
                 Accessible.name: I18n.t("推荐后续提问")
                 onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.composerSuggestions !== false }); backend.saveDesktopSettings(JSON.stringify({composerSuggestions:value})) }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        ColumnLayout {
+            width: parent.width; spacing: 12
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text {
+                    text: I18n.t("任务完成提示音")
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                    wrapMode: Text.Wrap; Layout.fillWidth: true
+                }
+                Toggle {
+                    objectName: "desktopTaskCompletionSoundToggle"
+                    checked: backend.desktopSettings.taskCompletionSoundEnabled === true
+                    Accessible.name: I18n.t("任务完成提示音")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(function() { return backend.desktopSettings.taskCompletionSoundEnabled === true })
+                        backend.saveDesktopSettings(JSON.stringify({taskCompletionSoundEnabled: value}))
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                ComboBox {
+                    id: completionSoundChoice
+                    objectName: "desktopTaskCompletionSoundChoice"
+                    Layout.fillWidth: true
+                    model: [
+                        {id: "beep", label: I18n.t("滴滴")},
+                        {id: "chime", label: I18n.t("叮咚")},
+                        {id: "bell", label: I18n.t("叮～")},
+                        {id: "smile", label: I18n.t("笑容")},
+                        {id: "custom", label: I18n.t("自定义")}
+                    ]
+                    textRole: "label"
+                    valueRole: "id"
+                    enabled: !backend.taskCompletionSoundState.selecting
+                    function syncSelection() { currentIndex = indexOfValue(backend.desktopSettings.taskCompletionSound) }
+                    onModelChanged: Qt.callLater(syncSelection)
+                    Component.onCompleted: syncSelection()
+                    Connections { target: backend; function onDesktopSettingsChanged() { completionSoundChoice.syncSelection() } }
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                    palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
+                    palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
+                    implicitHeight: Theme.control(38)
+                    Accessible.name: I18n.t("任务完成提示音")
+                    onActivated: {
+                        backend.saveDesktopSettings(JSON.stringify({taskCompletionSound: currentValue}))
+                        syncSelection()
+                    }
+                    background: Rectangle {
+                        radius: 8; color: Theme.surface
+                        border.color: completionSoundChoice.activeFocus ? Theme.accent : Theme.line
+                    }
+                    contentItem: Text {
+                        text: completionSoundChoice.displayText; font: completionSoundChoice.font; color: Theme.ink
+                        verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; leftPadding: 12; rightPadding: 30
+                    }
+                    indicator: Glyph {
+                        name: "chevron-down"; width: Theme.icon(14); height: width
+                        x: parent.width-width-12; y: (parent.height-height)/2; color: Theme.muted
+                    }
+                }
+                ActionButton {
+                    objectName: "desktopTaskCompletionSoundPreview"
+                    text: I18n.t("试听")
+                    enabled: !backend.taskCompletionSoundState.selecting
+                             && (backend.desktopSettings.taskCompletionSound !== "custom" || !!backend.taskCompletionSoundState.name)
+                    onClicked: backend.previewTaskCompletionSound()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: backend.desktopSettings.taskCompletionSound === "custom"
+                Text {
+                    objectName: "desktopTaskCompletionSoundFilename"
+                    Layout.fillWidth: true
+                    text: backend.taskCompletionSoundState.selecting ? I18n.t("正在导入提示音…")
+                          : backend.taskCompletionSoundState.name || I18n.t("MP3 或 WAV，最长 10 秒。")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+                ActionButton {
+                    objectName: "desktopTaskCompletionSoundFileButton"
+                    text: I18n.t(backend.taskCompletionSoundState.name ? "更换音频…" : "选择音频…")
+                    enabled: !backend.taskCompletionSoundState.selecting
+                    onClicked: completionSoundPicker.open()
+                }
+                FileDialog {
+                    id: completionSoundPicker
+                    objectName: "desktopTaskCompletionSoundPicker"
+                    title: I18n.t("选择任务完成提示音")
+                    nameFilters: ["MP3 / WAV (*.mp3 *.wav *.MP3 *.WAV)"]
+                    onAccepted: backend.selectTaskCompletionSound(selectedFile)
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!text
+                text: I18n.t(backend.taskCompletionSoundState.error)
+                wrapMode: Text.Wrap
+                color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
         }
     }

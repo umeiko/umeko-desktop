@@ -262,7 +262,9 @@ Column {
                 } }
             }
             GridLayout {
-                Layout.fillWidth: true; columns: width > 550 ? 2 : 1; columnSpacing: 16; rowSpacing: 10
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                columns: card.availableWidth >= Theme.control(240) * 2 + columnSpacing ? 2 : 1
+                columnSpacing: 16; rowSpacing: 10; uniformCellWidths: true
                 Repeater {
                     id: authFields
                     model: card.fields
@@ -272,11 +274,21 @@ Column {
                         property bool secret: modelData.secret
                         readonly property string value: field.text
                         function clear() { field.clear() }
-                        Layout.fillWidth: true; spacing: 7
-                        Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t(modelData.label); color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                        spacing: 0
+                        Text {
+                            id: fieldLabel
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t(modelData.label)
+                            color: Theme.ink; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap
+                        }
+                        Item { Layout.fillHeight: true; Layout.minimumHeight: 7 }
                         InputField {
                             id: field; objectName: "pluginAuth_" + card.modelData.id + "_" + fieldKey
-                            Layout.fillWidth: true; enabled: !card.activity.busy
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                            enabled: !card.activity.busy; clip: true
+                            Accessible.name: fieldLabel.text
                             text: modelData.value; echoMode: secret ? TextInput.Password : TextInput.Normal
                             placeholderText: secret && modelData.hasValue ? I18n.t("已保存，账号未变时留空可继续使用") : I18n.t("输入") + I18n.t(modelData.label)
                         }
@@ -298,13 +310,45 @@ Column {
                 }
             }
             Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!card.modelData.cardStatus; text: card.modelData.cardStatus || ""; color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                ActionButton { text: I18n.t("连接配置"); quiet: true; enabled: !card.activity.busy; onClicked: { root.currentId = card.modelData.id; configEditor.text = root.manager.configJson(root.currentId); configDialog.open() } }
-                ActionButton { visible: !root.setupMode; objectName: "refreshPluginModels_" + card.modelData.id; text: I18n.t("刷新模型"); quiet: true; enabled: !card.activity.busy; onClicked: root.manager.refreshModels(card.modelData.id) }
-                Item { Layout.fillWidth: true }
-                ActionButton { objectName: "cancelPluginLogin_" + card.modelData.id; text: I18n.t("取消登录"); quiet: true; visible: !!card.activity.loginCancellable; onClicked: root.manager.cancelLogin(card.modelData.id) }
-                ActionButton { objectName: "loginPlugin_" + card.modelData.id; text: card.activity.busy ? I18n.t("连接中…") : I18n.t("登录并刷新模型"); primary: true; enabled: !card.activity.busy; onClicked: { const id = card.modelData.id; const values = card.credentials(); card.clearSecrets(); root.manager.login(id, values) } }
+            GridLayout {
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                columns: card.availableWidth >= connectionActions.Layout.preferredWidth + loginActions.Layout.preferredWidth + columnSpacing ? 2 : 1
+                columnSpacing: 8; rowSpacing: 8
+                Flow {
+                    id: connectionActions
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    Layout.preferredWidth: connectionConfig.implicitWidth + (refreshModels.visible ? refreshModels.implicitWidth + spacing : 0)
+                    spacing: 8
+                    ActionButton {
+                        id: connectionConfig
+                        text: I18n.t("连接配置"); quiet: true; enabled: !card.activity.busy
+                        onClicked: { root.currentId = card.modelData.id; configEditor.text = root.manager.configJson(root.currentId); configDialog.open() }
+                    }
+                    ActionButton {
+                        id: refreshModels
+                        visible: !root.setupMode; objectName: "refreshPluginModels_" + card.modelData.id
+                        text: I18n.t("刷新模型"); quiet: true; enabled: !card.activity.busy
+                        onClicked: root.manager.refreshModels(card.modelData.id)
+                    }
+                }
+                Flow {
+                    id: loginActions
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    Layout.preferredWidth: signIn.implicitWidth + (cancelSignIn.visible ? cancelSignIn.implicitWidth + spacing : 0)
+                    spacing: 8; layoutDirection: Qt.RightToLeft
+                    ActionButton {
+                        id: signIn
+                        objectName: "loginPlugin_" + card.modelData.id
+                        text: card.activity.busy ? I18n.t("连接中…") : I18n.t("登录并刷新模型"); primary: true; enabled: !card.activity.busy
+                        onClicked: { const id = card.modelData.id; const values = card.credentials(); card.clearSecrets(); root.manager.login(id, values) }
+                    }
+                    ActionButton {
+                        id: cancelSignIn
+                        objectName: "cancelPluginLogin_" + card.modelData.id; text: I18n.t("取消登录")
+                        quiet: true; visible: !!card.activity.loginCancellable
+                        onClicked: root.manager.cancelLogin(card.modelData.id)
+                    }
+                }
             }
             Repeater {
                 model: card.cardFields

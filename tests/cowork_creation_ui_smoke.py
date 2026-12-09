@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import uuid
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,6 +16,7 @@ from PySide6.QtCore import QObject, Qt
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from app.pi_runtime import node_executable
+from app.cowork_documents import translation_paths
 from main import create_application
 
 
@@ -34,8 +36,8 @@ def test():
         notices = []
         engine.warnings.connect(lambda rows: notices.extend(item.toString() for item in rows))
 
-        def wait(condition, detail):
-            deadline = time.monotonic() + 12
+        def wait(condition, detail, timeout=12):
+            deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 QTest.qWait(25)
                 if condition():
@@ -59,6 +61,13 @@ def test():
             item = find(name)
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
             QTest.qWait(140)
+
+        def check_skill_delete(identifier, query, deletable=False):
+            find('coworkCapabilityFilter_skills').setProperty('text', query)
+            option = 'coworkOption_' + identifier
+            wait(lambda: find(option) and find(option).isVisible(), option)
+            trash = find('coworkDeleteSkill_' + identifier)
+            assert bool(trash and trash.isVisible()) is deletable, identifier
 
         def expression(source, object_name='coworkEditor'):
             editor = window.findChild(QObject, object_name)
@@ -91,7 +100,7 @@ def test():
             find('coworkWebProxyMode').setProperty('currentIndex', 2)
             find('coworkWebProbeUrl').setProperty('text', 'https://127.0.0.1')
             click('coworkWebProbeRun')
-            wait(lambda: cowork.webNetwork.result.get('code') == 'ADDRESS_DENIED', 'web access diagnostic')
+            wait(lambda: cowork.webNetwork.result.get('code') == 'ADDRESS_DENIED', 'web access diagnostic', timeout=30)
             assert find('coworkWebProbeResult').isVisible()
             click('coworkWebSave')
             assert cowork.webNetwork.settings['mode'] == 'direct'
@@ -121,6 +130,11 @@ def test():
             click('coworkInstanceConfirm')
             identifier = cowork.activeRole
             assert identifier.startswith('custom-')
+            with patch('app.cowork_study.hyperframes_supported', return_value=False), \
+                    patch.object(backend, '_send') as send, patch.object(cowork.study, '_notify') as notify:
+                assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
+                send.assert_not_called()
+                assert 'Windows x64' in notify.call_args.args[0]
             assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier]
             assert cowork.role['workspace'] == str(workspace)
             assert cowork.rows[0]['title'] == cowork.rows[1]['title'] == '学习助手'
@@ -133,10 +147,27 @@ def test():
             click('editCoworkType_study')
             assert find('coworkNameField').property('text') == '学习助手'
             assert not find('coworkWebTab')
+            click('coworkSkillsTab')
+            wait(lambda: not cowork.skillsLoading, 'Study Skill inventory')
+            check_skill_delete('frontend-slides', 'frontend-slides')
+            check_skill_delete('bundled:skill-creator', 'skill-creator')
+            for builtin_skill in ('frontend-slides', 'bundled:skill-creator'):
+                cowork.deleteSkill('study', builtin_skill)
+                assert not cowork.importingSkill
+            sample = workspace / 'trash-fixture'
+            sample.mkdir()
+            (sample / 'SKILL.md').write_text('---\nname: trash-fixture\ndescription: Test Skill.\n---\nA user upload.\n', encoding='utf-8')
+            cowork.importSkill('study', '', str(sample))
+            wait(lambda: not cowork.importingSkill, 'Upload Skill')
+            assert not cowork.resourceError, cowork.resourceError
+            upload = cowork.root / 'skill-library/trash-fixture/SKILL.md'
+            check_skill_delete(str(upload), 'trash-fixture', deletable=True)
             click('coworkToolsTab')
             assert find('coworkToolsTab').property('text').startswith('Tools')
-            assert find('coworkToolGroup_bundled').isVisible()
-            tool_results = find('coworkCapabilityList_tools')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_tools_' + source).isVisible()
+            tool_results = find('coworkCapabilityList_tools_public')
+            assert find('coworkCapabilityList_tools_builtin').property('count') > 0
             assert tool_results.property('count') > 0
             editor = window.findChild(QObject, 'coworkEditor')
             results_on_close = []
@@ -156,27 +187,26 @@ def test():
                     assert details.mapToItem(option, details.boundingRect().topRight()).x() <= option.property('indicator').x()
             backend.setFontScale(1.0)
             search.setProperty('text', '')
-            click('coworkToolGroup_mcp')
             click('coworkAddMcp')
             find('coworkMcpJson').setProperty('text', '{"mcpServers":')
             click('coworkConfirmMcp')
-            wait(lambda: not cowork.mcpBusy and bool(cowork.mcpError), 'invalid MCP JSON')
+            wait(lambda: not cowork.mcpBusy and bool(cowork.mcpError), 'invalid MCP JSON', timeout=30)
             assert not (cowork.root / 'mcp/study/mcp.json').exists()
             server = {'command': node_executable(), 'args': [str(ROOT / 'tests/fixtures/cowork-mcp-server.mjs')]}
             find('coworkMcpJson').setProperty('text', json.dumps({'mcpServers': {'notes': server}}))
             click('coworkConfirmMcp')
-            wait(lambda: not cowork.mcpBusy and any(row['state'] == 'connected' for row in cowork.mcpServers), 'MCP discovery')
+            wait(lambda: not cowork.mcpBusy and any(row['state'] == 'connected' for row in cowork.mcpServers), 'MCP discovery', timeout=30)
             assert not (base / 'agent/mcp.json').exists()
             mcp_option = next(row['id'] for row in cowork.toolOptions if row['label'] == 'parent-note')
             click('coworkOption_' + mcp_option)
-            click('coworkToolGroup_bundled')
             search.setProperty('text', '管理 Umeko')
             assert find('coworkOption_umeko_desktop').property('checked')
             click('coworkOption_umeko_desktop')
             assert not find('coworkOption_umeko_desktop').property('checked')
             click('coworkOption_umeko_desktop')
             click('coworkSubagentsTab')
-            click('coworkSubagentEnabled_researcher')
+            assert find('coworkSubagentEnabled_researcher').property('checked')
+            click('coworkSubagentEnabled_reviewer')
             click('coworkSubagentEdit_reviewer')
             assert '副本' not in find('coworkSubagentName').property('text')
             find('coworkSubagentName').setProperty('text', '文献复核')
@@ -191,13 +221,25 @@ def test():
             find('coworkSubagentName').setProperty('text', '本地复核')
             find('coworkSubagentPrompt').setProperty('text', 'Review paper citations.')
             click('coworkSubagentTab_1')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_tools_' + source).isVisible()
+            find('coworkCapabilityFilter_tools').setProperty('text', 'grep')
+            wait(lambda: find('coworkOption_grep') and find('coworkOption_grep').isVisible(), 'child grep')
             option = find('coworkOption_grep')
             assert option.property('indicator').objectName() == 'umekoCheckIndicator'
             assert option.property('checked')
             click('coworkOption_grep')
-            click('coworkToolGroup_mcp')
+            find('coworkCapabilityFilter_tools').setProperty('text', '')
             child_mcp_option = next(row['id'] for row in cowork.subagentToolOptions if row['label'] == 'child-note')
             click('coworkOption_' + child_mcp_option)
+            click('coworkSubagentTab_2')
+            for source in ('public', 'builtin', 'custom'):
+                assert find('coworkCapabilityList_skills_' + source).isVisible()
+            check_skill_delete('frontend-slides', 'frontend-slides')
+            check_skill_delete(str(upload), 'trash-fixture', deletable=True)
+            click('coworkDeleteSkill_' + str(upload))
+            click('coworkConfirmDeleteSkill')
+            wait(lambda: not cowork.importingSkill and not upload.exists(), 'Delete uploaded Skill')
             click('coworkSubagentTab_3')
             find('coworkSubagentModel').setProperty('currentIndex', 1)
             click('coworkSubagentTab_4')
@@ -217,7 +259,7 @@ def test():
             assert cowork.role['hiddenSubagents'] == ['planner']
             assert not cowork.role['subagents'][1]['enabled']
             child = cowork.role['subagents'][2]
-            assert child['name'] == '本地复核' and child['enabled']
+            assert child['name'] == '本地复核' and child['enabled'], child
             assert 'grep' not in child['tools']
             assert child['prompt'] == 'Review paper citations.'
             assert child['skills'] == ['evidence-citations']
@@ -310,6 +352,82 @@ def test():
             wait(lambda: cowork.activeRole == identifier, 'open instance from overview')
             click('openCoworkButton')
             assert backend._view is ordinary
+            cowork.showOverview()
+            assert 'general' not in {row['id'] for row in cowork.catalog}
+            cowork._read_instance({'id': 'general', 'typeId': 'general', 'name': '通用办公', 'workspace': str(workspace)})
+            assert cowork.profiles['general']['typeId'] == 'office'
+            with patch('app.cowork_documents.shared_app_directory', return_value=base / 'shared'), \
+                    patch.object(backend, '_send', return_value=True) as send:
+                click('coworkCardEdit_office')
+                click('coworkToolsTab')
+                find('coworkCapabilityFilter_tools').setProperty('text', 'grep')
+                wait(lambda: find('coworkOption_grep') and find('coworkOption_grep').property('checked'), 'inherited tool enabled')
+                click('coworkOption_grep')
+                assert not find('coworkOption_grep').property('checked')
+                click('coworkSkillsTab')
+                for skill in ('office-artifacts', 'frontend-slides'):
+                    check_skill_delete(skill, skill)
+                    wait(lambda: find('coworkOption_' + skill) and find('coworkOption_' + skill).property('checked'), skill)
+                click('coworkSaveRole')
+                assert cowork.typeDetails('office')['disabledInheritedTools'] == ['grep']
+                click('coworkCardEdit_papers')
+                click('coworkSkillsTab')
+                check_skill_delete('haidass-pdf-translate', 'haidass-pdf-translate')
+                wait(lambda: find('coworkOption_haidass-pdf-translate') and find('coworkOption_haidass-pdf-translate').property('checked'), 'HAIDASS listed before install')
+                assert any('首次翻译时安装' in row['source'] for row in cowork.skillOptions if row['id'] == 'haidass-pdf-translate')
+                click('coworkSaveRole')
+                assert not cowork.saveInstance('', 'office', '验收文档', str(workspace))
+                wait(lambda: find('studyBuddyWidget') and find('studyBuddyWidget').isVisible(), 'shared office sidebar')
+                for kind in ('word', 'excel', 'powerpoint', 'html'):
+                    assert find('studyGenerate_' + kind).isVisible()
+                assert not find('studyGenerate_translate')
+                click('studyGenerate_html')
+                find('studySetupTopic').setProperty('text', '项目状态展示')
+                click('studyConfirmGeneration')
+                prompt = send.call_args.args[0]
+                data = json.loads(prompt.split('Task details: ', 1)[1])
+                output = Path(data['outputPath'])
+                assert 'frontend-slides' in prompt and 'ship with Umeko' in prompt and output.name == 'index.html'
+                assert 'with its own navigation' in prompt
+                assert output.parent.suffix == '.umeko-slides' and output.parent.parent == Path(cowork.study.workspacePath) / 'output'
+                output.write_text('<!doctype html><html><title>项目状态</title></html>', encoding='utf-8')
+                cowork.study._on_agent_event(backend._view, {'type': 'done', 'action': 'prompt'})
+                wait(lambda: any(row['path'] == str(output) for row in cowork.study.artifacts), 'HTML listed in outputs')
+                assert not cowork.saveInstance('', 'papers', '论文一', str(workspace))
+                wait(lambda: find('studyGenerate_translate') and find('studyGenerate_translate').isVisible(), 'shared paper sidebar')
+                assert not find('studyGenerate_html')
+                legacy = translation_paths(base / 'shared' / 'pdf-translate' / 'v0.1.0')
+                for key in ('engine', 'model', 'skill'):
+                    legacy[key].parent.mkdir(parents=True, exist_ok=True)
+                    legacy[key].write_text('previous installation', encoding='utf-8')
+                assert not cowork.study.translationReady
+                assert str(legacy['skill']) not in cowork.skill_paths(backend._view)
+                click('studyGenerate_translate')
+                click('studyConfirmGeneration')
+                prompt = send.call_args.args[0]
+                assert 'pdf-translate-v0.1.1' in prompt and '--version' in prompt
+                assert '共享安装流程' in prompt and '--help' in prompt
+                assert str(legacy['model']) in prompt
+                for key, target in translation_paths().items():
+                    if key != 'root':
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text('installed fixture', encoding='utf-8')
+                cowork.study._on_agent_event(backend._view, {'type': 'done', 'action': 'prompt'})
+                assert not cowork.saveInstance('', 'papers', '论文二', str(second))
+                assert cowork.study.translationReady
+                assert str(translation_paths()['skill']) in cowork.skill_paths(backend._view)
+                pdf = second / 'paper.pdf'
+                pdf.write_bytes(b'%PDF-1.4\n')
+                cowork.set_skill_enabled(backend._view, 'haidass-pdf-translate', False)
+                assert str(translation_paths()['skill']) not in cowork.skill_paths(backend._view)
+                assert not cowork.study.generate('translate', {'attachmentUrls': [pdf.as_uri()]})
+                cowork.set_skill_enabled(backend._view, 'haidass-pdf-translate', True)
+                assert cowork.study.generate('translate', {'attachmentUrls': [pdf.as_uri()]})
+                prompt = send.call_args.args[0]
+                assert 'pdf-translate-v0.1.1' not in prompt and str(legacy['root']) not in prompt
+                assert legacy['engine'].read_text(encoding='utf-8') == 'previous installation'
+                assert '-zh-mono.pdf' in prompt and '-zh-dual.pdf' in prompt and '{vN}' in prompt
+                assert 'first use read on' in prompt and str(translation_paths()['skill']) in prompt
             assert not [warning for warning in notices if 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:

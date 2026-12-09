@@ -6,8 +6,19 @@ import "theme.js" as Colors
 
 SectionCard {
     id: root
-    readonly property var choices: [{id:"white",name:I18n.t("纯白"),base:"white"},{id:"light",name:I18n.t("草绿"),base:"light"},{id:"dark",name:I18n.t("深色"),base:"dark"},{id:"yanami",name:I18n.t("海盐蓝"),base:"yanami"}].concat(backend.customThemes)
-    FileDialog { id: picker; title: I18n.t("导入主题"); nameFilters: [I18n.t("Umeko 主题 (*.umeko-theme.json *.json)")]; onAccepted: backend.importTheme(selectedFile.toString()) }
+    readonly property var choices: [
+        {id: "white", name: I18n.t("纯白"), base: "white"},
+        {id: "light", name: I18n.t("草绿"), base: "light"},
+        {id: "dark", name: I18n.t("深色"), base: "dark"},
+        {id: "yanami", name: I18n.t("海盐蓝"), base: "yanami"},
+        {id: "lemon-yellow", name: I18n.t("柠檬黄"), base: "lemon-yellow"}
+    ].concat(backend.customThemes)
+    FileDialog {
+        id: picker
+        title: I18n.t("导入主题")
+        nameFilters: [I18n.t("Umeko 主题 (*.umeko-theme.json *.json *.zip)")]
+        onAccepted: backend.importTheme(selectedFile.toString())
+    }
     CharacterDialog { id: characterDialog }
     ColumnLayout {
         width: parent.width; spacing: 18
@@ -17,7 +28,11 @@ SectionCard {
             Item { Layout.fillWidth: true }
             ActionButton { objectName: "chooseCharacterButton"; glyph: "user"; text: I18n.t("主角色"); quiet: true; hint: I18n.t("当前角色") + " · " + I18n.t(backend.characterStyle.name); onClicked: characterDialog.open() }
             ActionButton { objectName: "copyThemePrompt"; glyph: "copy"; text: I18n.t("制作提示词"); quiet: true; hint: I18n.t("复制完整格式、示例与制作提示词"); onClicked: backend.copyThemePrompt() }
-            ActionButton { objectName: "importThemeButton"; glyph: "plus"; text: I18n.t("导入主题"); onClicked: picker.open() }
+            ActionButton {
+                objectName: "importThemeButton"; glyph: "plus"; text: I18n.t("导入主题")
+                enabled: !backend.chatWallpaper.draft.busy
+                onClicked: picker.open()
+            }
         }
         GridLayout {
             Layout.fillWidth: true; columns: width < 640 ? 2 : 4; columnSpacing: 20; rowSpacing: 18

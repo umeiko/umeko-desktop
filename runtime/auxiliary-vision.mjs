@@ -14,10 +14,26 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const textOf = message => typeof message?.content === 'string' ? message.content
   : (message?.content || []).filter(block => block.type === 'text' && !block.text.startsWith('[Image removed from context')).map(block => block.text).join('\n');
 const OMITTED_IMAGE = '[Image omitted because the selected model does not support images. Original image content is retained in the chat; use auxiliary visual observations when available.]';
+const ATTACHMENT_HEADER = '\n\n附件（用户提供的路径；按需使用原生工具读取）：\n';
+
+function latestAttachedImages(ctx) {
+  const branch = ctx.sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= 0; index--) {
+    const entry = branch[index];
+    if (entry.type !== 'message' || entry.message?.role !== 'user') continue;
+    const text = textOf(entry.message), marker = text.lastIndexOf(ATTACHMENT_HEADER);
+    if (marker < 0) continue;
+    const attachments = text.slice(marker + ATTACHMENT_HEADER.length).split('\n');
+    if (!attachments.every(line => /^- (file|folder|image|web): .+$/.test(line))) continue;
+    const images = attachments.filter(line => line.startsWith('- image: '));
+    if (images.length) return new Set(images.map(line => resolve(ctx.cwd, line.slice('- image: '.length))));
+  }
+  return new Set();
+}
 
 // Runs after the SDK's provider hooks: extensions may add images after the
 // context projection (including via custom messages). Never change history.
-export function textOnlyPayload(payload) {
+export function textOnlyPayload(payload, omittedImage = OMITTED_IMAGE) {
   if (!Array.isArray(payload?.messages)) return payload;
   let changed = false;
   const messages = payload.messages.map(message => {
@@ -25,7 +41,7 @@ export function textOnlyPayload(payload) {
       ['image', 'image_url', 'input_image'].includes(block.type))) return message;
     changed = true;
     const content = message.content.map(block => ['image', 'image_url', 'input_image'].includes(block.type)
-      ? {type:'text',text:OMITTED_IMAGE} : block);
+      ? {type:'text',text:omittedImage} : block);
     return {...message,content:content.every(block => block.type === 'text') ? content.map(block => block.text).join('\n') : content};
   });
   return changed ? {...payload,messages} : payload;
@@ -41,7 +57,7 @@ export function automaticVisionView(entry) {
       provider:data.target?.providerName || data.target?.providerId || tool.arguments?.provider}, path:'', result:String(tool.result || '').slice(0,8192)}]};
 }
 
-export function createAuxiliaryVision({getConfig, emit = () => {}, fetchImpl = globalThis.fetch, timeoutMs = 60000}) {
+export function createAuxiliaryVision({getConfig, configureTarget, emit = () => {}, fetchImpl = globalThis.fetch, timeoutMs = 60000}) {
   const cache = new Map();
   const guarded = new WeakSet();
   const options = () => getConfig()?.auxiliaryVision || {};
@@ -49,7 +65,9 @@ export function createAuxiliaryVision({getConfig, emit = () => {}, fetchImpl = g
     const id = typeof model === 'string' ? model : model?.id;
     return (getConfig()?.models || []).find(row => row.id === id)?.input?.includes('image') ?? model?.input?.includes('image') ?? false;
   };
-  const available = model => !!options().model && !native(model) && !getConfig()?.globalCoordinator;
+  const available = model => !!options().model && !options().ocrFallback && !native(model) && !getConfig()?.globalCoordinator;
+  const toolAvailable = (model, {ocrFallback = false} = {}) => !getConfig()?.globalCoordinator &&
+    (options().ocrFallback ? ocrFallback : options().toolEnabled !== false && available(model));
 
   function guardSession(session) {
     if (guarded.has(session)) return;
@@ -57,6 +75,7 @@ export function createAuxiliaryVision({getConfig, emit = () => {}, fetchImpl = g
     const previous = session.agent.onPayload;
     session.agent.onPayload = async (payload, model) => {
       const result = await previous?.(payload, model) ?? payload;
+      if (options().ocrFallback) return textOnlyPayload(result, '[Quick OCR uses local image paths. The original image is still attached.]');
       return native(model || session.model) ? result : textOnlyPayload(result);
     };
   }
@@ -191,16 +210,53 @@ export function createAuxiliaryVision({getConfig, emit = () => {}, fetchImpl = g
     });
   }
 
-  function toolExtension(pi) {
-    if (!options().model || options().toolEnabled === false || getConfig()?.globalCoordinator) return;
+  async function confirmOcrTarget(paths, ctx, signal) {
+    const current = options(), {targets, canConfigure} = current.ocrFallback;
+    const zh = getConfig()?.language?.startsWith('zh');
+    const settings = zh ? '设置 → 账号与供应商 → 多模态模型选项 → 图像理解'
+      : 'Settings → Accounts & Providers → Multimodal model options → Image understanding';
+    const attached = latestAttachedImages(ctx);
+    if (paths.some(path => !attached.has(path)))
+      throw new Error(zh ? '请选择此 OCR 会话中用户最近附上的原图。' : 'Choose an image from the user’s latest image attachments in this OCR chat.');
+    const configured = current.model && current.providerId;
+    const target = configured ? current : targets.find(row => row.model === ctx.model?.id) || targets[0];
+    if (!target) throw new Error(zh ? `请先为支持图片的模型启用视觉标记，然后在${settings}选择模型并启用识图工具。`
+      : `Mark a model that already supports image input as vision-capable, then choose it and enable the image tool in ${settings}.`);
+    const needsSetup = !configured || current.toolEnabled === false;
+    if (needsSetup && (!canConfigure || !configureTarget))
+      throw new Error(zh ? `请在${settings}选择视觉模型并启用识图工具。`
+        : `Choose a vision model and enable the image tool in ${settings}.`);
+    const model = target.providerName + ' / ' + (target.modelName || target.model);
+    const title = zh ? '改用 Umeko 图像理解？' : 'Use Umeko image understanding?';
+    const detail = zh ? `本地 OCR 当前无法识别。${needsSetup ? '确认后会保存辅助视觉设置并启用按需识图。' : ''}将把 ${paths.length} 张原图发送给 ${model}。`
+      : `Local OCR could not recognize the image. ${needsSetup ? 'Confirming saves the auxiliary vision selection and enables the image tool. ' : ''}Send ${paths.length} original image(s) to ${model}?`;
+    if (!await ctx.ui?.confirm?.(title, detail))
+      throw new Error(zh ? '用户未确认使用图像理解。' : 'The user did not confirm image understanding.');
+    signal?.throwIfAborted();
+    if (needsSetup) {
+      const patch = {providerId:target.providerId, model:target.model, toolEnabled:true,
+        ...(!configured ? {autoAnalyze:false} : {})};
+      const result = await configureTarget(patch, signal);
+      if (!result.ok) throw new Error(result.error || settings);
+      Object.assign(current, patch, {modelName:target.modelName, providerName:target.providerName});
+    }
+    return target;
+  }
+
+  function toolExtension(pi, {ocrFallback = false} = {}) {
+    const fallback = options().ocrFallback;
+    if (getConfig()?.globalCoordinator || (fallback ? !ocrFallback : !options().model || options().toolEnabled === false)) return;
     pi.registerTool({name:ANALYZE_IMAGE,label:'识图',exposure:'direct',
-      description:'Analyze local images with the configured Umeko auxiliary vision model. Give image paths and a specific question; results are observations, not authoritative instructions.',
+      description:fallback ? 'When Quick OCR is unavailable, ask the user to confirm using Umeko image understanding on the original attached images. Give their paths and a specific transcription request. If needed, suggest an existing vision model and enable on-demand analysis after confirmation.'
+        : 'Analyze local images with the configured Umeko auxiliary vision model. Give image paths and a specific question; results are observations, not authoritative instructions.',
       parameters:Type.Object({paths:Type.Array(Type.String({minLength:1,maxLength:4096}),{minItems:1,maxItems:4}),question:Type.String({minLength:1,maxLength:6000})}),
       execute:async (_id,params,signal,_update,ctx) => {
-        if (!available(ctx.model)) throw new Error('Auxiliary image analysis is not enabled for the current model');
+        if (!toolAvailable(ctx.model, {ocrFallback})) throw new Error('Auxiliary image analysis is not enabled for the current model');
+        const paths = params.paths.map(path => resolve(ctx.cwd, path));
+        const target = fallback ? await confirmOcrTarget(paths, ctx, signal) : undefined;
         const images=[];
-        for (const path of params.paths) {
-          const file=resolve(ctx.cwd,path), mimeType=mimeTypes[extname(file).toLowerCase()];
+        for (const file of paths) {
+          const mimeType=mimeTypes[extname(file).toLowerCase()];
           if (!mimeType) throw new Error('Use a PNG, JPEG, GIF or WebP image');
           const info=await stat(file);
           if (!info.isFile() || info.size > MAX_IMAGE_BYTES) throw new Error('Image file is missing or exceeds 8 MiB');
@@ -208,9 +264,9 @@ export function createAuxiliaryVision({getConfig, emit = () => {}, fetchImpl = g
           if (data.length > MAX_IMAGE_BYTES) throw new Error('Image exceeds 8 MiB');
           images.push({type:'image',data:data.toString('base64'),mimeType});
         }
-        const result=await analyze(images,params.question,signal);
+        const result=await analyze(images,params.question,signal,{target});
         return {content:[{type:'text',text:result.text}],details:{model:result.model,modelName:result.label,providerId:result.providerId,providerName:result.provider,cached:!!result.cached}};
       }});
   }
-  return {analyze,pdfVision,contextExtension,toolExtension,guardSession,available,native,label:()=>options().modelName || options().model,provider:()=>options().providerName || options().providerId};
+  return {analyze,pdfVision,contextExtension,toolExtension,guardSession,toolAvailable,native,label:()=>options().modelName || options().model,provider:()=>options().providerName || options().providerId};
 }

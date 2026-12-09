@@ -749,7 +749,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked) {
     }
     throw error;
   } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{}); await fsp.rmdir(lock).catch(()=>{});}
-  status('complete','安装完成，点击确定启动新版本。',1,outcome);
+  status('complete',job.language === 'en' ? 'Installation complete.' : '安装完成。',1,outcome);
 }
 
 async function cleanup(job, jobFile) {

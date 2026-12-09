@@ -52,6 +52,7 @@ export function coworkSubagentResources(profile) {
   const allowedTools = [...coworkSubagentTools(profile), "ask_parent", "notify_parent"];
   return {
     noExtensions: true,
+    additionalExtensionPaths: profile.extensionPaths || [],
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,

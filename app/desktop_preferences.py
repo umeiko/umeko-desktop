@@ -1,29 +1,44 @@
 """Desktop presentation policy, also readable before native browser libraries load."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from .data_location import resolve_data_location
 from .platform_support import legacy_data_directory
 from .subagent_admission import valid_subagent_limit
 
+COMPLETION_SOUND_PRESETS = ('beep', 'chime', 'bell', 'smile')
+COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': False, 'remoteWorkspaceEnabled': False,
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
-            'showVoiceInputButton': True, 'quickWakeEnabled': True}
+            'showVoiceInputButton': True, 'quickWakeEnabled': True,
+            'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
+            'taskCompletionSoundFile': ''}
+
+
+def custom_completion_sound_file(value):
+    if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}/[^/\\:\x00]+\.(?:mp3|wav)', value, re.IGNORECASE):
+        return value
+    return ''
 
 
 def normalize(value):
     value = value if isinstance(value, dict) else {}
     limit = value.get('subagentConcurrency')
     retention = value.get('backgroundJobLogRetentionHours')
+    sound = value.get('taskCompletionSound')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
+            'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
+            'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
+            'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
             'coworkEnabled': value.get('coworkEnabled') is True,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
@@ -34,18 +49,21 @@ def normalize(value):
 
 
 def validate_patch(value):
-    if not isinstance(value, dict) or set(value) - DEFAULTS.keys():
+    if not isinstance(value, dict) or set(value) - DEFAULTS.keys() or 'taskCompletionSoundFile' in value:
         raise ValueError('Unknown Umeko Desktop setting')
     if 'autoOpenSubmissions' in value and type(value['autoOpenSubmissions']) is not bool:
         raise ValueError('autoOpenSubmissions must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'powerShellEnabled',
-                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled'):
+                'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
+                'taskCompletionSoundEnabled'):
         if key in value and type(value[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):
         raise ValueError('webDisplay must be embedded or external')
+    if 'taskCompletionSound' in value and value['taskCompletionSound'] not in COMPLETION_SOUND_CHOICES:
+        raise ValueError('Unknown task completion sound')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
     if 'subagentConcurrency' in value and not valid_subagent_limit(value['subagentConcurrency']):

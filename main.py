@@ -101,6 +101,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         engine.rootContext().setContextProperty("installer", installer)
         engine.load(QUrl.fromLocalFile(str(root / "app/qml/Installer.qml")))
         if not engine.rootObjects(): raise RuntimeError("安装器界面加载失败")
+        app.aboutToQuit.connect(installer.cleanupOnQuit)
         QTimer.singleShot(0, installer.begin)
         return app, engine, installer
     controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
@@ -151,6 +152,11 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         raise RuntimeError("QML 界面加载失败")
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
+    from app.presentation_pause import PresentationPause
+    controller._presentation_pause = PresentationPause(app)
+    controller._presentation_pause.attach(engine.rootObjects()[0])
+    controller._presentation_pause.pausedChanged.connect(controller.setPresentationPaused)
+    app.aboutToQuit.connect(controller._presentation_pause.close)
     app.aboutToQuit.connect(controller.close)
     from app.tray import TrayController
     controller._system_tray = TrayController(engine.rootObjects()[0], QIcon(str(root / "app/icons/app.png")), controller)

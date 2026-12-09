@@ -17,7 +17,7 @@ export const coordinatorNativeTools = value => Array.isArray(value)
 let instanceDocs;
 export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('./umeko-docs/', import.meta.url));
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
-  topics:{plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
+  topics:{plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
 export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use umeko_desktop help for desktop management you need to look up. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
@@ -114,7 +114,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
             speechSignal.throwIfAborted();
             const result = await this.request('desktop_pet.send_to_user', {text, binding:getPetAssistantBinding()}, speechSignal);
             if (result.ok !== false && result.status === 'shown') {
-              const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(14000,result.reading_ms)) : 1800;
+              const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(16000,result.reading_ms)) : 1800;
               await waitForSpeech(duration,speechSignal);
             }
             return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false};
@@ -142,7 +142,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
-        description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help to look up desktop operations, and widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
+        description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
         execute: async (id, params, signal, onUpdate, ctx) => {

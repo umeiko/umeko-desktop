@@ -3,8 +3,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 from app.storage import Store
 
+from app.theme_packages import prepare_theme_package
 from app.themes import normalize_theme, read_theme, theme_library
 
 
@@ -49,6 +51,20 @@ class ThemesTest(unittest.TestCase):
         text = (Path(__file__).parents[1]/'app/theme-prompt.txt').read_text(encoding='utf-8')
         example = json.JSONDecoder().raw_decode(text[text.index('{'):])[0]
         self.assertEqual(normalize_theme(example)['base'],'dark')
+
+    def test_theme_zip_rejects_paths_duplicates_and_unknown_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / 'wallpaper.zip'
+            for names in (('../image.png',), ('image.png', 'IMAGE.PNG'), ('image.png', 'other.txt')):
+                with self.subTest(names=names):
+                    with ZipFile(bundle, 'w') as archive:
+                        archive.writestr('theme.json', json.dumps(self.theme))
+                        for name in names:
+                            archive.writestr(name, b'fixture')
+                    with self.assertRaises(ValueError):
+                        prepare_theme_package(bundle, root / 'stage')
+            self.assertFalse((root / 'stage').exists())
 
 
 if __name__ == '__main__': unittest.main()

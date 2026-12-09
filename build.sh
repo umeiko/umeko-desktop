@@ -17,6 +17,7 @@ if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-metho
 .venv/bin/python scripts/bundle_node.py
 .venv/bin/python scripts/build-command-host.py
 .venv/bin/python scripts/build-system-snapshot.py
+.venv/bin/python scripts/build-pet-speech.py
 .venv/bin/python prepare_runtime.py
 .venv/bin/python scripts/fetch-search-tools.py
 if [[ "$(uname -s)" == Linux ]]; then
@@ -31,7 +32,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python build_icons.py
 extra=()
 if [[ "$(uname -s)" == Darwin ]]; then
     extra+=(--icon app/icons/app.icns --osx-bundle-identifier io.github.umeiko.umeko-desktop --hidden-import keyring.backends.macOS --add-binary "build/notification-runtime/libumeko_notifications.dylib:notification-runtime")
+    extra+=(--add-binary "build/pet-speech/libumeko_pet_speech.dylib:pet-speech")
 else
+    extra+=(--add-binary "build/pet-speech/libumeko_pet_speech.so:pet-speech")
     extra+=(--add-binary "build/input-method/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so:PySide6/Qt/plugins/platforminputcontexts" --hidden-import PySide6.QtDBus)
     extra+=(--hidden-import keyring.backends.SecretService --hidden-import keyring.backends.kwallet)
 fi
