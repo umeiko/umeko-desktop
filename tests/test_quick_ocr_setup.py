@@ -1,9 +1,16 @@
-"""Check that Cowork routes OCR through the pinned standalone releases."""
+"""Check that new and existing Cowork roles route OCR through standalone releases."""
+import json
+import os
 from pathlib import Path
 import re
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from app.cowork_catalog import BUILTINS
+from PySide6.QtCore import QCoreApplication
+from app.cowork_catalog import BUILTINS, LEGACY_QUICK_OCR_PROMPTS, QUICK_OCR_PROMPT
+from app.controller import Controller
+from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / 'cowork-skills'
@@ -22,6 +29,50 @@ class QuickOcrTests(unittest.TestCase):
         self.assertIn('complex-document-ocr/SKILL.md', quick)
         self.assertIn('--model-dir', quick)
         self.assertIn('--mmproj', complex_ocr)
+
+    def test_upgrade_of_saved_ocr_roles_and_prompt_conflicts(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        custom = 'Use concise bullet points. For OCR, set up Python 3.12 with pip.'
+        legacy = next(iter(LEGACY_QUICK_OCR_PROMPTS))
+        cases = [
+            ('types', legacy, False, QUICK_OCR_PROMPT, True),
+            ('roles', legacy, False, QUICK_OCR_PROMPT, True),
+            ('types', custom, False, custom, True),
+            ('types', custom, True, custom, False),
+        ]
+        for registry_key, saved_prompt, migrated, expected_prompt, complex_enabled in cases:
+            with self.subTest(registry_key=registry_key, migrated=migrated, custom=saved_prompt == custom), tempfile.TemporaryDirectory() as temp:
+                profile = Path(temp).resolve()
+                with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(profile), 'PI_OFFLINE': '1'}):
+                    store = Store(profile)
+                    store.data['agent']['agentDir'] = str(profile / 'agent')
+                    store.save()
+                    registry = profile / 'cowork' / 'roles.json'
+                    registry.parent.mkdir()
+                    role = {'id': 'ocr', 'name': 'Quick OCR', 'context': 'files', 'prompt': saved_prompt,
+                            'tools': ['read', 'bash', 'powershell'], 'skills': ['local-image-ocr', 'bundled:skill-creator']}
+                    registry.write_text(json.dumps({registry_key: [role], 'instances': [], 'publicCapabilities': True,
+                                                     'nativeQuickOcr': migrated}), encoding='utf-8')
+                    backend = Controller(ROOT)
+                    try:
+                        cowork, record = backend.cowork, backend._view
+                        record.cowork = 'ocr-fixture'
+                        cowork.profiles[record.cowork] = cowork._instance(
+                            record.cowork, 'ocr', ('快速 OCR', 'Quick OCR'), str(profile))
+                        loaded = cowork.categories['ocr']
+                        self.assertEqual(loaded['prompt'], expected_prompt)
+                        payload = cowork.runtime_config(record, backend.store.data['agent'])
+                        instructions = payload['agent']['instructions']
+                        self.assertEqual(instructions.count(QUICK_OCR_PROMPT), 1)
+                        self.assertLessEqual(instructions.find(expected_prompt), instructions.find(QUICK_OCR_PROMPT))
+                        skills = {Path(path).parent.name for path in payload['cowork']['skillPaths']}
+                        self.assertIn('local-image-ocr', skills)
+                        self.assertEqual('complex-document-ocr' in skills, complex_enabled)
+                        cowork._save()
+                        self.assertTrue(json.loads(registry.read_text(encoding='utf-8'))['nativeQuickOcr'])
+                    finally:
+                        record.cowork = ''
+                        backend.close()
 
     def test_download_guide_points_to_one_pinned_release(self):
         guide = (SKILLS / 'local-image-ocr/references/haidass-release.md').read_text(encoding='utf-8')

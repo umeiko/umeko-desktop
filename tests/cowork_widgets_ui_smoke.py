@@ -101,14 +101,13 @@ def test():
         tools_widget = 'piManagerWidget'
         try:
             QTest.qWait(450)
-            assert not backend.desktopSettings['coworkEnabled']
-            assert not find('openCoworkButton').isVisible()
+            assert backend.desktopSettings['coworkEnabled']
+            assert find('openCoworkButton').isVisible()
             migrated = base / 'profile/cowork/skill-library/migrated/papers/legacy-guide/SKILL.md'
             wait(lambda: str(migrated) in cowork.roleDetails('papers')['skills'], 'Legacy role Skill migration')
             assert previous.read_bytes() == migrated.read_bytes()
             assert (registry.parent / 'skill-library/migrated/study/dormant-guide/SKILL.md').read_bytes() == dormant.read_bytes()
             assert 'pdf-paper-reading' in cowork.roleDetails('papers')['skills']
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
             assert not cowork.saveInstance('', 'study', 'Study Buddy', str(workspace))
 
             # Both widgets work before a provider or model has been selected.

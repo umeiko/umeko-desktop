@@ -56,6 +56,25 @@ SKILL_LABELS = {
     'document-to-action-items': ('从资料提取行动项', 'Document to action items', 'Nous Research · document-to-action-items'),
 }
 LEGACY_SKILLS = {'grounded-citations': 'evidence-citations', 'microsoft-office': 'office-artifacts', 'pdf': 'pdf-paper-reading'}
+LEGACY_QUICK_OCR_PROMPTS = frozenset((
+    'For an attached image, follow the local-image-ocr Skill. Prepare or reuse a local OCR environment as needed, '
+    'then transcribe the original image in this conversation. Pass image paths only to local OCR commands. '
+    'If there is no image, ask for one before setting up OCR.',
+    'For an attached image, follow the local-image-ocr Skill and run its read-only readiness check. '
+    'If setup is needed, first tell the user in chat to wait while local OCR components are prepared and that no '
+    're-upload is needed, then run setup. If ready, proceed silently. Transcribe the same original image in this '
+    'conversation. Pass image paths only to local OCR commands. If there is no image, ask for one without running setup.',
+    'Run the local-image-ocr readiness check for an attached image and use local OCR when ready. '
+    'If setup is needed, tell the user in chat that local OCR is being prepared and continue with the same image. '
+    'If no image is attached, ask for one first.',
+))
+QUICK_OCR_PROMPT = (
+    'Use only the verified standalone Haidass executables and model weights for local OCR. '
+    'This engine setup policy takes precedence over any legacy role instructions about Python, pip, uv, or RapidOCR. '
+    'Use the enabled local-image-ocr Skill for plain text. For tables, formulas, or page reading order, use the '
+    'separate Xiaomi OCR engine through complex-document-ocr when available. '
+    'If a compatible engine or required Skill is unavailable, report the blocker. Ask for an image before preparing OCR.'
+)
 
 CONTEXTS = {
     'chat': ('对话', 'Conversation'),
@@ -118,7 +137,7 @@ BUILTINS = [
            ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), (), 'files'),
     recipe('ocr', 'eye', 'amber', ('快速 OCR', 'Quick OCR'),
            ('从截图或照片中提取可复制的文字。', 'Extract copyable text from screenshots and photos.'),
-           'Use local-image-ocr for plain text and prepare its native engine on first use. When the requested output depends on tables, formulas, or page reading order, use the separate Xiaomi OCR capability described by complex-document-ocr when available. Ask for an image when none is attached.',
+           QUICK_OCR_PROMPT,
            [('提取这张图里的文字', 'Extract the text from this image'), ('把截图里的表格整理成 Markdown', 'Turn the table in this screenshot into Markdown')],
            ('read', 'bash', 'powershell'), ('local-image-ocr', 'complex-document-ocr'), 'files', image_paths_only=True),
     recipe('knowledge', 'layers', 'teal', ('知识库洞察', 'Knowledge insights'),
