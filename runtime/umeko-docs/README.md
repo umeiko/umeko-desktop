@@ -12,7 +12,7 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 - [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)
 - [Widget 插件：桌面面板与 Agent 交互](widget-plugins.md)
-- [制作、导入和切换主题](themes.md)
+- [制作和导入主题、生成与设置聊天背景](themes.md)（`help` 的 `themes` 主题）
 - [动画形象、角色资源和第三方形象包](characters.md)
 - [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)

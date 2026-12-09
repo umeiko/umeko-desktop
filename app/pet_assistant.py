@@ -8,6 +8,8 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, QTextBoundaryFinder
 
+from .model_groups import model_choices
+
 
 INSTRUCTIONS = '''你是 Umeko 的“悬浮小助手”，通过桌面小宠物陪伴用户。
 用户从桌宠输入框发来的消息以 (input from pet) 标记来源，是直接交给你的任务。处理这类任务、任务完成简报、提醒、计时器和其他宿主通知时，尽可能通过 send_to_user 回复，不在普通聊天里重复输出。只有用户直接在全局智能体聊天框中提问时，才可以在普通聊天中自由展开回答。
@@ -24,6 +26,7 @@ class PetAssistant(QObject):
         super().__init__(pet)
         self.pet, self.m, self.clock = pet, pet.manager, clock
         self.identifier = self.binding = self.signature = self.error = ''
+        self.model_notice_shown = False
         self.reminder_flight = None
         self.reminder_retry_at = 0.
         self.seen = OrderedDict()
@@ -67,6 +70,7 @@ class PetAssistant(QObject):
                 self.pending.clear(); self.overflow = 0
             self.identifier, self.signature = identifier, signature
             self.binding = uuid.uuid4().hex if identifier else ''
+            self.model_notice_shown = False
             self.pet.assistantSpeech.emit('')
             current = self.m.global_agents.records.get(identifier)
             if current: current.stale = True
@@ -157,8 +161,15 @@ class PetAssistant(QObject):
             return {'ok': False, 'status': 'binding_changed', 'error': '桌宠绑定已变化，请重新打开输入框'}
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
             return {'ok': False, 'status': 'invalid_text', 'error': '请输入 1–16000 字符的任务'}
+        bus = self.m.global_agents
         try:
-            result = self.m.global_agents.handle('send', {'id': identifier, 'text': text.strip()}, input_from_pet=True)
+            record = bus.ensure(identifier)
+            configured = any(route['id'] == record.model for route in model_choices(self.pet.b.gateway, include_hidden=True))
+            if not configured or bus.agents[identifier].get('quotaPaused'):
+                self.model_notice_shown = True
+                self.pet.assistantModelUnavailable.emit(not configured)
+                return {'ok': False, 'status': 'model_unavailable'}
+            result = bus.handle('send', {'id': identifier, 'text': text.strip()}, input_from_pet=True)
             return {'ok': True, **result}
         except (ValueError, OSError) as error:
             return {'ok': False, 'status': 'failed', 'error': str(error)}
@@ -190,7 +201,19 @@ class PetAssistant(QObject):
         return {'ok': True, 'status': 'shown', 'reading_ms': self.pet.speechDuration(text)}
 
     def completed(self, record, status):
-        if not self.enabled or status['elapsed'] <= 90 or record.cancelled or record.global_agent == self.identifier:
+        if not self.enabled or record.cancelled:
+            return
+        if record.global_agent == self.identifier:
+            if not self.owns(record):
+                return
+            if status['state'] == 'finished':
+                self.model_notice_shown = False
+            elif status['state'] == 'failed' and (record.action != 'widget-notify' or not self.model_notice_shown):
+                # A retried background reminder should only announce the outage once.
+                self.model_notice_shown = True
+                self.pet.assistantModelUnavailable.emit(False)
+            return
+        if status['elapsed'] <= 90:
             return
         run_id = record.key + ':' + str(record.prompt_started)
         if run_id in self.seen: return

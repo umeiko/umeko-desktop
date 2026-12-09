@@ -101,10 +101,12 @@ class WidgetTools:
         if record.global_agent:
             return (widget == 'scheduled-tasks' and tool['name'] == 'scheduled_task'
                     and manager.pet.assistant.owns(record))
-        if getattr(record, 'cowork', '') or getattr(record, 'terminal_owned', False):
+        if getattr(record, 'terminal_owned', False):
             return False
         meta = manager.b.store.data.get('sessionMeta', {}).get(record.id, {})
         if meta.get('pluginSession') or not manager.session_enabled_for(widget, record):
+            return False
+        if getattr(record, 'cowork', '') and not manager.b.cowork.allows_session_widget_tool(record, tool['name']):
             return False
         if include_pi_disabled:
             return True

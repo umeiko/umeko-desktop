@@ -472,6 +472,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        // Product configuration tools retain their own operation dispatch.
        if(name==='umeko_desktop'||name==='pi'||name==='pi_commands')return undefined;
        const input=event.input||{};
+       const voiceConfig=name==='voice_gen'&&input.config!==undefined;
+       if(voiceConfig&&input.config?.voice===undefined)return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};
@@ -490,10 +492,10 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const transfer=name==='remote_files'&&['upload','download'].includes(input.action);
        const recognition=name==='audio_recognition';
        const file=name==='write'||name==='edit'||!!patch||transfer||recognition;
-       const generation=name==='image_gen'||name==='voice_gen'||name==='video_gen';
+       const generation=name==='image_gen'||(name==='voice_gen'&&!voiceConfig)||name==='video_gen';
        const original=patch?[...patch.targets].map(([name,{absolute,canonical}])=>absolute===canonical?name:`${name} → ${canonical}`).join('\n'):
          shell?String(command??''):file?String(transfer?input.localPath??'':input.path??input.file_path??''):JSON.stringify(input);
-       let hit=(generation||recognition)&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
+       let hit=(generation||recognition||voiceConfig)&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
        if(shell)hit=await classify(original,context);
        else if(patch)hit=[...patch.targets.values()].flatMap(({absolute,canonical})=>[absolute,canonical])
          .map(target=>classifyPath(target,context)).find(Boolean)||null;
@@ -538,6 +540,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const reason=recognition ? (language==='zh'
          ? `使用 ${destination} 转写工作区中的音频文件。`
          : `Transcribe the workspace audio file using ${destination}.`)
+         : voiceConfig ? (language==='zh'
+         ? '更改 Umeko 的默认语音生成音色。' : 'Change the default speech generation voice in Umeko.')
          : generation ? (language==='zh'
          ? `将提示词或文本发送到 ${destination} 生成${name==='image_gen'?'图片':name==='video_gen'?'视频':'语音'}，可能产生费用。文件保存在当前工作目录，已有文件不会被覆盖。`
          : `Send the prompt or text to ${destination} to generate ${name==='image_gen'?'images':name==='video_gen'?'video':'speech'}; this may incur charges. Save files in the current workspace without overwriting existing files.`)

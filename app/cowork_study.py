@@ -19,12 +19,14 @@ from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from .document_preview import DocumentPreview, document_kind
+from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
+                               WORKSPACE_ROLES, document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
 from .platform_support import shared_app_directory
 from .static_preview import HTML_LIMIT
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
-from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, installed_hyperframes
+from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
 from .webview import configuration
 
@@ -144,6 +146,8 @@ class CoworkStudy(QObject):
         self.b = cowork.b
         self._states = OrderedDict()
         self._pending = {}
+        self._document_turns = {}
+        self._translation_installed = translation_ready(translation_paths())
         self._imports = {}
         self._refreshes = {}
         self._refresh_again = set()
@@ -172,7 +176,15 @@ class CoworkStudy(QObject):
     @Property(str, notify=changed)
     def instanceId(self):
         identifier = self.cowork.activeRole
-        return identifier if self.cowork.profiles.get(identifier, {}).get('typeId') == 'study' else ''
+        return identifier if self.cowork.profiles.get(identifier, {}).get('typeId') in WORKSPACE_ROLES else ''
+
+    @Property(str, notify=changed)
+    def workspaceType(self):
+        return self.cowork.profiles.get(self.instanceId, {}).get('typeId', '')
+
+    @Property(bool, notify=changed)
+    def translationReady(self):
+        return translation_ready(translation_paths())
 
     @Property(QObject, constant=True)
     def preview(self):
@@ -284,6 +296,14 @@ class CoworkStudy(QObject):
                 pass
         return ''
 
+    def document_workspace(self, record):
+        if self.cowork.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES:
+            try:
+                return self._workspace(record.cowork, record.workspace)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        return None
+
     def pdf_worker_command(self):
         entry = [] if getattr(sys, 'frozen', False) else [str(self.b.root / 'main.py')]
         return [sys.executable, *entry, '--umeko-study-pdf']
@@ -299,7 +319,7 @@ class CoworkStudy(QObject):
                     self._images.refresh(workspace)
                 if not (workspace / 'index.json').exists() and not self.importing:
                     legacy = self.cowork.root / 'study' / (self.instanceId + '.json')
-                    if legacy.is_file():
+                    if self.workspaceType == 'study' and legacy.is_file():
                         self._start_import(workspace, [], legacy)
                     else:
                         self._save(workspace, self._state(workspace))
@@ -403,7 +423,7 @@ class CoworkStudy(QObject):
 
     @Property(str, notify=changed)
     def generating(self):
-        job = self._pending.get(self.instanceId)
+        job = self._pending.get(self.instanceId) or self._document_turns.get(self.instanceId)
         return job['kind'] if job else ''
 
     @staticmethod
@@ -665,6 +685,9 @@ class CoworkStudy(QObject):
             return {**row, 'imageUrl': QUrl.fromLocalFile(str(path)).toString()}
         if path.suffix.lower() == '.mp4':
             return {**row, 'videoUrl': QUrl.fromLocalFile(str(path)).toString()}
+        if path.suffix.lower() == '.pdf' and self.b.webviewAvailable:
+            self._preview.load(str(path), 'pdf')
+            return {**row, 'pdfPreview': True}
         kind = 'xlsx' if path.suffix.lower() == '.xlsx' else document_kind(path)
         if kind:
             self._preview.load(str(path), kind)
@@ -689,10 +712,66 @@ class CoworkStudy(QObject):
     @Slot(str, 'QVariantMap', result=bool)
     def generate(self, kind, options):
         identifier, record = self.instanceId, self.b._view
-        if (not identifier or kind not in LABELS or identifier in self._pending or record.busy
+        if (not identifier or identifier in self._pending or identifier in self._document_turns or record.busy
                 or self.importing or self.refreshing or record.history_only):
             return False
+        if self.workspaceType in DOCUMENT_ROLES:
+            if kind not in (*DOCUMENT_ROLES[self.workspaceType], 'note'):
+                return False
+            return bool(self._current(lambda workspace: self._generate_document(workspace, record, kind, options)))
+        if kind not in LABELS:
+            return False
+        if kind == 'video' and not hyperframes_supported():
+            self._notify('演示视频的 HyperFrames 离线包目前支持 Windows x64',
+                         'The HyperFrames offline bundle for presentation video supports Windows x64')
+            return False
         return bool(self._current(lambda workspace: self._generate(workspace, identifier, record, kind, options)))
+
+    def _generate_document(self, workspace, record, kind, options):
+        skills = self.cowork.selected_skills(record) if self.b.desktopPlugins.skills_enabled(record) else []
+        if kind == 'translate' and TRANSLATOR_NAME not in skills:
+            self._notify('请在 Coworker 配置中启用 HAIDASS PDF Translate Skill', 'Enable the HAIDASS PDF Translate Skill in the Coworker settings')
+            return False
+        translator = translation_paths()
+        deployment = kind == 'translate' and not translation_ready(translator)
+        if deployment and any(turn['deployment'] for turn in self._document_turns.values()):
+            self._notify('另一个论文翻译实例正在部署引擎', 'Another Paper Translator is setting up the engine')
+            return False
+        try:
+            source_ids = options.get('sourceIds', [])
+            topic = options.get('topic', '')
+            if (not isinstance(source_ids, list) or any(not isinstance(key, str) for key in source_ids)
+                    or not isinstance(topic, str) or len(topic) > 8000):
+                raise ValueError('Invalid generation options')
+            files = [self._path(workspace, row) for row in self._state(workspace)['sources']
+                     if row['id'] in source_ids]
+            files.extend(self._local_files(options.get('attachmentUrls', [])))
+            files = list(dict.fromkeys(path for path in files if kind != 'translate' or path.suffix.lower() == '.pdf'))
+            if not files and not (deployment or kind != 'translate' and topic.strip()):
+                self._notify('请添加参考文件或填写要求', 'Attach references or enter instructions')
+                return False
+            data = {'instructions': topic.strip(), 'references': [str(path) for path in files]}
+            if kind == 'translate':
+                if files:
+                    data['outputDirectory'] = str(folder(folder(workspace, 'output'), 'translation-' + uuid4().hex[:10]))
+            else:
+                name = f'{kind}-{uuid4().hex[:10]}'
+                output = folder(workspace, 'reference' if kind == 'note' else 'output')
+                if kind == 'html' and FRONTEND_SLIDES_SKILL in skills:
+                    suffix, entry = PROJECTS['slides']
+                    data['outputPath'] = str(folder(output, name + suffix) / entry)
+                else:
+                    data['outputPath'] = str(output / (name + DOCUMENT_FORMATS.get(kind, '.md')))
+        except (OSError, TypeError, ValueError, RuntimeError):
+            self._notify('请检查生成选项和参考文件', 'Check the generation options and source files')
+            return False
+        identifier = record.cowork
+        self._document_turns[identifier] = {'record': record, 'kind': kind, 'deployment': deployment}
+        if not self.b._send(document_task_prompt(kind, data, translator, skills), use_composer=False):
+            self._document_turns.pop(identifier, None)
+            return False
+        self.changed.emit()
+        return True
 
     def _generate(self, workspace, identifier, record, kind, options):
         try:
@@ -755,8 +834,8 @@ class CoworkStudy(QObject):
         if kind == 'slides':
             frontend = self.cowork._frontend_slides(record)
             frontend_guidance = (
-                'Read the Frontend Slides skill at ' + json.dumps(str(frontend / 'SKILL.md'), ensure_ascii=False)
-                + ' for visual direction and offline PPTX reference extraction.\n'
+                f'{FRONTEND_SLIDES_GUIDANCE}\nRead the Frontend Slides skill at '
+                + json.dumps(str(frontend / 'SKILL.md'), ensure_ascii=False) + ' for visual direction.\n'
             ) if frontend else ''
             allowed_mcp = not self.b.store.data['agent'].get('safeMode')
             validation = allowed_mcp and 'mcp__study_frontend_slides__validate_slide_html' in tools
@@ -868,6 +947,20 @@ class CoworkStudy(QObject):
             return
         if event_type not in ('done', 'exit'):
             return
+        document_turn = self._document_turns.get(identifier)
+        if document_turn and document_turn['record'] is record:
+            del self._document_turns[identifier]
+            self._refresh_after_turn(record)
+            self.changed.emit()
+        if self.cowork.profiles.get(identifier, {}).get('typeId') == 'papers':
+            ready = translation_ready(translation_paths())
+            if ready != self._translation_installed:
+                self._translation_installed = ready
+                self.cowork._invalidate_categories({'papers'})
+                self.cowork.resourcesChanged.emit()
+                self.changed.emit()
+        if document_turn and document_turn['record'] is record:
+            return
         if not job or record is not job['record']:
             action = event.get('action') if event_type == 'done' else record.action
             if action in ('prompt', 'resume-model', 'staged-continue'):
@@ -941,7 +1034,7 @@ class CoworkStudy(QObject):
                 *(artifact for artifact in previous['artifacts'] if artifact['path'] != row['path'])]})
 
     def _refresh_after_turn(self, record):
-        if self.b._closing or self.cowork.profiles.get(record.cowork, {}).get('typeId') != 'study':
+        if self.b._closing or self.cowork.profiles.get(record.cowork, {}).get('typeId') not in WORKSPACE_ROLES:
             return
         try:
             workspace = self._workspace(record.cowork, record.workspace)
@@ -1031,6 +1124,7 @@ class CoworkStudy(QObject):
 
     def close(self):
         self._pending.clear()
+        self._document_turns.clear()
         self._imports.clear()
         self._refreshes.clear()
         self._refresh_again.clear()

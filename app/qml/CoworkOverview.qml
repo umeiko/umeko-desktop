@@ -535,8 +535,9 @@ Rectangle {
                                         spacing: 6
 
                                         CapabilityChip {
-                                            visible: (typeCard.modelData.toolCount || 0) > 0
-                                            label: typeCard.modelData.toolCount + " Tools"
+                                            visible: !!typeCard.modelData.fullTools || (typeCard.modelData.toolCount || 0) > 0
+                                            label: typeCard.modelData.fullTools ? root.tr("主智能体工具", "Main agent tools")
+                                                : typeCard.modelData.toolCount + " Tools"
                                         }
                                         CapabilityChip {
                                             visible: (typeCard.modelData.skillCount || 0) > 0

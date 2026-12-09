@@ -15,9 +15,10 @@ ApplicationWindow {
     readonly property bool migrating: installer.migration === true
     readonly property bool settled: state === "complete" || state === "error"
     readonly property bool blocked: state === "blocked"
+    readonly property bool archiveError: Boolean(installer.status.archiveError)
     readonly property string statusText: {
         switch (state) {
-        case "complete": return installer.status.launchError || (migrating
+        case "complete": return installer.status.archiveError || installer.status.launchError || (migrating
             ? (english ? "Migration complete" : "迁移完成") : (english ? "Installed" : "安装完成"))
         case "blocked":
         case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
@@ -30,7 +31,7 @@ ApplicationWindow {
         }
     }
     onClosing: function(close) {
-        close.accepted = settled
+        close.accepted = settled && installer.prepareClose()
         if (blocked) installer.finish()
     }
     component InstallerButton: Button {
@@ -69,11 +70,11 @@ ApplicationWindow {
         Text {
             objectName: "installerStatus"
             text: window.statusText
-            Accessible.name: installer.status.message || text
+            Accessible.name: window.archiveError || installer.status.launchError ? text : installer.status.message || text
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap; textFormat: Text.PlainText
-            color: window.state === "error" || window.blocked ? "#b94d5b" : "#354862"
+            color: window.state === "error" || window.blocked || window.archiveError ? "#b94d5b" : "#354862"
             font.pixelSize: 14
         }
         ProgressBar {
@@ -98,12 +99,48 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
+            visible: installer.hasArchive === true
+            spacing: 4
+            CheckBox {
+                id: removeArchive
+                objectName: "deleteInstallerPackage"
+                text: window.english ? "Delete installer package" : "删除安装包"
+                font.pixelSize: 13
+                checked: false
+                onToggled: installer.setDeleteArchiveOnExit(checked)
+            }
+            ToolButton {
+                objectName: "revealInstallerPackage"
+                Accessible.name: window.english ? "Show installer package in file manager" : "在文件管理器中显示安装包"
+                ToolTip.text: Accessible.name
+                ToolTip.visible: hovered || activeFocus
+                ToolTip.delay: 500
+                hoverEnabled: true
+                Layout.preferredWidth: 26; Layout.preferredHeight: 26
+                padding: 6
+                background: Rectangle {
+                    radius: 5
+                    color: parent.down ? "#dfe9f8" : parent.hovered || parent.activeFocus ? "#eaf0f8" : "transparent"
+                }
+                contentItem: Image {
+                    source: "../icons/external-link.svg"
+                    fillMode: Image.PreserveAspectFit
+                    sourceSize.width: 14; sourceSize.height: 14
+                }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                onClicked: installer.revealArchive()
+            }
+        }
+        RowLayout {
+            Layout.alignment: Qt.AlignHCenter
             spacing: 12
             visible: window.settled || window.blocked
             InstallerButton {
                 objectName: "finishInstallationButton"
                 primary: !window.blocked
-                text: window.state === "complete" ? (window.english ? "Launch" : "启动")
+                text: window.state === "complete" && !installer.status.launched
+                      ? (window.migrating ? (window.english ? "Launch" : "启动")
+                                         : (window.english ? "Open Umeko" : "打开 Umeko"))
                       : installer.canReturn === true ? (window.english ? "Return to Umeko" : "返回 Umeko")
                       : (window.english ? "Close" : "关闭")
                 onClicked: installer.finish()

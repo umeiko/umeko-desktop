@@ -45,6 +45,16 @@
 
 图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
 
+## 用 voice_gen 查询和切换音色
+
+调用 `voice_gen` 时单独传入 `config`，即可操作当前语音供应商和模型的音色。
+
+- `{"config":{}}` 返回当前的 `provider`、`model`、默认音色 ID `voice` 和音色列表 `voices`。列表中的 `id` 用于切换，`name` 和可选的 `nameZh` 用于展示。如果没有音色目录，可先在供应商设置中添加。
+- `{"config":{"voice":"narrator_male"}}` 将列表中的音色保存为默认值，即时反映在语音生成设置中。下一次合成即可使用。若查询结果的 `providerDefaultAvailable` 为 `true`，可传 `{"config":{"voice":""}}` 选择供应商默认音色。
+- 合成时传 `{"text":"你好","voice":"narrator_male"}` 可仅为这一段指定音色。省略 `voice` 时使用已保存的默认值。
+
+查询和切换只操作本机设置。询问模式下，切换默认音色前会请求确认。
+
 ## 核对结果
 
 - `applied` 表示设置已保存。若返回 `accepted` 或 `queued`，用 `{"operation":"jobs.get","arguments":{"id":"返回的jobId"}}` 查询。最终状态是 `done` 或 `failed`，失败原因在 `result`。被本轮模型任务阻塞的修改会在本轮结束后应用，留到后续空闲时再确认。

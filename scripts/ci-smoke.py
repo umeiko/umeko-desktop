@@ -450,6 +450,10 @@ def main():
     collector_version = subprocess.check_output([str(snapshot), "--version"], timeout=10, text=True)
     if not collector_version.startswith("umeko-system-snapshot "):
         raise RuntimeError("系统信息采集程序未返回版本")
+    pet_speech = ("umeko_pet_speech.dll" if sys.platform == "win32" else
+                  "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
+    if not (resources / "pet-speech" / pet_speech).is_file():
+        raise RuntimeError("打包产物缺少桌宠语音合成库")
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':
