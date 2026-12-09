@@ -6,7 +6,6 @@ Item {
     property bool compact: false
     property bool iconOnly: false
     property bool unread: false
-    readonly property bool presentationPaused: typeof backend !== "undefined" && !!backend.presentationPaused
     readonly property string state: status.state || ""
     readonly property bool live: state === "running" || state === "stopping"
     readonly property bool failed: state === "failed" || state === "stop_failed" || state === "stop_timed_out"
@@ -21,7 +20,7 @@ Item {
     implicitWidth: statusRow.implicitWidth
     implicitHeight: Theme.control(24)
     visible: state.length > 0
-    Timer { interval: 250; repeat: true; running: root.live && root.visible && !root.presentationPaused; onTriggered: root.clock = Date.now() }
+    Timer { interval: 250; repeat: true; running: root.live && root.visible; onTriggered: root.clock = Date.now() }
     onStatusChanged: clock = Date.now()
     Row {
         id: statusRow; spacing: 6; anchors.verticalCenter: parent.verticalCenter
