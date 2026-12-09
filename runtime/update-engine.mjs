@@ -14,7 +14,7 @@ import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import {spawn, spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {cleanupStartup} from './update-cleanup.mjs';
+import {acquireUpdateLock, cleanupStartup, updateLockBusyMessage, updateLockPath} from './update-cleanup.mjs';
 
 const MAX_ARCHIVE = 2 * 1024 ** 3, MAX_EXPANDED = 8 * 1024 ** 3;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -684,10 +684,10 @@ async function waitForInstallRetry(error) {
 
 export async function install(job, jobFile, options = {}) {
   const guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
-  try {await installWithGuard(job,jobFile,guard,options.onBlocked);}
+  try {await installWithGuard(job,jobFile,guard,options.onBlocked,options.lockWait ?? 25000);}
   finally {await guard?.close();}
 }
-async function installWithGuard(job, jobFile, guard, onBlocked) {
+async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
   // The UI creates this marker only after it has loaded successfully. The parent
   // quits only after seeing it, so a failed helper launch never closes the app.
   status('waiting','正在等待主程序与所有 agent 退出…');
@@ -706,8 +706,11 @@ async function installWithGuard(job, jobFile, guard, onBlocked) {
   }
   if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
   const installDir = await fsp.realpath(job.installDir);
-  const lock = path.join(path.dirname(installDir),'.'+path.basename(installDir)+'.update-lock');
-  await fsp.mkdir(lock); // one installer per destination
+  // One installer per destination. A startup cleanup killed with the old
+  // version can still be releasing it, and a dead holder's lock is reclaimed.
+  const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:lockWait,
+    onWait:()=>status('waiting',job.language === 'en' ? 'Waiting for the previous version to finish cleaning up…' : '正在等待旧版本完成清理…')});
+  if (!held) throw Error(updateLockBusyMessage(job.language));
   let stage, backup, outcome, moved = false, activated = false;
   const renameOptions = {guard,language:job.language};
   try {
@@ -748,7 +751,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked) {
       try {await renameRetry(backup,installDir,renameOptions);} catch (restore) {throw Error(`${error.message}；自动恢复失败，旧版本保存在 ${backup}：${restore.message}`);}
     }
     throw error;
-  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{}); await fsp.rmdir(lock).catch(()=>{});}
+  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{}); await held.release().catch(()=>{});}
   status('complete',job.language === 'en' ? 'Installation complete.' : '安装完成。',1,outcome);
 }
 
