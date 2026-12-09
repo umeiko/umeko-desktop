@@ -59,6 +59,7 @@ Rectangle {
     property bool polling: false
     property var pending: ({})
     property string editing: ""
+    property bool editingPetAssistant: false
     property bool switchOnly: false
     property string chosenCharacter: ""
     property string deleteId: ""
@@ -194,9 +195,21 @@ Rectangle {
         section = id ? "agents" : returnSection
         refresh()
     }
+    function showPetAssistantSettings() {
+        const id = sdk.petAssistantSettingsTarget
+        if (!id || !sdk.active || formSubmitting || !state.agents.some(row => row.id === id)) return
+        form(sdk.takePetAssistantSettings())
+        editingPetAssistant = true
+        Qt.callLater(openPetModelChooser)
+    }
+    function openPetModelChooser() {
+        if (editingPetAssistant && createDialog.opened && !formModelPopup.desiredOpen)
+            formModelPopup.open()
+    }
     function form(id) {
         proposalId="";proposalSource="";formSubmitting=false
         editing=id || ""
+        editingPetAssistant = false
         const row=state.agents.find(value=>value.id===editing) || ({})
         switchOnly=!!editing && (row.busy || row.state==="quota_paused")
         nameInput.text=row.autoName?"":row.name || ""
@@ -241,6 +254,12 @@ Rectangle {
     Timer {interval:650;repeat:true;running:root.sdk.active;onTriggered:root.refresh()}
     Connections {
         target:root.sdk
+        function onPetAssistantSettingsTargetChanged() {
+            if (root.sdk.petAssistantSettingsTarget) root.refresh()
+        }
+        function onActiveChanged() {
+            if (root.sdk.active && root.sdk.petAssistantSettingsTarget) root.refresh()
+        }
         function onResponse(id,value) {
             if(!root.pending[id])return
             const method=root.pending[id];const next=Object.assign({},root.pending);delete next[id];root.pending=next
@@ -279,10 +298,11 @@ Rectangle {
                     root.widgetToolCatalog = (data.automaticTools.catalog || []).map(tool =>
                         ({id: tool.name, automatic: true, description: tool.description}))
                 }
-                if(data.unchanged)return
+                if(data.unchanged){root.showPetAssistantSettings();return}
                 if(root.state.revision!==data.revision || root.state.currentTarget!==data.currentTarget || JSON.stringify(root.state.messages)!==JSON.stringify(data.messages) || JSON.stringify(root.state.targets)!==JSON.stringify(data.targets) || JSON.stringify(root.state.projects)!==JSON.stringify(data.projects) || root.state.defaultCharacter!==data.defaultCharacter || JSON.stringify(root.state.appearances)!==JSON.stringify(data.appearances) || JSON.stringify(root.state.models)!==JSON.stringify(data.models) || JSON.stringify(root.state.approval)!==JSON.stringify(data.approval))root.state=data
                 // The first snapshot initializes defaults even at revision zero.
                 if(!root.state.defaultCharacter)root.state=data
+                root.showPetAssistantSettings()
                 Qt.callLater(root.showCreationDraft)
             } else {
                 if(method==="create" || method==="confirmCreation"){root.dismissedProposalId=root.proposalId;root.proposalId="";root.proposalSource="";root.openAgent(value.result.id);root.section="agents";createDialog.close()}
@@ -589,11 +609,12 @@ Rectangle {
         anchors.centerIn:parent;width:Math.min(460,root.width-28);modal:true;closePolicy:Popup.CloseOnEscape
         height:Math.min(root.height-28,formBody.implicitHeight+formHeader.implicitHeight+formFooter.implicitHeight+2*padding+28)
         padding:20;background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
+        onOpened: if (root.editingPetAssistant) Qt.callLater(root.openPetModelChooser)
         onClosed: { formModelPopup.close(); root.abandonCreation(); Qt.callLater(root.showCreationDraft) }
         contentItem:ColumnLayout {
             spacing:14
             RowLayout {id:formHeader;Layout.fillWidth:true
-                LabelText {text:root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("子智能体设置"):Umeko.I18n.t("创建全局子智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
+                LabelText {text:root.editingPetAssistant?Umeko.I18n.t("悬浮小助手设置"):root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("子智能体设置"):Umeko.I18n.t("创建全局子智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                 ToolButton {
                     id:closeForm;objectName:"cancelGlobalCreation";Layout.preferredWidth:28;Layout.preferredHeight:28
                     background:Rectangle {radius:6;color:closeForm.hovered?root.c.hover:"transparent"}

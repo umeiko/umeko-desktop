@@ -80,6 +80,24 @@ class DesktopPlugins(QObject):
             self.b.toast.emit(str(error))
             return None
 
+    @Slot(result=bool)
+    def openPetAssistantSettings(self):
+        assistant = self._pet.assistant.status()
+        if not assistant['bound'] or not self.openPage('global-agents'):
+            return False
+        self._selection = assistant['id']
+        self.pageChanged.emit()
+        return True
+
+    @Slot(result=str)
+    def takePetAssistantSettings(self):
+        if self._page != 'global-agents':
+            return ''
+        identifier, self._selection = self._selection, ''
+        if identifier:
+            self.pageChanged.emit()
+        return identifier
+
     @Slot(str, result='QVariantList')
     def groupChatAttachments(self, raw):
         if (self._page != 'global-agents' or not self.enabled('global-agents')

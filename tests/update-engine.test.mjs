@@ -361,6 +361,18 @@ test('installer launch without successful application startup keeps rollback and
   await fs.access(job.archive);await fs.access(jobFile+'.result');
 });
 
+test('desktop startup keeps downloaded archives when cleanup is left to the installer',async t=>{
+  const {job,context,backup}=await cleanupFixture(t);
+  const older=path.join(context.downloadsDir,`Umeko-0.2.0-${platformKey()}-123abcd.zip`);
+  await fs.writeFile(older,'older package');
+  const result=await cleanupStartup({...context,keepDownloadedArchives:true},{cutoff:Date.now()+1000,log:()=>{}});
+  assert.deepEqual(result.failed,[]);
+  await assert.rejects(fs.stat(backup),{code:'ENOENT'});
+  await assert.rejects(fs.stat(job.cache),{code:'ENOENT'});
+  assert.equal(await fs.readFile(job.archive,'utf8'),'downloaded package');
+  assert.equal(await fs.readFile(older,'utf8'),'older package');
+});
+
 test('first successful start removes legacy orphans, staging and stale partials only',async t=>{
   const {job,context,backup}=await cleanupFixture(t);
   await fs.rm(job.cache,{recursive:true}); // Old installer already removed its receipt.
@@ -443,6 +455,7 @@ test('partially removed installer cache retains its receipt for the next start',
 test('packaged application data inside the install directory prevents replacement',async t=>{
   const {job,jobFile}=await fixture(t,zip(entries()));
   job.profileDir=path.join(job.installDir,'profile');
+  await fs.mkdir(job.profileDir);
   await assert.rejects(prepare(job,jobFile),/用户数据/);
   assert.equal(await fs.readFile(job.executable,'utf8'),'old app');
 });
