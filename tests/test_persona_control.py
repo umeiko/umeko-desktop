@@ -60,6 +60,7 @@ class Backend(QObject):
         self._view = SimpleNamespace(key='view', id='view', busy=False, failed=False, cancelled=False)
         self._pool = Pool(self._view)
         self.providerPlugins, self.piManagement = Plugins(), Manager(self)
+        self.localCapabilities = Manager(self)
         self.appAbout = SimpleNamespace(updater=Updater())
         self.config = {'providers': []}
         self.store = SimpleNamespace(data={'projects': [], 'sessionMeta': {}})

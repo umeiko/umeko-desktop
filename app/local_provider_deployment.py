@@ -54,8 +54,14 @@ class LocalProviderDeployment:
         for capability, spec in PROVIDERS.items():
             package = rows.get(spec.package) or {}
             bundled = self.bundled_source(spec.plugin) if rows and not spec.package else None
-            record = self.account(capability)
             active = settings[spec.kind]
+            managed = self.account(capability)
+            legacy_accounts = [row for row in self.b.store.data['providers'] if
+                               row.get('pluginId') == spec.plugin and not row.get('localCapability')]
+            legacy = next((row for row in legacy_accounts if row['id'] == active['providerId']), None)
+            if not legacy and not managed:
+                legacy = next((row for row in legacy_accounts if row.get('accountLabel')), None)
+            record = legacy or managed
             enabled = bool(record and active['providerId'] == record['id']
                            and active['model'] == spec.model and active['toolEnabled']
                            and (spec.kind != 'transcription' or active['voiceInputEnabled']))
@@ -69,18 +75,18 @@ class LocalProviderDeployment:
                               self.voice_entry(row)['id'] == voice for row in rows.values())
             if package:
                 required.append(package)
-            if spec.kind == 'speech' and not any(row['capability'] == capability and self.is_voice(row)
-                                                 and row['state'] == 'installed' for row in rows.values()):
-                if DEFAULT_VOICE in rows:
-                    required.append(rows[DEFAULT_VOICE])
+            if spec.kind == 'speech' and DEFAULT_VOICE in rows:
+                required.append(rows[DEFAULT_VOICE])
             missing_bytes = sum(row.get('source', {}).get('bytes', 0) for row in required
                                 if row['state'] in ('missing', 'incomplete'))
             output.append({'id': capability, 'capability': capability, 'kind': 'providers',
                            'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
                            or package.get('version') or (bundled[0] if bundled else ''),
-                           'state': 'enabled' if enabled else 'installed' if record else 'missing' if supported else 'unsupported',
-                           'removable': record is not None, 'available': supported,
-                           'providerId': record['id'] if record else '', 'downloadBytes': missing_bytes})
+                           'state': 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed
+                           else 'missing' if supported else 'unsupported',
+                           'removable': bool(managed and not legacy), 'available': supported,
+                           'providerId': record['id'] if record else '',
+                           'accountName': (record or {}).get('name', ''), 'downloadBytes': missing_bytes})
         return output
 
     @staticmethod
@@ -92,22 +98,21 @@ class LocalProviderDeployment:
         voice = Path(row['paths']['voice']).stem
         return {'id': voice, 'name': row['names'][1], 'nameZh': row['names'][0]}
 
-    def prepare(self, capability, root, *, weight_id='', bundled=None):
+    def prepare(self, capability, root, *, weight_id='', bundled=None, report=None):
         spec = PROVIDERS[capability]
         assets = self.manager
-        assets.prepare(capability, root, publish=False)
+        options = {'report': report} if report else {}
+        prepared = assets.prepare(capability, root, publish=False, **options)['assets']
         voice = ''
         if spec.kind == 'speech':
-            rows = assets._request(root, 'list')['assets']
-            if any(row['id'] == weight_id and self.is_voice(row) for row in rows):
-                selected = weight_id
+            if weight_id and weight_id not in ('tts-shared', DEFAULT_VOICE):
+                voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
             else:
-                selected = next((row['id'] for row in rows if self.is_voice(row) and row['state'] == 'installed'), DEFAULT_VOICE)
-            voice_row = assets.prepare(selected, root, publish=False)['assets'][0]
+                voice_row = next(row for row in prepared if row['id'] == DEFAULT_VOICE)
             voice = self.voice_entry(voice_row)['id']
-            assets._request(root, 'tts-view', id=selected)
+            assets._request(root, 'tts-view', id=voice_row['id'])
         if spec.package:
-            package = assets.prepare(spec.package, root, publish=False)['assets'][0]
+            package = assets.prepare(spec.package, root, publish=False, **options)['assets'][0]
             version, path = package['version'], package['paths']['package']
         else:
             version, path = bundled
@@ -171,6 +176,22 @@ class LocalProviderDeployment:
         if self.account(capability) is not None:
             raise ValueError('卸载失败，请检查供应商是否仍有任务运行')
         return {'capability': capability, 'providerId': identifier}
+
+    def unregister_removed_voice(self, row):
+        if not self.is_voice(row) or row.get('legacyPaths'):
+            return
+        account = self.account('speech-output')
+        if not account:
+            return
+        voice = row['id'].removeprefix('tts-').replace('-', '_')
+        model = PROVIDERS['speech-output'].model
+        registered = speech_voices(account).get(model, [])
+        remaining = [entry for entry in registered if entry['id'] != voice]
+        if len(remaining) == len(registered):
+            return
+        settings = {'models': list(provider_models(account, 'speech')), 'speechVoiceLists': {model: remaining}}
+        if not self.plugins.saveGenerationModels(account['id'], 'speech', json.dumps(settings)):
+            raise ValueError('组件已删除，但供应商的音色列表未能更新')
 
     def weight_deployed(self, row):
         capability = row['capability']

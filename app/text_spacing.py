@@ -1,5 +1,5 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
-from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal
+from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal, Slot
 from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
 from .math_render import formula_key
 
@@ -44,6 +44,10 @@ class TextSpacing(QObject):
             self.changed.emit()
 
     factor = Property(float, get_factor, set_factor, notify=changed)
+
+    @Slot()
+    def refresh(self):
+        self._schedule()
 
     def _schedule(self, *args):
         if not self._applying:

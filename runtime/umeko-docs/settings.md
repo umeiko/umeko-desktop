@@ -47,7 +47,7 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 
 ### 本地能力管理
 
-在同一设置页选择资产目录，按版本下载、从文件加载和校验 Cowork 及本地供应商所需的引擎、权重。Agent 可用同一套 `localCapabilities.*` 操作。详见 [本地能力管理](local-capabilities.md)。
+在同一设置页选择资产目录，按能力包下载和校验 Cowork 及本地供应商所需的引擎、权重。Agent 可用 `localCapabilities.*` 操作。详见 [本地能力管理](local-capabilities.md)。
 
 ### 任务完成提示音
 
