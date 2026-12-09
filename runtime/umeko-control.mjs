@@ -114,7 +114,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
             speechSignal.throwIfAborted();
             const result = await this.request('desktop_pet.send_to_user', {text, binding:getPetAssistantBinding()}, speechSignal);
             if (result.ok !== false && result.status === 'shown') {
-              const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(14000,result.reading_ms)) : 1800;
+              const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(16000,result.reading_ms)) : 1800;
               await waitForSpeech(duration,speechSignal);
             }
             return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false};
@@ -142,7 +142,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
-        description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help to look up desktop operations, with topic "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
+        description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
         execute: async (id, params, signal, onUpdate, ctx) => {

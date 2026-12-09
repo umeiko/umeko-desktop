@@ -121,7 +121,7 @@ def test():
                 assert group['enabledToolCount'] == sum(item['visible'] for item in result['tools'])
             tools = backend.piManagement.capability_extensions()
             selected = {tool['name'] for group in tools for tool in group['tools'] if tool['visible']}
-            assert selected == set(cowork.role['tools'])
+            assert selected == set(cowork.role['tools']) | {'subagent', 'get_subagent_result', 'steer_subagent'}
 
             open_widget('skill-manager', skills_widget, 'skills')
             visible = {row['name']: row for row in prop(skills_widget, 'skills')}
@@ -163,9 +163,12 @@ def test():
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Pi resource inventory')
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
-            unavailable = {'analyze_image', 'image_gen', 'voice_gen'}
+            unavailable = {'analyze_image', 'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
             active = set(record.resources['tools'])
-            assert active - {'powershell'} == set(cowork.role['tools']) - unavailable - {'powershell'}
+            assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
+            assert active - {'powershell'} == (
+                set(cowork.role['tools']) | {'subagent', 'get_subagent_result', 'steer_subagent'}
+            ) - unavailable - {'powershell'}
             assert {tool['name'] for group in backend.piManagement.capability_extensions()
                     for tool in group['tools'] if tool['visible']} == set(record.resources['tools'])
 
@@ -176,12 +179,44 @@ def test():
 
             assert 'umeko_desktop' not in record.resources['tools']
             assert not desktop_request()['ok']
+            timer = []
+            assert manager.widget_tools.call(record, {'name': 'scheduled_task', 'arguments': {
+                'action': 'create', 'name': 'Cowork timer', 'message': 'Review the notes.', 'enabled': False,
+                'schedule': {'frequency': 'once', 'delay_value': 5, 'delay_unit': 'minutes'},
+            }}, timer.append) is None
+            wait(lambda: timer, 'Cowork timer result')
+            assert timer[0]['ok'], timer[0]
             study = cowork.typeDetails('study')
             enabled = {**study, 'tools': [*study['tools'], 'umeko_desktop']}
             assert cowork.saveType(json.dumps(enabled)) == 'study'
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and 'umeko_desktop' in record.resources['tools'], 'Granted desktop tool')
             assert desktop_request()['ok']
+            generated = workspace / 'created-guide'
+            generated.mkdir()
+            (generated / 'SKILL.md').write_text('---\nname: created-guide\ndescription: Generated guide.\n---\nUse this guide.\n')
+            replies_from_agent = []
+            assert cowork.import_agent_skill(record, {'source': 'created-guide'}, replies_from_agent.append) is None
+            wait(lambda: replies_from_agent, 'Import a Skill created within Cowork')
+            installed = str(cowork.root / 'skill-library/created-guide/SKILL.md')
+            assert replies_from_agent[0]['ok'] and replies_from_agent[0]['enabled'] == [installed], replies_from_agent
+            assert next(row for row in cowork.skillOptions if row['id'] == installed)['sourceGroup'] == 'custom'
+            study = {**study, 'skills': [*study['skills'], installed]}
+
+            extension = agent / 'extensions' / 'creator-check.ts'
+            extension.parent.mkdir(exist_ok=True)
+            extension.write_text('''export default function(pi) {
+              pi.registerTool({name: "creator_check", label: "Creator check", description: "A locally installed fixture",
+                parameters: {type: "object", properties: {}},
+                execute: async () => ({content: [{type: "text", text: "Creator fixture ran"}]})});
+            }''', encoding='utf-8')
+            cowork.selectMcpScope('study')
+            cowork.refreshTools(str(workspace))
+            wait(lambda: any(row['id'] == 'creator_check' for row in cowork.toolOptions), 'Discover an installed tool')
+            for options in (cowork.toolOptions, cowork.subagentToolOptions):
+                assert next(row for row in options if row['id'] == 'creator_check')['sourceGroup'] == 'custom'
+            children = [{**child, 'tools': [*child['tools'], 'creator_check']} for child in study['subagents']]
+            study = {**study, 'tools': [*study['tools'], 'creator_check'], 'subagents': children}
             queued = backend._umeko_control._queue('models.list', {}, record)
             assert cowork.saveType(json.dumps(study)) == 'study'
             backend._umeko_control._drain()
@@ -189,9 +224,11 @@ def test():
             assert not desktop_request()['ok']
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and 'umeko_desktop' not in record.resources['tools'], 'Revoked desktop tool')
+            assert 'creator_check' in record.resources['tools'], record.resources['tools']
+            assert all(child['toolOwners']['creator_check'] == str(extension) for child in cowork.typeDetails('study')['subagents'])
 
             library = next(row for row in cowork.skillOptions if row['id'] == str(copied))
-            assert library['group'] == 'library'
+            assert library['sourceGroup'] == 'custom' and library['removable']
             office = cowork.typeDetails('office')
             office['skills'] = office['skills'] + [str(copied)]
             assert cowork.saveType(json.dumps(office)) == 'office'
@@ -203,19 +240,19 @@ def test():
             assert not cowork.saveInstance('', 'office', 'Office', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
             assert 'private-guide' not in {row['name'] for row in prop(skills_widget, 'skills')}
-            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'office-artifacts'}
+            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'office-artifacts', 'skill-creator'}
 
             assert not cowork.saveInstance('', 'ocr', 'Quick OCR', str(workspace))
             open_widget('skill-manager', skills_widget, 'skills')
-            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'local-image-ocr'}
+            assert {row['name'] for row in prop(skills_widget, 'skills') if row['enabled']} == {'local-image-ocr', 'skill-creator'}
             record = backend._view
             record.provider = record.model = 'fixture'
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Quick OCR Pi resources')
-            assert {skill['name'] for skill in record.resources['skills']} == {'local-image-ocr'}
+            assert {skill['name'] for skill in record.resources['skills']} == {'local-image-ocr', 'skill-creator'}
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
-            assert 'analyze_image' not in record.resources['tools']
+            assert 'analyze_image' in record.resources['tools']
 
             image = workspace / 'sample text.png'
             fixture = QImage(24, 24, QImage.Format_RGB32)
@@ -228,6 +265,23 @@ def test():
                 assert backend._send('Read this screenshot.')
                 assert command.call_args.kwargs['images'] == []
                 assert str(image) in command.call_args.kwargs['text']
+
+            custom = cowork.saveType(json.dumps(cowork.typeDetails('')))
+            assert custom.startswith('custom-')
+            for role_id in ('office', 'papers', 'ocr', 'knowledge', 'media', 'data', custom):
+                name = 'Test ' + role_id
+                assert not (problem := cowork.saveInstance('', role_id, name, str(workspace))), (role_id, problem)
+                current = backend._view
+                current.provider = current.model = 'fixture'
+                assert backend._command_pi('inspect', current), role_id
+                wait(lambda: not current.busy and current.resources.get('allTools'), 'Inspect ' + role_id)
+                assert {'scheduled_task', 'subagent', 'get_subagent_result', 'steer_subagent', 'submit_to_chatbox',
+                        'read', 'write', 'umeko_desktop'} <= set(current.resources['tools']), (role_id, current.resources['tools'])
+            disabled = cowork.typeDetails(custom)
+            disabled['tools'].remove('scheduled_task')
+            assert cowork.saveType(json.dumps(disabled)) == custom
+            assert not manager.widget_tools.call(backend._view, {'name': 'scheduled_task', 'arguments': {'action': 'list'}},
+                                                 lambda _: None)['ok']
 
             cowork.leave()
             open_widget('skill-manager', skills_widget, 'skills')

@@ -19,14 +19,14 @@ from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from .document_preview import DocumentPreview, document_kind
-from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
+from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
                                WORKSPACE_ROLES, document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
 from .platform_support import shared_app_directory
 from .static_preview import HTML_LIMIT
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
-from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, installed_hyperframes
+from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
 from .webview import configuration
 
@@ -721,6 +721,10 @@ class CoworkStudy(QObject):
             return bool(self._current(lambda workspace: self._generate_document(workspace, record, kind, options)))
         if kind not in LABELS:
             return False
+        if kind == 'video' and not hyperframes_supported():
+            self._notify('演示视频的 HyperFrames 离线包目前支持 Windows x64',
+                         'The HyperFrames offline bundle for presentation video supports Windows x64')
+            return False
         return bool(self._current(lambda workspace: self._generate(workspace, identifier, record, kind, options)))
 
     def _generate_document(self, workspace, record, kind, options):
@@ -830,8 +834,8 @@ class CoworkStudy(QObject):
         if kind == 'slides':
             frontend = self.cowork._frontend_slides(record)
             frontend_guidance = (
-                'Read the Frontend Slides skill at ' + json.dumps(str(frontend / 'SKILL.md'), ensure_ascii=False)
-                + ' for visual direction and offline PPTX reference extraction.\n'
+                f'{FRONTEND_SLIDES_GUIDANCE}\nRead the Frontend Slides skill at '
+                + json.dumps(str(frontend / 'SKILL.md'), ensure_ascii=False) + ' for visual direction.\n'
             ) if frontend else ''
             allowed_mcp = not self.b.store.data['agent'].get('safeMode')
             validation = allowed_mcp and 'mcp__study_frontend_slides__validate_slide_html' in tools

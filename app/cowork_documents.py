@@ -25,6 +25,12 @@ TRANSLATOR_PACKAGES = {
     'Linux x64': f'{TRANSLATOR_NAME}-v{TRANSLATOR_VERSION}-x86_64-unknown-linux-gnu.tar.gz',
 }
 
+FRONTEND_SLIDES_GUIDANCE = (
+    'The frontend-slides Skill, style presets, and templates ship with Umeko. Use these bundled resources. '
+    'Use the presentation tools already available in this session and keep the HTML, fonts, and media local. '
+    'Deliver the finished files even if the embedded preview is unavailable. The user can open index.html in their browser.'
+)
+
 
 def translation_paths(root=None):
     root = root if root is not None else shared_app_directory() / 'pdf-translate' / f'v{TRANSLATOR_VERSION}'
@@ -47,7 +53,7 @@ def translation_ready(paths):
 def translation_setup_prompt(paths):
     packages = '\n'.join(f'   - {name}：{TRANSLATOR_ASSETS}{archive}' for name, archive in TRANSLATOR_PACKAGES.items())
     previous_model = paths['root'].with_name('v0.1.0') / TRANSLATOR_MODEL
-    return f"""请帮我在本机实际部署 HAIDASS PDF Translate {TRANSLATOR_VERSION}（Rust 原版式论文翻译引擎和 Skill）。
+    return f"""请按论文翻译 Coworker 的共享安装流程部署 HAIDASS PDF Translate {TRANSLATOR_VERSION}。使用官方发布的引擎、版面模型和原始 Skill，全部放在下列版本目录，由 Umeko 为论文翻译角色加载。
 
 1. 检查本机操作系统和 CPU 架构。所有论文翻译实例共用下列路径。若文件齐备、引擎 --version 显示 {TRANSLATOR_VERSION} 且 --help 可用，直接复用。
    - 安装目录：{paths['root']}
@@ -62,14 +68,14 @@ def translation_setup_prompt(paths):
    - Skill：{TRANSLATOR_ASSETS}haidass-pdf-translate-skill.zip
 3. 在安装目录旁新建临时目录准备文件。引擎与模型放在同一目录，保持引擎与随包依赖的相对位置。macOS 和 Linux 上给引擎设置执行权限。将 Skill 完整解压到 skills/haidass-pdf-translate/。
 4. 运行引擎 --version 和 --help，确认版本为 {TRANSLATOR_VERSION} 且可用后再原子发布准备好的目录。若另一个实例已完成新版安装，复用那份安装。在 Skill 旁的 INSTALLATION.md 记录版本、引擎和模型的绝对路径，只清理临时下载文件。
-5. 汇报安装路径。若本轮已经有论文 PDF，安装完成后继续翻译。
+5. 汇报安装路径。若本轮已经有论文 PDF，使用 read 直接读取上述 SKILL.md，按其步骤继续翻译同一份 PDF。
 """
 
 
 def translation_guidance(paths):
     files = json.dumps({key: str(value) for key, value in paths.items() if key != 'root'}, ensure_ascii=False)
     return (
-        f'For a PDF translation request, follow the installed HAIDASS PDF Translate {TRANSLATOR_VERSION} Skill. '
+        f'For a PDF translation request, first use read on the HAIDASS PDF Translate {TRANSLATOR_VERSION} SKILL.md at the shared skill path. '
         'Use the shared engine, model and Skill paths below for the Skill setup step. Use local extract to produce JSON with the {vN} '
         'formula placeholders intact. Translate the extracted paragraphs with the current model in three passes '
         '(faithful draft, review for terminology and placeholders, polished academic translation). '
@@ -95,7 +101,7 @@ def document_task_prompt(kind, details, paths, skills=()):
         )
         if FRONTEND_SLIDES_SKILL in skills:
             instruction = (
-                'Read the bundled frontend-slides Skill and use its style presets and templates. '
+                f'{FRONTEND_SLIDES_GUIDANCE} '
                 'Generate a complete presentation with its own navigation in the requested index.html. '
                 'Keep dependent CSS, JavaScript, and media alongside the entry point and link them relatively. '
                 'Umeko publishes the presentation directory as one artifact. '

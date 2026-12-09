@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import urllib.request
 import uuid
 from collections import deque
@@ -81,11 +82,18 @@ GREETINGS = (
 
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
+    # Presentation gating state. Set here so tests that construct the
+    # controller without __init__ (Controller.__new__) can call the gated
+    # refresh helpers before the flags are assigned.
+    _presentation_paused = False
+    _presentation_pending = False
+    _streaming_was_active = False
     changed = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
@@ -97,6 +105,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
+    presentationPausedChanged = Signal(bool)
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -132,6 +141,142 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @Property('QVariantMap', notify=taskCompletionSoundChanged)
+    def taskCompletionSoundState(self):
+        value = self.store.data['desktop']['taskCompletionSoundFile']
+        sound = self._task_completion_sound
+        return {'name': Path(value).name, 'selecting': sound.selecting or self._completion_sound_importing,
+                'error': sound.error}
+
+    @Slot(QUrl)
+    def selectTaskCompletionSound(self, url):
+        if url.isLocalFile() and not self.taskCompletionSoundState['selecting']:
+            self.start_completion_sound_import(url)
+
+    def start_completion_sound_import(self, url, completed=None):
+        if self.taskCompletionSoundState['selecting']:
+            raise ValueError('已有提示音正在导入。')
+        self._completion_sound_import_callback = completed
+        self._task_completion_sound.select(url.toString())
+
+    def _completion_sound_changed(self):
+        if self._task_completion_sound.error and self._completion_sound_import_callback is not None:
+            self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _complete_completion_sound_import(self):
+        completed = self._completion_sound_import_callback
+        self._completion_sound_import_callback = None
+        if completed is not None:
+            completed(self.taskCompletionSoundState)
+
+    def _import_completion_sound(self, source):
+        source = Path(source)
+        folder = self.store.directory / 'task-completion-sound'
+        self._completion_sound_importing = True
+        self.taskCompletionSoundChanged.emit()
+
+        def copy_clip():
+            folder.mkdir(parents=True, exist_ok=True)
+            staging = TemporaryDirectory(prefix='import-', dir=folder, ignore_cleanup_errors=True)
+            shutil.copyfile(source, Path(staging.name) / source.name)
+            return staging, source.name
+
+        self._job('import-completion-sound', copy_clip)
+
+    def _finish_completion_sound_import(self, result):
+        self._completion_sound_importing = False
+        sound = self._task_completion_sound
+        if not result['ok']:
+            sound.error = '无法保存提示音。'
+            self._complete_completion_sound_import()
+            self.taskCompletionSoundChanged.emit()
+            return
+        staging, name = result['value']
+        folder = Path(staging.name).parent
+        relative = f'{uuid.uuid4().hex}/{name}'
+        target = folder / relative
+        old = self.store.data['desktop']['taskCompletionSoundFile']
+        try:
+            Path(staging.name).rename(target.parent)
+            if not self._save_desktop_settings({'taskCompletionSound': 'custom', 'taskCompletionSoundFile': relative}):
+                target.unlink(missing_ok=True)
+                target.parent.rmdir()
+                sound.error = '无法保存提示音。'
+            elif old:
+                previous = folder / old
+                try:
+                    previous.unlink(missing_ok=True)
+                    previous.parent.rmdir()
+                except OSError:
+                    pass  # The new clip is already saved.
+        except OSError:
+            sound.error = '无法保存提示音。'
+        finally:
+            staging.cleanup()
+        self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _play_desktop_completion_sound(self, *, preview=False):
+        settings = self.store.data['desktop']
+        if not (preview or settings['taskCompletionSoundEnabled']):
+            return
+        preset = settings['taskCompletionSound']
+        if preset == 'custom':
+            relative = settings['taskCompletionSoundFile']
+            if not relative:
+                return
+            path = self.store.directory / 'task-completion-sound' / relative
+        else:
+            path = self.root / 'app/qml/sounds' / (preset + '.wav')
+        self._task_completion_sound.play(str(path), restart=preview)
+
+    @Slot()
+    def previewTaskCompletionSound(self):
+        self._play_desktop_completion_sound(preview=True)
+
+    @Property(bool, notify=presentationPausedChanged)
+    def presentationPaused(self):
+        return self._presentation_paused
+
+    def _refresh_chat(self):
+        if self._presentation_paused:
+            self._presentation_pending = True
+            return
+        self.chatChanged.emit()
+
+    def _refresh_transcript(self):
+        if self._presentation_paused:
+            self._presentation_pending = True
+            return
+        self.transcriptChanged.emit()
+
+    @Slot(bool)
+    def setPresentationPaused(self, paused):
+        """Gate QML-facing refresh work while nothing can be presented.
+
+        Record state keeps updating normally; only the streaming timer and the
+        chatChanged/transcriptChanged emissions are deferred, and one catch-up
+        refresh runs when the display returns.
+        """
+        paused = bool(paused)
+        if paused == self._presentation_paused:
+            return
+        self._presentation_paused = paused
+        if paused:
+            self._streaming_was_active = self._streaming_timer.isActive()
+            self._streaming_timer.stop()
+        else:
+            pending = self._presentation_pending
+            self._presentation_pending = False
+            if pending:
+                self._publish_stream()
+            if self._streaming_was_active:
+                self._streaming_was_active = False
+                if not self._closing:
+                    self._streaming_timer.start()
+        self.presentationPausedChanged.emit(paused)
 
     @Property(bool, constant=True)
     def packagedCliAvailable(self):
@@ -305,6 +450,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
+        self._presentation_paused = False
+        self._presentation_pending = False
+        self._streaming_was_active = False
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
         self._owns_profile_lock = owns_profile_lock
@@ -366,6 +514,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
+        from .completion_sound import CompletionSound
+        self._task_completion_sound = CompletionSound(self)
+        self._completion_sound_importing = False
+        self._completion_sound_import_callback = None
+        self._task_completion_sound.changed.connect(self._completion_sound_changed)
+        self._task_completion_sound.selected.connect(self._import_completion_sound)
+        self.desktopSettingsChanged.connect(self.taskCompletionSoundChanged)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -598,7 +753,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cowork.view_changed(previous)
         if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
             self.changed.emit()
-        self.chatChanged.emit()
+        self._refresh_chat()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
         self.editorText.emit(record.draft)
@@ -703,7 +858,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if visible:
             self._mark_read(self._view)
             self.store.save()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     @Slot(str)
     def setDraft(self, text):
@@ -1051,14 +1206,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("文件已移动或不存在")
             return
         try:
-            if reveal and path.is_file() and sys.platform == "win32":
-                subprocess.Popen(["explorer.exe", "/select,", str(path)], creationflags=CREATE_NO_WINDOW)
-            elif reveal and path.is_file() and sys.platform == "darwin":
-                subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+            if reveal and path.is_file():
+                from .plugin_file_actions import reveal_file
+                opened = reveal_file(path)
             else:
-                target = path.parent if reveal and path.is_file() else path
-                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
-                    self.toast.emit("无法打开，请检查文件关联")
+                opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            if not opened:
+                self.toast.emit("无法打开，请检查文件关联")
         except OSError:
             self.toast.emit("无法打开文件或文件夹")
 
@@ -1244,7 +1398,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def toggleArchived(self):
         self._show_archived = not self._show_archived
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str, str)
     def togglePinned(self, kind, item_id):
@@ -1252,7 +1406,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if item is not None:
             item["pinned"] = not item.get("pinned", False)
             self.store.save()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     def _clear_current(self):
         if self._view.cowork:
@@ -1281,7 +1435,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and record and not self._pool.protected(record):
             self._pool._clear_body(record)
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str, bool)
     def archiveProject(self, project_id, archived):
@@ -1302,7 +1456,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if record.id in ids and not self._pool.protected(record):
                     self._pool._clear_body(record)
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Property(QObject, constant=True)
     def sessionFiles(self):
@@ -1333,7 +1487,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             project["name"] = title
             self.store.save()
             self.changed.emit()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     @Slot(str, str)
     def renameSession(self, session_id, title):
@@ -1377,7 +1531,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if session_id in self._management_jobs or session_id in self._session_files.pending:
             return
         self._management_jobs.add(session_id)
-        self.chatChanged.emit()
+        self._refresh_chat()
         def execute():
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--session-action"],
@@ -1408,7 +1562,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         projects[:] = ordered
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
         return True
 
     @Slot(str)
@@ -1417,7 +1571,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.remove(project_id)
         else:
             self._collapsed_projects.add(project_id)
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str)
     def openProject(self, project_id):
@@ -2150,7 +2304,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.operation = True
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
-        self.chatChanged.emit()
+        self._refresh_chat()
         global_raw = raw if scope == "global" else self.readMcp("global")
         project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace else '{"mcpServers":{}}'
         def save():
@@ -2208,7 +2362,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._view
         if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot()
     def pollCapabilities(self):
@@ -2809,7 +2963,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.store.save()
         self.reasoningDetectionChanged.emit()
         self.changed.emit()
-        self.chatChanged.emit()
+        self._refresh_chat()
         self.contextUsageChanged.emit()
 
     @Property(bool, notify=chatChanged)
@@ -3262,6 +3416,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
+        if name == 'import-completion-sound':
+            return self._finish_completion_sound_import(result)
         if name.startswith(('composer-history:', 'composer-suggestion:')):
             return
         if name.startswith('desktop-git-bash-check:'):
@@ -3319,7 +3475,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.tail_characters = sum(len(message.get('text', '')) + len(message.get('thinking', '')) for message in record.messages)
                 record.body_dirty = True
                 if record is self._view:
-                    self.chatChanged.emit()
+                    self._refresh_chat()
                     self._chat_model.viewportChanged.emit()
                 self._pool.trim_bodies()
             elif not result['ok'] and not self._closing:
@@ -3338,7 +3494,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
-            self.chatChanged.emit()
+            self._refresh_chat()
         elif name.startswith("session-action:"):
             self._management_jobs.discard(name.split(":", 1)[1])
             if result["ok"]:
@@ -3359,14 +3515,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("会话已导出" if value["action"] == "export" else "会话已重命名")
             else:
                 self.toast.emit(str(result["value"]))
-            self.chatChanged.emit()
+            self._refresh_chat()
         elif name == "index":
             if result["ok"]:
                 native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
                 self._merge_native_sessions(native)
                 self.store.save()
                 self._save_session()
-                self.chatChanged.emit()
+                self._refresh_chat()
             self._schedule_transcript_warmup()
         elif name == "check":
             self._kernel_busy = False
@@ -3455,6 +3611,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._closing = True
         self._voice_input.close()
+        self._task_completion_sound.stop()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()

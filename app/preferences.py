@@ -157,6 +157,38 @@ class PreferencesMixin:
         self.changed.emit()
         return True
 
+    def configure_speech_voice(self, config):
+        from .generation import selection
+        from .multimodal_settings import speech_voices
+
+        if not isinstance(config, dict) or set(config) - {'voice'}:
+            raise ValueError('语音配置仅支持 voice / Speech config only supports voice')
+        provider, model, speech = selection(self.store.data, 'speech')
+        if not speech['toolEnabled']:
+            raise ValueError('语音生成工具已关闭 / Speech generation is disabled')
+        voices = list(speech_voices(provider).get(model, []))
+        current = speech['voice']
+        if current and not any(row['id'] == current for row in voices):
+            voices.append({'id': current, 'name': current})
+        provider_default = provider.get('api') == 'plugin'
+        if 'voice' in config:
+            voice = config['voice']
+            if not isinstance(voice, str) or not (any(row['id'] == voice for row in voices) or (voice == '' and provider_default)):
+                raise ValueError('请选择当前模型的音色 ID / Select a voice ID for the current model')
+            if voice != current:
+                # Only save the voice so this can take effect during a running tool turn.
+                previous = self.store.data['multimodal']
+                self.store.data['multimodal'] = {**previous, 'speech': {**previous['speech'], 'voice': voice}}
+                try:
+                    self.store.save()
+                except (OSError, ValueError, RuntimeError):
+                    self.store.data['multimodal'] = previous
+                    raise
+                self.changed.emit()
+                current = voice
+        return {'provider': provider['name'], 'model': model, 'voice': current,
+                'voices': voices, 'providerDefaultAvailable': provider_default}
+
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw):
         from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
@@ -224,11 +256,19 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveDesktopSettings(self, raw):
-        from .desktop_preferences import validate_patch, normalize
+        from .desktop_preferences import validate_patch
+        try:
+            patch = validate_patch(json.loads(raw))
+        except ValueError as error:
+            self.toast.emit(str(error))
+            return False
+        return self._save_desktop_settings(patch)
+
+    def _save_desktop_settings(self, patch):
+        from .desktop_preferences import normalize
         from .webview import configuration
         old = self.store.data['desktop']
         try:
-            patch = validate_patch(json.loads(raw))
             value = normalize({**old, **patch})
             if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
                 from .git_for_windows import find_git_bash
@@ -250,6 +290,9 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
+        if (old.get('taskCompletionSoundEnabled') and not value['taskCompletionSoundEnabled']
+                and (sound := getattr(self, '_task_completion_sound', None)) is not None and not sound.selecting):
+            sound.stop()
         if sys.platform == 'win32':
             power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
             if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):

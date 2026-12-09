@@ -79,6 +79,45 @@ class PetTests(unittest.TestCase):
         self.manager.setEnabled('desktop-pet',False);self.assertFalse(self.pet.running);self.assertFalse(self.pet.visible);self.assertFalse(self.pet.timer.isActive())
         self.manager.setEnabled('desktop-pet',True);self.assertTrue(self.pet.visible)
         self.manager.close();self.assertFalse(self.pet.running)
+    def test_removed_pet_completion_sound_settings_do_not_reset_pet_preferences(self):
+        self.manager.settings.setdefault('config', {})['desktop-pet'] = {
+            'speechSoundEnabled': True, 'speechPitch': 4, 'size': 224,
+            'taskCompletionSoundEnabled': True, 'taskCompletionSoundPath': 'old.wav',
+        }
+        self.assertTrue(self.manager.save())
+        self.manager.close()
+        reopened = DesktopPlugins(self.host)
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.pet.config['speechSoundEnabled'])
+        self.assertEqual(reopened.pet.config['speechPitch'], 4)
+        self.assertEqual(reopened.pet.config['size'], 224)
+        self.assertNotIn('taskCompletionSoundEnabled', reopened.pet.config)
+        self.assertNotIn('taskCompletionSoundPath', reopened.pet.config)
+
+    def test_speech_settings_and_unicode_glyph_boundaries(self):
+        self.assertTrue(self.pet.config['speechSoundEnabled'])
+        self.assertEqual(self.pet.config['speechPitch'], 0)
+        self.assertEqual(self.pet.config['speechIntervalMs'], 95)
+        self.assertEqual(self.pet.config['speechVoice'], 'fish')
+        self.assertEqual(self.pet.speechBoundaries('你好👩‍🚀é'), [1, 2, 7, 9])
+        with self.assertRaises(ValueError):
+            self.pet.configure({'speechPitch': 13})
+        with self.assertRaises(ValueError):
+            self.pet.configure({'speechIntervalMs': 49})
+        with self.assertRaises(ValueError):
+            self.pet.configure({'speechVoice': 'unknown'})
+        control = self.control()
+        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120}
+        self.assertTrue(self.rpc(control, 'configure', changes)['ok'])
+        state = self.rpc(control, 'status')['result']['config']
+        self.assertEqual({name: state[name] for name in changes}, changes)
+
+    def test_explicitly_muted_pet_stays_muted_after_reopening(self):
+        self.pet.configure({'speechSoundEnabled': False})
+        self.manager.close()
+        reopened = DesktopPlugins(self.host)
+        self.addCleanup(reopened.close)
+        self.assertFalse(reopened.pet.config['speechSoundEnabled'])
     def test_whale_builtin_has_all_animated_states_and_cannot_be_replaced(self):
         appearances = {row['id']: row for row in self.pet.appearances}
         self.assertTrue(appearances['yanami']['builtin'])

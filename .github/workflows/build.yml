@@ -88,6 +88,9 @@ jobs:
       - name: Set up Linux
         run: bash setup.sh
 
+      - name: Test the Rust pet speech synthesizer
+        run: cargo test --locked --manifest-path native/pet-speech/Cargo.toml --target-dir build/pet-speech/target
+
       - name: Package optional CodeArts provider
         run: .venv/bin/python scripts/package-codearts-provider.py
 

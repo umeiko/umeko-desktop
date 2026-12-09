@@ -37,6 +37,21 @@
 
 通过 `widgets.enable` 停用/启用服务，`widgets.config` 也可更新配置。该 Widget 是应用常驻服务，没有聊天侧栏页面。形象与桌宠偏好位于「设置 → Agent → 插件管理 → 桌面小宠物」。从桌宠右键菜单或 Umeko 系统托盘打开「提醒与待办」，通知开关在该窗口右上角。
 
+### 桌宠说话设置
+
+用 `status` 读取 `config`，用 `configure` 局部修改。保存后跨重启生效。
+
+- `speechSoundEnabled`，默认 `true`。开启后，桌宠回复和模型不可用提示逐字出现并伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。
+- `speechVoice`，`fish` 为轻快（默认），`lumo` 为正常。
+- `speechPitch`，−12 到 +12 的整数半音，默认 0。
+- `speechIntervalMs`，50 到 140 的整数毫秒，默认 95。值越大越慢。
+
+```json
+{"operation":"widgets.call","arguments":{"id":"desktop-pet","method":"configure","arguments":{"speechSoundEnabled":true,"speechVoice":"fish","speechPitch":0,"speechIntervalMs":95}}}
+```
+
+全局任务完成提示音通过 `desktop.configure` 管理，使用 `help` 的 `settings` 主题查看字段及自定义音频导入方法。
+
 ## 制作第三方或自己生成的形象
 
 可直接导入单段透明循环 WebP、GIF 或静态 PNG。需要按活动变化时，把以下 `pet.json` 和动画文件打包为 ZIP；也可导入本机 `pet.json`：

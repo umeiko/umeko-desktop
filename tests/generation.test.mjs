@@ -10,7 +10,7 @@ import {toolSelection, excludedSessionTools} from '../runtime/session-capabiliti
 
 const image = {data: Buffer.from('fixture image').toString('base64'), mimeType:'image/png', extension:'png'};
 const speech = {data: Buffer.from('fixture speech').toString('base64'), mimeType:'audio/mpeg', extension:'mp3'};
-async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl}={}) {
+async function fixture(t, {generation={image:{provider:'Image account',model:'image-model'},speech:{provider:'Voice account',model:'voice-model'}}, mode='auto', approved=true, fetchImpl, requestVoiceConfig}={}) {
   const cwd=await realpath(await mkdtemp(join(tmpdir(),'umeko-generation-')));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   const tools=[], entries=[], requests=[], confirmations=[];
@@ -19,7 +19,7 @@ async function fixture(t, {generation={image:{provider:'Image account',model:'im
   const pi={registerTool:tool=>tools.push(tool),appendEntry:(...entry)=>entries.push(entry),
     getAllTools:()=>tools,on:(event,handler)=>{assert.equal(event,'tool_call');gate=handler;}};
   createToolPermissionExtension({getPolicy:()=>({mode,language:'en',generation})})(pi);
-  createGenerationExtension({getConfig:()=>config,fetchImpl:async(url,options)=>{
+  createGenerationExtension({getConfig:()=>config,requestVoiceConfig,fetchImpl:async(url,options)=>{
     requests.push({url:String(url),options,body:JSON.parse(options.body)});
     if(fetchImpl)return fetchImpl(url,options);
     return new Response(JSON.stringify({provider:'Actual account',model:'actual-model',items:[JSON.parse(options.body).kind==='image'?image:speech]}),{status:200});
@@ -108,6 +108,28 @@ test('denial prevents both the provider call and filesystem output',async t=>{
   assert.equal(f.confirmations.length,1);
   assert.equal(f.requests.length,0);
   assert.deepEqual(await readdir(f.cwd),[]);
+});
+
+test('speech config lists voices without approval and requests approval only to switch', async t => {
+  const changes = [];
+  const send = async config => {
+    changes.push(config);
+    return {ok: true, voice: config.voice ?? 'studio', voices: [{id: 'studio'}, {id: 'narrator'}]};
+  };
+  const denied = await fixture(t, {mode: 'ask', approved: false, requestVoiceConfig: send});
+  const listing = await denied.run('voice_gen', {config: {}});
+  assert.equal(JSON.parse(listing.content[0].text).voice, 'studio');
+  assert.equal(denied.confirmations.length, 0);
+  await assert.rejects(denied.run('voice_gen', {config: {voice: 'narrator'}}), /denied/);
+  assert.match(denied.confirmations[0][1], /Change the default speech generation voice/);
+  await assert.rejects(denied.run('voice_gen', {config: {}, text: 'Hello'}), /without synthesis arguments/);
+  assert.deepEqual(changes, [{}]);
+  const approved = await fixture(t, {mode: 'ask', requestVoiceConfig: send});
+  const updated = await approved.run('voice_gen', {config: {voice: 'narrator'}});
+  assert.equal(JSON.parse(updated.content[0].text).voice, 'narrator');
+  assert.deepEqual(denied.requests, []);
+  assert.deepEqual(approved.requests, []);
+  assert.deepEqual(await readdir(approved.cwd), []);
 });
 
 for(const mode of ['auto','ask'])test(`${mode}: speech produces an inline audio reference and never overwrites`,async t=>{

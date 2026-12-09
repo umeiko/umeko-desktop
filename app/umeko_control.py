@@ -391,6 +391,10 @@ class UmekoControl(QObject):
                 'voiceInput': {'configured': voice_input.configured, 'enabled': voice_input.enabled,
                                'microphones': voice_input.audioInputDevices},
             }
+        if operation == 'generation.speechVoice':
+            if set(args) != {'config'}:
+                raise ValueError('Speech voice configuration expects a config object')
+            return b.configure_speech_voice(args['config'])
         if operation == 'settings.windowsSandbox':
             if args: raise ValueError('settings.windowsSandbox takes no arguments')
             return b.windowsSandbox.tool_state()
@@ -461,6 +465,24 @@ class UmekoControl(QObject):
             values.append(value)
         if spec.get('target') == 'wallpaper':
             return self._wallpaper(operation, dict(zip((field[0] for field in fields), values)), job_id)
+        if operation == 'desktop.importCompletionSound':
+            path = Path(values[0]).expanduser()
+            if not path.is_absolute():
+                raise ValueError('请提供 Umeko 所在设备上的本地音频绝对路径。')
+            identifier = job_id or self._new_job(operation, 'running')
+
+            def completed(state):
+                result = {'ok': False, 'error': state['error']} if state['error'] else {
+                    'ok': True, 'name': state['name'], 'sound': 'custom',
+                }
+                self._finish(identifier, result)
+
+            try:
+                b.start_completion_sound_import(QUrl.fromLocalFile(str(path)), completed)
+            except ValueError as error:
+                self._finish(identifier, {'ok': False, 'error': str(error)})
+                raise
+            return {'status': 'accepted', 'jobId': identifier}
         if operation == 'themes.import':
             path = Path(values[0]).expanduser()
             if path.suffix.lower() == '.zip':
