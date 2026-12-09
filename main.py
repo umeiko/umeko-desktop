@@ -220,7 +220,7 @@ if __name__ == "__main__":
     is_installer = "--install-update" in sys.argv
     if not is_installer and migration_in_progress(data_location.anchor):
         sys.exit(0)
-    trace_startup = bool(os.environ.get('UMEKO_DIAGNOSTICS'))
+    trace_startup = '--smoke' not in sys.argv and bool(os.environ.get('UMEKO_DIAGNOSTICS'))
     if trace_startup:
         from PySide6.QtCore import QLockFile
         owner_pid, _, _ = QLockFile(str(data_location.directory / 'desktop-instance.lock')).getLockInfo()
