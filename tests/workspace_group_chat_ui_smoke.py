@@ -138,15 +138,43 @@ def run(folder):
         QTest.mouseClick(window, button, Qt.NoModifier, point)
         QTest.qWait(90)
 
-    def drag(name, target):
+    def drag(name, target, *, check_preview=False):
         item = find(name)
         point = item.mapToScene(item.boundingRect().center()).toPoint()
+        origin = item.mapToScene(item.boundingRect().topLeft()).toPoint()
+        if check_preview:
+            QTest.mouseMove(window, point, 40)
+            identifier = name.removeprefix('sidebarRow_')
+            visual = find('sidebarRowVisual_' + identifier)
+            title = find('sidebarTitle_' + identifier)
+            status = find('sessionStatus_' + identifier)
+            preview = find('sidebarSessionDragPreview')
+            highlight = find('sidebarHighlight')
+            assert highlight.isVisible()
+            assert visual.parentItem() is item and title.parentItem() is visual
+            title_width = title.width()
+            assert status.property('state') == 'finished' and status.property('iconOnly')
+            assert status.findChild(QObject, 'taskStatusIcon').property('name') == 'check'
+            assert not status.findChild(QObject, 'taskStatusText').property('visible')
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
         QTest.mouseMove(window, point + QPoint(20, 0), 35)
+        if check_preview:
+            QTest.qWait(40)
+            assert preview.isVisible() and visual.parentItem() is preview
+            assert not highlight.isVisible()
+            assert item.height() == preview.height() and item.width() == preview.width()
+            assert title.parentItem() is visual and title.width() == title_width, (title.width(), title_width)
+            assert preview.mapToScene(preview.boundingRect().topLeft()).toPoint() == origin + QPoint(20, 0)
+            if image := os.environ.get('UMEKO_SESSION_DRAG_SCREENSHOT'):
+                QTest.mouseMove(window, point + QPoint(345, 24), 35)
+                QTest.qWait(100)
+                assert window.grabWindow().save(image)
         QTest.mouseMove(window, target, 35)
         QTest.qWait(60)
         QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, target)
         QTest.qWait(100)
+        if check_preview:
+            assert visual.parentItem() is item and not preview.isVisible() and highlight.isVisible()
 
     def center(name):
         item = find(name)
@@ -393,7 +421,7 @@ def run(folder):
             target = center(target_row)
             original = Path(sessions[0]['file'])
             before = original.read_bytes()
-            drag('sidebarRow_' + first, target)
+            drag('sidebarRow_' + first, target, check_preview=True)
             wait(lambda: find('sessionTransferDialog').property('opened'), 'Project drop did not ask for confirmation')
             click('cancelSessionTransfer')
             assert original.read_bytes() == before

@@ -1568,13 +1568,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.add(project_id)
         self._refresh_chat()
 
-    @Slot(str)
-    def openProject(self, project_id):
-        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
-        if project:
-            if project.get("environment") and project.get("remotePath"):
-                Path(project["path"]).mkdir(parents=True, exist_ok=True)
-            self.setWorkspace(QUrl.fromLocalFile(project["path"]).toString())
+    @Slot(str, result=bool)
+    @Slot(str, bool, result=bool)
+    def openProject(self, project_id, fresh=False, *, rebuild=False):
+        project = next((p for p in self.store.data['projects'] if p['id'] == project_id), None)
+        if not project or self._cowork.active or self._view.cowork:
+            return False
+        path = Path(project['path'])
+        is_remote = bool(project.get('environment') and project.get('remotePath'))
+        try:
+            if not path.is_absolute():
+                return False
+            if is_remote or rebuild:
+                path.mkdir(parents=True, exist_ok=True)
+            resolved = path.resolve(strict=True)
+            if not resolved.is_dir():
+                return False
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+            return True
+        project = self._ensure_project(str(resolved), reopen=True)
+        self._use_project(project, fresh=fresh)
+        return True
+
+    @Slot(str, bool, result=bool)
+    def rebuildProject(self, project_id, fresh):
+        return self.openProject(project_id, fresh, rebuild=True)
 
     @Slot(str, result=bool)
     @Slot(str, str, result=bool)
@@ -2484,14 +2504,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        project = self._ensure_project(str(path), reopen=True)
+        self._use_project(self._ensure_project(str(path), reopen=True))
+        return True
+
+    def _use_project(self, project, *, fresh=False):
         self._collapsed_projects.discard(project["id"])
         record = self._project_drafts.get(project["path"])
-        if record is None or record.messages or record.busy:
+        if fresh or record is None or record.messages or record.busy:
             record = self._new_view(project["path"])
             self._project_drafts[project["path"]] = record
         self._activate(record)
-        return True
 
     @staticmethod
     def _normalize_remote_workspace_path(remote_path: str, platform: str) -> str:
