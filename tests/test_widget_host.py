@@ -525,6 +525,7 @@ class WidgetHostTests(unittest.TestCase):
     def test_real_control_rejects_agent_install_but_accepts_confirmed_host_install(self):
         from app.controller import Controller
         root = Path(__file__).resolve().parents[1]
+        self.enterContext(patch('app.local_capabilities.LocalCapabilities.refresh', lambda _: None))
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(root)
             controller.store.data['agent']['agentDir'] = str(Path(temp)/'agent')

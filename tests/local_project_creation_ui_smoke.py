@@ -198,7 +198,7 @@ def test(screenshots=None):
                 backend.store.data['sessionMeta'][sid] = {'archived': index == 2, 'lastTurn': {'state': 'finished'}}
                 saved[sid] = (transcript, transcript.read_bytes())
             backend.store.save_sessions(backend._sessions)
-            backend._refresh_chat()
+            backend.chatChanged.emit()
 
             conversation.rmdir()
             conversation.parent.rmdir()

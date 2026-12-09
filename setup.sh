@@ -20,6 +20,7 @@ npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
 .venv/bin/python prepare_runtime.py
 .venv/bin/python scripts/fetch-search-tools.py
 .venv/bin/python scripts/build-pet-speech.py --optional
+.venv/bin/python scripts/build-umeko-core.py --optional
 
 # Build the Linux input context with the exact Qt version used by PySide.
 if [[ "$(uname -s)" == "Linux" ]]; then

@@ -67,6 +67,21 @@ class PiControllerMixin:
                 'startedAt': (time.time() - elapsed) * 1000}
             if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
+            elif not record.cancelled:
+                last_assistant = next((row for row in reversed(record.messages)
+                    if row.get('role') == 'assistant' and row.get('customType') != 'umeko-compaction'), None)
+                tools = last_assistant.get('tools', ()) if last_assistant else ()
+                waiting_subagent = any(
+                    tool.get('name') == 'subagent' and tool.get('state') == 'running'
+                    and isinstance(tool.get('subagent'), dict) and not tool['subagent'].get('isBackground')
+                    for tool in tools
+                )
+                other_running = any(
+                    tool.get('state') == 'running' and tool.get('name') != 'subagent'
+                    for tool in tools
+                )
+                if waiting_subagent and not other_running:
+                    status['waitingSubagent'] = True
             return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
@@ -427,9 +442,9 @@ class PiControllerMixin:
             self.toast.emit(str(error))
             if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                 record.messages[-1].update(text=str(error), error=True)
-            self._refresh_chat()
+            self.chatChanged.emit()
             return False
-        self._refresh_chat()
+        self.chatChanged.emit()
         self.piCommandStarted.emit(record, action)
         return True
 
@@ -530,7 +545,7 @@ class PiControllerMixin:
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
             self._save_session()
-            self._refresh_transcript()
+            self.transcriptChanged.emit()
             return True
         if record.task_attempt:
             self._task_records.finish(record, "failed", "Pi 未能启动尝试")
@@ -569,17 +584,13 @@ class PiControllerMixin:
             self.editorText.emit(record.draft)
 
     def _publish_stream(self):
-        if self._closing:
-            return
-        if self._presentation_paused:
-            self._presentation_pending = True
-            return
-        self._stream_projection = True
-        try:
-            self.chatChanged.emit()
-        finally:
-            self._stream_projection = False
-        self._refresh_transcript()
+        if not self._closing:
+            self._stream_projection = True
+            try:
+                self.chatChanged.emit()
+            finally:
+                self._stream_projection = False
+            self.transcriptChanged.emit()
 
     def _update_pi_resources(self, record, resources):
         resources = merge_resources(record.resources, resources, record.pi_capabilities)
@@ -673,7 +684,7 @@ class PiControllerMixin:
                 record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
                 if visible:
-                    self._refresh_chat()
+                    self.chatChanged.emit()
             self._subagents.process_ready(record)
             self._side_chat.process_ready(record)
             return
@@ -704,7 +715,7 @@ class PiControllerMixin:
                     record.stop_detail = '未能确认剩余进程'
                 if visible and record.stop_detail:
                     self.toast.emit(record.stop_detail)
-            self._refresh_chat()
+            self.chatChanged.emit()
             return
         if getattr(record, "task_attempt", 0):
             self._task_records.observe(record, event)
@@ -917,8 +928,18 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            cleared_preparing = False
             if record.preparing_tools:
-                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
+                matched_ids = {value for value in (event.get('id'), event.get('toolCallId')) if value}
+                remaining = [tool for tool in record.preparing_tools if tool['id'] not in matched_ids]
+                if len(remaining) == len(record.preparing_tools) and event.get('name'):
+                    for idx, tool in enumerate(remaining):
+                        if not tool.get('id') and tool.get('name') == event['name']:
+                            remaining = remaining[:idx] + remaining[idx + 1:]
+                            break
+                if remaining != record.preparing_tools:
+                    record.preparing_tools = remaining
+                    cleared_preparing = True
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
                     self._subagents.merge(record, event["subagent"])
@@ -926,6 +947,8 @@ class PiControllerMixin:
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
                 if previous and previous.get("state") == event["state"]:
+                    if cleared_preparing and visible:
+                        self._publish_stream()
                     return
             record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
@@ -1164,17 +1187,14 @@ class PiControllerMixin:
             record.body_dirty = True
             record.projection_dirty_from = min(dirty, record.projection_dirty_from) if record.projection_dirty_from is not None else dirty
         if visible and kind in ("delta", "thinking_delta"):
-            if self._presentation_paused:
-                self._presentation_pending = True
-            elif not self._streaming_timer.isActive():
-                self._streaming_timer.start()
+            if not self._streaming_timer.isActive(): self._streaming_timer.start()
             return
         if visible:
             self._streaming_timer.stop()
         if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
-            self._refresh_chat()
+            self.chatChanged.emit()
         if transcript and visible:
-            self._refresh_transcript()
+            self.transcriptChanged.emit()
 
     def _stop(self, record=None):
         record = record or self._view
@@ -1190,11 +1210,11 @@ class PiControllerMixin:
                 previous = record.projection_dirty_from
                 record.projection_dirty_from = min(start, previous) if previous is not None else start
                 if record is self._view:
-                    self._refresh_transcript()
+                    self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
             record.approval = {}
             self.approvalChanged.emit()
-            self._refresh_chat()
+            self.chatChanged.emit()
 
             def finish_unresponsive_stop():
                 if self._closing or record.stop_token != token:

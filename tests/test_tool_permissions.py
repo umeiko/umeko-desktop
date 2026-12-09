@@ -40,6 +40,7 @@ class ToolPermissionTests(unittest.TestCase):
         backend._sessions = []
         backend._session_files = SimpleNamespace(pending=set())
         backend._provider_plugins = SimpleNamespace()
+        backend._local_capabilities = SimpleNamespace(paths=lambda _: {})
         backend._pi_management = SimpleNamespace(busy=False)
         backend._app_about = SimpleNamespace()
         backend._kernel_busy = False

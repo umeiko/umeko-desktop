@@ -363,7 +363,25 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-asr.exe": {
+              "bytes": 1053184,
+              "sha256": "56088a6846d6411d5da984c4878edf60bb47b7dc32f99565d364ead1b64ac835"
+            },
+            "onnxruntime.dll": {
+              "bytes": 17799168,
+              "sha256": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+            },
+            "onnxruntime_providers_shared.dll": {
+              "bytes": 104960,
+              "sha256": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d"
+            },
+            "sherpa-onnx-c-api.dll": {
+              "bytes": 5480960,
+              "sha256": "db8966222b5304710acc1705665767633afba463d9be327c580e25e71ea603aa"
+            }
+          }
         },
         "linux-x64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/asr-engine-v0.1.0/haidass-asr-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
@@ -378,7 +396,21 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-asr": {
+              "bytes": 3442504,
+              "sha256": "d69790ab56abf3b9c4de03d5c9e6312ec1defc0acfa6700250fccd3919bc4d9e"
+            },
+            "libonnxruntime.so": {
+              "bytes": 27026609,
+              "sha256": "4b3607aebd1784b26b6f9b20e4bd974c7ab8287043e4d095cb7d2cb40b5e566e"
+            },
+            "libsherpa-onnx-c-api.so": {
+              "bytes": 5795392,
+              "sha256": "f45e3c716dcaaf910b344f834d96f362868c00a75898e0a14845410ab57fd853"
+            }
+          }
         },
         "macos-arm64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/asr-engine-v0.1.0/haidass-asr-v0.1.0-aarch64-apple-darwin.tar.gz",
@@ -391,7 +423,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-asr": {
+              "bytes": 26960360,
+              "sha256": "e27c88beac252a9757312ca7a7540150989de0c26b04a0430b3476e688a18e2a"
+            }
+          }
         },
         "macos-x64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/asr-engine-v0.1.0/haidass-asr-v0.1.0-x86_64-apple-darwin.tar.gz",
@@ -404,7 +442,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-asr": {
+              "bytes": 30269456,
+              "sha256": "d1ea24792dc07da29c5f2e711cdcb93ca7192b83659263c8b1dde8298d4cda6e"
+            }
+          }
         }
       }
     },
@@ -433,7 +477,36 @@
             "model3": "tokens.txt",
             "model4": "bpe.model"
           },
-          "executable": []
+          "executable": [],
+          "legacyFiles": {
+            "bpe.model": {
+              "bytes": 119265,
+              "sha256": "f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f"
+            },
+            "decoder.onnx": {
+              "bytes": 11309084,
+              "sha256": "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257"
+            },
+            "encoder.int8.onnx": {
+              "bytes": 155278641,
+              "sha256": "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e"
+            },
+            "joiner.int8.onnx": {
+              "bytes": 2581422,
+              "sha256": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"
+            },
+            "tokens.txt": {
+              "bytes": 58806,
+              "sha256": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"
+            },
+            "weights-manifest.json": {
+              "bytes": 1593,
+              "sha256": "e51c3bffa8dc6797f666af261d59270dacf5de73424b8b5492531757baacd25f"
+            }
+          },
+          "optionalPaths": [
+            "manifest"
+          ]
         }
       }
     },
@@ -457,7 +530,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "umeko-local.exe": {
+              "bytes": 33407488,
+              "sha256": "175fed6ddf46a681129471af761326034826d5431cb1560f869c2baa4486441a"
+            }
+          }
         },
         "macos-arm64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/umeko-tts-engine-macos-arm64-v0.2.0.zip",
@@ -469,7 +548,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "umeko-local": {
+              "bytes": 28353584,
+              "sha256": "06c9900e0ef0694865045715664525a72472a8c210bb936d6b6f108087f1f4b7"
+            }
+          }
         }
       }
     },
@@ -496,6 +581,32 @@
             "zh": "langs/lang-zh.gsvpack",
             "en": "langs/lang-en.gsvpack",
             "ja": "langs/lang-ja.gsvpack"
+          },
+          "legacyFiles": {
+            "base/bert-zh-int8.gsvpack": {
+              "bytes": 368764250,
+              "sha256": "6567312c06910469d4713759d9c3deb1a0b735f5e7482c693249ed1fbf61ff3e"
+            },
+            "base/symbols_v2.json": {
+              "bytes": 5427,
+              "sha256": "9bf47d8a75cc0b8660fad090f3f6aedcac1a480fa47865cdd4d06f114a2e0c84"
+            },
+            "langs/lang-en.gsvpack": {
+              "bytes": 246,
+              "sha256": "97e717529d8cc63efab5dc414530c0253195543d05cfd024dc31d56d09aac53b"
+            },
+            "langs/lang-ja.gsvpack": {
+              "bytes": 246,
+              "sha256": "19a86e8937459158121e5d8fdd6b60859d99b50efd7bb98f66cf1767e25f8eea"
+            },
+            "langs/lang-zh.gsvpack": {
+              "bytes": 246,
+              "sha256": "cf7e4e8cd6734eff4b558e06c698252f92cc66008d4ff9771b2048abd4b8ebe2"
+            },
+            "voices/base-v2proplus.gsvpack": {
+              "bytes": 414487204,
+              "sha256": "34a39c118daf83ba3c89a8142691391d72ebbd3899138f61cf2c1df6fd4c38e0"
+            }
           }
         }
       }
@@ -517,6 +628,12 @@
           "format": "zip",
           "paths": {
             "voice": "voices/narrator_female.refpack"
+          },
+          "legacyFiles": {
+            "voices/narrator_female.refpack": {
+              "bytes": 258144,
+              "sha256": "07ba70dc26b47b4647591c95c1d5401c0cd9603128496e94284a429ef7266c07"
+            }
           }
         }
       }
@@ -538,6 +655,12 @@
           "format": "zip",
           "paths": {
             "voice": "voices/narrator_male.refpack"
+          },
+          "legacyFiles": {
+            "voices/narrator_male.refpack": {
+              "bytes": 258123,
+              "sha256": "e94b935a5c9513ed23ea4327d7a5c11e536880007a2fe97c0ad5f68e66b01b4a"
+            }
           }
         }
       }
@@ -559,6 +682,12 @@
           "format": "zip",
           "paths": {
             "voice": "voices/mambo.gsvpack"
+          },
+          "legacyFiles": {
+            "voices/mambo.gsvpack": {
+              "bytes": 414647300,
+              "sha256": "17a92cd3d9e1127408449cb5e23107b04b523d01fd46c86cb35639051afcd1cf"
+            }
           }
         }
       }
@@ -580,6 +709,12 @@
           "format": "zip",
           "paths": {
             "voice": "voices/takamatsu_tomori.gsvpack"
+          },
+          "legacyFiles": {
+            "voices/takamatsu_tomori.gsvpack": {
+              "bytes": 323354337,
+              "sha256": "666aeb44162bb9a6ae95328020e20c57f9d727ebe1dc5992279ca5b079ebd3de"
+            }
           }
         }
       }
@@ -601,6 +736,12 @@
           "format": "zip",
           "paths": {
             "voice": "voices/chihaya_anon.gsvpack"
+          },
+          "legacyFiles": {
+            "voices/chihaya_anon.gsvpack": {
+              "bytes": 323637815,
+              "sha256": "1d7e53ec357d60366e8cc334f9738b97d3393d211e4fe914d82bdcfdf842acba"
+            }
           }
         }
       }
@@ -626,7 +767,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-infer.exe": {
+              "bytes": 3563008,
+              "sha256": "e5487becb2f25dfe32cfce055fa88e7392335d9afeabfc19933f794b013e6a58"
+            }
+          }
         },
         "linux-x64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
@@ -639,7 +786,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 4813424,
+              "sha256": "f9c874b6f3de36bda1b9765eed06ce09a19cc067039b6a3443eae36fba52137d"
+            }
+          }
         },
         "macos-arm64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-image-q8-umeko-provider-latest.zip",
@@ -652,7 +805,13 @@
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "legacyFiles": {
+            "haidass-infer": {
+              "bytes": 3746848,
+              "sha256": "6a6a35d8501ce00118ba82ee5819b23afabce0ebbd92a385d8532e9d36368da7"
+            }
+          }
         }
       }
     },
@@ -674,7 +833,13 @@
           "paths": {
             "model": "haidass-q8.himg"
           },
-          "member": "haidass-q8.himg"
+          "member": "haidass-q8.himg",
+          "legacyFiles": {
+            "haidass-q8.himg": {
+              "bytes": 1576084736,
+              "sha256": "4fbfd7bd7d407ed6a1bd2695abb8433c806b0efc254df994cbb7a09a043fab41"
+            }
+          }
         }
       }
     },
@@ -696,7 +861,13 @@
           "paths": {
             "model": "haidass-q8-writing.himg"
           },
-          "member": "haidass-q8-writing.himg"
+          "member": "haidass-q8-writing.himg",
+          "legacyFiles": {
+            "haidass-q8-writing.himg": {
+              "bytes": 666954112,
+              "sha256": "deedc2c88b4f0ed0618fef189a7b70e43d29ebbef62a7c7665b9b4d374697fb5"
+            }
+          }
         }
       }
     },

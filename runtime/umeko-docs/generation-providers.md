@@ -69,6 +69,8 @@
 
 在 [本地能力管理](local-capabilities.md) 的「供应商」页点击安装，准备引擎和权重并启用对应模型。权重页也可部署音色并登记到 Provider。可用 `localCapabilities.get` 按能力 ID 查询状态。已配置的自定义供应商路径仍可使用。
 
+收到 `MODEL_NOT_READY` 时，先检查本地能力管理显示的旧版路径及 Provider 账号中的自定义路径，再按需下载或导入缺少的资产。已有 Haidass ASR All-in-One 包的用户可以用同批发布的 `umeko-asr.zip.sha256` 校验原包，继续使用原来的引擎和权重目录。
+
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
 - `image-q8` 对应 Haidass Image Q8，模型 ID 为 `haidass-image-q8`。引擎和两份权重可以分别下载或导入。
