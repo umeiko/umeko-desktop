@@ -19,14 +19,14 @@ SYNCHRONIZE_AND_TERMINATE = 0x00100001
 
 class _DesktopProfileFixture(tempfile.TemporaryDirectory):
     def cleanup(self):
-        # Windows can still report a directory as nonempty briefly after the
-        # tested processes have exited and their handles have been closed.
+        # Windows can briefly report sharing violations or nonempty directories
+        # while handles for terminated Job Object children are being released.
         deadline = time.monotonic() + 3
         while True:
             try:
                 super().cleanup()
             except OSError as error:
-                if getattr(error, 'winerror', None) != 145 or time.monotonic() >= deadline:
+                if getattr(error, 'winerror', None) not in (32, 145) or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.1)
             else:
@@ -548,7 +548,7 @@ time.sleep(60)
 @unittest.skipUnless(sys.platform == "win32", "Windows Job Object")
 class WindowsDesktopJobTests(unittest.TestCase):
     def _run_host_scenario(self, mode: str, *, restricted: bool = False, extra_args=(), warning_error: bool = False):
-        with tempfile.TemporaryDirectory(prefix=f"umeko-job-{mode}-") as temp:
+        with _DesktopProfileFixture(prefix=f"umeko-job-{mode}-") as temp:
             work = Path(temp)
             profile = work / "profile"
             marker = work / "plugin-marker.json"

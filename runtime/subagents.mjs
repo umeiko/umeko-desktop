@@ -690,7 +690,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     rows.set(event.id, { tool, toolCallId: owner, ownerEntryId,
       continuation: active.has(tool.subagent.status) ? continuation : undefined });
     for (const attach of [...pendingSessions]) attach();
-    emit({ type: "tool", id: tool.id, name: tool.name, args: tool.arguments,
+    emit({ type: "tool", id: tool.id, toolCallId: owner, name: tool.name, args: tool.arguments,
       state: tool.state, result: tool.result, subagent: tool.subagent });
     if (continuation && (continuation !== previous?.continuation || previous.tool.state !== tool.state)) {
       emit({ type: "tool", id: continuation.id, name: tool.name, args: boundedArgs(continuation.args),

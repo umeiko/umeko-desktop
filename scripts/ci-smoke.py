@@ -460,6 +460,10 @@ def main():
                   "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
     if not (resources / "pet-speech" / pet_speech).is_file():
         raise RuntimeError("打包产物缺少桌宠语音合成库")
+    umeko_core = ("umeko_core.dll" if sys.platform == "win32" else
+                  "libumeko_core.dylib" if sys.platform == "darwin" else "libumeko_core.so")
+    if not (resources / "umeko-core" / umeko_core).is_file():
+        raise RuntimeError("打包产物缺少 umeko-core 原生加速库")
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':

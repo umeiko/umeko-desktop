@@ -23,8 +23,61 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
+def _resolve_native_spans(plain, fragments, previous, cancelled):
+    from . import native_core
+    raw_fences = native_core.fenced_ranges(plain)
+    if raw_fences is None:
+        return None
+    fences = [(ua, ub) for _, _, ua, ub in raw_fences]
+    spans, occupied = [], []
+    for start, end, text, href, generated, inline in fragments:
+        if cancelled():
+            return []
+        if any(start < b and end > a for a, b in fences):
+            continue
+        if href:
+            original = previous.get(href, {}).get('_source', href) if generated else href
+            target = web_url(original)
+            info = {'kind': 'url', 'target': target, '_source': original} if target else {}
+            spans.append((start, end, info))
+            occupied.append((start, end))
+        elif inline:
+            found = native_core.scan_links(text)
+            if found is None:
+                return None
+            for cs, ce, us, ue, implicit_https, needs_idna in found:
+                if cancelled():
+                    return []
+                raw = text[cs:ce]
+                target = web_url(raw) if needs_idna else (('https://' + raw) if implicit_https else raw)
+                if not target:
+                    continue
+                a, b = start + us, start + ue
+                spans.append((a, b, {'kind': 'url', 'target': target, '_source': raw}))
+                occupied.append((a, b))
+    found = native_core.scan_links(plain)
+    if found is None:
+        return None
+    for cs, ce, us, ue, implicit_https, needs_idna in found:
+        if cancelled():
+            return []
+        if any(us < b and ue > a for a, b in occupied):
+            continue
+        raw = plain[cs:ce]
+        target = web_url(raw) if needs_idna else (('https://' + raw) if implicit_https else raw)
+        if not target:
+            continue
+        spans.append((us, ue, {'kind': 'url', 'target': target, '_source': raw}))
+    return spans
+
+
 def resolve_spans(plain, fragments, previous, cancelled):
     """Only plain Python values enter the scanner; no Qt object crosses threads."""
+    if cancelled():
+        return []
+    native = _resolve_native_spans(plain, fragments, previous, cancelled)
+    if native is not None:
+        return native
     units = utf16_offsets(plain)
     fences = [(units[a], units[b]) for a,b in fenced_ranges(plain)]
     spans, occupied = [], []

@@ -557,11 +557,29 @@ Rectangle {
                     }
                 }
             }
-            GroupChat {
-                sdk: root.sdk
-                agents: root.state.agents
-                active: root.groupChatVisible
-                onOpenAgent: id => root.openAgent(id, "group")
+            Item {
+                id: groupChatHost
+                property bool visited: false
+                readonly property bool shown: root.groupChatVisible
+                onShownChanged: if (shown) visited = true
+                Loader {
+                    id: groupChatLoader
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    Component.onCompleted: width = parent.width
+                    Binding on width {
+                        value: groupChatHost.width
+                        when: groupChatHost.shown
+                        restoreMode: Binding.RestoreNone
+                    }
+                    active: groupChatHost.visited || groupChatHost.shown
+                    sourceComponent: GroupChat {
+                        sdk: root.sdk
+                        agents: root.state.agents
+                        active: root.groupChatVisible
+                        onOpenAgent: id => root.openAgent(id, "group")
+                    }
+                }
             }
         }
     }

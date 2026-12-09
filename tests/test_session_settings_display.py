@@ -54,6 +54,7 @@ class SessionSettingsDisplayTests(unittest.TestCase):
         ]
         seed.data.update(selectedProvider='fixture-one', selectedModel='fixture-alpha')
         seed.save()
+        self.enterContext(patch('app.local_capabilities.LocalCapabilities.refresh', lambda _: None))
         self.controller = Controller(ROOT)
         self.addCleanup(self.controller.close)
         self.command = patch.object(self.controller, '_command_pi', side_effect=AssertionError('No kernel command in display test'))

@@ -50,6 +50,18 @@ Item {
     readonly property real composerRight: defaultComposerMargin - rightReveal * (defaultComposerMargin - edgeInset)
     readonly property real conversationLeft: defaultConversationMargin - leftReveal * (defaultConversationMargin - edgeInset - 10)
     readonly property real conversationRight: defaultConversationMargin - rightReveal * (defaultConversationMargin - edgeInset - 10)
+    readonly property real composerWidth: {
+        const m = Math.max(Math.min(47, Math.max(12, (width - 280) / 4)), (width - 850) / 2)
+        const left = m - leftReveal * (m - edgeInset)
+        const right = m - rightReveal * (m - edgeInset)
+        return Math.max(0, width - left - right)
+    }
+    readonly property real conversationWidth: {
+        const m = Math.max(Math.min(38, Math.max(12, (width - 280) / 4)), (width - 830) / 2)
+        const left = m - leftReveal * (m - edgeInset - 10)
+        const right = m - rightReveal * (m - edgeInset - 10)
+        return Math.max(0, width - left - right)
+    }
     Behavior on leftReveal { enabled: root.expandable; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
     Behavior on rightReveal { enabled: root.expandable; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 

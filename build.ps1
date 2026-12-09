@@ -1,4 +1,4 @@
-param([string]$OutputDirectory = 'dist')
+﻿param([string]$OutputDirectory = 'dist')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $buildDestination = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $OutputDirectory))
@@ -22,6 +22,8 @@ if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
 if ($LASTEXITCODE -ne 0) { throw '本地能力组件构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-pet-speech.py
 if ($LASTEXITCODE -ne 0) { throw '桌宠语音合成库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-umeko-core.py
+if ($LASTEXITCODE -ne 0) { throw 'umeko-core 原生加速库构建失败' }
 & '.venv/Scripts/python.exe' prepare_runtime.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py

@@ -85,6 +85,7 @@ binaries = [
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
     (str(root / "build/local-capabilities/umeko-local-capabilities.exe"), "local-capabilities"),
     (str(root / "build/pet-speech/umeko_pet_speech.dll"), "pet-speech"),
+    (str(root / "build/umeko-core/umeko_core.dll"), "umeko-core"),
 ]
 hidden_imports = ["zoneinfo"]
 for package in ("pypinyin", "tzdata"):

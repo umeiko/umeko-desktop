@@ -6,12 +6,12 @@ Item {
     property bool compact: false
     property bool iconOnly: false
     property bool unread: false
-    readonly property bool presentationPaused: typeof backend !== "undefined" && !!backend.presentationPaused
     readonly property string state: status.state || ""
     readonly property bool live: state === "running" || state === "stopping"
     readonly property bool failed: state === "failed" || state === "stop_failed" || state === "stop_timed_out"
     readonly property string stopLabel: ({stop_requested: "正在停止（已请求）", stopping: "正在清理进程"})[status.stopStage] || "正在停止"
-    readonly property string label: I18n.t(({running: "运行中", stopping: stopLabel, finished: "已完成", failed: "失败", stopped: "已停止", stop_failed: "停止清理失败", stop_timed_out: "停止清理超时", unread: "未读"})[state] || "")
+    readonly property string runningLabel: !compact && status.waitingSubagent ? "正在等待 subagent 结果" : "运行中"
+    readonly property string label: I18n.t(({running: runningLabel, stopping: stopLabel, finished: "已完成", failed: "失败", stopped: "已停止", stop_failed: "停止清理失败", stop_timed_out: "停止清理超时", unread: "未读"})[state] || "")
     property double clock: Date.now()
     readonly property int seconds: Math.max(0, Math.floor(live && status.startedAt ? (clock - status.startedAt) / 1000 : status.elapsed || 0))
     readonly property string duration: seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s"
@@ -21,7 +21,7 @@ Item {
     implicitWidth: statusRow.implicitWidth
     implicitHeight: Theme.control(24)
     visible: state.length > 0
-    Timer { interval: 250; repeat: true; running: root.live && root.visible && !root.presentationPaused; onTriggered: root.clock = Date.now() }
+    Timer { interval: 250; repeat: true; running: root.live && root.visible; onTriggered: root.clock = Date.now() }
     onStatusChanged: clock = Date.now()
     Row {
         id: statusRow; spacing: 6; anchors.verticalCenter: parent.verticalCenter
