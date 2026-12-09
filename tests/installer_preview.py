@@ -1,5 +1,5 @@
 """Show the actual installer QML in working/completed/error states for local acceptance."""
-import os,sys
+import os,sys,tempfile,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -8,8 +8,14 @@ from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer,QUrl,QEvent
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
+from shiboken6 import delete
+from app.plugin_file_actions import reveal_file
 
 app=QGuiApplication(sys.argv)
+temporary=tempfile.TemporaryDirectory(prefix='umeko-installer-preview-')
+archive=Path(temporary.name)/'Umeko-update-preview.zip'
+with zipfile.ZipFile(archive,'w') as file:
+    file.writestr('README.txt','A sample package for the installer preview.')
 models=[];engines=[];windows=[]
 class Preview(QObject):
     changed=Signal()
@@ -17,12 +23,32 @@ class Preview(QObject):
         super().__init__()
         message='安装完成' if state=='complete' else '安装包校验失败，请重试' if state=='error' else '安装中…'
         self.value=dict(state=state,message=message,progress=1 if state=='complete' else .46)
+        self.remove_on_exit=False
     @Property('QVariantMap',notify=changed)
     def status(self):return self.value
     @Property(str,constant=True)
     def language(self):return 'zh'
+    @Property(bool,constant=True)
+    def migration(self):return False
+    @Property(bool,constant=True)
+    def canReturn(self):return False
+    @Property(bool,notify=changed)
+    def hasArchive(self):return self.value['state']=='complete' and archive.is_file()
+    @Slot()
+    def revealArchive(self):
+        if self.hasArchive:
+            reveal_file(archive)
+    @Slot(bool)
+    def setDeleteArchiveOnExit(self,selected):
+        self.remove_on_exit=selected
+    @Slot(result=bool)
+    def prepareClose(self):
+        if self.hasArchive and self.remove_on_exit:
+            archive.unlink()
+        return True
     @Slot()
     def finish(self):
+        self.prepareClose()
         for model in models:
             model.value['state']='complete';model.changed.emit()
         app.quit()
@@ -53,3 +79,5 @@ def capture():
     if '--smoke' in sys.argv: models[1].finish()
 QTimer.singleShot(400,capture)
 app.exec()
+for engine in engines:
+    delete(engine)
