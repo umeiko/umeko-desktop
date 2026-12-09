@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,8 +23,8 @@ class QuickOcrTests(unittest.TestCase):
         self.assertTrue(recipe['imagePathsOnly'])
         quick = (SKILLS / 'local-image-ocr/SKILL.md').read_text(encoding='utf-8')
         complex_ocr = (SKILLS / 'complex-document-ocr/SKILL.md').read_text(encoding='utf-8')
-        self.assertIn('references/haidass-release.md', quick)
-        self.assertIn('references/haidass-release.md', complex_ocr)
+        self.assertIn('localCapabilities.download', quick)
+        self.assertIn('localCapabilities.download', complex_ocr)
         self.assertIn('complex-document-ocr/SKILL.md', quick)
         self.assertIn('--model-dir', quick)
         self.assertIn('--mmproj', complex_ocr)
@@ -63,6 +62,15 @@ class QuickOcrTests(unittest.TestCase):
                         self.assertEqual(loaded['prompt'], expected_prompt)
                         payload = cowork.runtime_config(record, backend.store.data['agent'])
                         instructions = payload['agent']['instructions']
+                        self.assertIn('umeko_desktop', payload['cowork']['allowedTools'])
+                        allowed = backend._umeko_control.allows_ocr_asset_request
+                        self.assertTrue(allowed(record, {'operation': 'localCapabilities.download',
+                                                         'arguments': {'id': 'quick-ocr'}}))
+                        self.assertEqual(complex_enabled, allowed(record, {'operation': 'localCapabilities.download',
+                                                                          'arguments': {'id': 'complex-ocr'}}))
+                        self.assertFalse(allowed(record, {'operation': 'localCapabilities.download',
+                                                          'arguments': {'id': 'speech-input'}}))
+                        self.assertFalse(cowork.allows_desktop_control(record))
                         self.assertEqual(instructions.count(QUICK_OCR_PROMPT), 1)
                         self.assertLessEqual(instructions.find(expected_prompt), instructions.find(QUICK_OCR_PROMPT))
                         skills = {Path(path).parent.name for path in payload['cowork']['skillPaths']}
@@ -74,20 +82,17 @@ class QuickOcrTests(unittest.TestCase):
                         record.cowork = ''
                         backend.close()
 
-    def test_download_guide_points_to_one_pinned_release(self):
-        guide = (SKILLS / 'local-image-ocr/references/haidass-release.md').read_text(encoding='utf-8')
-        downloads = re.findall(r'https://[^)]+/releases/download/[^)]+', guide)
-        self.assertTrue(all(url.startswith(DOWNLOAD_ROOT) for url in downloads))
-        self.assertEqual({url.removeprefix(DOWNLOAD_ROOT) for url in downloads}, {
-            'haidass-quick-ocr-macos-arm64.zip',
-            'haidass-quick-ocr-macos-x64.zip',
-            'haidass-quick-ocr-linux-x64.zip',
-            'haidass-quick-ocr-windows-x64.zip',
-            'quick-ocr-models.zip',
-            'haidass-ocr-macos-arm64.zip',
-            'xiaomi-ocr-0-q4_k_m.gguf',
-            'xiaomi-ocr-0-mmproj-fp16.gguf',
-            'SHA256SUMS',
+    def test_ocr_catalog_pins_native_release(self):
+        catalog = ROOT / 'native/local-capabilities/catalog.json'
+        assets = json.loads(catalog.read_text(encoding='utf-8'))['assets']
+        downloads = {source['url'].removeprefix(DOWNLOAD_ROOT)
+                     for asset in assets if asset['capability'] in ('quick-ocr', 'complex-ocr')
+                     for source in asset['variants'].values()}
+        self.assertEqual(downloads, {
+            'haidass-quick-ocr-macos-arm64.zip', 'haidass-quick-ocr-macos-x64.zip',
+            'haidass-quick-ocr-linux-x64.zip', 'haidass-quick-ocr-windows-x64.zip',
+            'quick-ocr-models.zip', 'haidass-ocr-macos-arm64.zip', 'haidass-ocr-windows-x64.zip',
+            'xiaomi-ocr-0-q4_k_m.gguf', 'xiaomi-ocr-0-mmproj-fp16.gguf',
         })
 
 

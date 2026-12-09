@@ -19,6 +19,7 @@ COMMON = [
     'tests.test_update_windows',
     'tests.test_update_cleanup',
     'tests.test_preview_source',
+    'tests.test_native_core',
     # Keep the module entrypoint: load_tests isolates its Qt application.
     'tests.test_preview_channel',
 ]
@@ -123,6 +124,15 @@ NODE_WINDOWS = [
     ('update-engine', 'Windows locked-folder diagnostics localize unknown owners and preserve the error code'),
     ('tool-permissions-integration', 'actual native powershell tool is intercepted before its harmless write'),
     ('subagent-queue', 'child queue edits/removal, immediate tool and model interruption, FIFO continuation, promotion, isolation and stop recovery'),
+    ('update-engine', 'an update lock left by a killed holder is reclaimed by startup cleanup and by the installer'),
+    ('update-engine', 'a live update lock owner is respected by startup cleanup'),
+    ('update-engine', 'an update lock without an owner is respected for 15 minutes, then reclaimed'),
+    ('update-engine', 'processes reclaiming the same stale update lock leave exactly one holder'),
+    ('update-engine', 'the installer waits for a startup cleanup that still holds the lock, then installs'),
+    ('update-engine', 'an installer that cannot get the lock explains it and leaves the installation unchanged'),
+    ('update-engine', 'one backup that stays busy does not stop the startup cleanup from removing the others'),
+    ('update-engine', 'Windows startup cleanup waits out a briefly busy backup file and removes the backup'),
+    ('update-engine', 'Windows startup cleanup killed while it retries a busy file does not block the next start'),
 ]
 NODE_MAC = [
     ('update-download', 'verified cached archives avoid network; unrelated files and symlink targets survive'),

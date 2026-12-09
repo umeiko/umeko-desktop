@@ -1,6 +1,6 @@
 ---
 name: local-image-ocr
-description: Extract copyable text from local screenshots, photos, and simple scans with Haidass Quick OCR. Download the native engine and weights from a pinned release on first use. For structure and formulas, see complex-document-ocr.
+description: Extract copyable text from local screenshots, photos, and simple scans with Haidass Quick OCR. Prepare the native engine and weights through Umeko’s local capability manager on first use. For structure and formulas, see complex-document-ocr.
 ---
 
 # Local image OCR
@@ -11,11 +11,11 @@ Use the original absolute image paths from the current request. Ask for an image
 
 Use Quick OCR when the user wants plain text from a screenshot, photo, or receipt. For work that needs table structure, LaTeX formulas, or reading order across columns, read the separate `../complex-document-ocr/SKILL.md` and choose Xiaomi-OCR-0. Prepare only the engine selected for the current task.
 
-## Prepare Quick OCR on first use
+## Prepare Quick OCR
 
-Use a per-user directory for the pinned version, such as `$HOME/.cache/haidass-ocr/ocr-v0.1.0/quick` on Unix or `$env:LOCALAPPDATA\Haidass\OCR\ocr-v0.1.0\quick` on Windows. An existing install is ready when its `haidass-quick-ocr --model-dir <models> --check` returns `"ok":true`. Reuse that install silently.
+When the user provides an image, query `umeko_desktop` with operation `localCapabilities.get` and arguments `{"id":"quick-ocr"}`. Reuse the reported engine and model directory when both assets are installed. If files are missing, use `localCapabilities.download` with the same ID, follow the returned job with `jobs.get`, then obtain the installed paths with `localCapabilities.get`. On a fresh install, briefly tell the user you're preparing Quick OCR and will continue with the same image.
 
-If Quick OCR needs to be prepared, tell the user briefly that you are downloading the local OCR component and will continue with this image. Use the available shell under Umeko's normal tool approval. Download the appropriate engine archive and the separate `quick-ocr-models.zip` using the [pinned download and verification instructions](references/haidass-release.md). Extract both into the version directory after verifying SHA-256, then run `--check` again. The Agent performs these steps on the first actual use. Use the same image after setup.
+Use the `engine` path from `quick-ocr-engine` and the `models` directory from `quick-ocr-models`. The desktop manager supplies the pinned versions and verifies the files. If the tool is unavailable, the user can manage these assets in Settings → Agent → Umeko Desktop → Local capability manager.
 
 ## Extract the text
 

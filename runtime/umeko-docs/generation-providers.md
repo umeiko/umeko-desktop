@@ -67,15 +67,12 @@
 
 ## 本地 Provider 的资源准备
 
-- [官方 Provider Release](https://github.com/Haidass/Haidass_Image_rs/releases/tag/umeko-provider) 上，图像插件是 `haidass-image-q8-umeko-provider-v0.1.1.zip`，模型 `haidass-image-q8`，Windows/Linux x64，PNG。首次登录刷新可以不填 `archive_dir`。
-- 同一 Release 的语音插件是 `umeko-tts-provider-v0.1.1.zip`，模型 `umeko-local-tts`，Windows x64，WAV，音色可选 `narrator_female` 或 `narrator_male`。首次登录刷新可以不填 `model_directory` 和 `engine_path`。
-- 若生成工具返回 `MODEL_NOT_READY`，按 Provider 返回的下载链接、SHA-256 和目录准备资源。图像资源 ZIP 原样放到指定目录，由插件校验并解包。语音运行包按提示解压，保留目录结构。插件包的 `PROVIDER.md` 说明具体限制。
-- 本地 Haidass ASR 可从「语音转写 → 供应商」安装内置插件。然后在该账号的管理弹窗中导入引擎及权重，再选择模型和启用开关。引擎和权重导入通过桌面操作。
+在 [本地能力管理](local-capabilities.md) 的「供应商」页点击安装，准备引擎和权重并启用对应模型。权重页也可部署音色并登记到 Provider。可用 `localCapabilities.get` 按能力 ID 查询状态。已配置的自定义供应商路径仍可使用。
 
-### 用 All-in-One 包部署本地麦克风输入
+收到 `MODEL_NOT_READY` 时，先检查本地能力管理显示的旧版路径及 Provider 账号中的自定义路径，再按需下载或导入缺少的资产。已有 Haidass ASR All-in-One 包的用户可以用同批发布的 `umeko-asr.zip.sha256` 校验原包，继续使用原来的引擎和权重目录。
 
-点击聊天输入框里带禁止标识的麦克风，再点「让 Umeko 帮你部署」，输入框会换成部署草稿。由用户发送草稿后开始处理。
+- `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
+- `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
+- `image-q8` 对应 Haidass Image Q8，模型 ID 为 `haidass-image-q8`。引擎和两份权重可以分别下载或导入。
 
-1. 从 [HAIDASS ASR 发布页](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) 下载 [`umeko-asr.zip`](https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip) 和 [SHA-256 校验文件](https://github.com/Haidass/Haidass_rs/releases/download/umeko-all-in-one-packages/umeko-asr.zip.sha256)。校验后解压到本机长期保留的目录。引擎源码在 [Haidass_rs](https://github.com/Haidass/Haidass_rs)。
-2. 查询已有账号。需要新建时从 `provider/` 中导入 Provider ZIP，用 `plugins.login` 传 `model_directory`（`weights/x-asr-zh-en-480ms-punct-int8` 的绝对路径）和 `engine_path`（从 `engines/` 选择匹配本机平台的引擎可执行文件）。保持引擎和依赖库在同一目录。
-3. 用 `generation.configure` 保存 `transcription.providerId`、`transcription.model`（`haidass-asr-zh-en`）和 `transcription.voiceInputEnabled: true`。用 `generation.get` 核对语音输入已启用。
+点击输入框中的禁用麦克风，再点「让 Umeko 帮你部署」，会填入准备本地 ASR 的草稿。用户发送后，Agent 调用 `localCapabilities.installProvider` 安装 `speech-input`，待桌面任务空闲后应用供应商配置。用 `jobs.get` 看安装结果，并用 `generation.get` 核对语音输入开关。

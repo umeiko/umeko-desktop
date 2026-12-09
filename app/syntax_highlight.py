@@ -72,6 +72,11 @@ class Tokens:
 def tokenize(text, language):
     if not eligible(text, language):
         return Tokens({})
+    from . import native_core
+    native = native_core.highlight(text, language, MAX_SPANS)
+    if native is not None:
+        lines, count, byte_len = native
+        return Tokens(lines, count, byte_len + count * 128) if count else Tokens({})
     from pygments.token import Keyword, String, Comment, Number, Name, Operator, Generic
     lexer = lexer_for(language)
     starts, units = [0], [0]

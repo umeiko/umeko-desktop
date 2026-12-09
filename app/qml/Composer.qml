@@ -65,18 +65,10 @@ Item {
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function draftVoiceSetup() {
-        const repository = "https://github.com/Haidass/Haidass_rs"
-        const download = repository + "/releases/download/umeko-all-in-one-packages/umeko-asr.zip"
         resetHistory()
         setText([
             I18n.t("请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。"),
-            I18n.t("All-in-One 下载：%1").arg(download),
-            I18n.t("SHA-256 校验文件：%1").arg(download + ".sha256"),
-            I18n.t("引擎仓库：%1").arg(repository),
-            I18n.t("桌面端仓库：%1").arg("https://github.com/umeiko/umeko-desktop"),
-            "",
-            I18n.t("先用 umeko_desktop 的 help（topic 为 generation）查看部署说明。下载并校验完整包，解压到本机长期保留的目录。用 plugins.list 检查现有账号，需要时通过 plugins.import 导入包内 Provider ZIP。"),
-            I18n.t("用 plugins.login 配置 model_directory 和 engine_path，分别指向解压后的权重目录和当前平台的引擎文件。用 generation.configure 选择账号和 haidass-asr-zh-en，开启 transcription.voiceInputEnabled，再用 generation.get 核对。")
+            I18n.t("请用 umeko_desktop 的 localCapabilities.installProvider 安装并启用 speech-input。通过 jobs.get 确认安装结果，可用 generation.get 核对语音输入开关。")
         ].join("\n"))
     }
     function sendMessage(steering) {

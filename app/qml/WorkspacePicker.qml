@@ -23,6 +23,7 @@ Popup {
 
     signal browseLocalRequested()
     signal workspaceSelected()
+    signal projectSessionRequested(var row)
 
     property string activeTab: "local"
     property bool allowRemote: false
@@ -753,8 +754,11 @@ Popup {
                     currentIndex: 0
                     Accessible.name: I18n.t("已打开的目录")
                     onActivated: index => {
-                        if (index > 0) root.chooseLocalUrl(folders[index - 1].path)
+                        const project = folders[index - 1]
                         currentIndex = 0
+                        if (!project) return
+                        root.close()
+                        root.projectSessionRequested(project)
                     }
                 }
 

@@ -233,20 +233,104 @@ class SessionFiles(QObject):
                 meta['archived'] = True
             else:
                 meta.pop('archived', None)
-            b._clear_dangerous_approval(identifier)
             row = next(row for row in b._sessions if row['id'] == identifier)
-            row.update(updated)
-            record = b._pool.find(identifier)
-            if record:
-                record.workspace = updated['workspace']
-                if record is b._view:
-                    b.store.data.update(workspace=record.workspace, activeProject=context['project'])
+            self._apply_move(row, updated, context['project'])
         if project:
             b._collapsed_projects.discard(project['id'])
         b.store.save()
         b.store.save_sessions(b._sessions)
         b.sessionGroup.refreshMembers()
         b.toast.emit('会话已克隆' if operation == 'clone' else '会话已移动')
+
+    def _apply_move(self, row, updated, project_id):
+        b = self.b
+        b._clear_dangerous_approval(row['id'])
+        row.update(updated)
+        record = b._pool.find(row['id'])
+        if record:
+            record.workspace = updated['workspace']
+            if record is b._view:
+                b.store.data.update(workspace=record.workspace, activeProject=project_id)
+
+    @Slot(str, str)
+    def moveProjectSessions(self, project_id, destination):
+        if self.busy:
+            return
+        b = self.b
+        projects = b.store.data['projects']
+        source = next((p for p in projects if p['id'] == project_id), None)
+        url = QUrl(destination)
+        if not source or source.get('remotePath') or not url.isLocalFile():
+            return
+        try:
+            path = Path(url.toLocalFile()).resolve(strict=True)
+            cwd = str(path)
+            if not path.is_dir() or self._workspace(cwd) == self._workspace(source['path']):
+                raise ValueError('请选择另一个已有的本机目录')
+            if any(p.get('remotePath') and self._workspace(p['path']) == self._workspace(cwd) for p in projects):
+                raise ValueError('请选择本机项目目录')
+        except (OSError, RuntimeError, ValueError) as error:
+            self.fail('无法迁移项目会话', [{'error': str(error)}])
+            return
+
+        sessions = self._sessions(source)
+        identifiers = {row['id'] for row in sessions}
+        if not identifiers:
+            return
+        records = [r for r in b._pool.records.values() if r.id in identifiers]
+        if identifiers & b._management_jobs or any(b._pool.protected(r) or r.terminal_owned for r in records):
+            b.toast.emit('请等待会话任务结束后再迁移')
+            return
+        self._busy = True
+        self.pending = identifiers
+        self._job = ({'operation': 'move-project'}, {'cwd': cwd, 'archived': source.get('archived', False)})
+        b._session_preview.cancel()
+        processes = [r.process for r in records if r.process]
+        for record in records:
+            b._pool.retire(record)
+        self.changed.emit()
+        b.chatChanged.emit()
+
+        def work():
+            moved, errors = [], []
+            for session in sessions:
+                try:
+                    if session.get('file') and session.get('backend', 'pi') in ('pi', ''):
+                        payload = {'operation': 'move', 'profile': str(b.store.directory),
+                                   'session': {'id': session['id'], 'file': session['file']}, 'cwd': cwd}
+                        moved.append(self._execute(payload)['session'])
+                    else:
+                        # Legacy transcripts and stored snapshots have no Pi header to rewrite.
+                        if not path.is_dir():
+                            raise OSError('目标工作目录不存在')
+                        moved.append({'id': session['id'], 'workspace': cwd})
+                except Exception as error:
+                    errors.append({'name': session.get('title') or session['id'], 'error': str(error)})
+            return {'sessions': moved, 'errors': errors}
+
+        self._after_processes_exit(processes, work, '会话进程尚未退出，未迁移会话')
+
+    def _complete_project_move(self, context, value):
+        b = self.b
+        moved = {session['id']: session for session in value['sessions']}
+        if moved:
+            target = b._ensure_project(context['cwd'], reopen=True)
+            metadata = b.store.data['sessionMeta']
+            for row in b._sessions:
+                if row['id'] in moved:
+                    meta = metadata.setdefault(row['id'], {})
+                    meta.pop('ungroupedImport', None)
+                    if context['archived'] or target.get('archived'):
+                        meta['archived'] = True
+                    self._apply_move(row, moved[row['id']], target['id'])
+            b._collapsed_projects.discard(target['id'])
+            b.store.save()
+            b.store.save_sessions(b._sessions)
+            b.sessionGroup.refreshMembers()
+        if value['errors']:
+            self.fail('部分会话未能迁移' if moved else '无法迁移项目会话', value['errors'])
+        else:
+            b.toast.emit('项目会话已迁移')
 
     def _after_processes_exit(self, processes, work, failure, before_start=None):
         started = time.monotonic()
@@ -281,9 +365,14 @@ class SessionFiles(QObject):
             finished(None)
 
     @Slot(str)
-    def deleteProject(self, identifier):
+    def deleteProject(self, identifier, *, clear_only=False):
         project = next((p for p in self.b.store.data['projects'] if p['id'] == identifier), None)
-        if project: self._delete(self._sessions(project), identifier)
+        if project:
+            self._delete(self._sessions(project), identifier, clear_only=clear_only)
+
+    @Slot(str)
+    def clearProjectSessions(self, identifier):
+        self.deleteProject(identifier, clear_only=True)
 
     @Slot(str, result='QVariantMap')
     def coworkSummary(self, identifier):
@@ -297,7 +386,7 @@ class SessionFiles(QObject):
             sessions = [dict(row) for row in self.b._sessions if row.get('cowork') == identifier]
             self._delete(sessions, '', identifier)
 
-    def _delete(self, sessions, project_id, cowork_id='', *, finished=None, replace_current=None):
+    def _delete(self, sessions, project_id, cowork_id='', *, finished=None, replace_current=None, clear_only=False):
         reject = finished if finished is not None else self.b.toast.emit
         if self.busy:
             reject('请等待当前会话文件操作完成'); return
@@ -334,7 +423,7 @@ class SessionFiles(QObject):
                 excluded.update(row['id'] for row in b._sessions
                                 if b._ungrouped_import(row['id'], default_workspace, row.get('workspace')))
                 payload['excludedSessionIds'] = sorted(excluded)
-        self._job = (payload, {'project': project_id, 'cowork': cowork_id,
+        self._job = (payload, {'project': project_id, 'cowork': cowork_id, 'clear_only': clear_only,
                                'records': records, 'finished': finished, 'replace_current': replace_current})
         def work():
             from .side_chat import side_chat_file
@@ -365,7 +454,7 @@ class SessionFiles(QObject):
         operation = payload['operation']
         finished = context.get('finished')
         if not result['ok']:
-            title = {'move': '无法移动会话', 'clone': '无法克隆会话',
+            title = {'move': '无法移动会话', 'clone': '无法克隆会话', 'move-project': '无法迁移项目会话',
                      'import': '无法导入会话', 'delete': '会话未能完全删除'}[operation]
             if operation == 'delete':
                 b._subagents.restore_forgotten_view(context['records'])
@@ -377,6 +466,11 @@ class SessionFiles(QObject):
         value = result['value']
         if operation in ('move', 'clone'):
             self._complete_transfer(operation, context, value)
+            b.changed.emit()
+            b.chatChanged.emit()
+            return
+        if operation == 'move-project':
+            self._complete_project_move(context, value)
             b.changed.emit()
             b.chatChanged.emit()
             return
@@ -415,7 +509,7 @@ class SessionFiles(QObject):
                     for workspace, draft in list(b._project_drafts.items()):
                         if draft is record: b._project_drafts.pop(workspace, None)
             project_id = context['project']
-            if project_id and not value['errors']:
+            if project_id and not context['clear_only'] and not value['errors']:
                 b.store.data['projects'] = [p for p in b.store.data['projects'] if p['id'] != project_id]
                 if project_id not in b.store.data['removedProjects']: b.store.data['removedProjects'].append(project_id)
             cowork = context['cowork']
@@ -434,7 +528,10 @@ class SessionFiles(QObject):
             b.store.save_sessions(b._sessions)
             b._task_records.changed.emit()
             if not value['errors']:
-                b.toast.emit('Coworker 实例及会话已删除' if cowork else '项目及会话数据已删除' if project_id else '会话及数据已删除')
+                if context['clear_only']:
+                    b.toast.emit('项目会话已清空')
+                else:
+                    b.toast.emit('Coworker 实例及会话已删除' if cowork else '项目及会话数据已删除' if project_id else '会话及数据已删除')
         if value['errors']:
             self.fail('无法导入会话' if payload['operation'] == 'import' else '会话未能完全删除', value['errors'])
         b.changed.emit()

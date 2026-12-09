@@ -17,7 +17,9 @@ if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-metho
 .venv/bin/python scripts/bundle_node.py
 .venv/bin/python scripts/build-command-host.py
 .venv/bin/python scripts/build-system-snapshot.py
+.venv/bin/python scripts/build-local-capabilities.py
 .venv/bin/python scripts/build-pet-speech.py
+.venv/bin/python scripts/build-umeko-core.py
 .venv/bin/python prepare_runtime.py
 .venv/bin/python scripts/fetch-search-tools.py
 if [[ "$(uname -s)" == Linux ]]; then
@@ -33,8 +35,10 @@ extra=()
 if [[ "$(uname -s)" == Darwin ]]; then
     extra+=(--icon app/icons/app.icns --osx-bundle-identifier io.github.umeiko.umeko-desktop --hidden-import keyring.backends.macOS --add-binary "build/notification-runtime/libumeko_notifications.dylib:notification-runtime")
     extra+=(--add-binary "build/pet-speech/libumeko_pet_speech.dylib:pet-speech")
+    extra+=(--add-binary "build/umeko-core/libumeko_core.dylib:umeko-core")
 else
     extra+=(--add-binary "build/pet-speech/libumeko_pet_speech.so:pet-speech")
+    extra+=(--add-binary "build/umeko-core/libumeko_core.so:umeko-core")
     extra+=(--add-binary "build/input-method/plugins/platforminputcontexts/libfcitx5platforminputcontextplugin.so:PySide6/Qt/plugins/platforminputcontexts" --hidden-import PySide6.QtDBus)
     extra+=(--hidden-import keyring.backends.SecretService --hidden-import keyring.backends.kwallet)
 fi
@@ -45,6 +49,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     trap 'rm -rf -- "$bundle_output"' EXIT
 fi
 .venv/bin/python -m PyInstaller --clean --noconfirm --windowed --onedir --name Umeko \
+    --add-binary 'build/local-capabilities/umeko-local-capabilities:local-capabilities' \
     --add-binary 'build/system-snapshot/umeko-system-snapshot:system-snapshot' \
     --distpath "$bundle_output" "${extra[@]}" --add-binary 'build/command-host/umeko-command-host:command-host' --collect-all keyring --collect-all pypinyin --collect-all tzdata --hidden-import zoneinfo --add-data 'bundled-skills:bundled-skills' --add-data 'cowork-skills:cowork-skills' \
     --add-data 'build/desktop-plugin-resources:desktop-plugin-resources' --add-data 'plugin-runtime:plugin-runtime' --add-data 'build/builtin-widgets:umeko-plugins' --add-data 'app/qml:app/qml' --add-data 'app/theme-prompt.txt:app' --add-data 'app/character-defaults.json:app' --add-data 'app/provider-presets.json:app' --add-data 'app/icons:app/icons' \

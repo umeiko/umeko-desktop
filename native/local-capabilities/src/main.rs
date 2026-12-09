@@ -1,0 +1,956 @@
+mod archive;
+mod download;
+
+use anyhow::{Context, Result, anyhow, bail};
+use archive::{FileInfo, copy_hashed, portable_path};
+use reqwest::{Certificate, Url, blocking::Client, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::Builder;
+
+const CATALOG: &str = include_str!("../catalog.json");
+const MAX_METADATA: u64 = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Catalog {
+    schema: u32,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    id: String,
+    capability: String,
+    kind: String,
+    version: String,
+    names: [String; 2],
+    #[serde(default)]
+    variants: BTreeMap<String, Source>,
+    bundled: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Source {
+    url: String,
+    sha256: String,
+    bytes: u64,
+    format: String,
+    #[serde(default)]
+    prefix: String,
+    paths: BTreeMap<String, String>,
+    #[serde(default)]
+    member: String,
+    #[serde(default)]
+    executable: Vec<String>,
+    #[serde(default, rename = "cpuFeatures")]
+    cpu_features: Vec<String>,
+    // Checksums of the runtime files in the pinned package, for migrating unpacked copies.
+    #[serde(default, rename = "legacyFiles")]
+    legacy_files: BTreeMap<String, FileInfo>,
+    #[serde(default, rename = "optionalPaths")]
+    optional_paths: Vec<String>,
+}
+
+impl Source {
+    fn filename(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or("")
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Installed {
+    schema: u32,
+    id: String,
+    version: String,
+    platform: String,
+    url: String,
+    sha256: String,
+    bytes: u64,
+    #[serde(default)]
+    revision: String,
+    files: BTreeMap<String, FileInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    operation: String,
+    root: PathBuf,
+    resources: PathBuf,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    path: PathBuf,
+    #[serde(default)]
+    proxy: Option<String>,
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
+    #[serde(default)]
+    progress: bool,
+    #[serde(default)]
+    anchor: String,
+}
+
+fn supports_cpu_feature(feature: &str) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return match feature {
+        "avx2" => std::arch::is_x86_feature_detected!("avx2"),
+        "fma" => std::arch::is_x86_feature_detected!("fma"),
+        "f16c" => std::arch::is_x86_feature_detected!("f16c"),
+        _ => false,
+    };
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = feature;
+        false
+    }
+}
+
+fn platform() -> String {
+    let arch = match env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{}-{arch}", env::consts::OS)
+}
+
+fn is_redirected(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn checked_path(root: &Path, path: &Path) -> Result<()> {
+    let mut path = path;
+    loop {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if is_redirected(&metadata) => {
+                bail!("Managed paths cannot redirect outside the library")
+            }
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+            _ => (),
+        }
+        if path == root {
+            return Ok(());
+        }
+        path = path.parent().context("Path escaped the asset library")?;
+    }
+}
+
+fn absolute_root(path: &Path) -> Result<()> {
+    if !path.is_absolute()
+        || path.parent().is_none()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        || path.to_string_lossy().starts_with(r"\\")
+    {
+        bail!("Use an absolute local asset library directory");
+    }
+    Ok(())
+}
+
+fn path_map(root: &Path, paths: &BTreeMap<String, String>) -> Result<BTreeMap<String, PathBuf>> {
+    paths
+        .iter()
+        .map(|(key, relative)| {
+            let path = if relative == "." {
+                root.to_path_buf()
+            } else {
+                root.join(portable_path(relative)?)
+            };
+            checked_path(root, &path)?;
+            Ok((key.clone(), path))
+        })
+        .collect()
+}
+
+struct Store<'a> {
+    root: &'a Path,
+    resources: &'a Path,
+    platform: String,
+}
+
+impl Store<'_> {
+    fn variant<'a>(&self, asset: &'a Asset) -> Option<(&'a str, &'a Source)> {
+        asset
+            .variants
+            .get_key_value(&self.platform)
+            .or_else(|| asset.variants.get_key_value("all"))
+            .filter(|(_, source)| {
+                source
+                    .cpu_features
+                    .iter()
+                    .all(|feature| supports_cpu_feature(feature))
+            })
+            .map(|(key, value)| (key.as_str(), value))
+    }
+
+    fn folder(&self, asset: &Asset, platform: &str) -> PathBuf {
+        self.root
+            .join(&asset.kind)
+            .join(&asset.id)
+            .join(&asset.version)
+            .join(platform)
+    }
+
+    fn partial_path(&self, asset: &Asset, platform: &str, source: &Source) -> PathBuf {
+        self.folder(asset, platform)
+            .parent()
+            .unwrap()
+            .join(format!(".download-{platform}-{}.part", source.sha256))
+    }
+
+    fn installed_record(
+        &self,
+        asset: &Asset,
+        platform: &str,
+        source: &Source,
+    ) -> Result<Installed> {
+        let metadata = self.folder(asset, platform).join("asset.json");
+        checked_path(self.root, &metadata)?;
+        let saved: Installed = serde_json::from_reader(File::open(metadata)?.take(MAX_METADATA))?;
+        if saved.schema != 1
+            || saved.id != asset.id
+            || saved.version != asset.version
+            || saved.platform != platform
+            || saved.sha256 != source.sha256
+            || saved.bytes != source.bytes
+            || saved.url != source.url
+        {
+            bail!("Installed asset metadata does not match the catalog");
+        }
+        Ok(saved)
+    }
+
+    fn installed(&self, asset: &Asset, platform: &str, source: &Source) -> Result<Installed> {
+        let saved = self.installed_record(asset, platform, source)?;
+        let folder = self.folder(asset, platform);
+        if folder.join("asset.invalid").exists() {
+            bail!("Installed asset needs repair");
+        }
+        for (key, path) in path_map(&folder, &source.paths)? {
+            if source.optional_paths.contains(&key) && !path.exists() {
+                continue;
+            }
+            if path.is_dir() && !source.executable.contains(&key) {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&folder)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let expected = saved
+                .files
+                .get(&relative)
+                .context("Required asset file is missing")?;
+            if !path.is_file() || path.metadata()?.len() != expected.bytes {
+                bail!("Required asset file is missing or incomplete");
+            }
+        }
+        Ok(saved)
+    }
+
+    fn row(&self, asset: &Asset) -> Result<Value> {
+        let mut row = json!({"id":asset.id, "capability":asset.capability, "kind":asset.kind,
+            "version":asset.version, "names":asset.names, "state":"unsupported"});
+        if let Some(paths) = &asset.bundled {
+            let values = path_map(self.resources, paths)?;
+            row["state"] = json!(if values.values().all(|path| path.exists()) {
+                "bundled"
+            } else {
+                "missing"
+            });
+            row["paths"] = json!(values);
+        } else if let Some((platform, source)) = self.variant(asset) {
+            let folder = self.folder(asset, platform);
+            let installed = self.installed(asset, platform, source).is_ok();
+            row["state"] = json!(if installed {
+                "installed"
+            } else if folder.exists() {
+                "incomplete"
+            } else {
+                "missing"
+            });
+            row["source"] = json!({"platform":platform, "filename":source.filename(), "url":source.url,
+                "sha256":source.sha256, "bytes":source.bytes});
+            if installed || self.installed_record(asset, platform, source).is_ok() {
+                row["directory"] = json!(folder);
+                row["removable"] = json!(true);
+            }
+            if !installed {
+                let partial = self.partial_path(asset, platform, source);
+                if checked_path(self.root, &partial).is_ok()
+                    && let Ok(bytes) = download::partial_bytes(&partial, source.bytes)
+                    && bytes > 0
+                {
+                    row["partialBytes"] = json!(bytes);
+                }
+            }
+            if installed {
+                let mut paths = path_map(&folder, &source.paths)?;
+                paths.retain(|key, path| !source.optional_paths.contains(key) || path.exists());
+                row["paths"] = json!(paths);
+            }
+        }
+        Ok(row)
+    }
+
+    fn install(&self, asset: &Asset, request: &Request) -> Result<Value> {
+        let (platform, source) = self
+            .variant(asset)
+            .context("This asset has no package for this platform")?;
+        let target = self.folder(asset, platform);
+        let parent = target.parent().unwrap();
+        checked_path(self.root, &target)?;
+        fs::create_dir_all(parent)?;
+        let lock = lock_directory(parent)?;
+        let downloading = request.operation == "download";
+        let migrating = request.operation == "migrate";
+        if (downloading || migrating) && self.installed(asset, platform, source).is_ok() {
+            return self.row(asset);
+        }
+        if !downloading && request.path.starts_with(&target) {
+            bail!("旧文件已经位于目标目录，请先选择其他资产目录");
+        }
+        let staging = Builder::new().prefix(".prepare-").tempdir_in(parent)?;
+        let progress = |state: &str, bytes: u64, rate: u64| {
+            if request.progress {
+                let mut output = io::stdout().lock();
+                let _ = writeln!(
+                    output,
+                    "{}",
+                    json!({"progress": {
+                        "state": state, "bytes": bytes, "total": source.bytes, "rate": rate
+                    }})
+                );
+                let _ = output.flush();
+            }
+        };
+        let archive = if downloading {
+            self.partial_path(asset, platform, source)
+        } else {
+            staging.path().join("archive")
+        };
+        let payload = staging.path().join("payload");
+        fs::create_dir(&payload)?;
+        let files = if migrating && request.anchor != "archive" {
+            migrate_files(source, &request.path, &request.anchor, &payload)?
+        } else {
+            let found = if downloading {
+                checked_path(self.root, &archive)?;
+                let url = Url::parse(&source.url)?;
+                if !release_url(&url) {
+                    bail!("Invalid catalog download URL");
+                }
+                download::fetch(
+                    &download_client(request)?,
+                    &url,
+                    &archive,
+                    source.bytes,
+                    progress,
+                )?;
+                progress("checking", source.bytes, 0);
+                if fs::metadata(&archive)?.len() != source.bytes {
+                    fs::remove_file(&archive)?;
+                    bail!("SHA-256 校验失败，已清除损坏缓存，请重新下载");
+                }
+                copy_hashed(File::open(&archive)?, io::sink(), source.bytes)?
+            } else {
+                if !request.path.is_absolute() || !request.path.is_file() {
+                    bail!("Select an absolute path to an asset file");
+                }
+                if migrating && fs::metadata(&request.path)?.len() != source.bytes {
+                    bail!("旧版文件与当前版本不匹配，请下载新版本");
+                }
+                copy_hashed(
+                    File::open(&request.path)?,
+                    File::create(&archive)?,
+                    source.bytes,
+                )?
+            };
+            if found.sha256 != source.sha256 || found.bytes != source.bytes {
+                if downloading {
+                    fs::remove_file(&archive)?;
+                    bail!("SHA-256 校验失败，已清除损坏缓存，请重新下载");
+                }
+                if migrating {
+                    bail!("旧版文件与当前版本不匹配，请下载新版本");
+                }
+                bail!("SHA-256 or file size does not match {}", source.filename());
+            }
+            if self.installed(asset, platform, source).is_ok() {
+                return self.row(asset);
+            }
+            progress("installing", source.bytes, 0);
+            archive::extract(
+                &archive,
+                &payload,
+                &source.format,
+                &source.prefix,
+                source.filename(),
+                &source.member,
+            )?
+        };
+        for (name, path) in path_map(&payload, &source.paths)? {
+            if !path.exists() {
+                if source.optional_paths.contains(&name) {
+                    continue;
+                }
+                bail!("Missing required asset path: {name}");
+            }
+            if source.executable.contains(&name) {
+                executable(&path)?;
+            }
+        }
+        let record = Installed {
+            schema: 1,
+            id: asset.id.clone(),
+            version: asset.version.clone(),
+            platform: platform.into(),
+            url: source.url.clone(),
+            sha256: source.sha256.clone(),
+            bytes: source.bytes,
+            revision: staging
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            files,
+        };
+        let output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(payload.join("asset.json"))?;
+        serde_json::to_writer_pretty(&output, &record)?;
+        output.sync_all()?;
+        drop(output);
+        let backup = if target.exists() {
+            let placeholder = Builder::new().prefix(".previous-").tempdir_in(parent)?;
+            let previous = placeholder.keep();
+            let backup = previous.join(platform);
+            fs::rename(&target, &backup)?;
+            Some(backup)
+        } else {
+            None
+        };
+        if let Err(error) = fs::rename(payload, &target) {
+            if let Some(backup) = backup {
+                fs::rename(backup, target)
+                    .context("Could not restore the previous asset directory")?;
+            }
+            return Err(error.into());
+        }
+        if downloading {
+            // Installation already succeeded even if the platform temporarily locks the download.
+            let _ = fs::remove_file(&archive);
+        }
+        drop(lock);
+        self.row(asset)
+    }
+
+    fn tts_view(&self, catalog: &Catalog, voice_id: &str) -> Result<Value> {
+        let find = |id: &str| {
+            catalog
+                .assets
+                .iter()
+                .find(|asset| asset.id == id)
+                .context("Unknown managed speech asset")
+        };
+        let shared = find("tts-shared")?;
+        let voice = find(voice_id)?;
+        if !voice.id.starts_with("tts-") || voice.kind != "weights" || voice.id == shared.id {
+            bail!("Expected a managed speech voice");
+        }
+        let (shared_platform, shared_source) = self
+            .variant(shared)
+            .context("Speech weights are unavailable")?;
+        let (voice_platform, voice_source) = self
+            .variant(voice)
+            .context("Voice weights are unavailable")?;
+        let views = self.root.join("weights").join(".tts-runtime");
+        checked_path(self.root, &views)?;
+        fs::create_dir_all(&views)?;
+        let _lock = lock_directory(&views)?;
+        let shared_files = self.installed(shared, shared_platform, shared_source)?;
+        let voice_files = self.installed(voice, voice_platform, voice_source)?;
+        let shared_folder = self.folder(shared, shared_platform);
+        let voice_folder = self.folder(voice, voice_platform);
+        let voice_relative = portable_path(
+            voice_source
+                .paths
+                .get("voice")
+                .context("Missing voice path")?,
+        )?;
+        let revisions = format!(
+            "{}\n{}\n{}\n{}",
+            shared_source.sha256, shared_files.revision, voice_source.sha256, voice_files.revision
+        );
+        let fingerprint = copy_hashed(revisions.as_bytes(), io::sink(), revisions.len() as u64)?;
+        let folder = views.join(format!("{}-{}", voice.id, &fingerprint.sha256[..20]));
+        checked_path(self.root, &folder)?;
+        if !folder.is_dir() {
+            let temporary = Builder::new().prefix(".tts-").tempdir_in(&views)?;
+            let output = temporary.path().join("payload");
+            fs::create_dir(&output)?;
+            for relative in shared_files.files.keys() {
+                let relative = portable_path(relative)?;
+                link_weights(&shared_folder, &relative, &output)?;
+            }
+            link_weights(&voice_folder, &voice_relative, &output)?;
+            fs::rename(output, &folder)?;
+        }
+        checked_path(self.root, &folder.join(&voice_relative))?;
+        if !folder.join(voice_relative).is_file() {
+            bail!("Composed voice file is missing");
+        }
+        Ok(json!({"models": folder}))
+    }
+
+    fn remove(&self, catalog: &Catalog, asset: &Asset) -> Result<Value> {
+        let (platform, source) = self
+            .variant(asset)
+            .context("No managed package for this asset")?;
+        let folder = self.folder(asset, platform);
+        checked_path(self.root, &folder)?;
+        let _lock = lock_directory(folder.parent().unwrap())?;
+        self.installed_record(asset, platform, source)?;
+
+        let views = self.root.join("weights").join(".tts-runtime");
+        let views_lock = if asset.capability == "speech-output" && asset.kind == "weights" {
+            checked_path(self.root, &views)?;
+            fs::create_dir_all(&views)?;
+            Some(lock_directory(&views)?)
+        } else {
+            None
+        };
+        if views_lock.is_some() {
+            // Each view keeps hard links (or copies) of a voice and the shared weights.
+            for entry in fs::read_dir(&views)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some((voice, hash)) = name.to_str().and_then(|name| name.rsplit_once('-'))
+                else {
+                    continue;
+                };
+                if hash.len() == 20
+                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && (voice == asset.id
+                        || (asset.id == "tts-shared"
+                            && catalog.assets.iter().any(|item| {
+                                item.id == voice
+                                    && item.capability == "speech-output"
+                                    && item.kind == "weights"
+                            })))
+                    && entry.file_type()?.is_dir()
+                    && !is_redirected(&fs::symlink_metadata(entry.path())?)
+                {
+                    fs::remove_dir_all(entry.path())
+                        .context("Could not remove cached speech weights")?;
+                }
+            }
+        }
+        fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
+        self.row(asset)
+    }
+
+    fn verify(&self, asset: &Asset) -> Result<Value> {
+        let (platform, source) = self
+            .variant(asset)
+            .context("No verifiable package for this platform")?;
+        let saved = self.installed(asset, platform, source)?;
+        let folder = self.folder(asset, platform);
+        for (relative, info) in saved.files {
+            let path = folder.join(portable_path(&relative)?);
+            checked_path(&folder, &path)?;
+            if let Err(error) = archive::verify_file(&path, &info) {
+                let marker = folder.join("asset.invalid");
+                checked_path(&folder, &marker)?;
+                File::create(marker)?;
+                return Err(error);
+            }
+        }
+        self.row(asset)
+    }
+}
+
+fn migrate_files(
+    source: &Source,
+    input: &Path,
+    anchor: &str,
+    payload: &Path,
+) -> Result<BTreeMap<String, FileInfo>> {
+    if !input.is_absolute()
+        || input.to_string_lossy().starts_with(r"\\")
+        || source.legacy_files.is_empty()
+    {
+        bail!("旧版文件与当前版本不匹配，请下载新版本");
+    }
+    let anchor_path = source.paths.get(anchor).context("未知的旧版资产路径")?;
+    let (base, anchor_parent) = if anchor_path == "." && input.is_dir() {
+        (input, PathBuf::new())
+    } else if anchor_path != "." && input.is_file() {
+        (
+            input.parent().context("旧版资产目录无效")?,
+            portable_path(anchor_path)?.parent().unwrap().to_path_buf(),
+        )
+    } else {
+        bail!("找不到旧版文件，请刷新后重试");
+    };
+    let mut files = BTreeMap::new();
+    for (name, expected) in &source.legacy_files {
+        let relative = portable_path(name)?;
+        let candidate = if name == anchor_path {
+            input.to_path_buf()
+        } else {
+            base.join(relative.strip_prefix(&anchor_parent)?)
+        };
+        checked_path(base, &candidate)?;
+        if !candidate.exists()
+            && source
+                .optional_paths
+                .iter()
+                .any(|key| source.paths.get(key) == Some(name))
+        {
+            continue;
+        }
+        let data = fs::symlink_metadata(&candidate).context("旧版资产缺少必需文件")?;
+        if is_redirected(&data) || !data.is_file() || data.len() != expected.bytes {
+            bail!("旧版文件与当前版本不匹配，请下载新版本");
+        }
+        let destination = payload.join(relative);
+        fs::create_dir_all(destination.parent().unwrap())?;
+        let actual = copy_hashed(
+            File::open(candidate)?,
+            File::create(destination)?,
+            expected.bytes,
+        )?;
+        if actual.sha256 != expected.sha256 || actual.bytes != expected.bytes {
+            bail!("旧版文件与当前版本不匹配，请下载新版本");
+        }
+        files.insert(name.clone(), actual);
+    }
+    Ok(files)
+}
+
+fn link_weights(source: &Path, relative: &Path, destination: &Path) -> Result<()> {
+    let input = source.join(relative);
+    checked_path(source, &input)?;
+    let output = destination.join(relative);
+    fs::create_dir_all(output.parent().unwrap())?;
+    if fs::hard_link(&input, &output).is_err() {
+        let mut target = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&output)?;
+        io::copy(&mut File::open(input)?, &mut target)?;
+    }
+    Ok(())
+}
+
+fn lock_directory(path: &Path) -> Result<File> {
+    let lock_path = path.join(".install.lock");
+    checked_path(path, &lock_path)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.lock().context(
+        "Another Umeko instance is already preparing this asset; retry after it finishes",
+    )?;
+    Ok(lock)
+}
+
+fn executable(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        bail!("Expected a regular executable file");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+fn release_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+            )
+        )
+}
+
+fn download_client(request: &Request) -> Result<Client> {
+    let mut client = Client::builder()
+        .user_agent("Umeko-Local-Capabilities/0.1")
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(45))
+        .redirect(Policy::custom(|attempt| {
+            if release_url(attempt.url()) && attempt.previous().len() < 8 {
+                attempt.follow()
+            } else {
+                attempt.error("Asset download left the trusted release hosts")
+            }
+        }));
+    if let Some(proxy) = &request.proxy {
+        client = client.no_proxy();
+        if !proxy.is_empty() {
+            client = client.proxy(reqwest::Proxy::https(proxy)?);
+        }
+    }
+    if let Some(path) = request
+        .ca_file
+        .clone()
+        .or_else(|| env::var_os("UMEKO_DOWNLOAD_CA_FILE").map(PathBuf::from))
+    {
+        for certificate in
+            Certificate::from_pem_bundle(&fs::read(&path).context("Cannot read download CA file")?)?
+        {
+            client = client.add_root_certificate(certificate);
+        }
+    }
+    Ok(client.build()?)
+}
+
+fn run(request: Request) -> Result<Value> {
+    absolute_root(&request.root)?;
+    let catalog: Catalog = serde_json::from_str(CATALOG)?;
+    if catalog.schema != 1 {
+        bail!("Unsupported local capability catalog");
+    }
+    let store = Store {
+        root: &request.root,
+        resources: &request.resources,
+        platform: platform(),
+    };
+    match request.operation.as_str() {
+        "initialize" | "list" => {
+            if request.operation == "initialize" {
+                for kind in ["engines", "weights"] {
+                    let path = request.root.join(kind);
+                    checked_path(&request.root, &path)?;
+                    fs::create_dir_all(path)?;
+                }
+            }
+            let rows: Vec<_> = catalog
+                .assets
+                .iter()
+                .map(|asset| store.row(asset))
+                .collect::<Result<_>>()?;
+            Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
+        }
+        "tts-view" => store.tts_view(&catalog, &request.id),
+        "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
+            let asset = catalog
+                .assets
+                .iter()
+                .find(|asset| asset.id == request.id)
+                .context("Unknown local asset ID")?;
+            match request.operation.as_str() {
+                "get" => store.row(asset),
+                "verify" => store.verify(asset),
+                "remove" => store.remove(&catalog, asset),
+                _ => store.install(asset, &request),
+            }
+        }
+        _ => Err(anyhow!("Unknown asset operation")),
+    }
+}
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("--version") {
+        println!("umeko-local-capabilities {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    let result = serde_json::from_reader(io::stdin().lock().take(64 * 1024))
+        .context("Invalid local asset request")
+        .and_then(run);
+    match result {
+        Ok(value) => println!("{}", json!({"ok":true,"result":value})),
+        Err(error) => {
+            println!("{}", json!({"ok":false,"error":format!("{error:#}")}));
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn catalog_pins_versioned_release_assets() -> Result<()> {
+        let catalog: Catalog = serde_json::from_str(CATALOG)?;
+        let mut ids = BTreeSet::new();
+        for asset in catalog.assets {
+            assert!(ids.insert(asset.id.clone()), "duplicate {}", asset.id);
+            assert!(matches!(asset.kind.as_str(), "engines" | "weights"));
+            assert_eq!(asset.version.split('.').count(), 3);
+            for source in asset.variants.values() {
+                assert!(release_url(&Url::parse(&source.url)?));
+                assert_eq!(source.sha256.len(), 64, "{}", source.url);
+                assert!(
+                    source
+                        .sha256
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                );
+                assert!(source.bytes > 0);
+                for path in source.paths.values().filter(|path| path.as_str() != ".") {
+                    portable_path(path)?;
+                    if !source.legacy_files.is_empty() {
+                        let info = source
+                            .legacy_files
+                            .get(path)
+                            .context("Missing migration checksum")?;
+                        assert!(info.bytes > 0);
+                        assert_eq!(info.sha256.len(), 64);
+                        assert!(info.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn import_migrate_verify_and_remove_only_managed_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let input = root.join("input.onnx");
+        let mut request = Request {
+            operation: "import".into(),
+            root: root.into(),
+            resources: root.into(),
+            id: "tts-test-voice".into(),
+            path: input.clone(),
+            proxy: None,
+            ca_file: None,
+            progress: false,
+            anchor: String::new(),
+        };
+        let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
+        let source = Source {
+            url: "https://github.com/example/example/releases/download/v1/test.onnx".into(),
+            sha256: digest.sha256.clone(),
+            bytes: digest.bytes,
+            format: "file".into(),
+            prefix: String::new(),
+            paths: BTreeMap::from([("model".into(), "test.onnx".into())]),
+            member: String::new(),
+            executable: Vec::new(),
+            cpu_features: Vec::new(),
+            legacy_files: BTreeMap::from([("test.onnx".into(), digest)]),
+            optional_paths: Vec::new(),
+        };
+        let asset = Asset {
+            id: request.id.clone(),
+            capability: "speech-output".into(),
+            kind: "weights".into(),
+            version: "1.0.0".into(),
+            names: ["模型".into(), "Model".into()],
+            variants: BTreeMap::from([("all".into(), source)]),
+            bundled: None,
+        };
+        let store = Store {
+            root,
+            resources: root,
+            platform: platform(),
+        };
+        let catalog = Catalog {
+            schema: 1,
+            assets: vec![],
+        };
+        fs::write(&input, b"wrong model")?;
+        assert!(store.install(&asset, &request).is_err());
+        assert_eq!(store.row(&asset)?["state"], "missing");
+        fs::write(&input, b"valid model")?;
+        let installed = store.install(&asset, &request)?;
+        assert_eq!(installed["state"], "installed");
+        let cached_voice = root.join("weights/.tts-runtime/tts-test-voice-0123456789abcdef0123");
+        let other_voice = root.join("weights/.tts-runtime/tts-other-voice-0123456789abcdef0123");
+        fs::create_dir_all(&cached_voice)?;
+        fs::create_dir(&other_voice)?;
+        fs::hard_link(
+            installed["paths"]["model"].as_str().unwrap(),
+            cached_voice.join("test.onnx"),
+        )?;
+        assert_eq!(store.verify(&asset)?["state"], "installed");
+        request.operation = "download".into();
+        assert_eq!(store.install(&asset, &request)?["state"], "installed");
+        fs::write(
+            installed["paths"]["model"].as_str().unwrap(),
+            b"wrong model",
+        )?;
+        assert!(store.verify(&asset).is_err());
+        let incomplete = store.row(&asset)?;
+        assert_eq!(incomplete["state"], "incomplete");
+        assert_eq!(incomplete["removable"], true);
+        assert_eq!(store.remove(&catalog, &asset)?["state"], "missing");
+        assert!(input.is_file());
+        assert!(!cached_voice.exists());
+        assert!(other_voice.is_dir());
+        let old = root.join("旧版权重.onnx");
+        fs::write(&old, b"wrong model")?;
+        request.operation = "migrate".into();
+        request.path = old.clone();
+        request.anchor = "model".into();
+        assert!(store.install(&asset, &request).is_err());
+        assert_eq!(store.row(&asset)?["state"], "missing");
+        fs::write(&old, b"valid model")?;
+        assert_eq!(store.install(&asset, &request)?["state"], "installed");
+        assert_eq!(store.verify(&asset)?["state"], "installed");
+        assert_eq!(fs::read(&old)?, b"valid model");
+        assert_eq!(store.remove(&catalog, &asset)?["state"], "missing");
+        let unrelated = store.folder(&asset, "all");
+        fs::create_dir(&unrelated)?;
+        fs::write(unrelated.join("notes.txt"), "Keep this file")?;
+        assert!(store.remove(&catalog, &asset).is_err());
+        assert!(unrelated.join("notes.txt").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_archive_paths_reject_escapes_and_windows_aliases() {
+        for path in [
+            "../escape",
+            "dir/../../escape",
+            "dir\\\\a",
+            "/absolute",
+            "Z:archive",
+            "dir/NUL.txt",
+            "name.",
+            "dot/./file",
+        ] {
+            assert!(portable_path(path).is_err(), "{path}");
+        }
+        assert!(portable_path("relative/file.onnx").is_ok());
+    }
+}

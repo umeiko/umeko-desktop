@@ -26,7 +26,7 @@ from .platform_support import shared_app_directory
 from .static_preview import HTML_LIMIT
 from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_quiz
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
-from .study_skill_packages import HYPERFRAMES_VERSION, ensure_hyperframes, hyperframes_supported, installed_hyperframes
+from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
 from .webview import configuration
 
@@ -138,7 +138,6 @@ def valid_options(kind, options):
 class CoworkStudy(QObject):
     changed = Signal()
     imageRequest = Signal(object)
-    skillsInstalled = Signal()
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -147,7 +146,7 @@ class CoworkStudy(QObject):
         self._states = OrderedDict()
         self._pending = {}
         self._document_turns = {}
-        self._translation_installed = translation_ready(translation_paths())
+        self._translation_installed = translation_ready(translation_paths(assets=self.b.localCapabilities))
         self._imports = {}
         self._refreshes = {}
         self._refresh_again = set()
@@ -157,7 +156,6 @@ class CoworkStudy(QObject):
         self._images = StudyImages(self)
         self._image_workspace = None
         self.imageRequest.connect(self._image_request, Qt.QueuedConnection)
-        self.skillsInstalled.connect(cowork.studySkillsInstalled, Qt.QueuedConnection)
         self.b.private_server.study_tools_route = self._tool_route
         self._preview = DocumentPreview(self)
         cowork.changed.connect(self._on_instance)
@@ -184,7 +182,7 @@ class CoworkStudy(QObject):
 
     @Property(bool, notify=changed)
     def translationReady(self):
-        return translation_ready(translation_paths())
+        return translation_ready(translation_paths(assets=self.b.localCapabilities))
 
     @Property(QObject, constant=True)
     def preview(self):
@@ -215,11 +213,20 @@ class CoworkStudy(QObject):
                 self._scopes.popitem(last=False)
             return self._scopes[key]
 
+    def _hyperframes(self, paths=None):
+        paths = paths or self.b.localCapabilities.paths('hyperframes')
+        if not paths:
+            return installed_hyperframes(self._skill_library)
+        return {'installed': True, 'version': HYPERFRAMES_VERSION, 'launcher': paths['launcher'],
+                'skills': [paths[key] for key in ('skill', 'cliSkill', 'registrySkill')],
+                'cacheDir': str(self.b.store.directory / 'cache/hyperframes')}
+
     def installed_skill_paths(self):
-        return installed_hyperframes(self._skill_library).get('skills', [])
+        return self._hyperframes().get('skills', [])
 
     def shared_skill_root(self):
-        return self._skill_library / ('hyperframes-' + HYPERFRAMES_VERSION)
+        paths = self.b.localCapabilities.paths('hyperframes')
+        return Path(paths['skill']).parent.parent if paths else self._skill_library / ('hyperframes-' + HYPERFRAMES_VERSION)
 
     def _image_request(self, request):
         workspace, body, event, response = request
@@ -242,15 +249,12 @@ class CoworkStudy(QObject):
         action, args = body.get('action'), body.get('args', {})
         try:
             if action == 'skill' and skills_enabled and isinstance(args, dict) and args.get('package') == 'hyperframes':
-                if args.get('action') == 'status':
-                    result = installed_hyperframes(self._skill_library) or {'installed': False}
-                elif args.get('action') == 'install':
-                    was_installed = bool(installed_hyperframes(self._skill_library))
-                    result = ensure_hyperframes(self._skill_library, lambda url: self.cowork.webNetwork.route(
+                result = self._hyperframes() or {'installed': False}
+                if args.get('action') == 'install' and not result['installed']:
+                    prepared = self.b.localCapabilities.prepare('hyperframes', route=lambda url: self.cowork.webNetwork.route(
                         {'scope': self.cowork.webNetwork.scope, 'url': url}))
-                    if result['installed'] and not was_installed:
-                        self.skillsInstalled.emit()
-                else:
+                    result = self._hyperframes(prepared['assets'][0]['paths'])
+                elif args.get('action') not in ('install', 'status'):
                     raise ValueError('Unknown installation action')
                 if result['installed']:
                     from .pi_runtime import node_executable
@@ -732,7 +736,7 @@ class CoworkStudy(QObject):
         if kind == 'translate' and TRANSLATOR_NAME not in skills:
             self._notify('请在 Coworker 配置中启用 HAIDASS PDF Translate Skill', 'Enable the HAIDASS PDF Translate Skill in the Coworker settings')
             return False
-        translator = translation_paths()
+        translator = translation_paths(assets=self.b.localCapabilities)
         deployment = kind == 'translate' and not translation_ready(translator)
         if deployment and any(turn['deployment'] for turn in self._document_turns.values()):
             self._notify('另一个论文翻译实例正在部署引擎', 'Another Paper Translator is setting up the engine')
@@ -953,7 +957,7 @@ class CoworkStudy(QObject):
             self._refresh_after_turn(record)
             self.changed.emit()
         if self.cowork.profiles.get(identifier, {}).get('typeId') == 'papers':
-            ready = translation_ready(translation_paths())
+            ready = translation_ready(translation_paths(assets=self.b.localCapabilities))
             if ready != self._translation_installed:
                 self._translation_installed = ready
                 self.cowork._invalidate_categories({'papers'})

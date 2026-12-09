@@ -1,0 +1,208 @@
+"""Bind versioned local assets to desktop Provider accounts and model settings."""
+import json
+from pathlib import Path
+from typing import NamedTuple
+
+from .local_generation_assets import ASR, IMAGE, TTS
+from .multimodal_settings import provider_models, speech_voices
+
+
+class ProviderSpec(NamedTuple):
+    plugin: str
+    kind: str
+    model: str
+    title: str
+    package: str = ''
+
+
+PROVIDERS = {
+    'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
+    'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
+    'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass Image Q8', 'provider-image-q8'),
+}
+DEFAULT_VOICE = 'tts-narrator-female'
+
+
+class LocalProviderDeployment:
+    def __init__(self, manager):
+        self.manager = manager
+        self.b = manager.b
+
+    @property
+    def plugins(self):
+        return self.b.providerPlugins
+
+    def account(self, capability):
+        spec = PROVIDERS[capability]
+        return next((record for record in self.b.store.data['providers'] if
+                     record.get('localCapability') == capability and record.get('pluginId') == spec.plugin), None)
+
+    def bundled_source(self, plugin):
+        bundles = self.plugins.bundled
+        bundles._load()
+        entry = bundles.catalog.get(plugin)
+        if not entry or bundles.index is None:
+            return None
+        path = bundles.index.parent / entry['archive']
+        if path.is_symlink() or not path.is_file():
+            return None
+        return entry['version'], path
+
+    def provider_rows(self, rows):
+        output = []
+        settings = self.b.store.data['multimodal']
+        for capability, spec in PROVIDERS.items():
+            package = rows.get(spec.package) or {}
+            bundled = self.bundled_source(spec.plugin) if rows and not spec.package else None
+            active = settings[spec.kind]
+            managed = self.account(capability)
+            legacy_accounts = [row for row in self.b.store.data['providers'] if
+                               row.get('pluginId') == spec.plugin and not row.get('localCapability')]
+            legacy = next((row for row in legacy_accounts if row['id'] == active['providerId']), None)
+            if not legacy and not managed:
+                legacy = next((row for row in legacy_accounts if row.get('accountLabel')), None)
+            record = legacy or managed
+            enabled = bool(record and active['providerId'] == record['id']
+                           and active['model'] == spec.model and active['toolEnabled']
+                           and (spec.kind != 'transcription' or active['voiceInputEnabled']))
+            supported = bool(package or bundled) and not any(
+                row['capability'] == capability and row['state'] == 'unsupported' for row in rows.values())
+            required = [row for row in rows.values() if row['capability'] == capability and not self.is_voice(row)]
+            enabled = enabled and all(row['state'] == 'installed' for row in required)
+            if spec.kind == 'speech' and enabled:
+                voice = active.get('voice') or 'narrator_female'
+                enabled = any(self.is_voice(row) and row['state'] == 'installed' and
+                              self.voice_entry(row)['id'] == voice for row in rows.values())
+            if package:
+                required.append(package)
+            if spec.kind == 'speech' and DEFAULT_VOICE in rows:
+                required.append(rows[DEFAULT_VOICE])
+            missing_bytes = sum(row.get('source', {}).get('bytes', 0) for row in required
+                                if row['state'] in ('missing', 'incomplete'))
+            output.append({'id': capability, 'capability': capability, 'kind': 'providers',
+                           'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
+                           or package.get('version') or (bundled[0] if bundled else ''),
+                           'state': 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed
+                           else 'missing' if supported else 'unsupported',
+                           'removable': bool(managed and not legacy), 'available': supported,
+                           'providerId': record['id'] if record else '',
+                           'accountName': (record or {}).get('name', ''), 'downloadBytes': missing_bytes})
+        return output
+
+    @staticmethod
+    def is_voice(row):
+        return row['capability'] == 'speech-output' and row['kind'] == 'weights' and row['id'] != 'tts-shared'
+
+    @staticmethod
+    def voice_entry(row):
+        voice = Path(row['paths']['voice']).stem
+        return {'id': voice, 'name': row['names'][1], 'nameZh': row['names'][0]}
+
+    def prepare(self, capability, root, *, weight_id='', bundled=None, report=None):
+        spec = PROVIDERS[capability]
+        assets = self.manager
+        options = {'report': report} if report else {}
+        prepared = assets.prepare(capability, root, publish=False, **options)['assets']
+        voice = ''
+        if spec.kind == 'speech':
+            if weight_id and weight_id not in ('tts-shared', DEFAULT_VOICE):
+                voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
+            else:
+                voice_row = next(row for row in prepared if row['id'] == DEFAULT_VOICE)
+            voice = self.voice_entry(voice_row)['id']
+            assets._request(root, 'tts-view', id=voice_row['id'])
+        if spec.package:
+            package = assets.prepare(spec.package, root, publish=False, **options)['assets'][0]
+            version, path = package['version'], package['paths']['package']
+        else:
+            version, path = bundled
+        return {'deployment': {'capability': capability, 'version': version, 'packagePath': str(path), 'voice': voice}}
+
+    def begin(self, deployment):
+        capability = deployment['capability']
+        spec = PROVIDERS[capability]
+        if self.b._models_busy():
+            raise ValueError('请等待当前任务结束后启用供应商')
+        account = self.account(capability)
+        if account:
+            identifier = account['id']
+        else:
+            identifier = self.plugins._import_zip(
+                Path(deployment['packagePath']).as_uri(), spec.kind,
+                expected=(spec.plugin, deployment['version']), local_capability=capability)
+            if not identifier:
+                raise ValueError(self.plugins.importError.get('message') or '本地供应商安装失败')
+        if not self.plugins.login(identifier, '{}'):
+            raise ValueError('本地供应商登录或模型刷新无法启动')
+        return identifier
+
+    def finish(self, identifier, deployment):
+        capability = deployment['capability']
+        spec = PROVIDERS[capability]
+        account = self.plugins._record(identifier)
+        models = list(provider_models(account, spec.kind))
+        if spec.model not in models:
+            raise ValueError('本地供应商未返回预期的模型 ID')
+        settings = {'providerId': identifier, 'model': spec.model, 'toolEnabled': True}
+        if spec.kind == 'transcription':
+            settings['voiceInputEnabled'] = True
+        if spec.kind == 'speech':
+            voices = [self.voice_entry(row) for row in self.manager.rows
+                      if self.is_voice(row) and row['state'] == 'installed']
+            if not any(row['id'] == deployment['voice'] for row in voices):
+                raise ValueError('请选择已部署的音色')
+            current = self.b.store.data['multimodal']['speech']
+            choices = {'models': models, 'speechVoiceLists': {spec.model: voices}}
+            if not self.plugins.saveGenerationModels(identifier, spec.kind, json.dumps(choices)):
+                raise ValueError('无法登记已部署音色')
+            selected = current['voice'] if current['providerId'] == identifier else ''
+            settings.update(format='wav', voice=selected if selected in {row['id'] for row in voices} else deployment['voice'])
+        if not self.b.saveMultimodalSettings(json.dumps({spec.kind: settings})):
+            raise ValueError('无法启用本地供应商，请在当前任务结束后重新安装')
+        return {'providerId': identifier, 'capability': capability, 'model': spec.model,
+                **({'voice': settings['voice'], 'registeredVoices': [row['id'] for row in voices]} if spec.kind == 'speech' else {})}
+
+    def uninstall(self, capability):
+        spec = PROVIDERS[capability]
+        account = self.account(capability)
+        if not account:
+            return {'capability': capability}
+        identifier = account['id']
+        # A manually created account may share the same ZIP. Keep its package.
+        if len(self.plugins._accounts(spec.plugin, account['pluginVersion'])) > 1:
+            self.plugins.remove(identifier)
+        else:
+            self.plugins.uninstall(spec.plugin, account['pluginVersion'])
+        if self.account(capability) is not None:
+            raise ValueError('卸载失败，请检查供应商是否仍有任务运行')
+        return {'capability': capability, 'providerId': identifier}
+
+    def unregister_removed_voice(self, row):
+        if not self.is_voice(row) or row.get('legacyPaths'):
+            return
+        account = self.account('speech-output')
+        if not account:
+            return
+        voice = row['id'].removeprefix('tts-').replace('-', '_')
+        model = PROVIDERS['speech-output'].model
+        registered = speech_voices(account).get(model, [])
+        remaining = [entry for entry in registered if entry['id'] != voice]
+        if len(remaining) == len(registered):
+            return
+        settings = {'models': list(provider_models(account, 'speech')), 'speechVoiceLists': {model: remaining}}
+        if not self.plugins.saveGenerationModels(account['id'], 'speech', json.dumps(settings)):
+            raise ValueError('组件已删除，但供应商的音色列表未能更新')
+
+    def weight_deployed(self, row):
+        capability = row['capability']
+        if row['state'] != 'installed' or capability not in PROVIDERS:
+            return False
+        account = self.account(capability)
+        if not account or not account.get('accountLabel'):
+            return False
+        if self.is_voice(row):
+            model = PROVIDERS[capability].model
+            voice = self.voice_entry(row)['id']
+            return any(entry['id'] == voice for entry in speech_voices(account).get(model, ()))
+        configured = self.b.store.data['multimodal'][PROVIDERS[capability].kind]
+        return configured['providerId'] == account['id'] and configured['toolEnabled']
