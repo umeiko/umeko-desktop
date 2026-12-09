@@ -16,13 +16,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 import app.transcripts as transcripts
 from app.chat_model import ChatModel
 from app.controller import Controller
 from app.controller_runtime import PiControllerMixin
 from app.pi_sessions import SessionState
+from app.subagents import Subagents
 from app.transcript_history import RecentHistory
 from app.transcript_index import LARGE_FILE, TranscriptRepository
 from app.transcripts import child_tool_uses, preview
@@ -458,6 +459,14 @@ class BlockedCounts:
 class Host(QObject):
     """A controller with the real child-count, event and close paths; other services are stubs."""
     chatChanged = Signal()
+    transcriptChanged = Signal()
+    presentationPausedChanged = Signal(bool)
+    viewChanged = Signal()
+    changed = Signal()
+    _refresh_chat = Controller._refresh_chat
+    _refresh_transcript = Controller._refresh_transcript
+    setPresentationPaused = Controller.setPresentationPaused
+    _publish_stream = PiControllerMixin._publish_stream
     _resolve_children = Controller._resolve_children
     _children_counted = Controller._children_counted
     _handle_pi_event = PiControllerMixin._handle_pi_event
@@ -466,6 +475,9 @@ class Host(QObject):
     def __init__(self, record):
         super().__init__()
         self._closing, self._view, self._child_counts = False, record, None
+        self._presentation_paused = self._presentation_pending = False
+        self._streaming_was_active = self._stream_projection = False
+        self._streaming_timer = QTimer(self)
         self.store = SimpleNamespace(data={"projects": [], "sessionMeta": {}}, save=lambda: None)
         self.public_server = None
         self.changes = 0
@@ -562,6 +574,46 @@ class BackgroundCountTests(Temporary):
                 child_card = subagents_by_id(record.messages)["a"]
                 self.assertEqual((child_card["status"], child_card["toolUses"]), (status, tool_uses))
                 self.assertEqual(self.errors, [])
+
+    def test_count_refresh_waits_until_presentation_resumes(self):
+        child = self.child_file("a", 12)
+        host, record = self.reopen(shared_row_entries({"a": (child, 0)}, resumed=False))
+        host.setPresentationPaused(True)
+        self.settle(host)
+        self.assertEqual(self.errors, [])
+        self.assertEqual(tool_children(record.messages), [("stopped", 12)])
+        self.assertEqual(host.changes, 0)
+        host.setPresentationPaused(False)
+        self.assertEqual(host.changes, 1)
+
+    def test_roster_counts_update_even_if_the_chat_rows_already_have_the_count(self):
+        statuses = {"a": "stopped", "queued": "queued", "running": "running", "done": "completed"}
+        saved = {identifier: (self.child_file(identifier, 12), 0) for identifier in statuses}
+        host, record = self.reopen(shared_row_entries(saved, resumed=False))
+        host.characterNames = ("A", "B", "C", "D")
+        roster = host._subagents = Subagents(host)
+        self.addCleanup(roster.close)
+        roster.sync(record)
+        record.process = object()
+        for identifier, status in statuses.items():
+            roster.merge(record, {"id": identifier, "status": status})
+        self.assertEqual(roster.rowForId("a").fields["toolUses"], 0)
+
+        # Simulate a newer state with the same count in the message list.
+        # The roster is already populated, so sync leaves its own counts alone.
+        for identifier, card in subagents_by_id(record.messages).items():
+            card.update(status=statuses[identifier], toolUses=12 if identifier == "a" else 0)
+        roster.sync(record)
+        self.settle(host)
+        roster._emit_changed()
+
+        self.assertEqual(self.errors, [])
+        self.assertEqual(host.changes, 0)
+        self.assertEqual(record.subagents["a"]["toolUses"], 12)
+        self.assertEqual(roster.rowForId("a").fields["toolUses"], 12)
+        for identifier in ("queued", "running", "done"):
+            self.assertEqual(record.subagents[identifier]["toolUses"], 0)
+            self.assertEqual(roster.rowForId(identifier).fields["toolUses"], 0)
 
     def test_counts_keep_newer_text_and_other_children_of_the_same_row(self):
         child_a, child_b = self.child_file("a", 12), self.child_file("b", 9)

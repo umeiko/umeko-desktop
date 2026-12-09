@@ -230,7 +230,7 @@ def _stopped_child(child, live_subagents, counts):
     return {**child, "status": "stopped", "toolUses": max(saved, counted or 0)}
 
 
-def _counted_child(child, counts, live_subagents):
+def counted_child(child, counts, live_subagents):
     """A still stopped child with its counted calls, or None when it keeps its value."""
     if (not isinstance(child, dict) or child.get("resumeCall") or child.get("status") != "stopped"
             or child.get("id") in live_subagents or not child.get("outputFile")):
@@ -257,7 +257,7 @@ def apply_child_counts(row, counts, live_subagents=()):
     tools = row.get("tools")
     if isinstance(tools, list):
         updated = [{**tool, "subagent": child}
-                   if isinstance(tool, dict) and (child := _counted_child(tool.get("subagent"), counts, live_subagents)) else tool
+                   if isinstance(tool, dict) and (child := counted_child(tool.get("subagent"), counts, live_subagents)) else tool
                    for tool in tools]
         if any(new is not old for new, old in zip(updated, tools)):
             changes["tools"] = updated
@@ -267,7 +267,7 @@ def apply_child_counts(row, counts, live_subagents=()):
         for step in activity:
             agents = step.get("agents") if isinstance(step, dict) and step.get("kind") == "subagents" else None
             if isinstance(agents, list):
-                counted = [_counted_child(agent, counts, live_subagents) or agent for agent in agents]
+                counted = [counted_child(agent, counts, live_subagents) or agent for agent in agents]
                 if any(new is not old for new, old in zip(counted, agents)):
                     step = {**step, "agents": counted}
             steps.append(step)

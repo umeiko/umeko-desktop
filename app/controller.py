@@ -33,7 +33,7 @@ from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
-from .transcripts import apply_child_counts, preview, resolve_cached, subagent_status
+from .transcripts import apply_child_counts, counted_child, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel
 from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
@@ -3306,11 +3306,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if value is not row:
                 record.messages[index] = value
                 first = index if first is None else first
+        for child in record.subagents.values():
+            updated = counted_child(child, counts, live)
+            if updated is not None:
+                self._subagents.merge(record, updated)
         if first is None:
             return
         record.projection_dirty_from = first if record.projection_dirty_from is None else min(first, record.projection_dirty_from)
         if record is self._view:
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     @Slot(str)
     def deleteSession(self, session_id):
