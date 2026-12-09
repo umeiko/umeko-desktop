@@ -154,7 +154,7 @@ class PreviewChannel(QObject):
 
     @Slot(bool)
     def switchToRelease(self, remove_checkout=False):
-        if self.channel != 'preview' or not self.canSelectChannel: return
+        if not self.canSelectChannel: return
         if self._busy:
             # Only an update check can hand off to a waiting channel switch.
             self._release_requested = bool(remove_checkout)
