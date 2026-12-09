@@ -67,6 +67,21 @@ class PiControllerMixin:
                 'startedAt': (time.time() - elapsed) * 1000}
             if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
+            elif not record.cancelled:
+                last_assistant = next((row for row in reversed(record.messages)
+                    if row.get('role') == 'assistant' and row.get('customType') != 'umeko-compaction'), None)
+                tools = last_assistant.get('tools', ()) if last_assistant else ()
+                waiting_subagent = any(
+                    tool.get('name') == 'subagent' and tool.get('state') == 'running'
+                    and isinstance(tool.get('subagent'), dict) and not tool['subagent'].get('isBackground')
+                    for tool in tools
+                )
+                other_running = any(
+                    tool.get('state') == 'running' and tool.get('name') != 'subagent'
+                    for tool in tools
+                )
+                if waiting_subagent and not other_running:
+                    status['waitingSubagent'] = True
             return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
@@ -914,8 +929,18 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            cleared_preparing = False
             if record.preparing_tools:
-                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
+                matched_ids = {value for value in (event.get('id'), event.get('toolCallId')) if value}
+                remaining = [tool for tool in record.preparing_tools if tool['id'] not in matched_ids]
+                if len(remaining) == len(record.preparing_tools) and event.get('name'):
+                    for idx, tool in enumerate(remaining):
+                        if not tool.get('id') and tool.get('name') == event['name']:
+                            remaining = remaining[:idx] + remaining[idx + 1:]
+                            break
+                if remaining != record.preparing_tools:
+                    record.preparing_tools = remaining
+                    cleared_preparing = True
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
                     self._subagents.merge(record, event["subagent"])
@@ -923,6 +948,8 @@ class PiControllerMixin:
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
                 if previous and previous.get("state") == event["state"]:
+                    if cleared_preparing and visible:
+                        self._publish_stream()
                     return
             record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)

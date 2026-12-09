@@ -699,6 +699,14 @@ async function bindSession(session) {
       const previous = preparingToolCalls.get(contentIndex);
       if (previous?.id === id && previous?.name === name) return;
       preparingToolCalls.set(contentIndex, {id, name});
+    } else if (event.type === "tool_execution_start") {
+      for (const [index, entry] of preparingToolCalls) {
+        if ((event.toolCallId && entry.id === event.toolCallId) || (!entry.id && entry.name === event.toolName)) {
+          preparingToolCalls.delete(index);
+          break;
+        }
+      }
+      return;
     } else {
       const role = event.message?.role;
       const reset = event.type === "message_start" && ["assistant", "user"].includes(role) ||
@@ -1544,7 +1552,7 @@ function stopRun() {
 
   let timer;
   const aborted = Promise.resolve().then(() => session?.abort()).then(() => true, () => false);
-  const outcomes = Promise.all([aborted, backgroundJobs.stop(sessionId)]);
+  const outcomes = Promise.all([aborted, backgroundJobs.stop(sessionId, { includeBackground: false })]);
   const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null),stopDeadlineMs); });
   stopWork = Promise.race([outcomes,deadline]).then(result => {
     clearTimeout(timer);

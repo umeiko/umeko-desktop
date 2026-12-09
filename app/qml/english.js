@@ -1823,6 +1823,7 @@ var strings = {
   "正在准备使用 PowerShell": "Preparing to use PowerShell",
   "正在准备调用 %1": "Preparing to call %1",
   "正在准备调用工具": "Preparing a tool call",
+  "正在等待 subagent 结果": "Waiting for subagent result",
   "正在准备 %1 项操作": "Preparing %1 actions",
   "%1、%2": "%1, %2",
   "%1 等": "%1 and more",
