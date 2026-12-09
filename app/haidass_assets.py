@@ -6,10 +6,18 @@ def assets_directory(profile):
     return profile / 'model-assets' / 'haidass-asr'
 
 
-def installed(profile, kind):
+def installed_directory(profile, kind):
     root = assets_directory(profile)
     try:
         sha = (root / (kind + '.txt')).read_text(encoding='ascii').strip()
-        return bool(re.fullmatch(r'[a-f0-9]{64}', sha) and (root / kind / sha).is_dir())
+        if re.fullmatch(r'[a-f0-9]{64}', sha):
+            directory = root / kind / sha
+            if directory.is_dir():
+                return directory
     except (OSError, ValueError):
-        return False
+        pass
+    return None
+
+
+def installed(profile, kind):
+    return installed_directory(profile, kind) is not None

@@ -81,6 +81,10 @@ def _trim(text: str, start: int, end: int) -> tuple[int, int]:
 
 def fenced_ranges(text: str) -> list[tuple[int, int]]:
     """Find Markdown-style fenced blocks in plain tool output, including EOF."""
+    from . import native_core
+    native = native_core.fenced_ranges(text)
+    if native is not None:
+        return [(a, b) for a, b, _, _ in native]
     ranges = []
     opening = None
     offset = 0
@@ -102,6 +106,24 @@ def fenced_ranges(text: str) -> list[tuple[int, int]]:
 
 def recognize_links(text: str, *, cancelled=lambda: False) -> list[ConversationLink]:
     """Return explicit web links, excluding fenced code and bare domains."""
+    if cancelled():
+        return []
+    from . import native_core
+    native = native_core.scan_links(text)
+    if native is not None:
+        links: list[ConversationLink] = []
+        for cs, ce, _, _, implicit_https, needs_idna in native:
+            if cancelled():
+                return []
+            raw = text[cs:ce]
+            if needs_idna:
+                url = web_url(raw)
+                if not url:
+                    continue
+            else:
+                url = ("https://" + raw) if implicit_https else raw
+            links.append(ConversationLink(cs, ce, "url", url))
+        return links
     links: list[ConversationLink] = []
     fences = fenced_ranges(text)
     # Tool details retain raw Markdown, so only its explicit web destination

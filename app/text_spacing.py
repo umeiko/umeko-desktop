@@ -1,5 +1,5 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
-from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal
+from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal, Slot
 from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
 from .math_render import formula_key
 
@@ -45,6 +45,10 @@ class TextSpacing(QObject):
 
     factor = Property(float, get_factor, set_factor, notify=changed)
 
+    @Slot()
+    def refresh(self):
+        self._schedule()
+
     def _schedule(self, *args):
         if not self._applying:
             self._apply()
@@ -73,12 +77,17 @@ class TextSpacing(QObject):
 
 def apply_spacing(document, factor, width=0.0):
     block = document.begin()
-    cursor = QTextCursor(document)
-    cursor.beginEditBlock()
+    cursor = None
     # Lines with a formula image add the same leading as text lines
     # instead of scaling their taller height, like CSS line-height,
     # which applies to the text and not to inline images.
     leading = (factor - 1) * QFontMetricsF(document.defaultFont()).lineSpacing()
+    def edit_cursor():
+        nonlocal cursor
+        if cursor is None:
+            cursor = QTextCursor(document)
+            cursor.beginEditBlock()
+        return cursor
     while block.isValid():
         style = block.blockFormat()
         formulas = formula_layout(block)
@@ -91,19 +100,21 @@ def apply_spacing(document, factor, width=0.0):
             style.setLineHeight(height, kind)
             if alignment is not None:
                 style.setAlignment(alignment)
-            cursor.setPosition(block.position())
-            cursor.setBlockFormat(style)
+            c = edit_cursor()
+            c.setPosition(block.position())
+            c.setBlockFormat(style)
         if formulas == DISPLAY and width > 0:
-            fit_display(cursor, block, document, width)
+            fit_display(edit_cursor, block, document, width)
         block = block.next()
-    cursor.endEditBlock()
+    if cursor is not None:
+        cursor.endEditBlock()
 
 
 # The formula image's own size, kept when it is drawn smaller to fit.
 NATURAL_SIZE = QTextFormat.UserProperty + 1
 
 
-def fit_display(cursor, block, document, width):
+def fit_display(edit_cursor, block, document, width):
     """Shrink a display formula wider than the text to the text width, like
     MathJax's displayOverflow "scale" (output/common.js: scale = (container - 4) / w);
     restore its own size when the text is wide enough again. A shrunk image
@@ -132,9 +143,10 @@ def fit_display(cursor, block, document, width):
         image.setProperty(NATURAL_SIZE, size)
         image.setWidth(target.width())
         image.setHeight(target.height())
-        cursor.setPosition(fragment.position())
-        cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
-        cursor.setCharFormat(image)
+        c = edit_cursor()
+        c.setPosition(fragment.position())
+        c.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
+        c.setCharFormat(image)
 
 
 INLINE, DISPLAY = 1, 2

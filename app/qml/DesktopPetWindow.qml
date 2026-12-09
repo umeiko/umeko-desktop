@@ -31,9 +31,8 @@ Window {
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
-    readonly property bool presentationPaused: typeof backend !== "undefined" && !!backend.presentationPaused
     readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
-    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused && !presentationPaused
+    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused
     function updateInputMask() {
         if (visible) pet.inputMask.update(root, spriteSource, artRect, tilt, bubbleRect, reminderRect)
     }
@@ -203,7 +202,7 @@ Window {
     // Compatibility for imported still images; built-in rare scenes are animated.
     Timer {
         interval: 4200; repeat: true
-        running: root.visible && !root.config.paused && !root.presentationPaused && root.state.action === "idle" && !root.state.animated
+        running: root.visible && !root.config.paused && root.state.action === "idle" && !root.state.animated
         onTriggered: root.pet.idleCycle()
     }
     Rectangle {
@@ -289,11 +288,11 @@ Window {
                         property int previousFrame: -1
                         onSourceChanged: previousFrame = -1
                         onCurrentFrameChanged: {
-                            if (previousFrame > currentFrame && root.visible && !root.config.paused && !root.presentationPaused)
+                            if (previousFrame > currentFrame && root.visible && !root.config.paused)
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused && !root.presentationPaused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }

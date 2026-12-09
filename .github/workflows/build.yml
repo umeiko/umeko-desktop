@@ -91,6 +91,9 @@ jobs:
       - name: Test the Rust pet speech synthesizer
         run: cargo test --locked --manifest-path native/pet-speech/Cargo.toml --target-dir build/pet-speech/target
 
+      - name: Test the Rust umeko-core text engine
+        run: cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
+
       - name: Package optional CodeArts provider
         run: .venv/bin/python scripts/package-codearts-provider.py
 
@@ -252,6 +255,12 @@ jobs:
       - name: Local capability asset manager
         shell: bash
         run: cargo test --locked --manifest-path native/local-capabilities/Cargo.toml --target-dir build/local-capabilities/target
+
+      - name: Native text acceleration library
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
+          python scripts/build-umeko-core.py
 
       - name: Native platform regressions
         shell: bash

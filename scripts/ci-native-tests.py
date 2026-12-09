@@ -19,6 +19,7 @@ COMMON = [
     'tests.test_update_windows',
     'tests.test_update_cleanup',
     'tests.test_preview_source',
+    'tests.test_native_core',
     # Keep the module entrypoint: load_tests isolates its Qt application.
     'tests.test_preview_channel',
 ]

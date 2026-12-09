@@ -133,13 +133,29 @@ Item {
             width, Theme.fontFamily, Theme.fontScale, Theme.proseLineHeight,
             Screen.devicePixelRatio, Theme.dark, window.font.family, window.font.pixelSize
         ].join("/")
+        property bool layoutRestorePending: false
+        Connections {
+            target: pane.window
+            enabled: pane.current && conversation.layoutRestorePending
+            function onPaneResizingChanged() {
+                if (!pane.window.paneResizing && conversation.layoutRestorePending) {
+                    conversation.layoutRestorePending = false;
+                    if (!conversation.followTail && conversation.count && !conversation.explicitJump)
+                        conversation.restoreViewport();
+                }
+            }
+        }
         onLayoutKeyChanged: {
             if (pane.messageModel)
                 pane.messageModel.setLayout(layoutKey);
             if (!pane.current)
                 pane.layoutDirty = true;
-            else if (!followTail && count && !explicitJump)
-                restoreViewport();
+            else if (!followTail && count && !explicitJump) {
+                if (pane.window && pane.window.paneResizing)
+                    layoutRestorePending = true;
+                else
+                    restoreViewport();
+            }
         }
         // User scrolling and explicit jumps supersede a navigator selection.
         signal browsingStarted()
@@ -1157,7 +1173,7 @@ Item {
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
-            height: bodyReady && measuredHeight > 0 ? measuredHeight : Math.max(64, modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
+            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
             Loader {
                 id: bodyLoader
                 width: parent.width

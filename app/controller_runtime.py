@@ -427,9 +427,9 @@ class PiControllerMixin:
             self.toast.emit(str(error))
             if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                 record.messages[-1].update(text=str(error), error=True)
-            self._refresh_chat()
+            self.chatChanged.emit()
             return False
-        self._refresh_chat()
+        self.chatChanged.emit()
         self.piCommandStarted.emit(record, action)
         return True
 
@@ -530,7 +530,7 @@ class PiControllerMixin:
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
             self._save_session()
-            self._refresh_transcript()
+            self.transcriptChanged.emit()
             return True
         if record.task_attempt:
             self._task_records.finish(record, "failed", "Pi 未能启动尝试")
@@ -569,17 +569,13 @@ class PiControllerMixin:
             self.editorText.emit(record.draft)
 
     def _publish_stream(self):
-        if self._closing:
-            return
-        if self._presentation_paused:
-            self._presentation_pending = True
-            return
-        self._stream_projection = True
-        try:
-            self.chatChanged.emit()
-        finally:
-            self._stream_projection = False
-        self._refresh_transcript()
+        if not self._closing:
+            self._stream_projection = True
+            try:
+                self.chatChanged.emit()
+            finally:
+                self._stream_projection = False
+            self.transcriptChanged.emit()
 
     def _update_pi_resources(self, record, resources):
         resources = merge_resources(record.resources, resources, record.pi_capabilities)
@@ -673,7 +669,7 @@ class PiControllerMixin:
                 record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
                 if visible:
-                    self._refresh_chat()
+                    self.chatChanged.emit()
             self._subagents.process_ready(record)
             self._side_chat.process_ready(record)
             return
@@ -704,7 +700,7 @@ class PiControllerMixin:
                     record.stop_detail = '未能确认剩余进程'
                 if visible and record.stop_detail:
                     self.toast.emit(record.stop_detail)
-            self._refresh_chat()
+            self.chatChanged.emit()
             return
         if getattr(record, "task_attempt", 0):
             self._task_records.observe(record, event)
@@ -1165,17 +1161,14 @@ class PiControllerMixin:
             record.body_dirty = True
             record.projection_dirty_from = min(dirty, record.projection_dirty_from) if record.projection_dirty_from is not None else dirty
         if visible and kind in ("delta", "thinking_delta"):
-            if self._presentation_paused:
-                self._presentation_pending = True
-            elif not self._streaming_timer.isActive():
-                self._streaming_timer.start()
+            if not self._streaming_timer.isActive(): self._streaming_timer.start()
             return
         if visible:
             self._streaming_timer.stop()
         if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
-            self._refresh_chat()
+            self.chatChanged.emit()
         if transcript and visible:
-            self._refresh_transcript()
+            self.transcriptChanged.emit()
 
     def _stop(self, record=None):
         record = record or self._view
@@ -1191,11 +1184,11 @@ class PiControllerMixin:
                 previous = record.projection_dirty_from
                 record.projection_dirty_from = min(start, previous) if previous is not None else start
                 if record is self._view:
-                    self._refresh_transcript()
+                    self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
             record.approval = {}
             self.approvalChanged.emit()
-            self._refresh_chat()
+            self.chatChanged.emit()
 
             def finish_unresponsive_stop():
                 if self._closing or record.stop_token != token:
