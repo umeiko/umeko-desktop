@@ -54,8 +54,14 @@ class LocalProviderDeployment:
         for capability, spec in PROVIDERS.items():
             package = rows.get(spec.package) or {}
             bundled = self.bundled_source(spec.plugin) if rows and not spec.package else None
-            record = self.account(capability)
             active = settings[spec.kind]
+            managed = self.account(capability)
+            legacy_accounts = [row for row in self.b.store.data['providers'] if
+                               row.get('pluginId') == spec.plugin and not row.get('localCapability')]
+            legacy = next((row for row in legacy_accounts if row['id'] == active['providerId']), None)
+            if not legacy and not managed:
+                legacy = next((row for row in legacy_accounts if row.get('accountLabel')), None)
+            record = legacy or managed
             enabled = bool(record and active['providerId'] == record['id']
                            and active['model'] == spec.model and active['toolEnabled']
                            and (spec.kind != 'transcription' or active['voiceInputEnabled']))
@@ -78,9 +84,11 @@ class LocalProviderDeployment:
             output.append({'id': capability, 'capability': capability, 'kind': 'providers',
                            'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
                            or package.get('version') or (bundled[0] if bundled else ''),
-                           'state': 'enabled' if enabled else 'installed' if record else 'missing' if supported else 'unsupported',
-                           'removable': record is not None, 'available': supported,
-                           'providerId': record['id'] if record else '', 'downloadBytes': missing_bytes})
+                           'state': 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed
+                           else 'missing' if supported else 'unsupported',
+                           'removable': bool(managed and not legacy), 'available': supported,
+                           'providerId': record['id'] if record else '',
+                           'accountName': (record or {}).get('name', ''), 'downloadBytes': missing_bytes})
         return output
 
     @staticmethod

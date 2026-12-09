@@ -428,6 +428,9 @@ class ProviderPlugins(QObject):
     def _config_path(self, provider_id):
         return self.root / "config" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".json")
 
+    def _state_path(self, provider_id):
+        return self.root / "state" / hashlib.sha256(provider_id.encode()).hexdigest()
+
     def _client(self, provider_id):
         with self.lock:
             self._record(provider_id)
@@ -440,7 +443,7 @@ class ProviderPlugins(QObject):
             config_path = self._config_path(provider_id)
             config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else defaults
             validate_config(config, schema)
-            state_dir = self.root / "state" / hashlib.sha256(provider_id.encode()).hexdigest()
+            state_dir = self._state_path(provider_id)
             state_dir.mkdir(parents=True, exist_ok=True)
             namespace = "_umeko_provider_" + hashlib.sha256(str(path).encode()).hexdigest()[:24]
             with self.lock:

@@ -11,6 +11,7 @@ from threading import Lock
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+from .legacy_local_assets import scan_generation_assets
 from .local_provider_deployment import LocalProviderDeployment, PROVIDERS
 from .windows_job import run_managed
 
@@ -114,6 +115,7 @@ class LocalCapabilities(QObject):
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
         plugins.finished.connect(self._provider_finished)
+        plugins.finished.connect(lambda *_: self.refreshRequested.emit())
 
     def paths(self, identifier):
         row = self._rows.get(identifier, {})
@@ -135,6 +137,19 @@ class LocalCapabilities(QObject):
 
     def _request(self, root, operation, **arguments):
         return request_assets(self.b.root, root, operation, **arguments)
+
+    def _catalog_snapshot(self, root):
+        snapshot = self._request(root, 'list')
+        plugins = getattr(self.b, 'providerPlugins', None)
+        if plugins is not None:
+            accounts = tuple(self.b.store.data['providers'])
+            selected = {row['providerId'] for row in self.b.store.data['multimodal'].values()}
+            accounts = sorted(accounts, key=lambda account: account['id'] not in selected)
+            legacy = scan_generation_assets(self.b.store.directory, plugins, accounts, snapshot)
+            for row in snapshot['assets']:
+                if paths := legacy.get(row['id']):
+                    row['legacyPaths'] = paths
+        return snapshot
 
     def prepare(self, selector, root=None, route=None, *, publish=True):
         """Prepare one capability for the existing synchronous Study tool or the job worker."""
@@ -172,10 +187,10 @@ class LocalCapabilities(QObject):
         def run():
             try:
                 value = action(root)
-                return {'snapshot': self._request(root, 'list'), **(value or {})}
+                return {'snapshot': self._catalog_snapshot(root), **(value or {})}
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 # A batch may have installed some assets before failing.
-                return {'snapshot': self._request(root, 'list'), 'state': 'error', 'message': str(exc)}
+                return {'snapshot': self._catalog_snapshot(root), 'state': 'error', 'message': str(exc)}
         self.b._job(token, run)
         return True
 

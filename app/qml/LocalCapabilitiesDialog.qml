@@ -17,6 +17,7 @@ PidPopup {
     onOpened: if (manager.rows.length === 0) manager.refresh()
 
     function assetSubtitle(asset) {
+        if (asset.state === "legacy") return asset.accountName || asset.id
         const bytes = asset.downloadBytes || asset.source?.bytes || 0
         if (!bytes) return asset.id
         const size = bytes >= 1000000000 ? (bytes / 1000000000).toFixed(2) + " GB" : Math.max(1, bytes / 1000000).toFixed(0) + " MB"
@@ -125,7 +126,7 @@ PidPopup {
                 readonly property bool provider: asset.kind === "providers"
                 readonly property bool ready: asset.state === "installed" || asset.state === "enabled"
                 readonly property bool providerSupported: asset.deployable === true && root.manager.providerRows.some(
-                    entry => entry.id === asset.capability && entry.available)
+                    entry => entry.id === asset.capability && entry.available && entry.state !== "legacy")
                 readonly property bool active: root.manager.busy && root.manager.activeAsset === asset.id
                 width: assets.width - 12
                 contentItem: ColumnLayout {
@@ -143,15 +144,17 @@ PidPopup {
                         }
                         Text {
                             visible: !!row.asset.version
-                            text: "v" + row.asset.version
+                            text: (!row.ready && !!row.asset.legacyPaths ? I18n.t("可下载版本") + " " : "")
+                                  + "v" + row.asset.version
                             color: Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
                         }
                         Text {
-                            text: row.active ? I18n.t("处理中…") : I18n.t(({
+                            text: row.active ? I18n.t("处理中…") : I18n.t(!row.ready && !!row.asset.legacyPaths
+                                ? "发现旧版文件" : ({
                                 installed: "已安装", enabled: "已启用", missing: "未安装", incomplete: "需要修复",
-                                unsupported: "当前平台不支持", bundled: "随应用提供"
+                                unsupported: "当前平台不支持", bundled: "随应用提供", legacy: "旧版供应商"
                             })[row.asset.state] || "未安装")
                             color: row.ready ? Theme.accent : Theme.muted
                             font.family: Theme.fontFamily
@@ -171,7 +174,8 @@ PidPopup {
                         ActionButton {
                             objectName: "installLocalProvider_" + row.asset.id
                             text: I18n.t(row.asset.removable ? "启用" : "安装")
-                            visible: row.provider && row.asset.available === true && row.asset.state !== "enabled"
+                            visible: row.provider && row.asset.available === true
+                                     && row.asset.state !== "enabled" && row.asset.state !== "legacy"
                             enabled: !root.manager.busy
                             onClicked: root.manager.perform("installProvider", row.asset.id, "")
                         }
@@ -209,6 +213,16 @@ PidPopup {
                             enabled: !root.manager.busy
                             onClicked: root.manager.perform("verify", row.asset.id, "")
                         }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!row.asset.legacyPaths
+                        text: I18n.t("旧版路径") + " · " + Object.values(row.asset.legacyPaths || {}).join(" · ")
+                        textFormat: Text.PlainText
+                        color: Theme.muted
+                        elide: Text.ElideMiddle
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(11)
                     }
                 }
             }
