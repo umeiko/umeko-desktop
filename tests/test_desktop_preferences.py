@@ -79,6 +79,11 @@ class DesktopPreferencesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_patch({'powerShellEnabled': 'false'})
 
+    def test_cowork_defaults_on_and_preserves_explicit_off(self):
+        self.assertTrue(normalize(None)['coworkEnabled'])
+        self.assertTrue(normalize({'coworkEnabled': None})['coworkEnabled'])
+        self.assertFalse(normalize(validate_patch({'coworkEnabled': False}))['coworkEnabled'])
+
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(ROOT)

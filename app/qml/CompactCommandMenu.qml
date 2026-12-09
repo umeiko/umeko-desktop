@@ -163,12 +163,15 @@ Rectangle {
                     Layout.maximumWidth: root.width * 0.25
                 }
                 Text {
-                    objectName:row.modelData.entry ? "commandDescription_"+row.modelData.entry.id : ""
+                    objectName: row.modelData.entry ? "commandDescription_" + row.modelData.entry.id : ""
                     text: row.modelData.entry ? row.modelData.entry.description : ""
                     color: Theme.muted
                     font.pixelSize: Theme.font(12)
                     textFormat: Text.PlainText
+                    wrapMode: Text.NoWrap
+                    maximumLineCount: 1
                     elide: Text.ElideRight
+                    Layout.minimumWidth: 0
                     Layout.fillWidth: true
                 }
                 Text {
