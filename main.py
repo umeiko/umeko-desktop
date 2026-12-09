@@ -77,7 +77,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     render_loop = configure_graphics(settings)
     if os.environ.get("UMEKO_DIAGNOSTICS"):
         diagnostic("QSG_RENDER_LOOP:" + (render_loop or "default"))
-    configure(root, enabled=settings['webDisplay'] == 'embedded')
+    configure(root, enabled=settings['webDisplay'] == 'embedded', profile=data_location.directory)
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle("UmekoStyle")
     QQuickStyle.setFallbackStyle("Basic")

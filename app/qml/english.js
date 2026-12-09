@@ -1,5 +1,23 @@
 .pragma library
 var strings = {
+  "请用 umeko_desktop 的 localCapabilities.installProvider 安装并启用 speech-input。通过 jobs.get 确认安装结果，可用 generation.get 核对语音输入开关。": "Install and enable speech-input with umeko_desktop localCapabilities.installProvider. Check its job with jobs.get and verify the voice input switch with generation.get.",
+  "已部署": "Deployed",
+  "部署": "Deploy",
+  "本地能力管理": "Local capability manager",
+  "安装和校验 Cowork、语音及生图使用的本地引擎与权重。": "Install and verify local engines and weights for Cowork, speech, and image generation.",
+  "选择本地能力目录": "Choose the local capability directory",
+  "从文件加载本地资产": "Load a local asset from file",
+  "资产目录": "Asset directory",
+  "引擎": "Engines",
+  "权重": "Weights",
+  "未安装": "Not installed",
+  "需要修复": "Needs repair",
+  "当前平台不支持": "Unsupported on this platform",
+  "随应用提供": "Bundled with Umeko",
+  "从文件加载": "Load from file",
+  "校验": "Verify",
+  "正在处理本地资产…": "Preparing local assets\u2026",
+
     "快捷唤醒": "Quick wake",
     "连按两下 Alt，把 Umeko 切到前台。": "Tap Alt twice to bring Umeko to the front.",
     "连按两下 Option，把 Umeko 切到前台。": "Tap Option twice to bring Umeko to the front.",

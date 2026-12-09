@@ -135,6 +135,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property(QObject, constant=True)
+    def localCapabilities(self):
+        return self._local_capabilities
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
@@ -491,7 +495,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._viewport_save.setInterval(800)
         self._viewport_save.timeout.connect(self.store.save)
         self.adapter = load_adapter(self.store.directory)
+        from .local_capabilities import LocalCapabilities
+        self._local_capabilities = LocalCapabilities(self)
         self._provider_plugins = ProviderPlugins(self)
+        self._local_capabilities.connect_providers(self._provider_plugins)
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
@@ -3399,7 +3406,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)
-        if name.startswith(('composer-history:', 'composer-suggestion:')):
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
