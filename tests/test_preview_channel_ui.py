@@ -343,6 +343,52 @@ class PreviewChannelUiTests(unittest.TestCase):
         ui.manager.switch_to_release.assert_called_once_with(remove_checkout=False)
         self.assertEqual(ui.warnings, [])
 
+    def test_cancel_withdraws_release_switch_queued_during_check(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        self.cancellable_check()
+        ui.preview.checkUpdates()
+        self.assertTrue(ui.choose_channel_with_mouse(0))
+        ui.mouse_click_item(ui.find("confirmReleaseChannelButton"))
+        ui.mouse_click_item(ui.find("cancelPreviewButton"))
+
+        result = ui.controller.finish()
+        for _ in tuple(ui.controller.jobs):
+            ui.controller.finish()
+        ui.manager.switch_to_release.assert_not_called()
+        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(ui.preview.status["state"], "cancelled")
+        self.assertEqual(ui.preview.channel, "preview")
+        self.assertFalse(ui.preview.busy)
+
+    def test_applying_update_disables_picker_and_rejects_release_switch(self):
+        ui = self.ui
+        ui.status(illustrative_plan("zh"), channel="preview")
+        ui.manager.apply_update.return_value = {"state": "restart-required", "channel": "preview"}
+        ui.manager.switch_to_release.return_value = {"state": "restart-required", "channel": "release"}
+        ui.click("reviewPreviewUpdateButton")
+        ui.click("confirmPreviewUpdateButton")
+        with self.subTest("picker during apply"):
+            self.assertFalse(ui.find("updateChannelPicker").property("enabled"))
+        ui.preview.switchToRelease(False)
+        ui.controller.finish()
+        with self.subTest("unavailable switch is not queued"):
+            self.assertEqual(ui.controller.jobs, [])
+        ui.manager.switch_to_release.assert_not_called()
+        self.assertEqual(ui.preview.channel, "preview")
+
+    def test_progress_does_not_replace_message_while_release_switch_is_queued(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        ui.preview.checkUpdates()
+        ui.preview.switchToRelease(False)
+        waiting = ui.find("previewChannelStatus").property("text")
+        ui.preview.progress.emit({"state": "working", "message": "正在检查预览版更新…"})
+        self.app.processEvents()
+
+        self.assertEqual(waiting, "正在结束当前操作，随后切回正式版…")
+        self.assertEqual(ui.find("previewChannelStatus").property("text"), waiting)
+
     def test_failed_preflight_disables_install_and_english_is_production_translation(self):
         ui = self.ui
         ui.backend._language = "en"
