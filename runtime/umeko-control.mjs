@@ -17,9 +17,9 @@ export const coordinatorNativeTools = value => Array.isArray(value)
 let instanceDocs;
 export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('./umeko-docs/', import.meta.url));
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
-  topics:{plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
+  topics:{'local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use umeko_desktop help for desktop management you need to look up. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],

@@ -82,8 +82,7 @@ def run(output):
         try:
             backend.setLanguage("zh")
             wait(lambda: backend.language == "zh", "Chinese locale")
-            assert not button.isVisible(), "Cowork disabled by default"
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
+            assert button.isVisible(), "Cowork enabled by default"
             encoding = backend._view
             width(300)
             incoming("协同办公", "实验版", wrapped=False)
@@ -122,7 +121,7 @@ def run(output):
             wait(lambda: not button.isVisible(), "disabled again")
             assert settings.isVisible()
             assert not [warning for warning in warnings if "Binding loop" in warning], warnings
-            print("PASS: same Qt button, zh/en, default disabled, 300/200px, badge containment and session restore.")
+            print("PASS: same Qt button, zh/en, default enabled, 300/200px, badge containment and session restore.")
         finally:
             backend.close()
             window.close()

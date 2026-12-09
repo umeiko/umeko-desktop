@@ -83,6 +83,24 @@ class SlashCommandTests(unittest.TestCase):
         c.invalidate(); c.refresh()
         self.assertEqual(len(self.b.jobs), 3)
 
+    def test_skill_menu_normalizes_and_limits_default_and_localized_descriptions(self):
+        source = self.payload['value']['skills'][0]
+        original = '  First\tline.\r\n第二行\u2028含\x00格式。  '
+        source.update(description=original, descriptions={'zh': '多行\u2029简介 ' + '字' * 400})
+        self.commands.refresh()
+        self.commands.finished('slash-skills', self.payload)
+
+        def displayed():
+            return next(row['description'] for row in self.commands.entries if row['id'] == 'fixture')
+
+        self.assertTrue(displayed().startswith('多行 简介 '))
+        self.assertTrue(displayed().endswith('…'))
+        self.assertLessEqual(len(displayed()), 240)
+        self.b.language = 'en'
+        self.b.appearanceChanged.emit()
+        self.assertEqual(displayed(), 'First line. 第二行 含 格式。')
+        self.assertEqual(source['description'], original)
+
 
 if __name__ == '__main__':
     unittest.main()

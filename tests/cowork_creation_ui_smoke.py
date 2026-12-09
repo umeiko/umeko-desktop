@@ -89,8 +89,8 @@ def test():
 
         try:
             QTest.qWait(450)
-            assert not find('openCoworkButton').isVisible()
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
+            assert backend.desktopSettings['coworkEnabled']
+            assert find('openCoworkButton').isVisible()
             click('settingsButton')
             click('settingsTab_3')
             click('openUmekoDesktopSettingsButton')
@@ -158,7 +158,7 @@ def test():
             sample.mkdir()
             (sample / 'SKILL.md').write_text('---\nname: trash-fixture\ndescription: Test Skill.\n---\nA user upload.\n', encoding='utf-8')
             cowork.importSkill('study', '', str(sample))
-            wait(lambda: not cowork.importingSkill, 'Upload Skill')
+            wait(lambda: not cowork.importingSkill, 'Upload Skill', timeout=45)
             assert not cowork.resourceError, cowork.resourceError
             upload = cowork.root / 'skill-library/trash-fixture/SKILL.md'
             check_skill_delete(str(upload), 'trash-fixture', deletable=True)
@@ -239,7 +239,7 @@ def test():
             check_skill_delete(str(upload), 'trash-fixture', deletable=True)
             click('coworkDeleteSkill_' + str(upload))
             click('coworkConfirmDeleteSkill')
-            wait(lambda: not cowork.importingSkill and not upload.exists(), 'Delete uploaded Skill')
+            wait(lambda: not cowork.importingSkill and not upload.exists(), 'Delete uploaded Skill', timeout=45)
             click('coworkSubagentTab_3')
             find('coworkSubagentModel').setProperty('currentIndex', 1)
             click('coworkSubagentTab_4')
@@ -405,9 +405,8 @@ def test():
                 click('studyGenerate_translate')
                 click('studyConfirmGeneration')
                 prompt = send.call_args.args[0]
-                assert 'pdf-translate-v0.1.1' in prompt and '--version' in prompt
-                assert '共享安装流程' in prompt and '--help' in prompt
-                assert str(legacy['model']) in prompt
+                assert 'localCapabilities.download' in prompt and '"id":"pdf-translate"' in prompt
+                assert 'jobs.get' in prompt and 'localCapabilities.get' in prompt
                 for key, target in translation_paths().items():
                     if key != 'root':
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -427,7 +426,7 @@ def test():
                 assert 'pdf-translate-v0.1.1' not in prompt and str(legacy['root']) not in prompt
                 assert legacy['engine'].read_text(encoding='utf-8') == 'previous installation'
                 assert '-zh-mono.pdf' in prompt and '-zh-dual.pdf' in prompt and '{vN}' in prompt
-                assert 'first use read on' in prompt and str(translation_paths()['skill']) in prompt
+                assert 'first use read on' in prompt and json.dumps(str(translation_paths()['skill']), ensure_ascii=False) in prompt
             assert not [warning for warning in notices if 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:

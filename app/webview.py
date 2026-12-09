@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from subprocess import SubprocessError
 from PySide6.QtCore import QCoreApplication, QLibraryInfo, qVersion
 
 _configuration = {"available": False}
@@ -21,7 +22,20 @@ def configuration(preferences=None):
         result['available'] = result['available'] and settings['webDisplay'] == 'embedded'
     return result
 
-def configure(root, enabled=True):
+def managed_component(root, profile):
+    if profile is None:
+        return None
+    from .local_capabilities import library_root, request_assets
+    try:
+        asset = request_assets(root, library_root(profile), 'get', id='html-webview', timeout=2)
+        if asset['state'] == 'installed':
+            return Path(asset['directory'])
+    except (OSError, ValueError, KeyError, SubprocessError):
+        pass
+    return None
+
+
+def configure(root, enabled=True, *, profile=None):
     global _configuration
     _configuration = {'available':False}
     if not enabled:
@@ -31,10 +45,12 @@ def configure(root, enabled=True):
     if sys.platform.startswith('linux'):
         try:
             spec=json.loads((root/'runtime/webview-component.json').read_text())
-            active=json.loads((component_directory()/'active.json').read_text())
-            folder=active['directory']
-            if active['id']!=spec['id'] or active['sha256']!=spec['sha256'] or Path(folder).name!=folder or '..' in folder: return
-            component=component_directory()/folder
+            component = managed_component(root, profile)
+            if component is None:
+                active=json.loads((component_directory()/'active.json').read_text())
+                folder=active['directory']
+                if active['id']!=spec['id'] or active['sha256']!=spec['sha256'] or Path(folder).name!=folder or '..' in folder: return
+                component=component_directory()/folder
             manifest=json.loads((component/'manifest.json').read_text())
             if manifest['qt']!=qVersion() or manifest['id']!=spec['id']: return
             if not all((component/file).is_file() for file in ('lib/libQt6WebEngineCore.so.6','libexec/QtWebEngineProcess','plugins/webview/libqtwebview_webengine.so')): return
