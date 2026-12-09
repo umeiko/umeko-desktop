@@ -68,10 +68,10 @@ Column {
                     readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
                     // The width lets a display formula wider than a narrow pane shrink to fit.
                     // TextEdit can replace the Markdown block formats without a document contentsChange signal.
-                    onTextChanged: Qt.callLater(proseSpacing.refresh)
+                    onTextChanged: if (proseSpacing) proseSpacing.refresh()
                     TextSpacing {
                         id: proseSpacing
-                        Component.onCompleted: Qt.callLater(refresh)
+                        Component.onCompleted: refresh()
                         document: proseText.textDocument
                         factor: Theme.proseLineHeight
                         width: 0
