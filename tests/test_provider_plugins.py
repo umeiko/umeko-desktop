@@ -242,6 +242,48 @@ class ProviderPluginTests(unittest.TestCase):
         self.assertEqual(self.manager.rows[0]["models"], [])
         self.assertEqual(self.controller.config["selectedModel"], "")
 
+    def test_managed_image_upgrade_preserves_account_and_saved_instructions(self):
+        manifest_path = self.folder / 'manifest.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        manifest.update(id='haidass-image-q8', version='0.1.3', generationCapabilities=['image'])
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        source = self.folder / 'scripts/provider.py'
+        source.write_text(source.read_text(encoding='utf-8').replace('"id":"k3"', '"id":"haidass-image-q8"'),
+                          encoding='utf-8')
+        pack_package(self.folder, self.archive)
+        url = QUrl.fromLocalFile(str(self.archive)).toString()
+        identifier = self.manager._import_zip(url, 'image', local_capability='image-q8')
+        self.assertTrue(identifier, self.notices)
+        self.login(identifier)
+        self.assertTrue(self.controller.saveImagePromptInstructions(identifier, 'My prompt template'))
+        self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
+            'image': {'providerId': identifier, 'model': 'haidass-image-q8'},
+        })))
+        before = self.manager._record(identifier)
+        credentials = self.manager._secrets(identifier).get('credentials')
+
+        manifest.update(version='0.2.0', imagePromptInstructions='Use English prompts')
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        pack_package(self.folder, self.archive)
+        deployment = self.controller.localCapabilities._deployment
+        providers = deployment.provider_rows({'provider-image-q8': {
+            'version': '0.2.0', 'capability': 'provider-package', 'state': 'installed',
+        }})
+        self.assertEqual(next(row for row in providers if row['id'] == 'image-q8')['state'], 'upgrade')
+        request = {'capability': 'image-q8', 'version': '0.2.0', 'packagePath': str(self.archive)}
+        with patch.object(self.controller.store, 'save', side_effect=OSError('fixture write error')):
+            with self.assertRaises(ValueError):
+                deployment.begin(request)
+        self.assertEqual(self.manager._record(identifier), before)
+        self.assertEqual(deployment.begin(request), identifier)
+        self.wait(identifier)
+        self.assertEqual(deployment.finish(identifier, request)['providerId'], identifier)
+        self.assertEqual(self.manager._record(identifier)['pluginVersion'], '0.2.0')
+        self.assertEqual(self.manager._record(identifier)['imagePromptInstructions'], 'My prompt template')
+        self.assertEqual(self.manager._secrets(identifier).get('credentials'), credentials)
+        self.assertEqual(len(self.manager.rows), 1)
+        self.assertTrue(self.manager._package_path(before).is_dir())
+
     def test_generation_zip_accounts_keep_models_separate_and_run_all_three_methods(self):
         url = QUrl.fromLocalFile(str(self.archive)).toString()
         self.assertFalse(self.manager.importGenerationZip(url, 'image'))
@@ -280,10 +322,13 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(identifier)
         self.assertEqual(self.controller.gateway.models(), [])
         self.assertEqual(self.manager.chatRows, [])
+        self.assertTrue(self.controller.saveImagePromptInstructions(legacy, 'Another image account'))
+        self.assertNotIn('image', self.manager._record(legacy).get('generationModelLists', {}))
         for kind, mime in [('image', 'image/png'), ('speech', 'audio/mpeg'), ('video', 'video/mp4')]:
             with self.subTest(kind=kind):
                 model = kind + '-fixture'
-                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps([model])), self.notices)
+                config = {'models': [model], 'imagePromptInstructions': 'Describe the lighting'} if kind == 'image' else [model]
+                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps(config)), self.notices)
                 self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
                     kind: {'providerId': identifier, 'model': model},
                 })), self.notices)
@@ -294,6 +339,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.wait(identifier)
         account = next(row for row in self.controller.multimodalProviders if row['id'] == identifier)
         self.assertEqual(account['models']['speech'], ['speech-fixture'])
+        self.assertEqual(account['imagePromptInstructions'], 'Describe the lighting')
         self.assertTrue(self.manager.saveGenerationModels(identifier, 'video', '[]'))
         self.assertEqual(self.controller.multimodalPreferences['video']['providerId'], '')
         self.assertEqual(self.controller.multimodalPreferences['image']['providerId'], identifier)

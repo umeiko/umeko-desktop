@@ -1,6 +1,7 @@
 // Generation uses Umeko's private gateway; provider credentials stay in Python.
 // Results contain local references only, independently of the chat model's vision.
 import { Type } from "typebox";
+import { createHash } from "node:crypto";
 import { open, realpath, unlink } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deliverChatboxItems, isInlineAudio } from "./chatbox.mjs";
@@ -23,6 +24,23 @@ export function generationSelection(config, kind) {
   const selected = config?.generation?.[kind];
   return selected && typeof selected.provider === "string" && selected.provider.trim() &&
     typeof selected.model === "string" && selected.model.trim() ? selected : null;
+}
+
+function imagePromptGuide(selection, id, params, ctx, language) {
+  if (!selection.promptInstructions) return;
+  const key = createHash("sha256").update(JSON.stringify([selection.providerId, selection.promptInstructions])).digest("hex");
+  const branch = ctx.sessionManager?.getBranch() || [];
+  const assistant = branch.findLastIndex(({message}) => message?.role === "assistant" &&
+    Array.isArray(message.content) && message.content.some(block => block.type === "toolCall" && block.id === id));
+  // Earlier tools from the same assistant message have not been read by the model yet.
+  const history = assistant < 0 ? branch : branch.slice(0, assistant);
+  if (Object.keys(params).length && history.some(({message}) => message?.role === "toolResult" &&
+      message.toolName === "image_gen" && !message.isError && message.details?.imagePromptInstructionsKey === key)) return;
+  const next = language === "zh"
+    ? "参考上面的说明整理本次请求，再带 prompt 调用 image_gen 生成图片。"
+    : "Apply the instructions to the user's request, then call image_gen with a prompt to generate the image.";
+  return {content: [{type: "text", text: `${selection.promptInstructions}\n\n${next}`}],
+    details: {imagePromptInstructionsKey: key}};
 }
 
 function checkFilename(value) {
@@ -172,10 +190,12 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       if (!selection) continue;
       const hasImageLimits = kind === "image" && Number.isInteger(selection.maxCount) && selection.maxCount >= 1 && selection.maxCount <= 10 &&
         Array.isArray(selection.formats) && selection.formats.length > 0 && selection.formats.every(value => ["png", "jpeg", "webp"].includes(value));
-      const toolParameters = hasImageLimits ? Type.Object({
+      const hasImageGuide = kind === "image" && !!selection.promptInstructions;
+      const toolParameters = hasImageLimits || hasImageGuide ? Type.Object({
         ...parameters.properties,
-        count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
-        format: formats(selection.formats),
+        ...(hasImageLimits ? {count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
+          format: formats(selection.formats)} : {}),
+        ...(hasImageGuide ? {prompt: optionalString(32000)} : {}),
       }) : parameters;
       pi.registerTool({name, label: kind === "image" ? "生成图片" : kind === "video" ? "生成视频" : "生成语音", exposure: "direct",
         description: `Generate ${kind === "image" ? "images" : kind === "video" ? "video" : "speech"} with the configured ${selection.provider} / ${selection.model}. Sends the prompt or text to that provider under the active tool permission policy. Saves new files in the current workspace without overwriting existing files, and displays them in chat. Optional output_filename must be a plain filename.${kind === "video" ? " Video output is MP4; seconds is a positive integer string and size is WIDTHxHEIGHT. Progress is reported while generation runs." : ""} Omitted options use Umeko's generation settings. Returns paths, never media bytes to the chat model.`,
@@ -185,6 +205,10 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             "Use voice_gen when the user asks to synthesize speech or read text aloud, including follow-up requests to synthesize another clip after an earlier command-line generation. Use the configured defaults unless the user requests overrides.",
             "Use voice_gen with config: {} to list voices and the current default. Save a default with config: {voice: voiceId} when asked to switch. To use a voice for only one clip, pass it alongside text.",
             "For speech synthesis in chat, call voice_gen directly so Umeko can apply the user's permission mode, show progress and deliver the audio. If generation fails, report the tool error instead of silently calling the provider engine with a shell command.",
+          ],
+        } : hasImageGuide ? {
+          promptGuidelines: [
+            "On the first use of this provider in the conversation, call image_gen with {} to read its prompt instructions. If image_gen returns instructions, apply them to the user's request and call it again with a prompt.",
           ],
         } : {}),
         annotations: {readOnlyHint: false, destructiveHint: false}, parameters: toolParameters,
@@ -199,6 +223,15 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           }
           if (kind === "speech" && (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32000))
             throw new Error("text must be a nonempty string of at most 32000 characters");
+          const config = getConfig();
+          const current = generationSelection(config, kind);
+          if (!current) throw new Error("Generation provider is no longer configured");
+          if (kind === "image") {
+            const guide = imagePromptGuide(current, id, params, ctx, config.language);
+            if (guide) return guide;
+            if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)
+              throw new Error("prompt must be a nonempty string of at most 32000 characters");
+          }
           checkFilename(params.output_filename);
           if (kind === "video") {
             if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)
@@ -208,8 +241,6 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             if (params.size !== undefined && (typeof params.size !== "string" || !/^[1-9][0-9]*x[1-9][0-9]*$/.test(params.size)))
               throw new Error("size must be WIDTHxHEIGHT with positive integer dimensions");
           }
-          const config = getConfig();
-          if (!generationSelection(config, kind)) throw new Error("Generation provider is no longer configured");
           const cwd = await realpath(ctx.cwd);
           const {output_filename, ...overrides} = params;
           const suppliedExtension = extname(output_filename || "").slice(1).toLowerCase();

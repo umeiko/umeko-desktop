@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .local_generation_assets import ASR, IMAGE, TTS
+from .bundled_providers import _version
+from .local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
 from .multimodal_settings import provider_models, speech_voices
 
 
@@ -18,7 +19,8 @@ class ProviderSpec(NamedTuple):
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
     'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
-    'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass Image Q8', 'provider-image-q8'),
+    'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
+    'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
 DEFAULT_VOICE = 'tts-narrator-female'
 
@@ -36,6 +38,27 @@ class LocalProviderDeployment:
         spec = PROVIDERS[capability]
         return next((record for record in self.b.store.data['providers'] if
                      record.get('localCapability') == capability and record.get('pluginId') == spec.plugin), None)
+
+    def legacy_account(self, capability, managed):
+        spec = PROVIDERS[capability]
+        if spec.kind == 'image' and managed:
+            return None
+        active = self.b.store.data['multimodal'][spec.kind]['providerId']
+        accounts = [row for row in self.b.store.data['providers']
+                    if row.get('pluginId') == spec.plugin and not row.get('localCapability')]
+        selected = next((row for row in accounts if row['id'] == active), None)
+        if selected is None and not managed:
+            selected = next((row for row in accounts if row.get('accountLabel')), None)
+        return selected
+
+    @staticmethod
+    def can_upgrade(capability, account, version):
+        if capability not in ('image-q8', 'image-bf16') or not account or not version:
+            return False
+        try:
+            return _version(account.get('pluginVersion')) < _version(version)
+        except RuntimeError:
+            return False
 
     def bundled_source(self, plugin):
         bundles = self.plugins.bundled
@@ -56,12 +79,9 @@ class LocalProviderDeployment:
             bundled = self.bundled_source(spec.plugin) if rows and not spec.package else None
             active = settings[spec.kind]
             managed = self.account(capability)
-            legacy_accounts = [row for row in self.b.store.data['providers'] if
-                               row.get('pluginId') == spec.plugin and not row.get('localCapability')]
-            legacy = next((row for row in legacy_accounts if row['id'] == active['providerId']), None)
-            if not legacy and not managed:
-                legacy = next((row for row in legacy_accounts if row.get('accountLabel')), None)
+            legacy = self.legacy_account(capability, managed)
             record = legacy or managed
+            upgrade = self.can_upgrade(capability, record, package.get('version'))
             enabled = bool(record and active['providerId'] == record['id']
                            and active['model'] == spec.model and active['toolEnabled']
                            and (spec.kind != 'transcription' or active['voiceInputEnabled']))
@@ -69,6 +89,8 @@ class LocalProviderDeployment:
                 row['capability'] == capability and row['state'] == 'unsupported' for row in rows.values())
             required = [row for row in rows.values() if row['capability'] == capability and not self.is_voice(row)]
             enabled = enabled and all(row['state'] == 'installed' for row in required)
+            if capability == 'image-bf16':
+                enabled = enabled and bool(rows.get('image-bf16-part2', {}).get('paths', {}).get('model'))
             if spec.kind == 'speech' and enabled:
                 voice = active.get('voice') or 'narrator_female'
                 enabled = any(self.is_voice(row) and row['state'] == 'installed' and
@@ -82,7 +104,7 @@ class LocalProviderDeployment:
             output.append({'id': capability, 'capability': capability, 'kind': 'providers',
                            'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
                            or package.get('version') or (bundled[0] if bundled else ''),
-                           'state': 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed
+                           'state': 'upgrade' if upgrade else 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed
                            else 'missing' if supported else 'unsupported',
                            'removable': bool(managed and not legacy), 'available': supported,
                            'providerId': record['id'] if record else '',
@@ -104,6 +126,13 @@ class LocalProviderDeployment:
         options = {'report': report} if report else {}
         prepared = assets.prepare(capability, root, publish=False, **options)['assets']
         voice = ''
+        if capability == 'image-bf16' and not any(row.get('paths', {}).get('model')
+                                                  for row in prepared if row['id'] == 'image-bf16-part2'):
+            if report:
+                report({'image-bf16-part2': {'state': 'assembling'}})
+            assets._request(root, 'image-bf16-view')
+            if report:
+                report({'image-bf16-part2': {'state': 'done'}})
         if spec.kind == 'speech':
             if weight_id and weight_id not in ('tts-shared', DEFAULT_VOICE):
                 voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
@@ -124,15 +153,26 @@ class LocalProviderDeployment:
         if self.b._models_busy():
             raise ValueError('请等待当前任务结束后启用供应商')
         account = self.account(capability)
-        if account:
-            identifier = account['id']
-        else:
+        previous = account or (self.legacy_account(capability, None) if spec.kind == 'image' else None)
+        upgrade = self.can_upgrade(capability, previous, deployment['version'])
+        if upgrade or not account:
             identifier = self.plugins._import_zip(
                 Path(deployment['packagePath']).as_uri(), spec.kind,
-                expected=(spec.plugin, deployment['version']), local_capability=capability)
+                expected=(spec.plugin, deployment['version']), local_capability=capability,
+                display_name=spec.title if spec.kind == 'image' else '',
+                **({'upgrade_account': previous['id']} if upgrade else {}))
             if not identifier:
                 raise ValueError(self.plugins.importError.get('message') or '本地供应商安装失败')
-        if not self.plugins.login(identifier, '{}'):
+        else:
+            identifier = account['id']
+        existing = previous if upgrade else account
+        if spec.kind == 'image' and existing and existing.get('accountLabel'):
+            started = self.plugins.refreshModels(identifier)
+        else:
+            credentials = (self.plugins._secrets(identifier).get('credentials', {})
+                           if spec.kind == 'image' and existing else {})
+            started = self.plugins.login(identifier, json.dumps(credentials))
+        if not started:
             raise ValueError('本地供应商登录或模型刷新无法启动')
         return identifier
 
@@ -199,6 +239,9 @@ class LocalProviderDeployment:
             return False
         account = self.account(capability)
         if not account or not account.get('accountLabel'):
+            return False
+        package = self.manager._rows.get(PROVIDERS[capability].package, {})
+        if self.can_upgrade(capability, account, package.get('version')):
             return False
         if self.is_voice(row):
             model = PROVIDERS[capability].model

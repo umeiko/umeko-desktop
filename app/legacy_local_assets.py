@@ -5,7 +5,7 @@ from pathlib import Path
 from stat import S_ISREG
 
 from .haidass_assets import installed_directory as asr_imported
-from .local_generation_assets import ASR, IMAGE, TTS
+from .local_generation_assets import ASR, IMAGE, IMAGE_ASSET_VERSIONS, TTS
 
 
 def _local(value):
@@ -137,6 +137,7 @@ def scan_generation_assets(profile, plugins, accounts, snapshot):
     platform = snapshot['platform']
     target = platform.replace('-x64', '-x86_64')
     voice_ids = {row['id'] for row in snapshot['assets'] if row['id'].startswith('tts-')}
+    image_rows = {row['id']: row for row in snapshot['assets'] if row['id'].startswith('image-q8-')}
     for account in accounts:
         plugin = account.get('pluginId')
         if plugin not in (ASR, TTS, IMAGE):
@@ -153,5 +154,13 @@ def scan_generation_assets(profile, plugins, accounts, snapshot):
             elif plugin == TTS:
                 _tts(sources, state, secrets, target, voice_ids)
             else:
-                _image(sources, package, state, secrets, target)
+                image_paths = {}
+                versions = IMAGE_ASSET_VERSIONS.get(account.get('pluginVersion'))
+                _image(image_paths, package, state, secrets, target)
+                for asset_id, paths in image_paths.items():
+                    row = image_rows.get(asset_id, {})
+                    version = row.get('version')
+                    version_index = 0 if asset_id == 'image-q8-engine' else 1
+                    if row.get('state') != 'installed' and (not version or versions and versions[version_index] == version):
+                        sources.setdefault(asset_id, paths)
     return sources

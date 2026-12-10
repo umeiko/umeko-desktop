@@ -61,6 +61,51 @@ test('image provider capabilities reach the model tool schema without credential
   }
 });
 
+test('image prompt instructions precede generation and are scoped to the provider and conversation', async t => {
+  const note = 'Use this format:\nSubject, composition, light';
+  const selection = {provider: 'Image account', providerId: 'first', model: 'image-model', promptInstructions: note};
+  const f = await fixture(t, {generation: {image: selection}, mode: 'ask'});
+  const branch = [];
+  const context = {...f.ctx, sessionManager: {getBranch: () => branch}};
+  const recordGuide = guide => branch.push({type: 'message', message: {role: 'toolResult', toolName: 'image_gen', ...guide}});
+  const guide = await f.run('image_gen', {}, {context, id: 'read-guide'});
+  assert.ok(guide.content[0].text.startsWith(note));
+  assert.equal(f.confirmations.length, 0);
+  assert.equal(f.requests.length, 0);
+  recordGuide(guide);
+
+  const prompt = 'Subject: plum, composition: close-up, light: daylight';
+  await f.run('image_gen', {prompt}, {context, id: 'generate'});
+  assert.equal(f.confirmations.length, 1);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].body, {kind: 'image', prompt});
+
+  const fresh = {...f.ctx, sessionManager: {getBranch: () => []}};
+  assert.ok((await f.run('image_gen', {prompt}, {context: fresh})).content[0].text.startsWith(note));
+  f.config.generation.image = {...selection, providerId: 'second'};
+  const other = await f.run('image_gen', {prompt}, {context});
+  assert.notEqual(other.details.imagePromptInstructionsKey, guide.details.imagePromptInstructionsKey);
+  recordGuide(other);
+  f.config.generation.image = {...f.config.generation.image, promptInstructions: 'Use a portrait composition'};
+  const edited = await f.run('image_gen', {prompt}, {context});
+  assert.match(edited.content[0].text, /^Use a portrait composition/);
+  assert.equal(f.requests.length, 1);
+});
+
+test('parallel image calls wait until the model has seen the guide', async t => {
+  const f = await fixture(t, {generation: {image: {
+    provider: 'Image account', providerId: 'first', model: 'image-model', promptInstructions: 'Describe the light',
+  }}});
+  const branch = [{type: 'message', message: {role: 'assistant', content: [
+    {type: 'toolCall', id: 'first'}, {type: 'toolCall', id: 'second'},
+  ]}}];
+  const context = {...f.ctx, sessionManager: {getBranch: () => branch}};
+  const guide = await f.run('image_gen', {prompt: 'plum'}, {context, id: 'first'});
+  branch.push({type: 'message', message: {role: 'toolResult', toolName: 'image_gen', ...guide}});
+  await f.run('image_gen', {prompt: 'pear'}, {context, id: 'second'});
+  assert.equal(f.requests.length, 0);
+});
+
 test('audio recognition reads a workspace file and obeys the current tool setting', async t => {
   const f = await fixture(t, {
     generation: {transcription: {provider: 'Haidass ASR', model: 'X-ASR'}},

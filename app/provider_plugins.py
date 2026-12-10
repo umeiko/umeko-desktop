@@ -1,7 +1,7 @@
 """Local, opt-in Provider packages. The host knows no provider login protocol."""
 from __future__ import annotations
 
-from .local_generation_assets import ASR, IMAGE, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
+from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
 
 import copy
 import hashlib
@@ -30,11 +30,11 @@ from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
 from .multimodal_settings import (
-    clear_selections, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
-    repair_edited_voice, update_speech_voices,
+    clear_selections, image_prompt_instructions, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
+    repair_edited_voice, update_speech_voices, validate_image_prompt_instructions,
 )
 from .storage import protect
-from .bundled_providers import BundledProviders
+from .bundled_providers import BundledProviders, _version
 
 
 class ProtectedSecrets:
@@ -355,20 +355,22 @@ class ProviderPlugins(QObject):
                 record["name"] = self._available_account_name(record.get("name") or record.get("pluginId", record["id"]), taken)
                 taken.add(record["name"].casefold())
 
-    def _create_account(self, manifest):
+    def _create_account(self, manifest, name=None):
         names = {p["name"].casefold() for p in self.c.store.data["providers"] if p.get("pluginId") == manifest["id"]}
-        return self._new_account(manifest, self._available_account_name(manifest["name"], names))
+        return self._new_account(manifest, self._available_account_name(name or manifest["name"], names))
 
     @staticmethod
     def _new_account(manifest, name=None):
         capabilities = list(manifest.get("generationCapabilities", []))
+        instructions = image_prompt_instructions(manifest) if 'image' in capabilities else ''
         return {"id": uuid.uuid4().hex, "api": "plugin", "name": name or manifest["name"],
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
                 **({"generationOnly": True, "generationModels": model_ids(manifest.get("defaultGenerationModels", []))}
                    if capabilities else {}),
-                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
+                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {}),
+                **({'imagePromptInstructions': instructions} if instructions else {})}
 
     @Slot(str, str, result=bool)
     def addAccount(self, plugin_id, version):
@@ -517,7 +519,8 @@ class ProviderPlugins(QObject):
                 raise ProviderError(self._public_error(provider_id, error)) from None
 
     def generate(self, provider_id, kind, model, text, parameters, on_progress=None):
-        _, (manifest, _, _) = self._package(self._record(provider_id))
+        record = self._record(provider_id)
+        _, (manifest, _, _) = self._package(record)
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
         with self._lease(provider_id) as client:
@@ -525,15 +528,17 @@ class ProviderPlugins(QObject):
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
             plugin = manifest['id']
-            if self._managed_generation is None or plugin not in (IMAGE, TTS):
+            capability = IMAGE_CAPABILITIES.get(plugin)
+            if self._managed_generation is None or (not capability and plugin != TTS):
                 return method(model, text, parameters)
             credentials = self._secrets(provider_id).get('credentials', {})
             try:
-                with self._managed_generation.use(plugin, manifest['version'], client, credentials, parameters):
+                with self._managed_generation.use(plugin, manifest['version'], client, credentials, parameters,
+                                                  managed=bool(capability and record.get('localCapability') == capability)):
                     return method(model, text, parameters)
             except ProviderError as error:
                 voice = parameters.get('voice', '') if plugin == TTS else ''
-                replacement = missing_capability(error, 'image-q8' if plugin == IMAGE else 'speech-output',
+                replacement = missing_capability(error, capability or 'speech-output',
                                                  self.c.language, voice)
                 if replacement is not None:
                     raise replacement from None
@@ -902,13 +907,13 @@ class ProviderPlugins(QObject):
         return self._import_zip(url, kind)
 
     def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True,
-                    expected=None, local_capability=''):
+                    expected=None, local_capability='', display_name='', upgrade_account=''):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
-            manifest, _, _ = unpack_package(path, staging)
+            manifest, _, schema = unpack_package(path, staging)
             if expected is not None and (manifest['id'], manifest['version']) != expected:
                 raise ProviderError('本地能力中的供应商标识或版本与 ZIP 不一致')
             if chat_only and manifest['generationCapabilities']:
@@ -928,18 +933,37 @@ class ProviderPlugins(QObject):
                     if digest(destination) != digest(staging): raise ProviderError("该插件版本已安装但内容不同；请先卸载插件，再安装修正版")
                 installed = not exists
                 previous = self.c.store.data["providers"]
+                upgrade = None
+                if upgrade_account:
+                    upgrade = self._record(upgrade_account)
+                    if (not local_capability or expected is None or upgrade['pluginId'] != manifest['id']
+                            or _version(upgrade['pluginVersion']) >= _version(manifest['version'])):
+                        raise ProviderError('当前供应商账号无法升级到这个版本')
+                    self._idle(upgrade_account)
+                    config = self._config_path(upgrade_account)
+                    if config.exists():
+                        validate_config(json.loads(config.read_text(encoding='utf-8')), schema)
                 try:
                     if installed:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         staging.rename(destination)
-                    default = next((row for row in previous if local_capability
+                    default = upgrade or next((row for row in previous if local_capability
                                     and row['id'] == 'bundled-' + manifest['id']
                                     and row.get('pluginVersion') == manifest['version']
                                     and not row.get('accountLabel') and not row.get('generationModelLists')
                                     and not any(self._secrets(row['id']).get('credentials', {}).values())
                                     and not any(cfg['providerId'] == row['id']
                                                 for cfg in self.c.store.data['multimodal'].values())), None)
-                    record = dict(default) if default else self._create_account(manifest)
+                    record = dict(default) if default else self._create_account(manifest, display_name)
+                    if upgrade:
+                        self._invalidate(upgrade_account)
+                        record['pluginVersion'] = manifest['version']
+                        if display_name and upgrade['name'] == manifest['name']:
+                            names = {row['name'].casefold() for row in previous if row is not upgrade
+                                     and row.get('pluginId') == manifest['id']}
+                            record['name'] = self._available_account_name(display_name, names)
+                        if 'image' in manifest['generationCapabilities'] and (instructions := image_prompt_instructions(manifest)):
+                            record.setdefault('imagePromptInstructions', instructions)
                     if local_capability:
                         record['localCapability'] = local_capability
                     self.c.store.data["providers"] = (
@@ -1230,6 +1254,8 @@ class ProviderPlugins(QObject):
                 replacement = {**record, 'generationModelLists': overrides}
                 if kind == 'speech':
                     replacement['speechVoiceLists'] = update_speech_voices(record, edits, models)
+                if kind == 'image' and isinstance(value, dict) and 'imagePromptInstructions' in value:
+                    replacement['imagePromptInstructions'] = validate_image_prompt_instructions(value['imagePromptInstructions'])
                 row = previous_settings[kind]
                 if row['providerId'] == provider_id and row['model'] not in models:
                     data['multimodal'] = {**previous_settings, kind: {**row, 'providerId': '', 'model': ''}}

@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "name": "定时任务",
   "summary": "向本会话或已关联全局智能体定时发消息",
-  "description": "默认开启；单次或周期触发，最短15秒。全局计时器跨会话共享，每会话最多5个（含全局）。",
+  "description": "默认开启；支持单次、按间隔循环以及每日/每周/每月日历计划，基于本机时区。全局计时器跨会话共享，每会话最多5个（含全局）。",
   "author": "Umeko",
   "icon": "clock",
   "lifecycle": "application",
@@ -63,23 +63,49 @@
                   "type": "string",
                   "enum": [
                     "once",
-                    "interval"
+                    "interval",
+                    "daily",
+                    "weekly",
+                    "monthly"
                   ]
                 },
                 "first_date": {
                   "type": "string",
                   "maxLength": 10,
-                  "description": "YYYY-MM-DD, if the user names a specific date. Use local_time and optionally zone."
+                  "description": "YYYY-MM-DD. For frequency=once when a specific date is named, or optional start date for daily/weekly/monthly."
                 },
                 "local_time": {
                   "type": "string",
                   "maxLength": 20,
-                  "description": "For a wall-clock time such as 21:00. Use day=today or tomorrow when stated. Otherwise use the next occurrence."
+                  "description": "Wall-clock time such as 08:00 or 21:00 in the computer's local time zone (unless zone is given). Required for daily, weekly, monthly, and calendar once schedules."
+                },
+                "weekdays": {
+                  "type": "array",
+                  "maxItems": 7,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "mon",
+                      "tue",
+                      "wed",
+                      "thu",
+                      "fri",
+                      "sat",
+                      "sun"
+                    ]
+                  },
+                  "description": "Required for frequency=weekly. One or more days of the week in the computer time zone, e.g. [\"mon\"] or [\"mon\",\"wed\",\"fri\"]."
+                },
+                "day_of_month": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 31,
+                  "description": "Required for frequency=monthly. Calendar day of the month (1-31) in the computer time zone; shorter months run on their last day."
                 },
                 "zone": {
                   "type": "string",
                   "maxLength": 80,
-                  "description": "Optional IANA time zone for local_time. Defaults to the computer time zone."
+                  "description": "Optional IANA time zone for local_time. Omit to use the computer's current local time zone."
                 },
                 "interval_value": {
                   "type": "number",
@@ -203,7 +229,7 @@
         }
       },
       "manage": {
-        "description": "Set reminders, countdowns and recurring tasks requested by the user. The user's own plans are context only. Create with action, name, message and schedule. For 'in 20 seconds', use frequency=once, delay_value=20, delay_unit=seconds. For 'tomorrow at 8', use day=tomorrow, local_time=08:00. For a full timestamp with an offset, use at. Enable/disable/delete/history use task_id. Confirm the time from next_label.",
+        "description": "Set reminders, countdowns, intervals and calendar schedules (daily/weekly/monthly). User's own plans are context only. Create with action, name, message, schedule: once (delay_value/delay_unit, day+local_time, or at), daily (local_time), weekly (weekdays+local_time), monthly (day_of_month+local_time). Omit zone to use computer local time. Confirm via next_label.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -242,23 +268,49 @@
                   "type": "string",
                   "enum": [
                     "once",
-                    "interval"
+                    "interval",
+                    "daily",
+                    "weekly",
+                    "monthly"
                   ]
                 },
                 "first_date": {
                   "type": "string",
                   "maxLength": 10,
-                  "description": "YYYY-MM-DD, if the user names a specific date. Use local_time and optionally zone."
+                  "description": "YYYY-MM-DD. For frequency=once when a specific date is named, or optional start date for daily/weekly/monthly."
                 },
                 "local_time": {
                   "type": "string",
                   "maxLength": 20,
-                  "description": "For a wall-clock time such as 21:00. Use day=today or tomorrow when stated. Otherwise use the next occurrence."
+                  "description": "Wall-clock time such as 08:00 or 21:00 in the computer's local time zone (unless zone is given). Required for daily, weekly, monthly, and calendar once schedules."
+                },
+                "weekdays": {
+                  "type": "array",
+                  "maxItems": 7,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "mon",
+                      "tue",
+                      "wed",
+                      "thu",
+                      "fri",
+                      "sat",
+                      "sun"
+                    ]
+                  },
+                  "description": "Required for frequency=weekly. One or more days of the week in the computer time zone, e.g. [\"mon\"] or [\"mon\",\"wed\",\"fri\"]."
+                },
+                "day_of_month": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 31,
+                  "description": "Required for frequency=monthly. Calendar day of the month (1-31) in the computer time zone; shorter months run on their last day."
                 },
                 "zone": {
                   "type": "string",
                   "maxLength": 80,
-                  "description": "Optional IANA time zone for local_time. Defaults to the computer time zone."
+                  "description": "Optional IANA time zone for local_time. Omit to use the computer's current local time zone."
                 },
                 "interval_value": {
                   "type": "number",
@@ -326,6 +378,6 @@
         "scope": "session"
       }
     },
-    "prompt": "For reminders or work the user asks you to do later or repeatedly, use the registered scheduled_task tool with action=create before confirming. Its schema has the required parameters. A user's own plans are context: for '一分钟后我会自己回来，现在先润色这句话', only polish the sentence. Preserve the requested delay and unit. For '明天早上八点', pass schedule={frequency:once, day:tomorrow, local_time:08:00}; the scheduler resolves the date and local time zone. Pass at for a full timestamp with offset. Confirm the time from next_label. When a scheduled wake-up arrives, carry out its message."
+    "prompt": "For reminders or work the user asks you to do later or repeatedly, use the registered scheduled_task tool with action=create before confirming. Its schema has the required parameters. A user's own plans are context: for '一分钟后我会自己回来，现在先润色这句话', only polish the sentence. Preserve the requested delay and unit. For calendar times, omit zone so the scheduler uses the user's current computer time zone: '明天早上八点' -> {frequency:'once', day:'tomorrow', local_time:'08:00'}; '每天早上八点' -> {frequency:'daily', local_time:'08:00'}; '每周一和周五九点' -> {frequency:'weekly', weekdays:['mon','fri'], local_time:'09:00'}; '每月1号早上8点' -> {frequency:'monthly', day_of_month:1, local_time:'08:00'}. Pass at for a full timestamp with offset. Confirm the time from next_label. When a scheduled wake-up arrives, carry out its message."
   }
 }

@@ -23,7 +23,7 @@
 | `video` | `toolEnabled` 控制 `video_gen`，默认开启 | `seconds` 为正整数字符串，`size` 形如 `1280x720`。空字符串沿用供应商默认值 |
 | `transcription` | `toolEnabled` 控制 `audio_recognition`，处理本地工作区中已有的音频文件。 `voiceInputEnabled` 控制输入框麦克风。两个开关独立，默认关闭 | `microphoneId`、`correctionProviderId`、`correctionModel` |
 
-打开语音转写页的「启用语音输入」后，用户可点输入框的麦克风开始或停止连续转写，也可以在应用前台按住右 Alt 说话。设备 ID 从 `generation.get` 的 `voiceInput.microphones` 获取，`""` 表示系统默认。录音和麦克风测试由用户在界面操作。可从 `correctionModels` 选择已配置的聊天模型用于语音输入文本纠错，保存其 `providerId` 和 `model` 到对应的 `correction*` 字段。两个字段填空字符串可取消纠错。
+打开语音转写页的「启用语音输入」后，用户可点输入框的麦克风开始或停止连续转写，也可以在应用前台按住右 Alt 说话。设备 ID 从 `generation.get` 的 `voiceInput.microphones` 获取，`""` 表示系统默认。录音和麦克风测试由用户在界面操作。语音输入卡片底部的「文本纠错」用于麦克风转写。可从 `correctionModels` 选择已配置的聊天模型，保存其 `providerId` 和 `model` 到对应的 `correction*` 字段。两个字段填空字符串可取消纠错。`audio_recognition` 直接返回语音转写供应商给出的文本。
 
 下面的调用同时启用一个已配置账号的音频识别和麦克风输入：
 
@@ -44,6 +44,12 @@
 ```
 
 图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
+
+## 生图提示词说明
+
+在图像生成设置或供应商编辑页填写「提示词说明」。两处编辑同一个供应商账号的说明，支持多行模板和使用说明。清空并保存可取消说明。
+
+配置说明后，可先调用 `image_gen({})` 读取。会话中首次调用该供应商的 `image_gen` 会先返回说明，随后传入按说明整理的 `prompt` 生成图片。更换账号或修改说明后，工具会返回对应的新说明。留空时可直接传入 `prompt` 生成。
 
 ## 用 voice_gen 查询和切换音色
 
@@ -73,6 +79,6 @@
 
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
-- `image-q8` 对应 Haidass Image Q8，模型 ID 为 `haidass-image-q8`。引擎和两份权重可以分别下载或导入。
+- Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。
 
 点击输入框中的禁用麦克风，再点「让 Umeko 帮你部署」，会填入准备本地 ASR 的草稿。用户发送后，Agent 调用 `localCapabilities.installProvider` 安装 `speech-input`，待桌面任务空闲后应用供应商配置。用 `jobs.get` 看安装结果，并用 `generation.get` 核对语音输入开关。

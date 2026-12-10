@@ -21,6 +21,8 @@ from main import create_application
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAUAAAAC0CAIAAABqhmJGAAACJ0lEQVR4nO3TQQ0AIBDAsDOKHUSgFg98yJImFbDPZp0NRM33AuCZgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEHYBQnrwk3UEUloAAAAASUVORK5CYII=')
 calls = []; chat_requests = []
+PROVIDER_GUIDE = '主体写在首行\n第二行写光线'
+TOOL_GUIDE = '主体写在首行\n使用自然光与横向构图'
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def reply(self, value, mime='application/json'):
@@ -35,8 +37,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith('/chat/completions'):
             chat_requests.append(body)
             done = any(m['role'] == 'tool' and m.get('tool_call_id') == 'image-call' for m in body['messages'])
-            call = None if done else {'id': 'image-call', 'type': 'function', 'function': {'name': 'image_gen',
-                'arguments': json.dumps({'prompt': 'A small orange cat', 'output_filename': 'generated.png'})}}
+            guide_seen = any(m['role'] == 'tool' and m.get('tool_call_id') == 'image-guide' for m in body['messages'])
+            guide_configured = any(tool['function']['name'] == 'image_gen' and
+                                   'prompt' not in tool['function']['parameters'].get('required', [])
+                                   for tool in body.get('tools', []))
+            read_guide = guide_configured and not guide_seen
+            call = None if done else {'id': 'image-guide' if read_guide else 'image-call', 'type': 'function',
+                'function': {'name': 'image_gen', 'arguments': json.dumps({} if read_guide else {
+                    'prompt': 'A small orange cat in natural light' if guide_seen else 'A small orange cat',
+                    'output_filename': 'generated.png'})}}
             message = {'role': 'assistant', 'content': 'Done.' if done else None}
             if call: message['tool_calls'] = [call]
             return self.reply({'id': 'fixture', 'model': 'text-fixture', 'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop' if done else 'tool_calls'}], 'usage': {'prompt_tokens': 10, 'completion_tokens': 10}})
@@ -79,6 +88,15 @@ try:
             QTest.qWait(20)
     def click(name):
         item = find(name); assert item is not None and item.isVisible() and item.isEnabled(), name
+        ancestor = item.parentItem()
+        while ancestor is not None:
+            scroll_y = ancestor.property('contentY')
+            if scroll_y is not None:
+                y = item.mapToItem(ancestor, item.boundingRect().center()).y()
+                if not 0 <= y < ancestor.height():
+                    ancestor.setProperty('contentY', max(0, min(scroll_y + y - ancestor.height() / 2,
+                                                              ancestor.property('contentHeight') - ancestor.height())))
+            ancestor = ancestor.parentItem()
         QTest.qWait(80); window.grabWindow()
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint()); QTest.qWait(80)
     def open_image_settings():
@@ -127,6 +145,8 @@ try:
         window.grabWindow().save(str(output/(preset_id+'-key.png')))
         key.setProperty('text', 'fixture-image-key')
         assert key.property('displayText') != 'fixture-image-key'
+        if preset_id == 'qwen-image':
+            find('imageProviderPromptInstructions').setProperty('text', PROVIDER_GUIDE)
         old_selection = dict(b.multimodalPreferences['image'])
         click('saveImageProvider')
         wait(lambda: not find('imageProviderDialog').property('visible'), 'Saving did not close the dialog')
@@ -135,6 +155,14 @@ try:
         select_default(provider)
         selection = b.multimodalPreferences['image']
         assert selection['providerId'] == provider['id'] and find('imageGenerationModel').property('currentIndex') > 0
+        if preset_id == 'qwen-image':
+            field = find('imageToolPromptInstructions')
+            assert field.property('text') == PROVIDER_GUIDE
+            field.setProperty('text', TOOL_GUIDE)
+            click('saveImageToolPromptInstructions')
+            provider = b.gateway.provider(provider['id'])
+            assert provider['imagePromptInstructions'] == TOOL_GUIDE
+            window.grabWindow().save(str(output/'image-prompt-instructions.png'))
         assert provider['id'] not in {row['providerID'] for row in b.gateway.models()}
         assert find('imageGenerationQuality').isVisible() == (preset_id == 'openai-image')
         if preset_id != 'openai-image':
@@ -166,6 +194,11 @@ try:
         native = [call for call in calls if call[2] is not None][-1]
         assert native[0] == path, calls
         assert native[1]['Authorization'] == 'Bearer fixture-image-key'
+        if preset_id == 'qwen-image':
+            assert native[2]['input']['messages'][0]['content'][0]['text'] == 'A small orange cat in natural light'
+            guides = [m['content'] for body in chat_requests for m in body['messages']
+                      if m['role'] == 'tool' and m.get('tool_call_id') == 'image-guide']
+            assert any('使用自然光与横向构图' in json.dumps(content, ensure_ascii=False) for content in guides)
         if preset_id == 'openai-image':
             assert native[2] == {'model': 'custom-image', 'prompt': 'A small orange cat', 'n': 1, 'output_format': 'png'}
         assert 'Authorization' not in calls[-1][1]
@@ -201,6 +234,7 @@ try:
     qwen_id = next(p['id'] for p in b.imageProviders if p['presetId'] == 'qwen-image')
     click('editGenerationProvider_'+qwen_id)
     assert find('imageProviderKey').property('text') == ''
+    assert find('imageProviderPromptInstructions').property('text') == TOOL_GUIDE
     for language, scale in [('zh', 1.), ('en', 2.)]:
         b.setLanguage(language); b.setFontScale(scale); QTest.qWait(200)
         viewport = find('imageProviderScroll')

@@ -474,6 +474,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const input=event.input||{};
        const voiceConfig=name==='voice_gen'&&input.config!==undefined;
        if(voiceConfig&&input.config?.voice===undefined)return undefined;
+       // Empty image calls can only read the saved prompt instructions.
+       if(name==='image_gen'&&input.prompt===undefined&&Object.keys(input).length===0)return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};

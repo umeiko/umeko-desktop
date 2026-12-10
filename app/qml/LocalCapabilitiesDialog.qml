@@ -22,7 +22,8 @@ PidPopup {
         "html-preview": I18n.t("内嵌网页预览"),
         "speech-input": "Haidass ASR",
         "speech-output": "Umeko Local TTS",
-        "image-q8": "Haidass Image Q8"
+        "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
+        "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16")
     })
     readonly property var packages: {
         const groups = new Map()
@@ -56,7 +57,8 @@ PidPopup {
         const label = I18n.t(({
             queued: "排队中", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
-            installing: "正在解压安装…", interrupted: "下载中断", failed: "下载失败", done: "已安装"
+            installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
+            interrupted: "下载中断", failed: "下载失败", done: "已安装"
         })[state] || "")
         if (!details || !transfer.total || state === "done" || (state === "queued" && !transfer.bytes)) return label
         const percent = Math.min(100, Math.floor(100 * (transfer.bytes || 0) / transfer.total))
@@ -106,7 +108,7 @@ PidPopup {
     function statusLabel(state) {
         return I18n.t(({
             installed: "已安装", enabled: "已启用", missing: "未安装", incomplete: "需要修复",
-            unsupported: "当前平台不支持", bundled: "随应用提供", legacy: "旧版供应商"
+            unsupported: "当前平台不支持", bundled: "随应用提供", legacy: "旧版供应商", upgrade: "可升级"
         })[state] || "未安装")
     }
 
@@ -272,7 +274,8 @@ PidPopup {
             }
             ActionButton {
                 objectName: "installLocalCapabilityProvider"
-                text: I18n.t(root.currentProvider?.removable ? "启用" : "安装供应商")
+                text: I18n.t(root.currentProvider?.state === "upgrade" ? "升级供应商"
+                    : root.currentProvider?.removable ? "启用" : "安装供应商")
                 visible: !!root.currentProvider?.available
                          && root.currentProvider.state !== "enabled" && root.currentProvider.state !== "legacy"
                 enabled: !root.downloadPending(root.packageId)
