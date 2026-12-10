@@ -6,6 +6,7 @@ import tempfile
 import shiboken6
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -71,6 +72,11 @@ def open_pet_menu():
     wait(lambda:menu.property('opened'),'Context menu did not reopen')
     QTest.mouseRelease(window,Qt.RightButton,Qt.NoModifier,point)
     assert menu_object(menu,'contentItem.Window.window.flags & Qt.WindowStaysOnTopHint'),'Pet menu lost its explicit stay-on-top flag'
+
+def assert_menu_on_screen(popup, area):
+    popup_window=menu_object(popup,'contentItem.Window.window')
+    assert area.contains(popup_window.geometry()),f'{popup.objectName()} is cropped: {popup_window.geometry()} outside {area}'
+
 def variant(value):
     return value.toVariant() if hasattr(value,'toVariant') else value
 
@@ -399,12 +405,39 @@ try:
     wait(lambda:bool(window.property('caption')),'Click interaction did not respond')
     bubble=window.findChild(QObject,'desktopPetSpeechBubble')
     assert bubble is not None
+    sound_toggle=window.findChild(QObject,'desktopPetSpeechSoundToggle')
+    assert not sound_toggle.property('visible'),'Silent reactions should not show a sound button'
     for size in (96,192,320):
         pet.ui('configure',{'size':size});QTest.qWait(60)
         picture_top=loader.y()+loader.height()-animation.property('paintedHeight')*(1-pet.state['contentTop'])
         bottom=bubble.y()+bubble.height()
         assert 0<=picture_top-bottom<=24,'Speech bubble detached from the painted pet'
     window.grabWindow().save(str(out/'whale-speech.png'))
+    with patch.object(pet._voice,'play',return_value=[0,1000,2000]) as play, \
+            patch.object(pet._voice,'stop',wraps=pet._voice.stop) as stop:
+        pet.assistantSpeech.emit('你好呀')
+        wait(lambda:sound_toggle.property('visible'),'Assistant bubble did not show its sound button')
+        speech_timer=window.findChild(QObject,'desktopPetSpeechTimer')
+        assert speech_timer.property('interval')>=pet.speechDuration('你好呀')+2500
+        assert sound_toggle.property('glyph')=='audio-volume'
+        assert play.call_count==1
+        window.grabWindow().save(str(out/'speech-enabled.png'))
+        sound_point=sound_toggle.mapToScene(sound_toggle.boundingRect().center()).toPoint()
+        stopped=stop.call_count
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,sound_point)
+        assert not pet.config['speechSoundEnabled'] and stop.call_count>stopped,'Muting did not stop playback'
+        assert sound_toggle.property('glyph')=='audio-muted'
+        wait(lambda:window.property('revealedCaption')=='你好呀','Caption stopped typing after muting')
+        window.grabWindow().save(str(out/'speech-muted.png'))
+        pet.assistantSpeech.emit('你听好')
+        assert sound_toggle.property('visible') and play.call_count==1,'Muted reply should still offer the toggle'
+        sound_point=sound_toggle.mapToScene(sound_toggle.boundingRect().center()).toPoint()
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,sound_point)
+        assert pet.config['speechSoundEnabled'] and sound_toggle.property('glyph')=='audio-volume'
+        assert play.call_count==1,'Unmuting replayed a caption already on screen'
+        pet.assistantSpeech.emit('你好呀')
+        assert play.call_count==2,'Next reply did not play after unmuting'
+    pet.assistantSpeech.emit('')
     original=(window.x(),window.y())
     QCursor.setPos(window.mapToGlobal(point))
     QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,point)
@@ -432,6 +465,32 @@ try:
     point=pointer.mapToScene(pointer.boundingRect().center()).toPoint()
     restored=[]
     pet.restoreRequested.connect(lambda:restored.append(True))
+    area=window.screen().availableGeometry()
+    saved_position=window.position()
+    for x in (area.left(),area.right()-window.width()+1):
+        for y in (area.top(),area.bottom()-window.height()+1):
+            window.setPosition(x,y)
+            menu_object(window,f'openContextMenu(Qt.point({point.x()}, {point.y()}))')
+            wait(lambda:menu.property('opened'),'Edge menu did not open')
+            wait(lambda:menu.property('opacity')>.98,'Edge menu did not become visible')
+            assert_menu_on_screen(menu,area)
+            edge_submenu=menu_object(menu,'menuAt(7)')
+            menu_object(menu,'itemAt(7).click()')
+            wait(lambda:edge_submenu.property('opened'),'Edge submenu did not open')
+            assert_menu_on_screen(edge_submenu,area)
+            edge_submenu.dismiss()
+            wait(lambda:not menu.property('visible') and not edge_submenu.property('visible'),'Edge menus did not close')
+    window.setPosition(saved_position)
+    sound_index=next(i for i in range(menu.property('count'))
+                     if menu_object(menu,f'itemAt({i}).objectName')=='desktopPetSoundAction')
+    for enabled,label in ((True,'静音'),(False,'启用声音')):
+        open_pet_menu()
+        sound_action=menu_object(menu,f'itemAt({sound_index})')
+        assert menu_object(menu,f'itemAt({sound_index+1}).text')==menu_object(menu,'I18n.t("隐藏桌宠")')
+        assert sound_action.property('text')==menu_object(menu,f'I18n.t("{label}")')
+        assert pet.config['speechSoundEnabled'] is enabled
+        activate_menu_item(menu,sound_index)
+        assert pet.config['speechSoundEnabled'] is not enabled,'Menu did not change the speech setting'
     for toggle in range(50):
         open_pet_menu()
         pinned=pet.config['alwaysOnTop']
