@@ -31,7 +31,7 @@ from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
 from .multimodal_settings import (
     clear_selections, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
-    repair_edited_voice, update_speech_voices,
+    repair_edited_voice, update_speech_voices, validate_image_prompt_instructions,
 )
 from .storage import protect
 from .bundled_providers import BundledProviders
@@ -1230,6 +1230,8 @@ class ProviderPlugins(QObject):
                 replacement = {**record, 'generationModelLists': overrides}
                 if kind == 'speech':
                     replacement['speechVoiceLists'] = update_speech_voices(record, edits, models)
+                if kind == 'image' and isinstance(value, dict) and 'imagePromptInstructions' in value:
+                    replacement['imagePromptInstructions'] = validate_image_prompt_instructions(value['imagePromptInstructions'])
                 row = previous_settings[kind]
                 if row['providerId'] == provider_id and row['model'] not in models:
                     data['multimodal'] = {**previous_settings, kind: {**row, 'providerId': '', 'model': ''}}

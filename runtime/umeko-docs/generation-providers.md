@@ -23,7 +23,7 @@
 | `video` | `toolEnabled` 控制 `video_gen`，默认开启 | `seconds` 为正整数字符串，`size` 形如 `1280x720`。空字符串沿用供应商默认值 |
 | `transcription` | `toolEnabled` 控制 `audio_recognition`，处理本地工作区中已有的音频文件。 `voiceInputEnabled` 控制输入框麦克风。两个开关独立，默认关闭 | `microphoneId`、`correctionProviderId`、`correctionModel` |
 
-打开语音转写页的「启用语音输入」后，用户可点输入框的麦克风开始或停止连续转写，也可以在应用前台按住右 Alt 说话。设备 ID 从 `generation.get` 的 `voiceInput.microphones` 获取，`""` 表示系统默认。录音和麦克风测试由用户在界面操作。可从 `correctionModels` 选择已配置的聊天模型用于语音输入文本纠错，保存其 `providerId` 和 `model` 到对应的 `correction*` 字段。两个字段填空字符串可取消纠错。
+打开语音转写页的「启用语音输入」后，用户可点输入框的麦克风开始或停止连续转写，也可以在应用前台按住右 Alt 说话。设备 ID 从 `generation.get` 的 `voiceInput.microphones` 获取，`""` 表示系统默认。录音和麦克风测试由用户在界面操作。语音输入卡片底部的「文本纠错」用于麦克风转写。可从 `correctionModels` 选择已配置的聊天模型，保存其 `providerId` 和 `model` 到对应的 `correction*` 字段。两个字段填空字符串可取消纠错。`audio_recognition` 直接返回语音转写供应商给出的文本。
 
 下面的调用同时启用一个已配置账号的音频识别和麦克风输入：
 
@@ -44,6 +44,12 @@
 ```
 
 图像理解有自己的配置。用 [辅助视觉设置](auxiliary-vision.md) 的 `vision.configure` 调整自动识图和 `analyze_image`。
+
+## 生图提示词说明
+
+在图像生成设置或供应商编辑页填写「提示词说明」。两处编辑同一个供应商账号的说明，支持多行模板和使用说明。清空并保存可取消说明。
+
+配置说明后，可先调用 `image_gen({})` 读取。会话中首次调用该供应商的 `image_gen` 会先返回说明，随后传入按说明整理的 `prompt` 生成图片。更换账号或修改说明后，工具会返回对应的新说明。留空时可直接传入 `prompt` 生成。
 
 ## 用 voice_gen 查询和切换音色
 

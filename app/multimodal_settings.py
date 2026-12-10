@@ -7,6 +7,21 @@ import re
 
 MULTIMODAL_APIS = ('image', 'speech', 'video', 'transcription')
 
+
+def validate_image_prompt_instructions(value):
+    if (not isinstance(value, str) or len(value) > 8000
+            or any(ord(char) < 32 and char not in '\t\r\n' for char in value)):
+        raise ValueError('提示词说明须为不超过 8000 字符的文本 / Prompt instructions must be text of at most 8000 characters')
+    return value.replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
+def image_prompt_instructions(provider):
+    try:
+        return validate_image_prompt_instructions(provider.get('imagePromptInstructions', ''))
+    except ValueError:
+        return ''
+
+
 DEFAULTS = {
     'image': {'providerId': '', 'model': '', 'size': '', 'quality': '', 'count': 1, 'format': '', 'toolEnabled': True},
     'speech': {'providerId': '', 'model': '', 'voice': '', 'format': 'mp3', 'speed': 1.0, 'toolEnabled': True},

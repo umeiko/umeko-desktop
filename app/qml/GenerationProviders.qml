@@ -165,11 +165,14 @@ SectionCard {
         readonly property var account: root.accounts.find(p => p.id === providerId)
         readonly property bool isLocalAsr: root.kind === "transcription" && account?.pluginId === "haidass-asr"
         readonly property string modelSignature: JSON.stringify(account ? account.models[root.kind] : [])
+        readonly property bool instructionsEdited: root.kind === "image"
+            && promptInstructions.text.trim() !== (account?.imagePromptInstructions || "")
         function begin(identifier) {
             providerId = identifier
             modelsEdited = false
             modelEditor.load(account ? account.models[root.kind] : [])
             voicesEditor.load()
+            promptInstructions.text = account?.imagePromptInstructions || ""
             pluginScroll.contentItem.contentY = 0
             open()
         }
@@ -296,6 +299,14 @@ SectionCard {
                                 catalog: pluginEditor.account?.speechVoices || ({})
                             }
                         }
+                        SectionCard {
+                            width: parent.width
+                            visible: root.kind === "image"
+                            ImagePromptInstructionsField {
+                                id: promptInstructions; width: parent.width
+                                inputName: "imagePluginPromptInstructions"
+                            }
+                        }
                     }
                 }
                 RowLayout {
@@ -306,12 +317,17 @@ SectionCard {
                     ActionButton {
                         objectName: "saveGenerationPluginModels"
                         text: I18n.t("保存"); primary: true
-                        enabled: pluginEditor.modelsEdited || Object.keys(voicesEditor.savedEdits).length > 0
+                        enabled: pluginEditor.modelsEdited || pluginEditor.instructionsEdited || Object.keys(voicesEditor.savedEdits).length > 0
                         onClicked: {
                             const settings = {models: modelEditor.models, speechVoiceLists: voicesEditor.savedEdits}
-                            if (root.manager.saveGenerationModels(pluginEditor.providerId, root.kind, JSON.stringify(settings))) {
+                            if (pluginEditor.instructionsEdited) settings.imagePromptInstructions = promptInstructions.text
+                            const saved = pluginEditor.instructionsEdited && !pluginEditor.modelsEdited
+                                ? backend.saveImagePromptInstructions(pluginEditor.providerId, promptInstructions.text)
+                                : root.manager.saveGenerationModels(pluginEditor.providerId, root.kind, JSON.stringify(settings))
+                            if (saved) {
                                 pluginEditor.modelsEdited = false
                                 voicesEditor.load()
+                                promptInstructions.text = pluginEditor.account?.imagePromptInstructions || ""
                             }
                         }
                     }

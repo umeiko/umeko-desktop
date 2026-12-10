@@ -297,8 +297,16 @@ def run():
 
             model = find(window, 'transcriptionGenerationModel')
             correction = find(window, 'transcriptionCorrectionModel')
+            voice_card = find(window, 'voiceInputSettingsCard')
+            mic_test = find(window, 'transcriptionMicTestButton')
+            ancestor = correction
+            while ancestor is not None and ancestor != voice_card:
+                ancestor = ancestor.parentItem()
+            assert ancestor == voice_card
             until(lambda: model.property('count') == 3 and correction.property('count') == 2,
                   lambda: str(warnings))
+            assert correction.mapToItem(voice_card, correction.boundingRect().center()).y() > mic_test.mapToItem(
+                voice_card, mic_test.boundingRect().center()).y()
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
             assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
             mic_toggle = find(window, 'transcriptionVoiceInputToggle')

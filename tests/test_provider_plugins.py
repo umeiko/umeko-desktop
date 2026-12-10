@@ -280,10 +280,13 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(identifier)
         self.assertEqual(self.controller.gateway.models(), [])
         self.assertEqual(self.manager.chatRows, [])
+        self.assertTrue(self.controller.saveImagePromptInstructions(legacy, 'Another image account'))
+        self.assertNotIn('image', self.manager._record(legacy).get('generationModelLists', {}))
         for kind, mime in [('image', 'image/png'), ('speech', 'audio/mpeg'), ('video', 'video/mp4')]:
             with self.subTest(kind=kind):
                 model = kind + '-fixture'
-                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps([model])), self.notices)
+                config = {'models': [model], 'imagePromptInstructions': 'Describe the lighting'} if kind == 'image' else [model]
+                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps(config)), self.notices)
                 self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
                     kind: {'providerId': identifier, 'model': model},
                 })), self.notices)
@@ -294,6 +297,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.wait(identifier)
         account = next(row for row in self.controller.multimodalProviders if row['id'] == identifier)
         self.assertEqual(account['models']['speech'], ['speech-fixture'])
+        self.assertEqual(account['imagePromptInstructions'], 'Describe the lighting')
         self.assertTrue(self.manager.saveGenerationModels(identifier, 'video', '[]'))
         self.assertEqual(self.controller.multimodalPreferences['video']['providerId'], '')
         self.assertEqual(self.controller.multimodalPreferences['image']['providerId'], identifier)

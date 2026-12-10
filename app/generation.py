@@ -21,7 +21,7 @@ import urllib.request
 from umeko_provider_sdk import ProviderError, current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
 from umeko_provider_sdk.network import network_scope, proxy_handler, tls_context
-from .multimodal_settings import MULTIMODAL_APIS, normalize, speech_options
+from .multimodal_settings import MULTIMODAL_APIS, image_prompt_instructions, normalize, speech_options
 from .provider_errors import format_http_error, safe_text
 
 MAX_RESPONSE = 48 * 1024 * 1024
@@ -81,6 +81,8 @@ def generation_config(data):
                 result[kind] = None
                 continue
             result[kind] = {'provider': provider.get('name', ''), 'model': model}
+            if kind == 'image' and (instructions := image_prompt_instructions(provider)):
+                result[kind].update(providerId=provider['id'], promptInstructions=instructions)
             if provider.get('api') == 'image':
                 from .image_providers import profile
                 preset = profile(provider, model)

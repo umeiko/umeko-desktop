@@ -70,6 +70,30 @@ class ImageProviderAccountTests(unittest.TestCase):
         self.assertIsNone(self.b.gateway.provider(identifier))
         self.assertEqual(self.b.gateway.provider(self.b.imageProviders[0]['id'])['key'], 'replacement-key')
 
+    def test_prompt_instructions_are_shared_by_provider_and_tool_settings(self):
+        self.assertTrue(self.b.saveImageProvider('qwen-image', 'fixture-key'))
+        account = self.b.imageProviders[0]
+        identifier, model = account['id'], account['model']
+        note = '主体：{主体}\n风格：自然光'
+        self.assertTrue(self.b.saveGenerationProvider('image', json.dumps({
+            'id': identifier, 'presetId': account['presetId'], 'models': [model],
+            'imagePromptInstructions': note.replace('\n', '\r\n'),
+        })))
+        self.assertEqual(self.b.imageProviders[0]['imagePromptInstructions'], note)
+        self.assertEqual(Store(Path(self.temp.name)).data['providers'][0]['imagePromptInstructions'], note)
+        self.assertEqual(generation_config(self.b.store.data)['image']['promptInstructions'], note)
+
+        edited = '使用横向构图'
+        self.assertTrue(self.b.saveImagePromptInstructions(identifier, edited))
+        self.assertEqual(self.b.multimodalProviders[0]['imagePromptInstructions'], edited)
+        self.assertEqual(generation_config(self.b.store.data)['image']['providerId'], identifier)
+        self.assertEqual(generation_config(self.b.store.data)['image']['promptInstructions'], edited)
+        self.assertFalse(self.b.saveImagePromptInstructions(identifier, 'x' * 8001))
+        self.assertEqual(self.b.gateway.provider(identifier)['imagePromptInstructions'], edited)
+        self.assertTrue(self.b.saveImagePromptInstructions(identifier, ''))
+        self.assertNotIn('promptInstructions', generation_config(self.b.store.data)['image'])
+        self.assertEqual(self.b.gateway.provider(identifier)['key'], 'fixture-key')
+
     def test_custom_openai_accounts_round_trip_edit_and_remove_independently(self):
         def save(**changes):
             return self.b.saveCustomImageProvider(json.dumps({'name': 'My images', 'baseUrl': 'https://images.example/v1',

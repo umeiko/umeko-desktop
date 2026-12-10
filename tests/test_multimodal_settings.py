@@ -1,4 +1,5 @@
 """Generation preferences migrate without credentials or extra provider models."""
+import base64
 import copy
 import json
 import os
@@ -14,6 +15,7 @@ from app.multimodal_settings import (
 )
 from app.storage import Store
 from app.generation import generation_config
+from app.transcription import recognize_request
 
 APP = QCoreApplication.instance() or QCoreApplication([])
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,6 +129,13 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertTrue(save(toolEnabled=True))
                 self.assertEqual(generation_config(controller.store.data)['transcription']['model'], 'asr-model')
                 self.assertFalse(controller.multimodalPreferences['transcription']['voiceInputEnabled'])
+                with patch('app.transcription._openai_transcription', return_value='转写原文') as transcribe, \
+                        patch.object(controller.gateway, 'complete', side_effect=AssertionError('Audio tool requested correction')):
+                    result = recognize_request(controller.gateway, {
+                        'filename': 'audio.wav', 'audio': base64.b64encode(b'fixture').decode('ascii'),
+                    })
+                    self.assertEqual(result, {'text': '转写原文'})
+                    transcribe.assert_called_once()
                 self.assertTrue(save(toolEnabled=False, voiceInputEnabled=True))
                 saved = Store(Path(directory)).data['multimodal']['transcription']
                 self.assertEqual(saved, {'providerId': asr['id'], 'model': 'asr-model',
