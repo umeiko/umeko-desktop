@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -10,12 +12,52 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
 from app.legacy_local_assets import scan_generation_assets
-from app.local_capabilities import LocalCapabilities
+from app.local_capabilities import LocalCapabilities, request_assets
 from app.local_generation_assets import ASR, IMAGE, TTS
 from app.local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
+from app.windows_job import run_managed
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_catalog_completes_with_its_output_still_open_in_another_process(self):
+        child = dedent("""
+            from pathlib import Path
+            import sys
+            import time
+
+            release = Path(sys.argv[1])
+            deadline = time.monotonic() + 12
+            while not release.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            release.with_suffix('.closed').touch()
+        """)
+        helper = dedent("""
+            import json
+            import subprocess
+            import sys
+
+            request = json.load(sys.stdin)
+            subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],
+                             stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)
+            print(json.dumps({'ok': True, 'result': request['operation']}))
+        """)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = root / 'release'
+            closed = release.with_suffix('.closed')
+            command = [sys.executable, '-c', helper, child, str(release)]
+            try:
+                with patch('app.local_capabilities.run_managed',
+                           side_effect=lambda _command, **kwargs: run_managed(command, **kwargs)):
+                    self.assertEqual(request_assets(root, root, 'list', binary=Path(sys.executable), timeout=5), 'list')
+                self.assertFalse(closed.exists())
+            finally:
+                release.touch()
+                deadline = monotonic() + 3
+                while not closed.exists() and monotonic() < deadline:
+                    sleep(0.02)
+            self.assertTrue(closed.exists())
+
     def test_blocked_legacy_scan_does_not_block_catalog_or_later_refresh(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         from app.controller import Controller

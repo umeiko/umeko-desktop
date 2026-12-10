@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Lock, Thread
 from time import time_ns
 from uuid import uuid4
@@ -41,6 +41,23 @@ def _invalid_response(operation, returncode):
     if os.name == 'nt':
         code = f'0x{returncode & 0xffffffff:08X}'
     return ValueError(f'本地能力组件未返回有效结果 / Invalid asset manager response ({operation}, exit {code})')
+
+
+def _read_result(executable, request, timeout):
+    # A Windows process started concurrently can inherit an open pipe writer.
+    # Read the result after the helper exits without waiting for that writer.
+    with TemporaryFile() as source, TemporaryFile() as output:
+        source.write(json.dumps(request).encode('utf-8'))
+        source.seek(0)
+        process = run_managed([str(executable)], stdin=source, stdout=output,
+                              stderr=subprocess.DEVNULL, timeout=timeout,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        output.seek(0)
+        try:
+            response = json.load(output)
+        except ValueError:
+            raise _invalid_response(request['operation'], process.returncode) from None
+        return response, process.returncode
 
 
 def _read_download(executable, request, timeout, progress):
@@ -93,14 +110,7 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         timeout = 15 if operation in QUICK_OPERATIONS else 3660
     try:
         if on_progress is None:
-            result = run_managed([str(binary)], input=json.dumps(request), encoding='utf-8',
-                                 capture_output=True, timeout=timeout,
-                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            returncode = result.returncode
-            try:
-                response = json.loads(result.stdout)
-            except ValueError:
-                raise _invalid_response(operation, returncode) from None
+            response, returncode = _read_result(binary, request, timeout)
         else:
             response, returncode = _read_download(binary, request, timeout, on_progress)
     except subprocess.TimeoutExpired:
