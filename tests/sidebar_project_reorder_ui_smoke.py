@@ -105,7 +105,7 @@ def row_point(name, height=None):
 
 
 def drag(source, destination, before_release=None, steps=6):
-    start = row_point(source)
+    start = row_point(source) if isinstance(source, str) else source
     QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
     QTest.qWait(30)
     for step in range(1, steps + 1):
@@ -115,6 +115,45 @@ def drag(source, destination, before_release=None, steps=6):
     if before_release: before_release()
     QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, destination)
     QTest.qWait(120)
+
+
+def session_order():
+    return [row["id"] for row in backend.projectRows if row["kind"] == "session"
+            and row["id"] in ("fixture-a1", "fixture-a2")]
+
+
+def session_point(identifier, y):
+    item = wait(lambda: find("sidebarRow_" + identifier), "missing session " + identifier)
+    return item.mapToScene(QPointF(item.width() / 2, y)).toPoint()
+
+
+def test_session_drag():
+    window.requestActivate()
+    wait(window.isActive, "acceptance window did not receive focus")
+    original = session_order()
+    first, last = original
+    def assert_pending():
+        assert session_order() == original
+        assert window.property("draggedSession") is not None
+        capture("sidebar-session-order-dragging")
+    capture("sidebar-session-order-before")
+    drag(session_point(last, 16), session_point(first, 3),
+         lambda: QTest.keyClick(window, Qt.Key_Escape))
+    assert session_order() == original
+    drag(session_point(last, 16), session_point("fixture-b1", 3))
+    assert session_order() == original
+    drag(session_point(last, 16), session_point(first, 3), assert_pending)
+    wait(lambda: session_order() == [last, first], "session drop did not reorder")
+    capture("sidebar-session-order-after")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, session_point(first, 16))
+    wait(lambda: backend.activeSession == first, "session click did not select")
+    assert session_order() == [last, first]
+    item = find("sidebarRow_" + first)
+    drag(session_point(last, 16), session_point(first, item.height() + 1))
+    wait(lambda: session_order() == original, "session drop in the row gap was lost")
+    drag(session_point(last, 16), session_point(first, 3))
+    wait(lambda: session_order() == [last, first], "session order before restart")
+    (PROFILE / "session-order.json").write_text(json.dumps(session_order()), encoding="utf-8")
 
 
 def capture(name):
@@ -135,11 +174,13 @@ try:
     if RESTORE:
         expected = json.loads((PROFILE / "reorder.json").read_text(encoding="utf-8"))
         settle(expected)
+        assert session_order() == json.loads((PROFILE / "session-order.json").read_text())
         assert stored_names() == expected, stored_names()
         assert not warnings, "\n".join(warnings)
         print("PROJECT_REORDER_RESTORE_OK")
     else:
         settle(NAMES)
+        test_session_drag()
         capture("sidebar-project-order-before")
         # Dragging a folder above the first folder inserts it at the top.
         def first_drag_state():

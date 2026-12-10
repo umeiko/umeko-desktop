@@ -1315,7 +1315,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     by_workspace.setdefault(key, []).append(item)
         visible_sessions.sort(key=lambda s: not s["pinned"])
         for children in by_workspace.values():
-            children.sort(key=lambda s: not s["pinned"])
+            # Unranked (including newly created) sessions retain catalog order
+            # above manually ordered peers within their pin group.
+            children.sort(key=lambda s: (not s["pinned"], metadata.get(s["id"], {}).get("sidebarOrder", -1)))
         for project in sorted(self.store.data["projects"], key=lambda p: not p.get("pinned", False)):
             if project.get('archived') and not self._show_archived:
                 continue
@@ -1495,6 +1497,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+
+    @Slot(str, str, str, bool, result=bool)
+    def reorderProjectSession(self, project_id, session_id, target_id, after):
+        if not project_id or self._show_archived or session_id == target_id:
+            return False
+        siblings = [row for row in self.projectRows
+                    if row["kind"] == "session" and row["projectId"] == project_id]
+        target = next((row for row in siblings if row["id"] == target_id), None)
+        if target is None:
+            return False
+        order = [row["id"] for row in siblings if row["pinned"] == target["pinned"]]
+        if session_id not in order:
+            return False
+        reordered = order.copy()
+        reordered.remove(session_id)
+        reordered.insert(reordered.index(target_id) + int(after), session_id)
+        if reordered == order:
+            return False
+        for rank, identifier in enumerate(reordered):
+            self.store.data["sessionMeta"].setdefault(identifier, {})["sidebarOrder"] = rank
+        self.store.save()
+        self.chatChanged.emit()
+        return True
 
     @Slot(str, str, result=bool)
     def moveProject(self, project_id, before_id=""):

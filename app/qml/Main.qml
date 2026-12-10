@@ -121,6 +121,7 @@ ApplicationWindow {
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
+    signal cancelSessionDrag()
     property var draggedSession: null
     property rect sessionDragRect: Qt.rect(0, 0, 0, 0)
     property color sessionDragColor: "transparent"
@@ -457,7 +458,8 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
         onActivated: {
-            if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
+            if (window.draggedSession) window.cancelSessionDrag()
+            else if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (window.page === "settings") window.page = "chat"
             else if (modelPopup.visible) modelPopup.close()
@@ -746,7 +748,7 @@ ApplicationWindow {
                     Item {
                         id: rowVisual
                         objectName: "sidebarRowVisual_" + modelData.id
-                        readonly property bool lifted: window.draggedSession?.id === modelData.id
+                        readonly property bool lifted: modelData.kind === "session" && window.draggedSession?.id === modelData.id
                         parent: lifted ? sessionDragPreview : sidebarItem
                         anchors.fill: parent
                         Rectangle {
@@ -810,7 +812,7 @@ ApplicationWindow {
                         }
                     }
                     Component.onDestruction: {
-                        if (window.draggedSession?.id === modelData?.id) window.draggedSession = null
+                        if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
                     }
                     Item {
                         id: dragProxy
@@ -828,6 +830,15 @@ ApplicationWindow {
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
+                        Connections {
+                            target: window
+                            function onCancelSessionDrag() {
+                                if (!rowMouse.draggingSession) return
+                                dragProxy.Drag.cancel()
+                                window.draggedSession = null
+                                rowMouse.dragRow = null
+                            }
+                        }
                         property var dragRow: null
                         property point pressPoint: Qt.point(0, 0)
                         property bool draggingSession: false
@@ -850,7 +861,7 @@ ApplicationWindow {
                             }
                             if (modelData.kind !== "session") return
                             backend.sessionPreview.prefetch(modelData.id)
-                            if (modelData.draggable && !backend.cowork.active && !backend.sessionFiles.busy) {
+                            if ((modelData.draggable || (modelData.projectId && !backend.showArchived)) && !backend.cowork.active && !backend.sessionFiles.busy) {
                                 dragRow = modelData
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                             }
@@ -896,7 +907,7 @@ ApplicationWindow {
                                     && point.y > -16 && point.y < sessionList.height + 16)
                                 return
                             }
-                            if (!draggingSession || mouse.button !== Qt.LeftButton) return
+                            if (!draggingSession || !dragRow || mouse.button !== Qt.LeftButton) return
                             const point = mapToItem(window.contentItem, mouse.x, mouse.y)
                             if (window.contentItem.contains(point)) {
                                 dragProxy.x = mouse.x
@@ -971,6 +982,13 @@ ApplicationWindow {
                             else backend.toggleProject(modelData.id)
                         }
                     }
+                }
+                Rectangle {
+                    parent: sessionList.contentItem
+                    visible: projectDrop.insertionY >= 0
+                    x: 22; width: Math.max(0, sessionList.width - 30)
+                    y: projectDrop.insertionY - 1
+                    height: 2; radius: 1; color: Theme.accent; z: 2
                 }
                 Rectangle {
                     id: projectDropIndicator
