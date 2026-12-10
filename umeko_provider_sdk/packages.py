@@ -77,6 +77,10 @@ def validate_folder(folder):
     manifest['generationCapabilities'] = capabilities
     if 'speechVoices' in manifest:
         manifest['speechVoices'] = validate_speech_voices(manifest['speechVoices'], capabilities)
+    if 'imagePromptInstructions' in manifest:
+        manifest['imagePromptInstructions'] = validate_image_prompt_instructions(
+            manifest['imagePromptInstructions'], capabilities
+        )
     entry, sep, factory = manifest.get("entrypoint", "").partition(":")
     if not sep or not factory.isidentifier() or not entry.endswith(".py"):
         raise ProviderError("entrypoint must be scripts/provider.py:create_provider")
@@ -98,6 +102,13 @@ def validate_folder(folder):
     schema = read(manifest.get("configSchema", "config.schema.json"))
     validate_config(config, schema)
     return manifest, config, schema
+
+
+def validate_image_prompt_instructions(value, capabilities):
+    if ('image' not in capabilities or not isinstance(value, str) or len(value) > 8000
+            or any(ord(char) < 32 and char not in '\t\r\n' for char in value)):
+        raise ProviderError('imagePromptInstructions must be text of at most 8000 characters for an image provider')
+    return value.replace('\r\n', '\n').replace('\r', '\n').strip()
 
 
 def validate_speech_voices(value, capabilities, *, allow_empty=False):

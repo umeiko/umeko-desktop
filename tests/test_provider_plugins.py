@@ -250,6 +250,7 @@ class ProviderPluginTests(unittest.TestCase):
         manifest_path = self.folder / 'manifest.json'
         manifest = json.loads(manifest_path.read_text())
         manifest['generationCapabilities'] = ['image', 'speech', 'video']
+        manifest['imagePromptInstructions'] = 'English prompts only\r\n'
         manifest_path.write_text(json.dumps(manifest))
         source = self.folder / 'scripts/provider.py'
         methods = r'''
@@ -277,6 +278,7 @@ class ProviderPluginTests(unittest.TestCase):
 
         identifier = self.manager.importGenerationZip(url, 'image')
         self.assertTrue(identifier, self.notices)
+        self.assertEqual(self.manager._record(identifier)['imagePromptInstructions'], 'English prompts only')
         self.login(identifier)
         self.assertEqual(self.controller.gateway.models(), [])
         self.assertEqual(self.manager.chatRows, [])

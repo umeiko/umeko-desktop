@@ -368,7 +368,9 @@ class ProviderPlugins(QObject):
                 "generationCapabilities": capabilities,
                 **({"generationOnly": True, "generationModels": model_ids(manifest.get("defaultGenerationModels", []))}
                    if capabilities else {}),
-                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
+                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {}),
+                **({"imagePromptInstructions": manifest["imagePromptInstructions"]}
+                   if "image" in capabilities and manifest.get("imagePromptInstructions") else {})}
 
     @Slot(str, str, result=bool)
     def addAccount(self, plugin_id, version):
