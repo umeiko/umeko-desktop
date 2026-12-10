@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
@@ -11,7 +12,7 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry} from '../runtime/update-engine.mjs';
-import {cleanupStartup} from '../runtime/update-cleanup.mjs';
+import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const repo = 'umeko-desktop-cpp', version = 'v0.3.0';
@@ -742,6 +743,177 @@ if(result.held){await new Promise(resolve=>setTimeout(resolve,4000));await resul
     assert.equal(results.filter(result=>result==='held').length,1,`${stale}: ${results.join(',')}`);
     assert.equal(await present(lock),false,stale);
   }
+});
+
+const pending = () => {
+  let resolve;
+  const promise=new Promise(done=>{resolve=done;});
+  return {promise,resolve};
+};
+const lockOwnerPath = (lock, n) => path.join(lock,'owner.00000000-0000-0000-0000-'+String(n).padStart(12,'0')+'.json');
+
+async function expiredUpdateLock(t, count=0) {
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'umeko-lock-reclaim-'));
+  t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const lock=lockOf(path.join(base,'Umeko'));
+  await fs.mkdir(lock);
+  for(let n=1;n<=count;n++)await fs.writeFile(lockOwnerPath(lock,n),JSON.stringify({pid:0,createdAt:0}));
+  const old=new Date(Date.now()-16*60*1000);
+  await fs.utimes(lock,old,old);
+  return {base,lock,old};
+}
+
+// Park the old implementation at filesystem operations where it could remove
+// the directory twice. With a guard and in-place takeover, the first writer
+// waits for the losing attempt and then publishes its owner.
+async function racingReclaimers(t, scenario) {
+  const count=scenario==='empty'?0:scenario==='stale stat'?1:3;
+  const {base,lock}=await expiredUpdateLock(t,count);
+  const leadReady=pending(), followerReady=pending(), leadCreated=pending(), followerCreated=pending();
+  const bothReading=pending(), bothRead=pending();
+  let followerRemoves=false, reading=0, read=0;
+  function contender(first) {
+    let wroteOwner=false, snapshotted=false, removedDeadOwner=false;
+    return {...fs,
+      async mkdir(file,...args) {
+        await fs.mkdir(file,...args);
+        if(file===lock)(first?leadCreated:followerCreated).resolve();
+      },
+      async lstat(file,...args) {
+        const result=await fs.lstat(file,...args);
+        if(first && file===lock && scenario==='stale stat' && !snapshotted) {
+          snapshotted=true;
+          leadReady.resolve();
+          await followerReady.promise;
+        }
+        return result;
+      },
+      async unlink(file,...args) {
+        await fs.unlink(file,...args);
+        if(first && scenario==='several owners' && !wroteOwner && !removedDeadOwner && path.dirname(file)===lock) {
+          removedDeadOwner=true;
+          leadReady.resolve();
+          await followerReady.promise;
+        }
+      },
+      async rmdir(file,...args) {
+        // Releases run after both calls return. Only takeover can get here
+        // before that point in the original implementation.
+        if(file===lock && !wroteOwner) {
+          if(first) {
+            leadReady.resolve();
+            await followerReady.promise;
+          } else {
+            followerRemoves=true;
+            followerReady.resolve();
+            await leadCreated.promise;
+          }
+        }
+        return fs.rmdir(file,...args);
+      },
+      async open(file,flags,...args) {
+        if(path.dirname(file)===lock && (flags & constants.O_CREAT)) {
+          if(first) {
+            leadReady.resolve();
+            await followerReady.promise;
+            if(followerRemoves)await followerCreated.promise;
+          }
+          wroteOwner=true;
+        }
+        return fs.open(file,flags,...args);
+      },
+      async readdir(file,...args) {
+        if(!wroteOwner || !followerRemoves || file!==lock)return fs.readdir(file,...args);
+        if(++reading===2)bothReading.resolve();
+        await bothReading.promise;
+        const names=await fs.readdir(file,...args);
+        if(++read===2)bothRead.resolve();
+        await bothRead.promise;
+        return names;
+      }
+    };
+  }
+
+  const lead=acquireUpdateLock(lock,'lead',{fs:contender(true)});
+  await leadReady.promise;
+  const follower=acquireUpdateLock(lock,'follower',{fs:contender(false)}).finally(()=>followerReady.resolve());
+  const results=await Promise.all([lead,follower]);
+  const holders=results.flatMap(result=>result.held?[result.held]:[]);
+  for(const holder of holders)await holder.release();
+  assert.deepEqual({holders:holders.length,leftovers:await fs.readdir(base)},{holders:1,leftovers:[]});
+}
+
+test('two reclaimers of an expired empty update lock leave one holder',{timeout:10000},async t=>{
+  await racingReclaimers(t,'empty');
+});
+
+test('a stale update lock stat cannot race removal of its last dead owner',{timeout:10000},async t=>{
+  await racingReclaimers(t,'stale stat');
+});
+
+test('reclaimers of several dead update lock owners leave one holder',{timeout:10000},async t=>{
+  await racingReclaimers(t,'several owners');
+});
+
+test('an update lock can be acquired after more than four disappearing observations',async t=>{
+  const {base,lock,old}=await expiredUpdateLock(t);
+  let remaining=5;
+  const io={...fs,async lstat(file,...args) {
+    if(file!==lock || !remaining)return fs.lstat(file,...args);
+    remaining--;
+    await fs.rmdir(file);
+    try{return await fs.lstat(file,...args);}
+    finally{await fs.mkdir(file);await fs.utimes(file,old,old);}
+  }};
+  const {held}=await acquireUpdateLock(lock,'test',{fs:io});
+  if(held)await held.release();
+  assert.deepEqual({holders:Number(!!held),leftovers:await fs.readdir(base)},{holders:1,leftovers:[]});
+});
+
+test('releasing an old update lock refreshes the ownerless grace before a takeover',async t=>{
+  const {lock}=await expiredUpdateLock(t,1);
+  let removed=false;
+  const io={...fs,async lstat(file,...args) {
+    const before=await fs.lstat(file,...args);
+    if(file===lock && !removed){removed=true;await fs.unlink(lockOwnerPath(lock,1));}
+    return before;
+  }};
+  const {held,busy}=await acquireUpdateLock(lock,'test',{fs:io});
+  if(held)await held.release();
+  assert.equal(busy,'ownerless');
+  assert.deepEqual(await fs.readdir(lock),[]);
+});
+
+test('failure to publish a reclaimed update lock owner removes the empty directory',async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const io={...fs,async open(file,...args) {
+    const handle=await fs.open(file,...args);
+    if(path.dirname(file)===lock)return {
+      close:()=>handle.close(),
+      writeFile:async()=>{throw Object.assign(Error('owner write failed'),{code:'ENOSPC'});}
+    };
+    return handle;
+  }};
+  await assert.rejects(acquireUpdateLock(lock,'test',{fs:io}),{code:'ENOSPC'});
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+test('an update lock guard is released when its process exits without cleanup',{timeout:10000},async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const script=`const {acquireUpdateLock}=await import(process.argv[1]);
+const {held}=await acquireUpdateLock(process.argv[2],'test');
+if(!held)throw Error('lock unavailable');
+console.log('held');setInterval(()=>{},1000);`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script,cleanupModule.href,lock],
+    {windowsHide:true,stdio:['ignore','pipe','inherit']});
+  t.after(()=>{if(child.exitCode===null && child.signalCode===null)child.kill();});
+  await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('holder exited');})]);
+  assert.equal((await acquireUpdateLock(lock,'test')).busy,'owner');
+  const exited=once(child,'exit');child.kill();await exited;
+  const {held}=await acquireUpdateLock(lock,'test');
+  assert.ok(held);
+  await held.release();
+  assert.deepEqual(await fs.readdir(base),[]);
 });
 
 test('the installer waits for a startup cleanup that still holds the lock, then installs',async t=>{

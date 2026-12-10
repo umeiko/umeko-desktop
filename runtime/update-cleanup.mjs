@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import {createReadStream, constants} from 'node:fs';
 import {createHash, randomUUID} from 'node:crypto';
+import {createServer} from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -69,9 +70,10 @@ function matchingArchive(name, repo, info) {
 // named owner file. On Windows that file stays open without sharing (libuv
 // UV_FS_O_EXLOCK, as Velopack and Squirrel.Windows hold their update locks), so
 // it can be deleted only after its process has exited; elsewhere the recorded
-// pid and boot time decide. Whoever deletes a dead owner file is the only one
-// that replaces the directory, so two processes never remove each other's lock.
+// pid and boot time decide.
 const unshared = process.platform==='win32' ? 0x10000000 : 0;
+const deleteOnClose = 0x0040; // libuv UV_FS_O_TEMPORARY on Windows
+const darwinExclusive = 0x0020; // Darwin O_EXLOCK
 const ownerName = /^owner\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/;
 // An empty lock belongs to an older installer, which may hold it while it
 // extracts or waits for a busy folder, or to a holder about to write its owner.
@@ -93,67 +95,133 @@ async function ownerGone(file) {
   return !alive(owner.pid) || !(owner.createdAt>=bootTime()-120000);
 }
 
-async function writeOwner(lock, role) {
+const sameDirectory = (before,after) => after?.isDirectory() && before.dev===after.dev &&
+  before.ino===after.ino && before.birthtimeNs===after.birthtimeNs;
+
+// Serialize modern holders, including their release. The directory is still
+// required for older installers, which do not take this second lock.
+async function updateLockGuard(lock, io) {
+  const file=lock+'.guard';
+  if(process.platform==='win32') {
+    const handle=await io.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared|deleteOnClose,0o600)
+      .catch(error=>{if(['EEXIST','EBUSY'].includes(error.code))return null;throw error;});
+    return handle && (()=>handle.close());
+  }
+  if(process.platform==='darwin') {
+    for(;;) {
+      const handle=await io.open(file,constants.O_CREAT|constants.O_RDWR|constants.O_NOFOLLOW|
+        constants.O_NONBLOCK|darwinExclusive,0o600)
+        .catch(error=>{if(['EAGAIN','EWOULDBLOCK'].includes(error.code))return null;throw error;});
+      if(!handle)return null;
+      let current;
+      try {
+        const stat=await handle.stat({bigint:true}), named=await io.lstat(file,{bigint:true}).catch(absent);
+        current=named && stat.dev===named.dev && stat.ino===named.ino;
+      } finally {if(!current)await handle.close();}
+      // open() may have resolved a previous inode just before it was unlinked.
+      if(current)return async()=>{try{await io.unlink(file);}finally{await handle.close();}};
+    }
+  }
+  // Linux abstract sockets are local to the kernel and disappear on exit.
+  const parent=await io.realpath(path.dirname(lock));
+  const name='\0umeko-update-'+createHash('sha256').update(path.join(parent,path.basename(lock))).digest('hex');
+  const server=createServer(socket=>socket.destroy());
+  return await new Promise((resolve,reject)=>{
+    server.once('error',error=>{if(error.code==='EADDRINUSE')resolve(null);else reject(error);});
+    server.listen(name,()=>{server.unref();resolve(()=>new Promise((done,fail)=>server.close(error=>error?fail(error):done())));});
+  });
+}
+
+async function writeOwner(lock, role, io) {
   const token=randomUUID(), file=path.join(lock,'owner.'+token+'.json');
-  const handle=await fs.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared,0o600);
+  const handle=await io.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared,0o600);
   try {await handle.writeFile(JSON.stringify({pid:process.pid,token,role,createdAt:Date.now(),bootTime:bootTime()}));}
-  catch(error) {await handle.close();await fs.unlink(file).catch(()=>{});throw error;}
+  catch(error) {await handle.close();await io.unlink(file).catch(()=>{});throw error;}
   let released=false;
   return {lock,file,token,role,async release(removeDirectory=true) {
     if(released)return;released=true;
     await handle.close();
-    try{await fs.unlink(file);}catch(error){if(error.code==='ENOENT')return;throw error;}
-    if(removeDirectory)await fs.rmdir(lock).catch(error=>{if(!['ENOENT','ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))throw error;});
+    try{await io.unlink(file);}catch(error){if(error.code==='ENOENT')return;throw error;}
+    if(removeDirectory)await removeLockDirectory(lock,io);
   }};
 }
 
+async function removeLockDirectory(lock, io) {
+  await io.rmdir(lock).catch(error=>{if(!['ENOENT','ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))throw error;});
+}
+
+async function canReclaimOwner(file, io) {
+  if(!await ownerGone(file))return false;
+  if(process.platform!=='win32')return true;
+  // A shared read fails while the previous updater has the file open without
+  // sharing. Keep the old owner files until ours is in place.
+  const handle=await io.open(file,constants.O_RDONLY).catch(error=>{
+    if(['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))return null;
+    throw error;
+  });
+  if(!handle)return false;
+  await handle.close();
+  return true;
+}
+
 // One attempt; returns the held lock, or why it is not available.
-async function tryUpdateLock(lock, role, log) {
-  for(let round=0;round<4;round++) {
-    let created=true;
-    try{await fs.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
-    if(!created) {
-      const stat=await fs.lstat(lock).catch(absent);
-      if(!stat)continue;
-      // Never write into or replace a link at the lock's name.
-      if(stat.isSymbolicLink() || !stat.isDirectory())return {busy:'link'};
-      const names=await fs.readdir(lock).catch(absent);
-      if(!names)continue;
-      const owners=names.filter(name=>ownerName.test(name));
-      if(!owners.length) {
-        if(Date.now()-stat.mtimeMs<ownerlessLockGrace)return {busy:'ownerless'};
-      } else {
-        let reclaimed=false;
-        for(const name of owners) {
-          const file=path.join(lock,name);
-          if(!await ownerGone(file))continue;
-          try{await fs.unlink(file);reclaimed=true;}
-          catch(error){if(!['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))throw error;}
-        }
-        if(!reclaimed)return {busy:'owner'};
-        log?.({kind:'reclaimed',path:lock});
+async function tryUpdateLock(lock, role, log, io) {
+  const unlock=await updateLockGuard(lock,io);
+  if(!unlock)return {busy:'owner'};
+  let keep=false;
+  try {
+    for(;;) {
+      let created=true, directory, owners=[];
+      try{await io.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
+      if(!created) {
+        const stat=await io.lstat(lock,{bigint:true}).catch(absent);
+        if(!stat)continue;
+        if(!stat.isDirectory())return {busy:'link'};
+        const names=await io.readdir(lock).catch(absent);
+        if(!names)continue;
+        directory=await io.lstat(lock,{bigint:true}).catch(absent);
+        if(!sameDirectory(stat,directory) || stat.mtimeNs!==directory.mtimeNs)continue;
+        if(!names.length && Date.now()-Number(directory.mtimeMs)<ownerlessLockGrace)return {busy:'ownerless'};
+        if(!names.every(name=>ownerName.test(name)))return {busy:'owner'};
+        owners=names.map(name=>path.join(lock,name));
+        for(const file of owners)if(!await canReclaimOwner(file,io))return {busy:'owner'};
       }
-      // Only the process that deleted the dead owner (or found the directory
-      // empty past the grace) replaces it; rmdir refuses a directory in use.
-      try{await fs.rmdir(lock);}catch(error){if(error.code==='ENOENT')continue;if(['ENOTEMPTY','EEXIST','EBUSY','EPERM'].includes(error.code))return {busy:'owner'};throw error;}
-      if(!owners.length)log?.({kind:'reclaimed',path:lock});
-      continue;
+
+      // Take over in place. Removing the old directory would let a delayed
+      // remover delete the empty directory that the next holder just created.
+      let held;
+      try{held=await writeOwner(lock,role,io);}catch(error){
+        if(error.code==='ENOENT')continue;
+        if(created || !owners.length && sameDirectory(directory,await io.lstat(lock,{bigint:true}).catch(absent))) {
+          await removeLockDirectory(lock,io);
+        }
+        throw error;
+      }
+      let same=created;
+      try {
+        if(!same)same=sameDirectory(directory,await io.lstat(lock,{bigint:true}).catch(absent));
+        if(!same){await held.release(false);continue;}
+        for(const file of owners)await io.unlink(file).catch(absent);
+        if(!created)log?.({kind:'reclaimed',path:lock});
+      } catch(error) {await held.release(same);throw error;}
+      const release=held.release;
+      let released=false;
+      held.release=async()=>{
+        if(released)return;
+        released=true;
+        try{await release();}finally{await unlock();}
+      };
+      keep=true;
+      return {held};
     }
-    let held;
-    try{held=await writeOwner(lock,role);}catch(error){if(error.code==='ENOENT')continue;throw error;}
-    // A late reclaimer may have written into this new directory; then neither keeps it.
-    const others=(await fs.readdir(lock)).filter(name=>ownerName.test(name) && name!==path.basename(held.file));
-    if(others.length){await held.release(false);return {busy:'owner'};}
-    return {held};
-  }
-  return {busy:'owner'};
+  } finally {if(!keep)await unlock();}
 }
 
 // Waits up to `wait` ms for a lock taken by another process.
-export async function acquireUpdateLock(lock, role, {wait=0, log, onWait}={}) {
+export async function acquireUpdateLock(lock, role, {wait=0, log, onWait, fs:io=fs}={}) {
   const deadline=Date.now()+wait;
   for(let first=true;;first=false) {
-    const result=await tryUpdateLock(lock,role,log);
+    const result=await tryUpdateLock(lock,role,log,io);
     if(result.held || Date.now()>=deadline)return result;
     if(first)onWait?.(result.busy);
     await sleep(Math.min(250,Math.max(0,deadline-Date.now())));
