@@ -34,7 +34,16 @@ const readJSON = async file => JSON.parse(await fsp.readFile(file, 'utf8'));
 const writeJSON = (file, data) => fsp.writeFile(file, JSON.stringify(data), {mode: 0o600});
 export const platformKey = () => `${{win32:'windows',darwin:'macos',linux:'linux'}[process.platform]}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`;
 
-function releaseURL(url, repo, tag) {
+function releaseURL(url, repo, tag, allowedOrigin = '') {
+  if (allowedOrigin) {
+    if (typeof url !== 'string') throw Error('更新包地址无效');
+    let parsed;
+    try { parsed = new URL(url); } catch { throw Error('更新包地址无效'); }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== allowedOrigin || parsed.username || parsed.password || parsed.hash) {
+      throw Error('更新包地址无效');
+    }
+    return url;
+  }
   const prefix = `https://github.com/umeiko/${repo}/releases/download/${encodeURIComponent(tag)}/`;
   if (typeof url !== 'string' || !url.startsWith(prefix) || new URL(url).hash) throw Error('更新包地址无效');
   return url;
@@ -134,28 +143,63 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
 }
 async function requestOnRoute(url, options, redirects = 0) {
   const parsed=new URL(url);
-  if(parsed.protocol!=='https:' || parsed.username || parsed.password || redirects>6)throw Error('下载重定向无效');
+  const allowHttp = options.allowHttp === true;
+  const schemeOk = parsed.protocol === 'https:' || (allowHttp && parsed.protocol === 'http:');
+  if(!schemeOk || parsed.username || parsed.password || redirects>6)throw Error('下载重定向无效');
+  if(options.initialProtocol === 'https:' && parsed.protocol !== 'https:')throw Error('下载重定向无效');
+  const nextOptions = options.initialProtocol ? options : {...options, initialProtocol: parsed.protocol};
   const address=options.proxy;
   const ca = options.ca ?? (trustedCertificates ??= updateCertificates());
   const timeout = options.connectTimeout ?? 20000;
   let agent=false;
+  const isHttps = parsed.protocol === 'https:';
   if(address){
     const proxy=new URL(address);
-    agent=new https.Agent({keepAlive:false});
-    agent.createConnection=(opts,callback)=>{
-      proxyTunnel(proxy,parsed,options.signal,timeout,ca).then(socket=>{
-        if(options.signal?.aborted){socket.destroy();callback(Object.assign(Error('下载已暂停'),{code:'ABORT_ERR'}));return;}
-        const secure=tls.connect({...opts,socket,ca,rejectUnauthorized:true,servername:net.isIP(parsed.hostname)?undefined:parsed.hostname});
-        callback(null,secure);
-      },callback);
-    };
+    if (isHttps) {
+      agent=new https.Agent({keepAlive:false});
+      agent.createConnection=(opts,callback)=>{
+        proxyTunnel(proxy,parsed,options.signal,timeout,ca).then(socket=>{
+          if(options.signal?.aborted){socket.destroy();callback(Object.assign(Error('下载已暂停'),{code:'ABORT_ERR'}));return;}
+          const secure=tls.connect({...opts,socket,ca,rejectUnauthorized:true,servername:net.isIP(parsed.hostname)?undefined:parsed.hostname});
+          callback(null,secure);
+        },callback);
+      };
+    } else if (proxy.protocol === 'socks5:' || proxy.protocol === 'socks5h:') {
+      agent=new http.Agent({keepAlive:false});
+      agent.createConnection=(opts,callback)=>{
+        proxyTunnel(proxy,parsed,options.signal,timeout,ca).then(socket=>{
+          if(options.signal?.aborted){socket.destroy();callback(Object.assign(Error('下载已暂停'),{code:'ABORT_ERR'}));return;}
+          callback(null,socket);
+        },callback);
+      };
+    } else if (proxy.protocol === 'http:' || proxy.protocol === 'https:') {
+      const headers = {'User-Agent':'Umeko-Updater','Accept-Encoding':'identity',Host:parsed.host,...options.headers};
+      if (proxy.username || proxy.password) headers['Proxy-Authorization']='Basic '+Buffer.from(decodeURIComponent(proxy.username)+':'+decodeURIComponent(proxy.password)).toString('base64');
+      return new Promise((resolve,reject)=>{
+        const transport = proxy.protocol === 'https:' ? https : http;
+        const req=transport.request({
+          hostname:proxy.hostname.replace(/^\[|\]$/g,''), port:Number(proxy.port || (proxy.protocol==='https:'?443:80)),
+          method:'GET', path:parsed.href, agent:false, ca, rejectUnauthorized:true, signal:options.signal, headers
+        },res=>{
+          clearTimeout(deadline);
+          if([301,302,303,307,308].includes(res.statusCode)){
+            res.resume();
+            try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
+          } else resolve(res);
+        });
+        const deadline=setTimeout(()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})),timeout);
+        req.setTimeout(60000,()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})));
+        req.on('error',error=>{clearTimeout(deadline);reject(error);});
+        req.end();
+      });
+    }
   }
   return new Promise((resolve,reject)=>{
-    const req=https.get(parsed,{agent,ca,rejectUnauthorized:true,signal:options.signal,headers:{'User-Agent':'Umeko-Updater','Accept-Encoding':'identity',...options.headers}},res=>{
+    const req=(isHttps ? https : http).get(parsed,{agent,...(isHttps ? {ca,rejectUnauthorized:true} : {}),signal:options.signal,headers:{'User-Agent':'Umeko-Updater','Accept-Encoding':'identity',...options.headers}},res=>{
       clearTimeout(deadline);
       if([301,302,303,307,308].includes(res.statusCode)){
         res.resume();
-        try{requestOnRoute(new URL(res.headers.location,url).href,options,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
+        try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
       } else resolve(res);
     });
     const deadline=setTimeout(()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})),timeout);
@@ -234,16 +278,19 @@ async function waitRetry(ms, signal) {
 // All I/O and hashing run in the updater process, away from the Qt GUI thread.
 export async function download(job, fetch = request, options = {}) {
   const network={};
-  if (fetch===request) fetch=(url,config)=>request(url,{...config,network,onRoute:(route,fallback)=>{
+  const allowedOrigin = typeof job.allowedOrigin === 'string' ? job.allowedOrigin : '';
+  const allowHttp = allowedOrigin.startsWith('http://');
+  const extraHeaders = job.headers && typeof job.headers === 'object' ? job.headers : {};
+  if (fetch===request) fetch=(url,config)=>request(url,{...config,allowHttp,headers:{...extraHeaders,...config?.headers},network,onRoute:(route,fallback)=>{
     if(fallback)status('downloading',route==='直连'?'系统代理连接失败，正在尝试直连…':'直连失败，正在尝试系统代理…',-1,{route});
   }});
   const a = job.asset || selectAsset(job.assets || [], job.repo, job.version);
   if (!a || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(a.name) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || a.bytes > MAX_ARCHIVE) throw Error('更新包信息无效');
-  releaseURL(a.url, job.repo, job.version);
+  releaseURL(a.url, job.repo, job.version, allowedOrigin);
   const signal = options.signal;
   let sha = a.sha256;
   if (!/^[a-f0-9]{64}$/.test(sha || '')) {
-    releaseURL(a.checksumUrl, job.repo, job.version);
+    releaseURL(a.checksumUrl, job.repo, job.version, allowedOrigin);
     const res = await fetch(a.checksumUrl,{signal}); let raw = '';
     if (res.statusCode && res.statusCode !== 200) {res.destroy();throw Error('无法获取更新包校验信息');}
     for await (const chunk of res) {raw += chunk; if (raw.length > 4096) throw Error('校验文件过大');}
@@ -769,8 +816,19 @@ if (import.meta.main) {
   try {
     const [mode, jobFile, flag] = process.argv.slice(2);
     if(mode==='metadata') {
-      if(!/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(jobFile))throw Error('版本检查地址无效');
-      const response=await request(jobFile), chunks=[];let size=0;
+      const isCustom = flag === '--custom';
+      let allowHttp = false;
+      if (isCustom) {
+        let parsed;
+        try { parsed = new URL(jobFile); } catch { throw Error('版本检查地址无效'); }
+        if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) {
+          throw Error('版本检查地址无效');
+        }
+        allowHttp = parsed.protocol === 'http:';
+      } else if(!/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(jobFile)) {
+        throw Error('版本检查地址无效');
+      }
+      const response=await request(jobFile, {allowHttp}), chunks=[];let size=0;
       for await(const chunk of response){size+=chunk.length;if(size>2*1024*1024){response.destroy();throw Error('版本信息过大');}chunks.push(chunk);}
       emit({code:response.statusCode,body:Buffer.concat(chunks).toString('utf8')});
       process.exitCode=0;

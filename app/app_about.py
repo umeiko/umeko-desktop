@@ -16,6 +16,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from umeko_provider_sdk.network import system_tls_context
 
 from .project_info import VERSION, PROJECT_URL, AUTHOR_URL, RELEASES_URL, RELEASE_API, project_info
+from .update_channel import normalize_custom_channel_url, resolve_custom_download_url, url_origin
 from .update_download import platform_target, select_asset, download_asset
 from .update import AppUpdater
 from .update_proxy import system_proxy
@@ -53,6 +54,99 @@ def _release_metadata(proxy):
                                          urllib.request.HTTPSHandler(context=system_tls_context()))
     with opener.open(request, timeout=20) as response:
         return response.read(2 * 1024 * 1024 + 1)
+
+
+def _custom_release_metadata(manifest_url, proxy):
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Umeko/" + VERSION,
+        "X-Umeko-Version": VERSION,
+        "X-Umeko-Platform": platform_target(),
+    }
+    request = urllib.request.Request(manifest_url, headers=headers)
+    if proxy.startswith(('socks5:', 'socks5h:', 'https:')):
+        from .pi_runtime import node_executable, node_environment, CREATE_NO_WINDOW
+        from .windows_job import run_managed
+        environment = node_environment(); environment['UMEKO_UPDATE_PROXY'] = proxy
+        response = run_managed(
+            [node_executable(), str(Path(__file__).resolve().parents[1] / 'runtime/update-engine.mjs'),
+             'metadata', manifest_url, '--custom'],
+            env=environment, capture_output=True, text=True, timeout=70, creationflags=CREATE_NO_WINDOW,
+        )
+        value = json.loads(response.stdout)
+        if value.get('state') == 'error': raise UpdateNetworkError(value.get('message') or '更新网络连接失败')
+        if value.get('code') != 200: raise urllib.error.HTTPError(manifest_url, value.get('code', 0), '', {}, None)
+        return value['body'].encode('utf-8')
+    handlers = [urllib.request.HTTPSHandler(context=system_tls_context())]
+    if proxy:
+        handlers.insert(0, urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+    else:
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
+    with opener.open(request, timeout=20) as response:
+        return response.read(2 * 1024 * 1024 + 1)
+
+
+def fetch_custom_release(custom_url):
+    try:
+        normalized_url, manifest_url, allowed_origin = normalize_custom_channel_url(custom_url)
+    except ValueError as error:
+        return {"state": "error", "message": str(error), "source": "custom"}
+    try:
+        proxy = system_proxy(manifest_url)
+        try:
+            raw = _custom_release_metadata(manifest_url, proxy)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            if not proxy or isinstance(error, urllib.error.HTTPError):
+                raise
+            try:
+                raw = _custom_release_metadata(manifest_url, '')
+            except OSError:
+                if isinstance(getattr(error, 'reason', error), ssl.SSLCertVerificationError):
+                    raise error
+                raise
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError("Oversized release metadata")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid release metadata")
+        target = platform_target()
+        asset = select_asset(data, PROJECT_URL, target, custom_channel_url=normalized_url)
+        tag = str((asset.get("version") if asset else "") or data.get("tag_name") or data.get("version") or "").strip()
+        if tag and not tag.startswith(("v", "V")):
+            tag = "v" + tag
+        if not tag:
+            return {"state": "unpublished", "message": "第三方更新通道暂未发布可用版本。", "url": normalized_url, "source": "custom"}
+        latest = version_key(tag)
+        raw_html = str(data.get("html_url") or "")
+        page_url = resolve_custom_download_url(raw_html, normalized_url) if raw_html else normalized_url
+        if not page_url or url_origin(page_url) != allowed_origin:
+            page_url = normalized_url
+        if latest is None:
+            state, message = "unknown", "发现第三方通道版本 " + tag + "，请确认版本信息。"
+        elif latest > version_key(VERSION):
+            state, message = "available", "发现新版本 " + tag
+        elif latest == version_key(VERSION):
+            state, message = "current", "当前已是第三方通道最新版本。"
+        else:
+            state, message = "ahead", "当前构建版本高于第三方通道最新版本（" + tag + "）。"
+        return {
+            "state": state, "message": message, "version": tag, "url": page_url,
+            "notes": str(data.get("body") or ""), "asset": asset, "source": "custom",
+        }
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {"state": "unpublished", "message": "第三方更新通道暂未发布版本或地址不存在（HTTP 404）。", "url": normalized_url, "source": "custom"}
+        if error.code in (401, 403):
+            return {"state": "error", "message": f"第三方更新通道拒绝访问（HTTP {error.code}），请检查网关配置。", "url": normalized_url, "source": "custom"}
+        return {"state": "error", "message": f"第三方更新通道返回异常（HTTP {error.code}），请稍后重试。", "url": normalized_url, "source": "custom"}
+    except UpdateNetworkError as error:
+        return {"state": "error", "message": str(error), "url": normalized_url, "source": "custom"}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        cause = getattr(error, 'reason', error)
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return {'state': 'error', 'message': '无法验证第三方更新服务器证书（已使用系统信任证书），请检查系统时间或安装内网根证书。', 'url': normalized_url, 'source': 'custom'}
+        return {"state": "error", "message": "检查第三方更新通道失败，请检查网址与网络连接后重试。", "url": normalized_url, "source": "custom"}
 
 
 def fetch_latest_release():
@@ -119,6 +213,7 @@ class AppAbout(QObject):
         self._download = {}
         self._download_running = False
         self._installation = {}
+        self._custom_channel_error = ""
         self._download_cancel = threading.Event()
         self.updater = AppUpdater(controller)
         self.updater.changed.connect(self._install_changed)
@@ -153,6 +248,83 @@ class AppAbout(QObject):
     @Property('QVariantMap', notify=changed)
     def installation(self): return self._installation
 
+    def _update_config(self):
+        cfg = self.controller.store.data.setdefault('update', {'channel': 'release', 'customUrl': ''})
+        if cfg.get('channel') not in ('release', 'custom'):
+            cfg['channel'] = 'release'
+        if not isinstance(cfg.get('customUrl'), str):
+            cfg['customUrl'] = ''
+        return cfg
+
+    @Property(bool, constant=True)
+    def customChannelSupported(self): return True
+
+    @Property(str, notify=changed)
+    def updateChannel(self):
+        return self._update_config().get('channel', 'release')
+
+    @Property(str, notify=changed)
+    def customChannelUrl(self):
+        return self._update_config().get('customUrl', '')
+
+    @Property(str, notify=changed)
+    def customManifestUrl(self):
+        raw = self.customChannelUrl
+        if not raw:
+            return ''
+        try:
+            return normalize_custom_channel_url(raw)[1]
+        except ValueError:
+            return ''
+
+    @Property(str, notify=changed)
+    def customChannelError(self):
+        return self._custom_channel_error
+
+    @Slot(str)
+    def setUpdateChannel(self, channel):
+        target = 'custom' if channel == 'custom' else 'release'
+        cfg = self._update_config()
+        if cfg.get('channel') == target:
+            return
+        cfg['channel'] = target
+        self._custom_channel_error = ''
+        self._release = {}
+        self._download = {}
+        self._checked_at = ''
+        self.controller.store.save()
+        self.changed.emit()
+
+    @Slot(str, result=bool)
+    def setCustomChannelUrl(self, url):
+        raw = str(url or '').strip()
+        cfg = self._update_config()
+        if not raw:
+            cfg['customUrl'] = ''
+            self._custom_channel_error = ''
+            self._release = {}
+            self._download = {}
+            self._checked_at = ''
+            self.controller.store.save()
+            self.changed.emit()
+            return True
+        try:
+            normalized, _, _ = normalize_custom_channel_url(raw)
+        except ValueError as error:
+            self._custom_channel_error = str(error)
+            self.changed.emit()
+            return False
+        cfg['customUrl'] = normalized
+        cfg['channel'] = 'custom'
+        self._custom_channel_error = ''
+        self._release = {}
+        self._download = {}
+        self._checked_at = ''
+        self.controller.store.save()
+        self.changed.emit()
+        self.controller.toast.emit('已保存第三方更新通道地址')
+        return True
+
     def _install_changed(self, value):
         value = dict(value)
         if 'busy' in value: self._busy = value.pop('busy')
@@ -181,6 +353,19 @@ class AppAbout(QObject):
             return
         if self._preview and self._preview.busy: return
         if self._busy or self._download_running: return
+        channel = self.updateChannel
+        if channel == 'custom':
+            custom_url = self.customChannelUrl
+            if not custom_url:
+                self._release = {"state": "error", "message": "请先在上方填写并保存第三方更新通道网址。", "source": "custom"}
+                self.changed.emit()
+                return
+            self._busy = True
+            if self._release.get('state') != 'available':
+                self._release = {"state": "checking", "message": "正在检查第三方更新通道最新版本…", "source": "custom"}
+            self.changed.emit()
+            self.controller._job("app-update-check", lambda: fetch_custom_release(custom_url))
+            return
         self._busy = True
         if self._release.get('state') != 'available':
             self._release = {"state": "checking", "message": "正在检查 GitHub 最新正式版本…"}
@@ -248,7 +433,9 @@ class AppAbout(QObject):
     def openAuthor(self): QDesktopServices.openUrl(QUrl(AUTHOR_URL))
 
     @Slot()
-    def openReleases(self): QDesktopServices.openUrl(QUrl(self._release.get("url", RELEASES_URL)))
+    def openReleases(self):
+        target = self._release.get("url") or (self.customChannelUrl if self.updateChannel == "custom" else RELEASES_URL)
+        QDesktopServices.openUrl(QUrl(target or RELEASES_URL))
 
     @Slot()
     def copyInfo(self):

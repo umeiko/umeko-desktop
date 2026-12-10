@@ -1,5 +1,18 @@
 .pragma library
 var strings = {
+  "第三方更新通道": "Third-party update channel",
+  "更新通道网址": "Update channel URL",
+  "清单地址：": "Manifest URL: ",
+  "打开通道地址": "Open channel URL",
+  "检查第三方更新通道的最新版本。": "Check the latest version from your third-party update channel.",
+  "正在检查第三方更新通道最新版本…": "Checking third-party update channel for updates…",
+  "请先在上方填写并保存第三方更新通道网址。": "Enter and save a third-party update channel URL above first.",
+  "已保存第三方更新通道地址": "Third-party update channel URL saved",
+  "当前已是第三方通道最新版本。": "You are on the latest version from this third-party channel.",
+  "第三方更新通道暂未发布可用版本。": "No release is published on this third-party update channel yet.",
+  "检查第三方更新通道失败，请检查网址与网络连接后重试。": "Failed to check the third-party update channel. Check the URL and network, then try again.",
+  "第三方更新通道从自定义更新服务器网关获取版本清单与安装包，下载前仍会校验 SHA-256。": "Third-party channels fetch manifests and packages from a custom update gateway; SHA-256 is still verified before installing.",
+  "正式版使用 GitHub 已发布的安装包；如需内网或自定义分发，可切换为第三方更新通道。预览通道仅支持从正式版安装包启用。": "Release uses published GitHub packages. Switch to the third-party channel for custom or intranet distribution. Preview requires a packaged release build.",
   "旧版资产缺少必需文件": "The legacy asset is missing required files",
   "旧文件已经位于目标目录，请先选择其他资产目录": "The legacy files are already in the target directory. Choose another asset library first.",
   "旧版文件与当前版本不匹配，请下载新版本": "The legacy files do not match the current version. Download the new version.",

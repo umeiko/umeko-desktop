@@ -1,0 +1,654 @@
+"""Core storage, archive inspection, ALB URL resolution, auth, and analytics
+for the Umeko third-party update server gateway (protocol: umeko-update-v1).
+
+Uses only Python 3 standard library so the gateway deploys cleanly anywhere
+without third-party packages.
+"""
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import tarfile
+import threading
+import time
+import urllib.parse
+import zipfile
+
+PROTOCOL_VERSION = "umeko-update-v1"
+SUPPORTED_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
+MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
+SESSION_TTL_SECONDS = 24 * 3600
+FILENAME_PATTERN = re.compile(
+    r"^Umeko-(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?P<platform>windows-x64|macos-arm64|macos-x64|linux-x64)(?:-(?P<commit>[0-9a-fA-F]{7,40}))?(?P<ext>\.zip|\.tar\.gz)$"
+)
+SEMVER_PATTERN = re.compile(
+    r"^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
+)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def version_key(value: str):
+    match = SEMVER_PATTERN.fullmatch(str(value or "").strip())
+    if not match:
+        return None
+    major, minor, patch, pre = match.groups()
+    prerelease = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split(".")) if pre else ()
+    return int(major), int(minor), int(patch or 0), 0 if pre else 1, prerelease
+
+
+def normalize_base_path(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text or text == "/":
+        return ""
+    if not text.startswith("/"):
+        text = "/" + text
+    return text.rstrip("/")
+
+
+def normalize_public_url(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parsed = urllib.parse.urlsplit(text)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("对外根路径必须以 http:// 或 https:// 开头并包含有效主机名。")
+    if parsed.username or parsed.password or parsed.fragment or parsed.query:
+        raise ValueError("对外根路径不能包含凭据、查询参数或锚点。")
+    clean_path = (parsed.path or "").rstrip("/")
+    return urllib.parse.urlunsplit((scheme, parsed.netloc, clean_path, "", ""))
+
+
+def sanitize_filename(name: str) -> str:
+    base = Path(str(name or "").replace("\\", "/")).name.strip()
+    if not base or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", base):
+        raise ValueError("文件名不合法，仅允许字母、数字及 . _ - 字符。")
+    lower = base.lower()
+    if not (lower.endswith(".zip") or lower.endswith(".tar.gz")):
+        raise ValueError("仅支持上传 .zip 或 .tar.gz 格式的安装包。")
+    return base
+
+
+def _map_platform(system: str, architecture: str) -> str:
+    sys_norm = str(system or "").strip().lower()
+    arch_norm = str(architecture or "").strip().lower()
+    family = {"windows": "windows", "win32": "windows", "darwin": "macos", "macos": "macos", "linux": "linux"}.get(sys_norm, "")
+    arch = "arm64" if arch_norm in ("arm64", "aarch64") else "x64" if arch_norm in ("amd64", "x86_64", "x64") else ""
+    combined = f"{family}-{arch}" if family and arch else ""
+    return combined if combined in SUPPORTED_PLATFORMS else ""
+
+
+def inspect_archive(archive_path: Path, original_filename: str, *, platform_override: str = "", version_override: str = "") -> dict:
+    """Inspect a .zip or .tar.gz archive to automatically extract Umeko version, platform, and commit."""
+    safe_name = sanitize_filename(original_filename)
+    size = archive_path.stat().st_size
+    if size <= 0 or size > MAX_ARCHIVE_BYTES:
+        raise ValueError("安装包大小无效或超过 2 GiB 限制。")
+
+    build_info = {}
+    lower = safe_name.lower()
+    if lower.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                bad = zf.testzip()
+                if bad is not None:
+                    raise ValueError(f"ZIP 压缩包校验损坏：{bad}")
+                candidates = [
+                    name for name in zf.namelist()
+                    if name.replace("\\", "/").endswith("/build-info.json") or name == "build-info.json"
+                ]
+                candidates.sort(key=lambda n: (n.count("/"), len(n)))
+                for candidate in candidates:
+                    try:
+                        parsed = json.loads(zf.read(candidate).decode("utf-8"))
+                        if isinstance(parsed, dict) and parsed.get("version"):
+                            build_info = parsed
+                            break
+                    except (ValueError, UnicodeDecodeError, KeyError):
+                        continue
+        except zipfile.BadZipFile as err:
+            raise ValueError("上传的文件不是有效的 ZIP 压缩包。") from err
+    elif lower.endswith(".tar.gz"):
+        try:
+            with tarfile.open(archive_path, "r:gz") as tf:
+                members = [
+                    m for m in tf.getmembers()
+                    if m.isfile() and (m.name.replace("\\", "/").endswith("/build-info.json") or m.name == "build-info.json")
+                ]
+                members.sort(key=lambda m: (m.name.count("/"), len(m.name)))
+                for member in members:
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        continue
+                    try:
+                        parsed = json.loads(extracted.read(1024 * 1024).decode("utf-8"))
+                        if isinstance(parsed, dict) and parsed.get("version"):
+                            build_info = parsed
+                            break
+                    except (ValueError, UnicodeDecodeError):
+                        continue
+        except (tarfile.TarError, OSError) as err:
+            raise ValueError("上传的文件不是有效的 tar.gz 压缩包。") from err
+
+    fn_match = FILENAME_PATTERN.match(safe_name)
+    fn_version = fn_match.group("version") if fn_match else ""
+    fn_platform = fn_match.group("platform") if fn_match else ""
+    fn_commit = (fn_match.group("commit") or "") if fn_match else ""
+
+    version = str(version_override or build_info.get("version") or fn_version or "").strip().lstrip("vV")
+    if not version or version_key(version) is None:
+        raise ValueError("无法从压缩包（build-info.json 或文件名）自动解析有效版本号，请检查包内容或手动填写版本号。")
+
+    platform = str(
+        platform_override
+        or _map_platform(build_info.get("system", ""), build_info.get("architecture", ""))
+        or fn_platform
+        or ""
+    ).strip()
+    if platform not in SUPPORTED_PLATFORMS:
+        # Infer sensible default by extension only if user explicitly passed nothing? Better to require valid platform!
+        raise ValueError(
+            "无法自动识别目标平台（支持 windows-x64 / macos-arm64 / macos-x64 / linux-x64），请在包内包含 build-info.json 或使用规范文件名。"
+        )
+
+    commit = str(build_info.get("commit") or fn_commit or "").strip()[:40]
+    built_at = str(build_info.get("builtAt") or "").strip()
+    edition = str(build_info.get("edition") or "").strip()
+
+    ext = ".tar.gz" if lower.endswith(".tar.gz") else ".zip"
+    if not fn_match:
+        short_commit = commit[:7] if re.fullmatch(r"[0-9a-fA-F]{7,40}", commit) else ""
+        canonical_name = f"Umeko-{version}-{platform}" + (f"-{short_commit}" if short_commit else "") + ext
+    else:
+        canonical_name = safe_name
+
+    return {
+        "filename": canonical_name,
+        "original_filename": safe_name,
+        "version": version,
+        "tag_name": "v" + version,
+        "platform": platform,
+        "commit": commit,
+        "built_at": built_at,
+        "edition": edition,
+        "size": size,
+        "parsed_from": "build-info.json" if build_info else "filename",
+    }
+
+
+def verify_password(password: str, expected_plain: str = "", expected_hash: str = "") -> bool:
+    if expected_hash:
+        parts = expected_hash.split("$")
+        if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+            try:
+                iterations = int(parts[1])
+                salt = bytes.fromhex(parts[2])
+                expected = bytes.fromhex(parts[3])
+                actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+                return hmac.compare_digest(actual, expected)
+            except ValueError:
+                return False
+        return False
+    return bool(expected_plain) and hmac.compare_digest(password.encode("utf-8"), expected_plain.encode("utf-8"))
+
+
+def hash_password(password: str, iterations: int = 200_000) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+
+class AuthManager:
+    """Stateless HMAC-SHA256 signed session cookies + Basic Auth + IP rate limiting."""
+
+    def __init__(self, data_dir: Path, username: str, password: str = "", password_hash: str = "", secret: str = ""):
+        self.username = username or "admin"
+        self.password = password
+        self.password_hash = password_hash
+        self.generated_password = ""
+        if not self.password and not self.password_hash:
+            self.generated_password = secrets.token_urlsafe(15)
+            self.password = self.generated_password
+        secret_file = data_dir / ".session_secret"
+        if secret:
+            self._secret = secret.encode("utf-8")
+        elif secret_file.is_file():
+            self._secret = secret_file.read_bytes().strip()
+        else:
+            raw = secrets.token_hex(32).encode("ascii")
+            data_dir.mkdir(parents=True, exist_ok=True)
+            secret_file.write_bytes(raw)
+            try:
+                secret_file.chmod(0o600)
+            except OSError:
+                pass
+            self._secret = raw
+        self._lock = threading.Lock()
+        self._failures: dict[str, deque[float]] = {}
+
+    def is_rate_limited(self, ip: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._failures.get(ip)
+            if not bucket:
+                return False
+            while bucket and now - bucket[0] > 300:
+                bucket.popleft()
+            return len(bucket) >= 10
+
+    def record_failure(self, ip: str):
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._failures.setdefault(ip, deque())
+            while bucket and now - bucket[0] > 300:
+                bucket.popleft()
+            bucket.append(now)
+
+    def clear_failures(self, ip: str):
+        with self._lock:
+            self._failures.pop(ip, None)
+
+    def check_credentials(self, username: str, password: str) -> bool:
+        user_ok = hmac.compare_digest(str(username or "").encode("utf-8"), self.username.encode("utf-8"))
+        pass_ok = verify_password(str(password or ""), self.password, self.password_hash)
+        return user_ok and pass_ok
+
+    def create_token(self, username: str) -> str:
+        exp = int(time.time()) + SESSION_TTL_SECONDS
+        payload = f"{username}:{exp}".encode("utf-8")
+        sig = hmac.new(self._secret, payload, hashlib.sha256).hexdigest()
+        return f"{username}:{exp}:{sig}"
+
+    def verify_token(self, token: str) -> str | None:
+        if not token or token.count(":") != 2:
+            return None
+        user, exp_str, sig = token.split(":", 2)
+        try:
+            exp = int(exp_str)
+        except ValueError:
+            return None
+        if exp < int(time.time()):
+            return None
+        expected = hmac.new(self._secret, f"{user}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig, expected) and hmac.compare_digest(user, self.username):
+            return user
+        return None
+
+
+class _ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
+class GatewayStore:
+    """Thread-safe SQLite metadata & analytics store + atomic package directory."""
+
+    def __init__(self, data_dir: Path, *, default_public_url: str = "", default_base_path: str = ""):
+        self.data_dir = Path(data_dir).resolve()
+        self.packages_dir = self.data_dir / "packages"
+        self.tmp_dir = self.data_dir / "tmp"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.packages_dir.mkdir(parents=True, exist_ok=True)
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / "gateway.sqlite"
+        self.default_base_path = normalize_base_path(default_base_path)
+        self.default_public_url = normalize_public_url(default_public_url) if default_public_url else ""
+        self._lock = threading.RLock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15, factory=_ClosingConnection)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+        return conn
+
+    def _init_db(self):
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS packages (
+                    platform TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    tag_name TEXT NOT NULL,
+                    commit_sha TEXT NOT NULL DEFAULT '',
+                    built_at TEXT NOT NULL DEFAULT '',
+                    edition TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    uploaded_at TEXT NOT NULL,
+                    parsed_from TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS release_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    platform TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    commit_sha TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    replaced_filename TEXT NOT NULL DEFAULT '',
+                    uploaded_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    platform TEXT NOT NULL DEFAULT '',
+                    version TEXT NOT NULL DEFAULT '',
+                    filename TEXT NOT NULL DEFAULT '',
+                    bytes INTEGER NOT NULL DEFAULT 0,
+                    client_ip TEXT NOT NULL DEFAULT '',
+                    client_version TEXT NOT NULL DEFAULT '',
+                    user_agent TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_kind_day ON events(kind, day);
+                CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
+                """
+            )
+            defaults = {
+                "url_mode": "manual" if self.default_public_url else "auto",
+                "public_base_url": self.default_public_url,
+                "release_notes": "",
+            }
+            for k, v in defaults.items():
+                conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v))
+            conn.commit()
+
+    def get_settings(self) -> dict:
+        with self._lock, self._connect() as conn:
+            rows = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+        return {
+            "url_mode": rows.get("url_mode", "auto"),
+            "public_base_url": rows.get("public_base_url", ""),
+            "release_notes": rows.get("release_notes", ""),
+            "env_base_path": self.default_base_path,
+            "env_public_url": self.default_public_url,
+        }
+
+    def update_settings(self, *, url_mode: str | None = None, public_base_url: str | None = None, release_notes: str | None = None) -> dict:
+        with self._lock, self._connect() as conn:
+            if url_mode is not None:
+                mode = "manual" if url_mode == "manual" else "auto"
+                conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('url_mode', ?)", (mode,))
+            if public_base_url is not None:
+                cleaned = normalize_public_url(public_base_url) if str(public_base_url).strip() else ""
+                conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('public_base_url', ?)", (cleaned,))
+            if release_notes is not None:
+                conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('release_notes', ?)", (str(release_notes),))
+            conn.commit()
+        return self.get_settings()
+
+    def list_packages(self) -> list[dict]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM packages ORDER BY platform").fetchall()
+        return [dict(r) for r in rows]
+
+    def list_history(self, limit: int = 20) -> list[dict]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM release_history ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_package(self, platform: str, filename: str | None = None) -> tuple[dict, Path] | None:
+        if platform not in SUPPORTED_PLATFORMS:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM packages WHERE platform=?", (platform,)).fetchone()
+        if not row:
+            return None
+        pkg = dict(row)
+        if filename is not None and pkg["filename"] != filename:
+            return None
+        file_path = (self.packages_dir / platform / pkg["filename"]).resolve()
+        if not file_path.is_file() or not file_path.is_relative_to(self.packages_dir):
+            return None
+        return pkg, file_path
+
+    def publish_package(
+        self,
+        staged_path: Path,
+        original_filename: str,
+        sha256: str,
+        *,
+        notes: str = "",
+        platform_override: str = "",
+        version_override: str = "",
+    ) -> dict:
+        meta = inspect_archive(
+            staged_path,
+            original_filename,
+            platform_override=platform_override,
+            version_override=version_override,
+        )
+        platform = meta["platform"]
+        filename = meta["filename"]
+        plat_dir = self.packages_dir / platform
+        plat_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = (plat_dir / filename).resolve()
+        if not dest_path.is_relative_to(plat_dir.resolve()):
+            raise ValueError("目标存储路径无效。")
+
+        now = utc_now_iso()
+        replaced_filename = ""
+        with self._lock:
+            with self._connect() as conn:
+                old = conn.execute("SELECT filename FROM packages WHERE platform=?", (platform,)).fetchone()
+                if old:
+                    replaced_filename = old["filename"]
+
+            # Atomic replace on disk
+            tmp_target = plat_dir / (filename + f".uploading-{secrets.token_hex(6)}")
+            shutil.move(str(staged_path), str(tmp_target))
+            os.replace(str(tmp_target), str(dest_path))
+
+            # Delete replaced old zip if filename changed
+            if replaced_filename and replaced_filename != filename:
+                old_path = (plat_dir / replaced_filename).resolve()
+                if old_path.is_relative_to(plat_dir.resolve()):
+                    old_path.unlink(missing_ok=True)
+
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO packages
+                        (platform, filename, version, tag_name, commit_sha, built_at, edition, size, sha256, notes, uploaded_at, parsed_from)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        platform, filename, meta["version"], meta["tag_name"],
+                        meta["commit"], meta["built_at"], meta["edition"],
+                        meta["size"], sha256.lower(), notes, now, meta["parsed_from"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO release_history
+                        (platform, filename, version, commit_sha, size, sha256, notes, replaced_filename, uploaded_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        platform, filename, meta["version"], meta["commit"],
+                        meta["size"], sha256.lower(), notes, replaced_filename, now,
+                    ),
+                )
+                if notes.strip():
+                    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('release_notes', ?)", (notes,))
+                conn.commit()
+
+        return {
+            **meta,
+            "sha256": sha256.lower(),
+            "notes": notes,
+            "uploaded_at": now,
+            "replaced_filename": replaced_filename,
+        }
+
+    def delete_package(self, platform: str) -> bool:
+        if platform not in SUPPORTED_PLATFORMS:
+            return False
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT filename FROM packages WHERE platform=?", (platform,)).fetchone()
+                if not row:
+                    return False
+                filename = row["filename"]
+                conn.execute("DELETE FROM packages WHERE platform=?", (platform,))
+                conn.commit()
+            file_path = (self.packages_dir / platform / filename).resolve()
+            if file_path.is_relative_to(self.packages_dir):
+                file_path.unlink(missing_ok=True)
+            return True
+
+    def build_manifest(self, public_base_url: str) -> dict | None:
+        packages = self.list_packages()
+        if not packages:
+            return None
+        settings = self.get_settings()
+        base = public_base_url.rstrip("/")
+        # Choose highest semantic version across published platforms for top-level tag_name
+        best = max(packages, key=lambda p: (version_key(p["version"]) or (0, 0, 0, 0, ()), p["uploaded_at"]))
+        notes = settings.get("release_notes") or best.get("notes") or ""
+        assets = []
+        for p in packages:
+            dl_path = f"/downloads/{urllib.parse.quote(p['platform'])}/{urllib.parse.quote(p['filename'])}"
+            dl_url = f"{base}{dl_path}" if base else dl_path
+            assets.append(
+                {
+                    "name": p["filename"],
+                    "platform": p["platform"],
+                    "version": p["version"],
+                    "commit": p["commit_sha"],
+                    "size": int(p["size"]),
+                    "digest": "sha256:" + p["sha256"],
+                    "browser_download_url": dl_url,
+                    "checksum_url": dl_url + ".sha256",
+                    "uploaded_at": p["uploaded_at"],
+                }
+            )
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "tag_name": best["tag_name"],
+            "version": best["version"],
+            "name": f"Umeko {best['tag_name']}",
+            "published_at": best["uploaded_at"],
+            "body": notes,
+            "html_url": (base + "/") if base else "/",
+            "assets": assets,
+        }
+
+    def record_event(
+        self,
+        *,
+        kind: str,
+        platform: str = "",
+        version: str = "",
+        filename: str = "",
+        size: int = 0,
+        client_ip: str = "",
+        client_version: str = "",
+        user_agent: str = "",
+    ):
+        now = datetime.now(timezone.utc)
+        ts = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        day = now.strftime("%Y-%m-%d")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO events (ts, day, kind, platform, version, filename, bytes, client_ip, client_version, user_agent)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, day, kind, platform, version, filename, int(size), client_ip[:64], client_version[:40], user_agent[:180]),
+            )
+            conn.commit()
+
+    def get_stats(self, days: int = 14) -> dict:
+        days = max(1, min(90, int(days)))
+        now = datetime.now(timezone.utc)
+        today = now.strftime("%Y-%m-%d")
+        day_7 = (now - timedelta(days=6)).strftime("%Y-%m-%d")
+        day_30 = (now - timedelta(days=29)).strftime("%Y-%m-%d")
+        day_start = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+        with self._lock, self._connect() as conn:
+            total_dl = conn.execute("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM events WHERE kind='download'").fetchone()
+            today_dl = conn.execute("SELECT COUNT(*) FROM events WHERE kind='download' AND day=?", (today,)).fetchone()[0]
+            dl_7d = conn.execute("SELECT COUNT(*) FROM events WHERE kind='download' AND day>=?", (day_7,)).fetchone()[0]
+            dl_30d = conn.execute("SELECT COUNT(*) FROM events WHERE kind='download' AND day>=?", (day_30,)).fetchone()[0]
+            total_chk = conn.execute("SELECT COUNT(*) FROM events WHERE kind='check'").fetchone()[0]
+            today_chk = conn.execute("SELECT COUNT(*) FROM events WHERE kind='check' AND day=?", (today,)).fetchone()[0]
+            uniq_7d = conn.execute("SELECT COUNT(DISTINCT client_ip) FROM events WHERE day>=? AND client_ip!=''", (day_7,)).fetchone()[0]
+
+            daily_rows = conn.execute(
+                "SELECT day, kind, COUNT(*) AS cnt FROM events WHERE day>=? GROUP BY day, kind",
+                (day_start,),
+            ).fetchall()
+            by_platform = [
+                {"platform": r["platform"] or "unknown", "downloads": r["cnt"], "bytes": r["total_bytes"]}
+                for r in conn.execute(
+                    "SELECT platform, COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total_bytes FROM events WHERE kind='download' GROUP BY platform ORDER BY cnt DESC"
+                ).fetchall()
+            ]
+            by_version = [
+                {"version": r["version"] or "unknown", "downloads": r["cnt"]}
+                for r in conn.execute(
+                    "SELECT version, COUNT(*) AS cnt FROM events WHERE kind='download' GROUP BY version ORDER BY cnt DESC LIMIT 12"
+                ).fetchall()
+            ]
+            recent = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT ts, platform, version, filename, bytes, client_ip, client_version FROM events WHERE kind='download' ORDER BY id DESC LIMIT 25"
+                ).fetchall()
+            ]
+
+        daily_map: dict[str, dict[str, int]] = {}
+        for i in range(days):
+            d = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
+            daily_map[d] = {"date": d, "downloads": 0, "checks": 0}
+        for row in daily_rows:
+            entry = daily_map.get(row["day"])
+            if entry is not None:
+                if row["kind"] == "download":
+                    entry["downloads"] = row["cnt"]
+                elif row["kind"] == "check":
+                    entry["checks"] = row["cnt"]
+
+        return {
+            "summary": {
+                "total_downloads": total_dl[0],
+                "total_bytes": total_dl[1],
+                "today_downloads": today_dl,
+                "downloads_7d": dl_7d,
+                "downloads_30d": dl_30d,
+                "total_checks": total_chk,
+                "today_checks": today_chk,
+                "unique_clients_7d": uniq_7d,
+            },
+            "daily": list(daily_map.values()),
+            "by_platform": by_platform,
+            "by_version": by_version,
+            "recent": recent,
+        }

@@ -1,0 +1,916 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Umeko 更新服务器网关</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-2: #f9fafb;
+      --border: #e5e7eb;
+      --ink: #111827;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --success: #059669;
+      --success-soft: #ecfdf5;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --warning: #d97706;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--font); background: var(--bg); color: var(--ink);
+      font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    }
+    .hidden { display: none !important; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      margin-bottom: 24px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb, #4f46e5);
+      color: #fff; font-weight: 700; font-size: 18px;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+    }
+    .brand h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand .sub { font-size: 12px; color: var(--muted); }
+    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; font-size: 12px; font-weight: 500;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .pill.green { background: var(--success-soft); color: var(--success); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow);
+      padding: 20px 22px; margin-bottom: 20px;
+    }
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .card-title { margin: 0; font-size: 15px; font-weight: 600; }
+    .card-desc { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    button, .btn {
+      font-family: var(--font); font-size: 13px; font-weight: 500;
+      border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+      padding: 8px 14px; border-radius: 8px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      transition: all 0.15s ease; text-decoration: none;
+    }
+    button:hover:not(:disabled), .btn:hover { background: var(--surface-2); border-color: #d1d5db; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    button.danger { color: var(--danger); border-color: #fecaca; background: #fff; }
+    button.danger:hover:not(:disabled) { background: var(--danger-soft); }
+    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+    input[type="text"], input[type="password"], textarea, select {
+      font-family: var(--font); font-size: 13px; color: var(--ink);
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 12px; width: 100%; outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input:focus, textarea:focus, select:focus {
+      border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .row-wrap { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    .mt-8 { margin-top: 8px; }
+    .mt-12 { margin-top: 12px; }
+    .mt-16 { margin-top: 16px; }
+
+    /* Login screen */
+    .login-wrap {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .login-card { width: 100%; max-width: 400px; padding: 28px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 5px; }
+
+    /* Alerts & toast */
+    .alert {
+      padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-top: 12px;
+      border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .alert.error { background: var(--danger-soft); border-color: #fecaca; color: var(--danger); }
+    .alert.success { background: var(--success-soft); border-color: #a7f3d0; color: var(--success); }
+    .toast {
+      position: fixed; right: 24px; bottom: 24px; z-index: 999;
+      background: #111827; color: #fff; padding: 10px 16px; border-radius: 10px;
+      font-size: 13px; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+      opacity: 0; transform: translateY(10px); transition: all 0.2s ease; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    /* Copy boxes & segments */
+    .seg {
+      display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 3px; gap: 3px;
+    }
+    .seg button { border: none; background: transparent; padding: 5px 12px; border-radius: 6px; font-size: 12px; }
+    .seg button.active { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); font-weight: 600; }
+    .copy-box {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .copy-box code {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-family: var(--mono); font-size: 13px; color: var(--ink);
+    }
+    .copy-label { font-size: 12px; color: var(--muted); margin-bottom: 5px; display: block; }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed #cbd5e1; border-radius: 12px; padding: 28px 20px;
+      text-align: center; cursor: pointer; background: var(--surface-2);
+      transition: all 0.15s ease;
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); }
+    .dropzone strong { display: block; font-size: 14px; margin-bottom: 4px; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    .progress-track {
+      height: 8px; background: #e5e7eb; border-radius: 999px; overflow: hidden; margin-top: 10px;
+    }
+    .progress-fill {
+      height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #4f46e5);
+      transition: width 0.12s linear;
+    }
+
+    /* KPI & Analytics */
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px 18px; box-shadow: var(--shadow);
+    }
+    .kpi .k-label { font-size: 12px; color: var(--muted); }
+    .kpi .k-val { font-size: 26px; font-weight: 700; margin-top: 6px; letter-spacing: -0.02em; }
+    .kpi .k-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    .analytics-grid {
+      display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px;
+    }
+    .chart-wrap { width: 100%; overflow-x: auto; }
+    .bar-row { margin-bottom: 10px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+    .bar-bg { height: 8px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
+    .bar-fg { height: 100%; background: var(--accent); border-radius: 999px; }
+
+    /* Tables */
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); }
+    th { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-2); }
+    tr:last-child td { border-bottom: none; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .badge.gray { background: #f3f4f6; color: #374151; }
+    .empty { text-align: center; padding: 26px; color: var(--muted); font-size: 13px; }
+    pre.json-preview {
+      background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 8px;
+      overflow-x: auto; font-family: var(--mono); font-size: 12px; margin: 12px 0 0;
+    }
+    details summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+
+    @media (max-width: 860px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .analytics-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Login View -->
+  <div id="loginView" class="login-wrap hidden">
+    <div class="card login-card">
+      <div class="brand" style="margin-bottom: 20px;">
+        <div class="logo">U</div>
+        <div>
+          <h1>Umeko 更新服务器网关</h1>
+          <div class="sub">管理员身份认证</div>
+        </div>
+      </div>
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginUser">管理员账号</label>
+          <input id="loginUser" type="text" autocomplete="username" required value="admin" />
+        </div>
+        <div class="field">
+          <label for="loginPass">密码</label>
+          <input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入部署时配置的密码" />
+        </div>
+        <button id="loginBtn" type="submit" class="primary" style="width: 100%; padding: 10px;">登录控制台</button>
+        <div id="loginError" class="alert error hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Dashboard View -->
+  <div id="appView" class="container hidden">
+    <header>
+      <div class="brand">
+        <div class="logo">U</div>
+        <div>
+          <h1>Umeko 更新服务器网关</h1>
+          <div class="sub">协议 <span class="mono" id="protoBadge">umeko-update-v1</span> · 支持 ALB 根路径拼接、自动解析 ZIP 与下载统计</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="pill green" id="userBadge">admin</span>
+        <button id="refreshBtn" type="button">刷新数据</button>
+        <button id="logoutBtn" type="button">退出登录</button>
+      </div>
+    </header>
+
+    <!-- KPI Summary -->
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="k-label">总下载次数（去重分段）</div>
+        <div class="k-val" id="kpiTotalDl">0</div>
+        <div class="k-sub" id="kpiTotalBytes">累计流量 0 MB</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">今日下载 / 近 7 天</div>
+        <div class="k-val" id="kpiTodayDl">0</div>
+        <div class="k-sub" id="kpi7dDl">近 7 天 0 次 · 独立 IP 0</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">检查更新请求</div>
+        <div class="k-val" id="kpiChecks">0</div>
+        <div class="k-sub" id="kpiTodayChecks">今日检查 0 次</div>
+      </div>
+      <div class="kpi">
+        <div class="k-label">当前最新版本</div>
+        <div class="k-val" id="kpiVersion">—</div>
+        <div class="k-sub" id="kpiPlatforms">已发布 0 个平台</div>
+      </div>
+    </div>
+
+    <!-- ALB Root Path & Copyable Channel URL -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">ALB 根路径与客户端分发地址</h2>
+          <p class="card-desc">复制下方地址发送给用户，在 Umeko「设置 → 关于 → 更新通道 → 第三方更新通道」粘贴即可自动检查并更新。</p>
+        </div>
+        <div class="seg" role="tablist">
+          <button id="modeAutoBtn" type="button" class="active">自动探测</button>
+          <button id="modeManualBtn" type="button">手动设置</button>
+        </div>
+      </div>
+
+      <div id="autoInfoRow" class="card-desc" style="margin-bottom: 10px;">
+        浏览器探测：<span class="mono" id="browserDetectedText"></span>
+        &nbsp;·&nbsp;
+        网关头探测：<span class="mono" id="serverDetectedText"></span>
+      </div>
+
+      <div id="manualInputRow" class="row hidden" style="margin-bottom: 12px;">
+        <input id="manualPublicUrl" type="text" placeholder="https://alb.example.com/umeko-update" />
+        <button id="saveUrlBtn" type="button" class="primary">保存根路径</button>
+      </div>
+
+      <div class="mt-8">
+        <span class="copy-label">第三方更新通道地址（直接发给用户）</span>
+        <div class="copy-box">
+          <code id="channelUrlText">—</code>
+          <button id="copyChannelBtn" type="button" class="primary sm">复制通道地址</button>
+        </div>
+      </div>
+
+      <div class="mt-12">
+        <span class="copy-label">Manifest 清单直链（umeko-update-v1）</span>
+        <div class="copy-box">
+          <code id="manifestUrlText">—</code>
+          <button id="copyManifestBtn" type="button" class="sm">复制清单链接</button>
+          <button id="toggleManifestBtn" type="button" class="sm">查看 JSON</button>
+        </div>
+        <pre id="manifestPreview" class="json-preview hidden"></pre>
+      </div>
+    </div>
+
+    <!-- Upload Package -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">上传新版本安装包</h2>
+          <p class="card-desc">上传后自动读取包内 <span class="mono">build-info.json</span> 或文件名解析版本号与平台，计算 SHA-256，并自动替换同平台旧压缩包。</p>
+        </div>
+      </div>
+
+      <div id="dropzone" class="dropzone">
+        <strong>点击选择或拖拽新版本 .zip / .tar.gz 到此处</strong>
+        <span id="selectedFileText">支持 Windows / macOS (.zip) 与 Linux (.tar.gz)，单文件最大 2 GiB</span>
+        <input id="fileInput" type="file" accept=".zip,.gz,.tar.gz" class="hidden" />
+      </div>
+
+      <div class="mt-12">
+        <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:5px;">更新日志 / 发布说明（Markdown，可选）</label>
+        <textarea id="releaseNotesInput" rows="3" placeholder="例如：&#10;- 修复 Windows 会话切换卡顿&#10;- 新增第三方更新通道支持"></textarea>
+      </div>
+
+      <details class="mt-8">
+        <summary>高级选项：手动指定平台或版本号（默认自动解析，无需填写）</summary>
+        <div class="row-wrap mt-8">
+          <div style="flex:1;min-width:180px;">
+            <select id="platformOverride">
+              <option value="">自动识别平台</option>
+              <option value="windows-x64">windows-x64</option>
+              <option value="macos-arm64">macos-arm64</option>
+              <option value="macos-x64">macos-x64</option>
+              <option value="linux-x64">linux-x64</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:180px;">
+            <input id="versionOverride" type="text" placeholder="自动解析版本号（如 0.8.7）" />
+          </div>
+        </div>
+      </details>
+
+      <div class="row mt-12" style="justify-content: flex-end;">
+        <button id="saveNotesBtn" type="button">仅更新发布说明</button>
+        <button id="uploadBtn" type="button" class="primary" disabled>上传并替换旧版本</button>
+      </div>
+
+      <div id="uploadProgressWrap" class="hidden mt-12">
+        <div class="row" style="justify-content: space-between; font-size: 12px; color: var(--muted);">
+          <span id="uploadProgressLabel">正在上传…</span>
+          <span id="uploadProgressPct">0%</span>
+        </div>
+        <div class="progress-track"><div id="uploadProgressBar" class="progress-fill"></div></div>
+      </div>
+      <div id="uploadResult" class="alert hidden"></div>
+    </div>
+
+    <!-- Active Packages -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">当前在线安装包</h2>
+          <p class="card-desc">每个平台仅保留最新一份压缩包，旧包在替换时自动清理。</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>平台</th>
+              <th>版本</th>
+              <th>文件名</th>
+              <th>大小</th>
+              <th>SHA-256</th>
+              <th>上传时间 (UTC)</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="packagesTbody"></tbody>
+        </table>
+      </div>
+
+      <details class="mt-16">
+        <summary>查看最近发布/替换历史</summary>
+        <div class="table-wrap mt-8">
+          <table>
+            <thead>
+              <tr>
+                <th>时间 (UTC)</th>
+                <th>平台</th>
+                <th>版本</th>
+                <th>新包文件</th>
+                <th>替换的旧包</th>
+              </tr>
+            </thead>
+            <tbody id="historyTbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
+    <!-- Analytics Dashboard -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">下载量统计看板</h2>
+          <p class="card-desc">按天统计实际下载次数（自动合并 Umeko 3 线程分段下载）与更新检查趋势。</p>
+        </div>
+        <div class="seg" id="daysSeg">
+          <button type="button" data-days="7">近 7 天</button>
+          <button type="button" data-days="14" class="active">近 14 天</button>
+          <button type="button" data-days="30">近 30 天</button>
+        </div>
+      </div>
+
+      <div class="analytics-grid">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">每日下载趋势（蓝色：下载次数 · 浅灰：更新检查）</div>
+          <div id="trendChart" class="chart-wrap"></div>
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">按平台分布</div>
+          <div id="platformBars"></div>
+          <div style="font-size:12px;font-weight:600;color:var(--muted);margin:16px 0 8px;">按版本分布</div>
+          <div id="versionBars"></div>
+        </div>
+      </div>
+
+      <div class="mt-16">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">最近下载记录</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>时间 (UTC)</th>
+                <th>版本</th>
+                <th>平台</th>
+                <th>客户端版本</th>
+                <th>来源 IP</th>
+                <th>大小</th>
+              </tr>
+            </thead>
+            <tbody id="recentTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      function detectBasePath() {
+        let p = window.location.pathname.replace(/\/+$/, '');
+        if (p.endsWith('/index.html')) p = p.slice(0, -'/index.html'.length);
+        if (p.endsWith('/admin')) p = p.slice(0, -'/admin'.length);
+        return p;
+      }
+
+      const BROWSER_BASE_PATH = detectBasePath();
+      const BROWSER_PUBLIC_URL = (window.location.origin + BROWSER_BASE_PATH).replace(/\/+$/, '');
+      const apiUrl = (sub) => BROWSER_BASE_PATH + sub;
+
+      let state = {
+        overview: null,
+        selectedFile: null,
+        days: 14,
+        syncedAutoUrl: false,
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function toast(msg) {
+        const el = $('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(el._timer);
+        el._timer = setTimeout(() => el.classList.remove('show'), 2600);
+      }
+
+      function esc(str) {
+        return String(str ?? '').replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+      }
+
+      function formatBytes(n) {
+        const v = Number(n || 0);
+        if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
+        if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB';
+        if (v >= 1024) return (v / 1024).toFixed(0) + ' KB';
+        return v + ' B';
+      }
+
+      async function api(sub, opts = {}) {
+        const res = await fetch(apiUrl(sub), {
+          credentials: 'same-origin',
+          ...opts,
+          headers: { ...(opts.headers || {}) },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          showLogin();
+          throw new Error(data.error || '请重新登录');
+        }
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      }
+
+      function showLogin() {
+        $('appView').classList.add('hidden');
+        $('loginView').classList.remove('hidden');
+        $('loginPass').focus();
+      }
+
+      function showApp(username) {
+        $('loginView').classList.add('hidden');
+        $('appView').classList.remove('hidden');
+        $('userBadge').textContent = username || 'admin';
+      }
+
+      function computeEffectiveUrl(ov) {
+        const settings = ov.settings || {};
+        if (settings.url_mode === 'manual' && settings.public_base_url) {
+          return settings.public_base_url.replace(/\/+$/, '');
+        }
+        // Auto mode: prefer browser-detected URL when it has an ALB path prefix or matches origin
+        return BROWSER_PUBLIC_URL || ov.effective_public_url || ov.detected_public_url || '';
+      }
+
+      function renderOverview(ov) {
+        state.overview = ov;
+        $('protoBadge').textContent = ov.protocol || 'umeko-update-v1';
+
+        const stats = ov.stats || {};
+        const s = stats.summary || {};
+        $('kpiTotalDl').textContent = s.total_downloads ?? 0;
+        $('kpiTotalBytes').textContent = '累计流量 ' + formatBytes(s.total_bytes || 0);
+        $('kpiTodayDl').textContent = s.today_downloads ?? 0;
+        $('kpi7dDl').textContent = `近 7 天 ${s.downloads_7d ?? 0} 次 · 独立 IP ${s.unique_clients_7d ?? 0}`;
+        $('kpiChecks').textContent = s.total_checks ?? 0;
+        $('kpiTodayChecks').textContent = `今日检查 ${s.today_checks ?? 0} 次`;
+        $('kpiVersion').textContent = ov.manifest ? ov.manifest.tag_name : '未发布';
+        $('kpiPlatforms').textContent = `已发布 ${(ov.packages || []).length} 个平台`;
+
+        // ALB URL section
+        const settings = ov.settings || {};
+        const isManual = settings.url_mode === 'manual';
+        $('modeAutoBtn').classList.toggle('active', !isManual);
+        $('modeManualBtn').classList.toggle('active', isManual);
+        $('manualInputRow').classList.toggle('hidden', !isManual);
+        if (!$('manualPublicUrl').matches(':focus')) {
+          $('manualPublicUrl').value = settings.public_base_url || BROWSER_PUBLIC_URL;
+        }
+        $('browserDetectedText').textContent = BROWSER_PUBLIC_URL;
+        $('serverDetectedText').textContent = ov.detected_public_url || '—';
+
+        // If ALB stripped prefix before forwarding without X-Forwarded-Prefix, auto-sync browser URL in auto mode
+        if (!isManual && !state.syncedAutoUrl && BROWSER_BASE_PATH && ov.detected_public_url !== BROWSER_PUBLIC_URL && settings.public_base_url !== BROWSER_PUBLIC_URL) {
+          state.syncedAutoUrl = true;
+          api('/api/admin/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url_mode: 'auto', public_base_url: BROWSER_PUBLIC_URL }),
+          }).catch(() => {});
+        }
+
+        const effectiveUrl = computeEffectiveUrl(ov);
+        $('channelUrlText').textContent = effectiveUrl;
+        $('manifestUrlText').textContent = effectiveUrl + '/api/v1/latest.json';
+        $('manifestPreview').textContent = ov.manifest
+          ? JSON.stringify(ov.manifest, null, 2)
+          : '// 尚未上传任何安装包，上传后自动生成 manifest';
+
+        if (!$('releaseNotesInput').matches(':focus') && !$('releaseNotesInput').value) {
+          $('releaseNotesInput').value = settings.release_notes || '';
+        }
+
+        // Packages table
+        const pkgs = ov.packages || [];
+        if (!pkgs.length) {
+          $('packagesTbody').innerHTML = '<tr><td colspan="7" class="empty">暂未上传任何安装包，请先在上方上传 .zip 或 .tar.gz</td></tr>';
+        } else {
+          $('packagesTbody').innerHTML = pkgs.map((p) => {
+            const dlUrl = `${effectiveUrl}/downloads/${encodeURIComponent(p.platform)}/${encodeURIComponent(p.filename)}`;
+            return `<tr>
+              <td><span class="badge gray">${esc(p.platform)}</span></td>
+              <td><span class="badge">${esc(p.tag_name)}</span>${p.commit_sha ? ` <span class="mono" style="color:var(--muted)">${esc(p.commit_sha.slice(0, 7))}</span>` : ''}</td>
+              <td class="mono">${esc(p.filename)}</td>
+              <td>${formatBytes(p.size)}</td>
+              <td class="mono" title="${esc(p.sha256)}">${esc(p.sha256.slice(0, 14))}… <button type="button" class="sm" data-copy="${esc(p.sha256)}">复制</button></td>
+              <td class="mono" style="color:var(--muted)">${esc(p.uploaded_at)}</td>
+              <td>
+                <div class="row" style="gap:6px;">
+                  <a class="btn sm" href="${esc(dlUrl)}" target="_blank" rel="noopener">下载</a>
+                  <button type="button" class="danger sm" data-del="${esc(p.platform)}">删除</button>
+                </div>
+              </td>
+            </tr>`;
+          }).join('');
+        }
+
+        // History table
+        const hist = ov.history || [];
+        if (!hist.length) {
+          $('historyTbody').innerHTML = '<tr><td colspan="5" class="empty">暂无上传记录</td></tr>';
+        } else {
+          $('historyTbody').innerHTML = hist.map((h) => `<tr>
+            <td class="mono" style="color:var(--muted)">${esc(h.uploaded_at)}</td>
+            <td><span class="badge gray">${esc(h.platform)}</span></td>
+            <td><span class="badge">v${esc(h.version)}</span></td>
+            <td class="mono">${esc(h.filename)}</td>
+            <td class="mono" style="color:var(--muted)">${h.replaced_filename ? esc(h.replaced_filename) : '（首次发布）'}</td>
+          </tr>`).join('');
+        }
+
+        renderCharts(stats);
+      }
+
+      function renderCharts(stats) {
+        const daily = stats.daily || [];
+        const maxVal = Math.max(1, ...daily.map((d) => Math.max(d.downloads, d.checks)));
+        const chartH = 160;
+        const colW = Math.max(24, Math.floor(560 / Math.max(1, daily.length)));
+        const svgW = Math.max(420, daily.length * colW + 24);
+        let bars = '';
+        daily.forEach((d, idx) => {
+          const x = 12 + idx * colW;
+          const bw = Math.max(6, Math.floor((colW - 8) / 2));
+          const dlH = Math.round((d.downloads / maxVal) * (chartH - 30));
+          const chkH = Math.round((d.checks / maxVal) * (chartH - 30));
+          const dlY = chartH - 22 - dlH;
+          const chkY = chartH - 22 - chkH;
+          const label = d.date.slice(5);
+          const showLabel = daily.length <= 14 || idx % 2 === 0;
+          bars += `<g>
+            <title>${esc(d.date)} | 下载: ${d.downloads} 次 | 检查更新: ${d.checks} 次</title>
+            <rect x="${x}" y="${chkY}" width="${bw}" height="${Math.max(2, chkH)}" rx="3" fill="#dbeafe" />
+            <rect x="${x + bw + 2}" y="${dlY}" width="${bw}" height="${Math.max(2, dlH)}" rx="3" fill="#2563eb" />
+            ${showLabel ? `<text x="${x + bw}" y="${chartH - 6}" text-anchor="middle" font-size="10" fill="#6b7280">${esc(label)}</text>` : ''}
+          </g>`;
+        });
+        $('trendChart').innerHTML = `<svg width="${svgW}" height="${chartH}" viewBox="0 0 ${svgW} ${chartH}" xmlns="http://www.w3.org/2000/svg">
+          <line x1="8" y1="${chartH - 22}" x2="${svgW - 8}" y2="${chartH - 22}" stroke="#e5e7eb" />
+          ${bars}
+        </svg>`;
+
+        function renderBarList(el, items, keyField, countField, extraFn) {
+          if (!items || !items.length) {
+            el.innerHTML = '<div style="font-size:12px;color:var(--muted);">暂无数据</div>';
+            return;
+          }
+          const top = Math.max(1, ...items.map((i) => i[countField]));
+          el.innerHTML = items.map((i) => {
+            const pct = Math.max(4, Math.round((i[countField] / top) * 100));
+            return `<div class="bar-row">
+              <div class="bar-head">
+                <span class="mono">${esc(i[keyField])}</span>
+                <span><strong>${i[countField]}</strong> 次${extraFn ? ' · ' + extraFn(i) : ''}</span>
+              </div>
+              <div class="bar-bg"><div class="bar-fg" style="width:${pct}%"></div></div>
+            </div>`;
+          }).join('');
+        }
+
+        renderBarList($('platformBars'), stats.by_platform, 'platform', 'downloads', (i) => formatBytes(i.bytes));
+        renderBarList($('versionBars'), stats.by_version, 'version', 'downloads');
+
+        const recent = stats.recent || [];
+        if (!recent.length) {
+          $('recentTbody').innerHTML = '<tr><td colspan="6" class="empty">暂无下载记录</td></tr>';
+        } else {
+          $('recentTbody').innerHTML = recent.map((r) => `<tr>
+            <td class="mono" style="color:var(--muted)">${esc(r.ts)}</td>
+            <td><span class="badge">v${esc(r.version)}</span></td>
+            <td><span class="badge gray">${esc(r.platform)}</span></td>
+            <td class="mono">${esc(r.client_version || '—')}</td>
+            <td class="mono">${esc(r.client_ip || '—')}</td>
+            <td>${formatBytes(r.bytes)}</td>
+          </tr>`).join('');
+        }
+      }
+
+      async function loadOverview() {
+        const ov = await api(`/api/admin/overview?days=${state.days}`);
+        renderOverview(ov);
+      }
+
+      async function copyText(text, msg) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(msg);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          toast(msg);
+        }
+      }
+
+      // ---- Event bindings ----
+      $('loginForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('loginError').classList.add('hidden');
+        $('loginBtn').disabled = true;
+        try {
+          const res = await fetch(apiUrl('/api/admin/login'), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: $('loginUser').value.trim(), password: $('loginPass').value }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || '登录失败');
+          }
+          $('loginPass').value = '';
+          showApp(data.username);
+          await loadOverview();
+        } catch (err) {
+          $('loginError').textContent = err.message;
+          $('loginError').classList.remove('hidden');
+        } finally {
+          $('loginBtn').disabled = false;
+        }
+      });
+
+      $('logoutBtn').addEventListener('click', async () => {
+        await fetch(apiUrl('/api/admin/logout'), { method: 'POST', credentials: 'same-origin' });
+        showLogin();
+      });
+
+      $('refreshBtn').addEventListener('click', () => loadOverview().then(() => toast('已刷新')));
+
+      $('modeAutoBtn').addEventListener('click', async () => {
+        try {
+          await api('/api/admin/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url_mode: 'auto', public_base_url: BROWSER_PUBLIC_URL }),
+          });
+          toast('已切换为自动探测 ALB 根路径');
+          await loadOverview();
+        } catch (err) { toast(err.message); }
+      });
+
+      $('modeManualBtn').addEventListener('click', () => {
+        $('modeAutoBtn').classList.remove('active');
+        $('modeManualBtn').classList.add('active');
+        $('manualInputRow').classList.remove('hidden');
+        $('manualPublicUrl').focus();
+      });
+
+      $('saveUrlBtn').addEventListener('click', async () => {
+        try {
+          await api('/api/admin/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url_mode: 'manual', public_base_url: $('manualPublicUrl').value.trim() }),
+          });
+          toast('已保存自定义 ALB 根路径');
+          await loadOverview();
+        } catch (err) { toast('保存失败：' + err.message); }
+      });
+
+      $('copyChannelBtn').addEventListener('click', () => copyText($('channelUrlText').textContent, '已复制第三方更新通道地址'));
+      $('copyManifestBtn').addEventListener('click', () => copyText($('manifestUrlText').textContent, '已复制 Manifest 清单链接'));
+      $('toggleManifestBtn').addEventListener('click', () => $('manifestPreview').classList.toggle('hidden'));
+
+      // Dropzone & upload
+      const dz = $('dropzone');
+      const fi = $('fileInput');
+      function pickFile(file) {
+        if (!file) return;
+        state.selectedFile = file;
+        $('selectedFileText').textContent = `已选择：${file.name}（${formatBytes(file.size)}）`;
+        $('uploadBtn').disabled = false;
+        $('uploadResult').classList.add('hidden');
+      }
+      dz.addEventListener('click', () => fi.click());
+      fi.addEventListener('change', () => pickFile(fi.files[0]));
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault(); dz.classList.remove('dragover');
+        if (e.dataTransfer.files.length) pickFile(e.dataTransfer.files[0]);
+      });
+
+      $('saveNotesBtn').addEventListener('click', async () => {
+        try {
+          await api('/api/admin/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ release_notes: $('releaseNotesInput').value }),
+          });
+          toast('已保存发布说明');
+          await loadOverview();
+        } catch (err) { toast(err.message); }
+      });
+
+      $('uploadBtn').addEventListener('click', () => {
+        const file = state.selectedFile;
+        if (!file) return;
+        $('uploadBtn').disabled = true;
+        $('uploadProgressWrap').classList.remove('hidden');
+        $('uploadProgressBar').style.width = '0%';
+        $('uploadProgressPct').textContent = '0%';
+        $('uploadProgressLabel').textContent = `正在上传 ${file.name}…`;
+        $('uploadResult').classList.add('hidden');
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', apiUrl('/api/admin/upload'), true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+        xhr.setRequestHeader('X-Notes', encodeURIComponent($('releaseNotesInput').value || ''));
+        if ($('platformOverride').value) xhr.setRequestHeader('X-Platform', encodeURIComponent($('platformOverride').value));
+        if ($('versionOverride').value.trim()) xhr.setRequestHeader('X-Version', encodeURIComponent($('versionOverride').value.trim()));
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            $('uploadProgressBar').style.width = pct + '%';
+            $('uploadProgressPct').textContent = pct + '%';
+            $('uploadProgressLabel').textContent = `正在上传 ${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}…`;
+          }
+        };
+        xhr.onload = async () => {
+          $('uploadProgressBar').style.width = '100%';
+          $('uploadProgressPct').textContent = '100%';
+          const res = $('uploadResult');
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status === 401) { showLogin(); return; }
+            if (xhr.status < 200 || xhr.status >= 300 || !data.ok) {
+              throw new Error(data.error || `上传失败（HTTP ${xhr.status}）`);
+            }
+            const p = data.package;
+            res.className = 'alert success';
+            res.textContent = `发布成功：${p.tag_name} (${p.platform}) · 解析来源 ${p.parsed_from}` +
+              (p.replaced_filename ? ` · 已替换旧包 ${p.replaced_filename}` : '');
+            res.classList.remove('hidden');
+            state.selectedFile = null;
+            fi.value = '';
+            $('selectedFileText').textContent = '支持 Windows / macOS (.zip) 与 Linux (.tar.gz)，单文件最大 2 GiB';
+            await loadOverview();
+          } catch (err) {
+            res.className = 'alert error';
+            res.textContent = err.message;
+            res.classList.remove('hidden');
+            $('uploadBtn').disabled = false;
+          } finally {
+            setTimeout(() => $('uploadProgressWrap').classList.add('hidden'), 1200);
+          }
+        };
+        xhr.onerror = () => {
+          const res = $('uploadResult');
+          res.className = 'alert error';
+          res.textContent = '网络错误，上传中断。';
+          res.classList.remove('hidden');
+          $('uploadBtn').disabled = false;
+          $('uploadProgressWrap').classList.add('hidden');
+        };
+        xhr.send(file);
+      });
+
+      $('packagesTbody').addEventListener('click', async (e) => {
+        const copyVal = e.target.getAttribute('data-copy');
+        if (copyVal) { copyText(copyVal, '已复制 SHA-256'); return; }
+        const delPlat = e.target.getAttribute('data-del');
+        if (delPlat) {
+          if (!confirm(`确定删除 ${delPlat} 的在线安装包吗？`)) return;
+          try {
+            await api(`/api/admin/packages/${encodeURIComponent(delPlat)}`, { method: 'DELETE' });
+            toast(`已删除 ${delPlat} 安装包`);
+            await loadOverview();
+          } catch (err) { toast(err.message); }
+        }
+      });
+
+      $('daysSeg').addEventListener('click', async (e) => {
+        const days = Number(e.target.getAttribute('data-days'));
+        if (!days) return;
+        state.days = days;
+        [...$('daysSeg').querySelectorAll('button')].forEach((b) => b.classList.toggle('active', Number(b.getAttribute('data-days')) === days));
+        await loadOverview();
+      });
+
+      // Bootstrap
+      (async function init() {
+        try {
+          const res = await fetch(apiUrl('/api/admin/me'), { credentials: 'same-origin' });
+          const me = await res.json();
+          if (me.authenticated) {
+            showApp(me.username);
+            await loadOverview();
+          } else {
+            showLogin();
+          }
+        } catch {
+          showLogin();
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>
