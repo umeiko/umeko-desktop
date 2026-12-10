@@ -1,18 +1,85 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Signal
 
+from app.legacy_local_assets import scan_generation_assets
 from app.local_capabilities import LocalCapabilities
 from app.local_generation_assets import ASR, IMAGE, TTS
 from app.local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_blocked_legacy_scan_does_not_block_catalog_or_later_refresh(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        from app.controller import Controller
+
+        class Host(QObject):
+            jobStarted = Signal(str)
+            jobDone = Signal(str, object)
+            _job = Controller._job
+            _closing = False
+
+        def wait_for(condition):
+            deadline = monotonic() + 3
+            while not condition() and monotonic() < deadline:
+                app.processEvents()
+                sleep(0.01)
+            self.assertTrue(condition())
+
+        entered = Event()
+        release = Event()
+        calls = []
+
+        def scan(profile, plugins, accounts, snapshot):
+            calls.append(snapshot['root'])
+            if len(calls) == 1:
+                entered.set()
+                release.wait(10)
+            return {'tts-engine': {'engine': f'fixture-{len(calls)}'}}
+
+        with TemporaryDirectory() as directory, patch('app.local_capabilities.scan_generation_assets', scan):
+            host = Host()
+            host.store = SimpleNamespace(directory=Path(directory),
+                                         data={'providers': [], 'multimodal': {}})
+            host.providerPlugins = object()
+            manager = LocalCapabilities(host)
+            request = Mock(side_effect=lambda root, operation: {
+                'root': str(root), 'platform': 'windows-x64', 'assets': [
+                    {'id': 'tts-engine', 'kind': 'engines', 'capability': 'speech-output', 'state': 'missing'}
+                ]})
+            manager._request = request
+            try:
+                wait_for(entered.is_set)
+                self.assertFalse(manager.busy)
+                self.assertEqual(manager._platform, 'windows-x64')
+                self.assertEqual(len(manager.rows), 1)
+                self.assertNotIn('legacyPaths', manager.rows[0])
+
+                manager.refresh()
+                wait_for(lambda: not manager.busy)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(len(calls), 1)
+                release.set()
+                wait_for(lambda: 'legacyPaths' in manager.rows[0])
+                self.assertEqual(manager.rows[0]['legacyPaths'], {'engine': 'fixture-2'})
+
+                request.side_effect = None
+                request.return_value = {'root': manager.root, 'platform': 'windows-x64', 'assets': [{}]}
+                manager.refresh()
+                wait_for(lambda: not manager.busy)
+                self.assertIn('KeyError', manager.error)
+                self.assertEqual(manager.rows[0]['id'], 'tts-engine')
+            finally:
+                release.set()
+                host._closing = True
+
     def test_tts_prepares_default_and_downloads_other_voices_on_request(self):
         root = Path('/library')
         default = {'id': DEFAULT_VOICE, 'paths': {'voice': 'voices/narrator_female.refpack'},
@@ -122,8 +189,10 @@ class LegacyLocalAssetsTests(unittest.TestCase):
 
             manager._request = request
             snapshot = manager._catalog_snapshot(target)
-            manager._rows = {row['id']: row for row in snapshot['assets']}
-            self.assertEqual({row['id']: row['legacyPaths'] for row in snapshot['assets']}, expected)
+            manager._apply_catalog(snapshot, target)
+            host._closing = False
+            manager._finish_legacy_scan(scan_generation_assets(profile, host.providerPlugins, accounts, snapshot))
+            self.assertEqual({row['id']: row['legacyPaths'] for row in manager.rows}, expected)
             self.assertEqual({row['state'] for row in manager.providerRows}, {'legacy'})
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])
@@ -134,6 +203,8 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             self.assertEqual(host.store.data['multimodal']['speech']['providerId'], TTS)
             if windows:
                 (Path(asr_engine).parent / 'onnxruntime.dll').unlink()
-                rescanned = {row['id']: row for row in manager._catalog_snapshot(target)['assets']}
+                manager._finish_legacy_scan(scan_generation_assets(profile, host.providerPlugins, accounts, snapshot))
+                rescanned = {row['id']: row for row in manager.rows}
                 self.assertNotIn('legacyPaths', rescanned['asr-engine'])
                 self.assertEqual(rescanned['asr-weights']['legacyPaths'], {'models': str(asr_weights)})
+            host._closing = True
