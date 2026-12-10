@@ -5,6 +5,7 @@ rows that store them, never the whole conversation list.
 """
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -19,14 +20,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 import app.transcripts as transcripts
+from app import transcript_worker
 from app.chat_model import ChatModel
 from app.controller import Controller
 from app.controller_runtime import PiControllerMixin
 from app.pi_sessions import SessionState
 from app.subagents import Subagents
 from app.transcript_history import RecentHistory
-from app.transcript_index import LARGE_FILE, TranscriptRepository
+from app.transcript_index import LARGE_FILE, PAGE_ROWS, TranscriptRepository
 from app.transcripts import child_tool_uses, preview
+from tests.test_transcript_worker import repository_worker
 
 
 def write_jsonl(file, entries, tail=""):
@@ -266,6 +269,153 @@ class WarmupTests(Temporary):
         self.assertEqual(opened, [])
         # Readers still resolve the stored running child when they ask.
         self.assertEqual(children([complete.row(complete.count - 1)]), [("stopped", 12)])
+
+
+class IndexedRecoveryChecks:
+    def setUp(self):
+        super().setUp()
+        self.worker = self.enterContext(repository_worker(self.use_worker))
+        self.calls = {}
+        if self.use_worker:
+            self.assertIsNotNone(self.worker, "Build the transcript worker before running these tests")
+            for name in ("scan_entries", "scan_tail", "read_compact"):
+                self.enterContext(patch.object(self.worker, name, side_effect=self.observe(name)))
+        else:
+            self.assertIsNone(self.worker)
+        self.repo = TranscriptRepository(self.root / "index")
+
+    def observe(self, name):
+        method = getattr(self.worker, name)
+
+        def call(*args, **kwargs):
+            result = method(*args, **kwargs)
+            if result is not None:
+                self.calls.setdefault(name, []).append(result)
+            return result
+
+        return call
+
+    def assert_path(self, *operations):
+        if self.use_worker:
+            self.assertIs(transcript_worker.shared_worker(), self.worker)
+            for operation in operations:
+                self.assertIn(operation, self.calls)
+        else:
+            self.assertIsNone(transcript_worker.shared_worker())
+
+    def write_parent(self, size=80):
+        write_jsonl(self.child, child_entries(12))
+        write_jsonl(self.parent, parent_entries(self.child, padding=size))
+
+    def test_warm_open_and_recent(self):
+        WarmupTests.test_open_and_open_recent_warm_without_reading_child_transcripts(self)
+        self.assert_path("scan_entries", "scan_tail", "read_compact")
+
+    def test_force_quit_reopen_large_and_small(self):
+        for padding, status in ((80, "running"), (0, "queued")):
+            with self.subTest(padding=padding, status=status):
+                write_jsonl(self.child, child_entries(3))
+                entries = parent_entries(self.child, padding=padding)
+                tool = entries[-1]["data"]["tool"]
+                tool["state"] = status
+                tool["subagent"]["status"] = status
+                write_jsonl(self.parent, entries)
+                self.assertEqual(self.parent.stat().st_size > LARGE_FILE, bool(padding))
+                indexed = self.repo.open(self.parent)
+                row = indexed.subagent_rows[-1][0]
+                self.assertEqual(children([indexed.row(row, None)]), [(status, 0)])
+                write_jsonl(self.child, child_entries(12))
+                reopened = TranscriptRepository(self.repo.directory).open(self.parent)
+                self.assertEqual(reopened.subagent_rows, indexed.subagent_rows)
+                self.assertEqual(children([reopened.row(row)]), [("stopped", 12)])
+                if not padding:
+                    rows, _ = preview(self.parent)
+                    self.assertEqual(tool_children(rows), [("stopped", 12)])
+        self.assert_path("scan_entries", "read_compact")
+
+    def test_switch_warms_without_reading_children_or_rewriting_parent(self):
+        self.write_parent()
+        original = self.parent.read_bytes()
+        other = self.root / "other.jsonl"
+        write_jsonl(other, parent_entries(self.child, padding=80))
+        opened, tracking = opened_children(self, {str(self.child)})
+        with tracking:
+            self.repo.open(self.parent)
+            self.repo.open(other)
+            recent = self.repo.open_recent(self.parent, messages=24, chunk=4096)
+            returned = self.repo.open(self.parent)
+        self.assertIsNotNone(recent)
+        self.assertEqual(opened, [])
+        last = returned.count - 1
+        self.assertEqual(children([returned.row(last, frozenset({"a"}))]), [("running", 0)])
+        self.assertEqual(children([returned.row(last)]), [("stopped", 12)])
+        self.assertEqual(self.parent.read_bytes(), original)
+        self.assert_path("scan_entries", "scan_tail", "read_compact")
+
+    def test_schema_9_upgrade(self):
+        IndexUpgradeTests.test_a_schema_9_index_is_rebuilt_with_its_children(self)
+        self.assert_path("scan_entries", "read_compact")
+
+    def test_rewrite_removes_existing_child_index_rows(self):
+        self.write_parent()
+        previous = self.repo.open(self.parent)
+        self.assertTrue(previous.subagent_rows)
+        with closing(sqlite3.connect(previous.database)) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema'").fetchone(), ("10",))
+            self.assertTrue(db.execute("SELECT seq,id FROM subagents").fetchall())
+        written = parent_entries(self.child)
+        write_jsonl(self.parent, [written[0], written[1]])
+        refreshed = self.repo.open(self.parent)
+        self.assertEqual(refreshed.subagent_rows, ())
+        with closing(sqlite3.connect(previous.database)) as db:
+            self.assertEqual(db.execute("SELECT seq,id FROM subagents").fetchall(), [])
+        self.assert_path("scan_entries", "read_compact")
+
+    def test_appended_completion_rebuilds_the_original_owner(self):
+        self.write_parent(0)
+        entries = parent_entries(self.child)
+        later = parent_entries(self.child, padding=80)[1:-3]
+        later[0]["parentId"] = "snapshot"
+        write_jsonl(self.parent, entries + later)
+        before = self.repo.open(self.parent)
+        (row, child_id), = before.subagent_rows
+        self.assertEqual(child_id, "a")
+        self.assertLess(row, before.count - PAGE_ROWS)
+        self.assertEqual(children([before.row(row, None)]), [("running", 0)])
+        completion = snapshot_entry(self.child, 12, parent=later[-1]["id"], identifier="completed")
+        tool = completion["data"]["tool"]
+        tool["state"] = tool["subagent"]["status"] = "completed"
+        with self.parent.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(json.dumps(completion) + "\n")
+        self.calls.clear()
+        after = self.repo.open(self.parent)
+        self.assertEqual(after.parsed_entries, 1)
+        self.assertEqual(after.subagent_rows, ())
+        self.assertEqual(children([after.row(row)]), [("completed", 12)])
+        self.assert_path("scan_entries", "read_compact")
+        if self.use_worker:
+            self.assertEqual(self.calls["scan_entries"][-1]["subagent_owners"], ["launch"])
+
+
+class PythonIndexedRecoveryTests(IndexedRecoveryChecks, Temporary):
+    use_worker = False
+
+
+class WorkerIndexedRecoveryTests(IndexedRecoveryChecks, Temporary):
+    use_worker = True
+
+    def test_compact_rows_match_python_including_child_index(self):
+        self.write_parent()
+        rust = self.repo.open(self.parent)
+        self.assert_path("scan_entries", "read_compact")
+        with repository_worker(False) as worker:
+            self.assertIsNone(worker)
+            python = TranscriptRepository(self.root / "python-index").open(self.parent)
+        self.assertEqual(rust.count, python.count)
+        self.assertEqual(rust.subagent_rows, ((rust.count - 1, "a"),))
+        self.assertEqual(rust.subagent_rows, python.subagent_rows)
+        for row in range(rust.count):
+            self.assertEqual(rust.row(row), python.row(row))
 
 
 class SyncReader:
