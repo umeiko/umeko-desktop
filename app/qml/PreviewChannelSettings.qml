@@ -49,7 +49,7 @@ ColumnLayout {
                                            : [I18n.t("正式版"), I18n.t("预览版")])
                    : [I18n.t("正式版"), I18n.t("第三方更新通道")]
             currentIndex: root.pickerIndex()
-            enabled: !root.channel.busy
+            enabled: root.channel.canSelectChannel
             onActivated: index => {
                 if (root.channel.supported) {
                     if (index === 1 && root.channel.channel === "release") {

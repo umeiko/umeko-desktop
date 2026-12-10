@@ -140,6 +140,33 @@ ApplicationWindow {
         button.clicked.emit()
         qt_application().processEvents()
 
+    # Real mouse input on the picker and its list, as a user switches back.
+    def mouse_click_item(self, item, y=None):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtTest import QTest
+        width, height = item.property("width"), item.property("height")
+        point = item.mapToScene(QPointF(width / 2, height / 2 if y is None else y))
+        QTest.mouseClick(self.window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
+        qt_application().processEvents()
+
+    def choose_channel_with_mouse(self, index):
+        """Open the channel picker and click row `index` of its open list."""
+        from PySide6.QtCore import QPointF
+        self.mouse_click_item(self.find("updateChannelPicker"))
+        self.render()
+
+        def rows(item):
+            for child in item.childItems():
+                if "ItemDelegate" in child.metaObject().className() and child.property("visible") \
+                        and child.property("text") in ("正式版", "预览版"):
+                    yield child
+                yield from rows(child)
+        found = sorted(rows(self.window.contentItem()), key=lambda row: row.mapToScene(QPointF(0, 0)).y())
+        if len(found) < 2:
+            return False
+        self.mouse_click_item(found[index])
+        return True
+
     def render(self):
         """Wait for a render event; the timer only prevents an infrastructure hang."""
         loop = QEventLoop()
@@ -259,6 +286,108 @@ class PreviewChannelUiTests(unittest.TestCase):
         ui.manager.switch_to_release.assert_called_once_with(remove_checkout=True)
         ui.controller.close.assert_not_called()
         self.assertEqual(ui.warnings, [])
+
+    def test_mouse_switches_back_to_release_when_an_update_is_available(self):
+        ui = self.ui
+        ui.status(illustrative_plan("zh"), channel="preview")
+        self.assertTrue(ui.find("reviewPreviewUpdateButton").property("visible"))
+        self.assertTrue(ui.choose_channel_with_mouse(0))
+        self.assertTrue(ui.find("releaseChannelConfirmation").property("opened"))
+        ui.mouse_click_item(ui.find("confirmReleaseChannelButton"))
+        ui.manager.switch_to_release.return_value = {"state": "restart-required", "channel": "release"}
+        ui.controller.finish()
+        ui.manager.switch_to_release.assert_called_once_with(remove_checkout=False)
+        self.assertEqual(ui.warnings, [])
+
+    def cancellable_check(self):
+        def check_update():
+            if self.ui.preview._cancel.is_set():
+                raise PreviewError("操作已取消")
+            return illustrative_plan("zh")
+        self.ui.manager.check_update.side_effect = check_update
+
+    def test_mouse_switches_back_to_release_while_an_update_check_runs(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        self.cancellable_check()
+        ui.click("checkPreviewUpdatesButton")
+        self.assertTrue(ui.preview.busy)
+        self.assertTrue(ui.choose_channel_with_mouse(0), "the channel list did not open during an update check")
+        self.assertTrue(ui.find("releaseChannelConfirmation").property("opened"))
+        ui.mouse_click_item(ui.find("confirmReleaseChannelButton"))
+        ui.manager.switch_to_release.return_value = {"state": "restart-required", "channel": "release"}
+        ui.controller.finish()
+        self.app.processEvents()
+        self.assertEqual(len(ui.controller.jobs), 1, "the switch must start once the check has stopped")
+        ui.controller.finish()
+        self.app.processEvents()
+        ui.manager.switch_to_release.assert_called_once_with(remove_checkout=False)
+        self.assertEqual(ui.preview.status["state"], "restart-required")
+        self.assertEqual(ui.warnings, [])
+
+    def test_release_confirmed_after_a_check_started_is_not_dropped(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        self.assertTrue(ui.choose_channel_with_mouse(0))
+        self.assertTrue(ui.find("releaseChannelConfirmation").property("opened"))
+        # The automatic check starts while the confirmation is open.
+        self.cancellable_check()
+        ui.preview.checkUpdates()
+        self.assertTrue(ui.preview.busy)
+        ui.mouse_click_item(ui.find("confirmReleaseChannelButton"))
+        ui.manager.switch_to_release.return_value = {"state": "restart-required", "channel": "release"}
+        ui.controller.finish()
+        self.app.processEvents()
+        self.assertEqual(len(ui.controller.jobs), 1, "the confirmed switch was dropped")
+        ui.controller.finish()
+        ui.manager.switch_to_release.assert_called_once_with(remove_checkout=False)
+        self.assertEqual(ui.warnings, [])
+
+    def test_cancel_withdraws_release_switch_queued_during_check(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        self.cancellable_check()
+        ui.preview.checkUpdates()
+        self.assertTrue(ui.choose_channel_with_mouse(0))
+        ui.mouse_click_item(ui.find("confirmReleaseChannelButton"))
+        ui.mouse_click_item(ui.find("cancelPreviewButton"))
+
+        result = ui.controller.finish()
+        for _ in tuple(ui.controller.jobs):
+            ui.controller.finish()
+        ui.manager.switch_to_release.assert_not_called()
+        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(ui.preview.status["state"], "cancelled")
+        self.assertEqual(ui.preview.channel, "preview")
+        self.assertFalse(ui.preview.busy)
+
+    def test_applying_update_disables_picker_and_rejects_release_switch(self):
+        ui = self.ui
+        ui.status(illustrative_plan("zh"), channel="preview")
+        ui.manager.apply_update.return_value = {"state": "restart-required", "channel": "preview"}
+        ui.manager.switch_to_release.return_value = {"state": "restart-required", "channel": "release"}
+        ui.click("reviewPreviewUpdateButton")
+        ui.click("confirmPreviewUpdateButton")
+        with self.subTest("picker during apply"):
+            self.assertFalse(ui.find("updateChannelPicker").property("enabled"))
+        ui.preview.switchToRelease(False)
+        ui.controller.finish()
+        with self.subTest("unavailable switch is not queued"):
+            self.assertEqual(ui.controller.jobs, [])
+        ui.manager.switch_to_release.assert_not_called()
+        self.assertEqual(ui.preview.channel, "preview")
+
+    def test_progress_does_not_replace_message_while_release_switch_is_queued(self):
+        ui = self.ui
+        ui.status({}, channel="preview")
+        ui.preview.checkUpdates()
+        ui.preview.switchToRelease(False)
+        waiting = ui.find("previewChannelStatus").property("text")
+        ui.preview.progress.emit({"state": "working", "message": "正在检查预览版更新…"})
+        self.app.processEvents()
+
+        self.assertEqual(waiting, "正在结束当前操作，随后切回正式版…")
+        self.assertEqual(ui.find("previewChannelStatus").property("text"), waiting)
 
     def test_failed_preflight_disables_install_and_english_is_production_translation(self):
         ui = self.ui
