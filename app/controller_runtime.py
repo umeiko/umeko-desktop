@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer
 
 from .pi_runtime import node_executable
+from .pi_sessions import clean_blocked_tools, clean_extension_modes, clean_skill_modes
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
@@ -217,29 +218,49 @@ class PiControllerMixin:
         metadata.setdefault(session_id, {})['ungroupedImport'] = True
         return True
 
+    @staticmethod
+    def _apply_session_settings(record, metadata):
+        record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
+        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
+        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
+        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
+        record.pi_capabilities = copy.deepcopy(metadata.get("piCapabilities") or {})
+
     def _record_info(self, record, info):
         if record.global_agent:
             record.id=info["id"]; record.file=info.get("file") or record.file
             return
-        old_id = record.id
+        old_id, old_file = record.id, record.file
         record.id = info["id"]
-        self.store.data["sessionMeta"].setdefault(record.id, {})["reasoningEffort"] = record.reasoning_effort
-        self.store.data["sessionMeta"].setdefault(record.id, {})["extensionModes"] = record.extension_modes
-        self.store.data["sessionMeta"].setdefault(record.id, {})["skillModes"] = record.skill_modes
-        self.store.data["sessionMeta"].setdefault(record.id, {})["blockedTools"] = record.blocked_tools
-        self.store.data["sessionMeta"][record.id]["piCapabilities"] = record.pi_capabilities
-        record.file = info.get("file") or record.file
+        id_changed = old_id != record.id
+        record.file = info.get("file") or ("" if id_changed else old_file)
         record.title = info.get("title") or record.title
         workspace = info.get('workspace')
         if not record.cowork and self._ungrouped_import(record.id, workspace, record.workspace):
             record.workspace = ''
         elif workspace:
             record.workspace = workspace
-        if old_id and old_id != record.id:
+        metadata = self.store.data["sessionMeta"]
+        migrated = {}
+        # A new ID can replace a placeholder or identify a separate saved session.
+        if old_id and id_changed and (not old_file or os.path.normcase(old_file) == os.path.normcase(record.file)):
             self._sessions = [session for session in self._sessions if session["id"] != old_id]
-            metadata = self.store.data["sessionMeta"].pop(old_id, {})
-            metadata.pop("dangerousAllowed", None)
-            self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
+            migrated = metadata.pop(old_id, {})
+            migrated.pop("dangerousAllowed", None)
+        if id_changed and record.id in metadata:
+            old_effort = record.reasoning_effort
+            self._apply_session_settings(record, metadata[record.id])
+            if record is self._view and old_effort != record.reasoning_effort:
+                self.reasoningChanged.emit()
+        else:
+            metadata.setdefault(record.id, {}).update({
+                "reasoningEffort": record.reasoning_effort,
+                "extensionModes": record.extension_modes,
+                "skillModes": record.skill_modes,
+                "blockedTools": record.blocked_tools,
+                "piCapabilities": record.pi_capabilities,
+                **migrated,
+            })
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -793,7 +814,7 @@ class PiControllerMixin:
             self._subagents.process_ready(record)
             record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
             record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
-            if event.get("session"):
+            if event.get("session") and record.action != "fork":
                 self._record_info(record, event["session"])
         elif kind == "session":
             self._record_info(record, event["session"])

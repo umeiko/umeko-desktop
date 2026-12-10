@@ -49,7 +49,7 @@ async function readSessionMetadata(file, titlesOnly) {
     if (titlesOnly) return { name };
     const created = Date.parse(header.timestamp);
     return { name, modified: modified || (Number.isFinite(created) ? created : (await fs.stat(file)).mtimeMs),
-      session: { id: header.id, title: name || firstUser || '(no messages)', file,
+      session: { id: header.id, title: name || firstUser || '新会话', file,
         workspace: typeof header.cwd === 'string' ? header.cwd : '' } };
   } finally {
     lines.close(); input.destroy();
