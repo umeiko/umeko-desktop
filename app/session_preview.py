@@ -40,6 +40,10 @@ class SessionPreview(QObject):
         self.prefetch_timer.setSingleShot(True)
         self.prefetch_timer.timeout.connect(self._start)
         self.completed.connect(self._completed)
+        from .transcript_worker import shared_worker
+        worker = shared_worker()
+        if worker is not None:
+            worker.warmup()
 
     @Slot()
     def cancel(self):
@@ -71,6 +75,13 @@ class SessionPreview(QObject):
 
     @Slot()
     def prefetchRecent(self):
+        from .transcript_worker import shared_worker
+        worker = shared_worker()
+        if worker is not None:
+            files = [row['file'] for row in self.controller._sessions[:PREFETCH_SESSIONS]
+                     if row.get('file') and not is_history_only(row)]
+            if files:
+                worker.prefetch(files, messages=RECENT_MESSAGES)
         for row in self.controller._sessions[:PREFETCH_SESSIONS]:
             self.prefetch(row['id'])
 

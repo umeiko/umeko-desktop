@@ -55,34 +55,17 @@ try:
     animator=window.findChild(QObject,'sidebarSelectionAnimator')
     assert [motion.property(key) for key in ('kp','ki','kd')]==[280,60,20]
     backend._view.id='4';backend.chatChanged.emit();QTest.qWait(90)
-    state=evaluate(motion,'currentState()')
-    path=evaluate(motion,'trajectory')
-    assert abs(state[1])>1, 'PID lost its velocity'
-    positions=[row[0] for row in path['samples']]
-    direction=1 if path['destination']>path['start'] else -1
-    assert max(direction*(position-path['destination']) for position in positions)>1, 'PID lost its damped overshoot'
-    # Retarget while moving: retain position, velocity and integral, including
-    # the brief motion in the old direction before reversing.
+    assert not animator.property('running'), 'Session switch animation should remain disabled'
+    assert abs(find('sidebarHighlight').mapToScene(find('sidebarHighlight').boundingRect().topLeft()).y()-find('sidebarRow_4').mapToScene(find('sidebarRow_4').boundingRect().topLeft()).y())<.2
     backend._view.id='2';backend.chatChanged.emit()
     assert evaluate(find('projectList'),'sidebarRows[selectedRow].id')=='2','Selection did not bind to row 2'
-    # syncSelection normally runs through Qt.callLater. Sample and consume the
-    # changed selection in one GUI call, without a Python/event-loop gap between
-    # observations of the same retarget.
-    state,retarget=evaluate(motion,'''(function() {
-        const state = currentState()
-        target.updateTarget()
-        return [state, trajectory.samples[0]]
-    })()''')
-    assert abs(retarget[0]-state[0])<20, (state,retarget)
-    assert state[1]*retarget[1]>0 and abs(retarget[1])>1, (state,retarget)
-    assert state[2]*retarget[2]>0, (state,retarget)
-    selection_settled()
+    QTest.qWait(50)
     assert abs(find('sidebarHighlight').mapToScene(find('sidebarHighlight').boundingRect().topLeft()).y()-find('sidebarRow_2').mapToScene(find('sidebarRow_2').boundingRect().topLeft()).y())<.2
     backend._view.id='4';backend.chatChanged.emit();selection_settled()
     assert abs(find('sidebarHighlight').mapToScene(find('sidebarHighlight').boundingRect().topLeft()).y()-find('sidebarRow_4').mapToScene(find('sidebarRow_4').boundingRect().topLeft()).y())<.2
     backend._view.id='2';backend.chatChanged.emit();selection_settled()
     assert abs(find('sidebarHighlight').mapToScene(find('sidebarHighlight').boundingRect().topLeft()).y()-find('sidebarRow_2').mapToScene(find('sidebarRow_2').boundingRect().topLeft()).y())<.2
-    # The PID trajectory runs independently of data attachment.
+    # Latest click wins and highlights snap directly without running a switch animation.
     from unittest.mock import patch
     calls=[]
     def loaded(session_id):
@@ -93,7 +76,7 @@ try:
         for _ in range(100):
             QTest.qWait(5)
             if calls:break
-        assert calls and calls[0][0]=='4' and calls[0][1],calls
+        assert calls and calls[0][0]=='4' and not calls[0][1],calls
         calls.clear()
         click(find('sidebarRow_1'))
         click(find('sidebarRow_0'))
@@ -104,7 +87,7 @@ try:
         selection_settled()
         assert abs(find('sidebarHighlight').mapToScene(find('sidebarHighlight').boundingRect().topLeft()).y()-find('sidebarRow_0').mapToScene(find('sidebarRow_0').boundingRect().topLeft()).y())<.2
     assert not warnings,'\n'.join(warnings)
-    print('MOTION_UI_OK: original PID gains, damped overshoot, continuous velocity/integral on retarget, stable selection, latest-click wins and independent content attachment')
+    print('MOTION_UI_OK: popup PID gains preserved, direct sidebar snap without switch animation, stable selection and latest-click wins')
 finally:
     backend.close()
     import shiboken6

@@ -257,9 +257,10 @@ ApplicationWindow {
             if (token !== window.sidebarToken || !window.sidebarSwitching) return
             if (ok) {
                 window.sidebarPrepared = true
-                // Let the prepared result finish notifying its listeners
-                // before activation changes the current conversation.
-                Qt.callLater(window.commitSidebarSelection)
+                // Cached panes are already warm and have no cover; commit right
+                // away instead of waiting for another render tick under basic loop.
+                if (!chatCover.loading) window.commitSidebarSelection()
+                else Qt.callLater(window.commitSidebarSelection)
             }
             else { window.pendingSidebarId = ""; chatCover.contentReady() }
         }
@@ -704,12 +705,9 @@ ApplicationWindow {
                         for (let i = 0; i < index; ++i) top += sessionList.rowHeight(rows[i]) + sessionList.spacing
                         const rowHeight = sessionList.rowHeight(rows[index])
                         sidebarHeightMotion.targetRect = Qt.rect(0, 0, 1, rowHeight)
-                        if (positioned) sidebarMotion.moveTo(top)
-                        else {
-                            sidebarMotion.snapTo(top)
-                            sidebarHeightMotion.snap()
-                            positioned = true
-                        }
+                        sidebarMotion.snapTo(top)
+                        sidebarHeightMotion.snap()
+                        positioned = true
                     }
                     function scheduleTarget() { Qt.callLater(updateTarget) }
                     Component.onCompleted: scheduleTarget()
@@ -1291,7 +1289,7 @@ ApplicationWindow {
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
-                    when: !conversation.visible || (!sidebarWidthMotion.moving && !webPane.moving) || window.paneResizing
+                    when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
                 anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
@@ -1349,6 +1347,7 @@ ApplicationWindow {
                     if (key === parkedTailKey) parkedTailKey = ""
                     const previous = currentPane
                     let pane = panes[key]
+                    const wasCached = !!pane && pane.initialized && pane.renderReady
                     if (!pane) {
                         pane = conversationComponent.createObject(conversationHost, {
                             viewKey:key, messageModel:backend.messageModel, renderReady:false, officeMode:backend.cowork.active
@@ -1370,10 +1369,18 @@ ApplicationWindow {
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
-                    // Attachment, queue and status controls set the viewport
-                    // height before a new ListView receives its row model.
-                    pendingKey = key
-                    pendingGeneration = pane.renderGeneration
+                    // A cached pane already has its controls and viewport; activate
+                    // immediately to avoid multi-frame FrameAnimation stalls in basic loop.
+                    if (wasCached) {
+                        pendingKey = ""
+                        pendingGeneration = -1
+                        activate(key, pane.renderGeneration)
+                    } else {
+                        // Attachment, queue and status controls set the viewport
+                        // height before a new ListView receives its row model.
+                        pendingKey = key
+                        pendingGeneration = pane.renderGeneration
+                    }
                 }
                 function activate(key, generation) {
                     if (backend.conversationToken !== key || backend.messageModel.openGeneration !== generation)
