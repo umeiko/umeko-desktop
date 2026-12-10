@@ -74,6 +74,7 @@ function matchingArchive(name, repo, info) {
 const unshared = process.platform==='win32' ? 0x10000000 : 0;
 const deleteOnClose = 0x0040; // libuv UV_FS_O_TEMPORARY on Windows
 const darwinExclusive = 0x0020; // Darwin O_EXLOCK
+const lockAttempts = 12;
 const ownerName = /^owner\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/;
 // An empty lock belongs to an older installer, which may hold it while it
 // extracts or waits for a busy folder, or to a holder about to write its owner.
@@ -86,11 +87,11 @@ export function updateLockBusyMessage(language) {
     '另一个 Umeko 更新或清理任务正在使用安装目录，现有版本未修改。请稍等一分钟后重试。';
 }
 
-async function ownerGone(file) {
-  if(process.platform==='win32')return true; // decided by the deletion itself
-  const stat=await fs.lstat(file).catch(absent);
+async function ownerGone(file, io) {
+  if(process.platform==='win32')return true; // decided by the sharing mode
+  const stat=await io.lstat(file).catch(absent);
   if(!stat)return false;
-  let owner;try{owner=JSON.parse(await fs.readFile(file,'utf8'));}catch(error){if(error.code==='ENOENT')return false;if(!(error instanceof SyntaxError))throw error;}
+  let owner;try{owner=JSON.parse(await io.readFile(file,'utf8'));}catch(error){if(error.code==='ENOENT')return false;if(!(error instanceof SyntaxError))throw error;}
   if(!owner)return Date.now()-stat.mtimeMs>=ownerlessLockGrace;
   return !alive(owner.pid) || !(owner.createdAt>=bootTime()-120000);
 }
@@ -98,17 +99,30 @@ async function ownerGone(file) {
 const sameDirectory = (before,after) => after?.isDirectory() && before.dev===after.dev &&
   before.ino===after.ino && before.birthtimeNs===after.birthtimeNs;
 
+async function openWindowsUpdateGuard(file, io) {
+  for(let attempt=0;attempt<2;attempt++) {
+    // OPEN_ALWAYS also takes over a guard file left by a hard reset.
+    try{return await io.open(file,constants.O_CREAT|constants.O_RDWR|unshared|deleteOnClose,0o600);}
+    catch(error) {
+      if(['EEXIST','EBUSY'].includes(error.code))return null;
+      if(!['EPERM','EACCES'].includes(error.code))throw error;
+      if(await io.lstat(file).catch(absent))return null;
+      if(attempt===1)throw error;
+    }
+  }
+}
+
 // Serialize modern holders, including their release. The directory is still
 // required for older installers, which do not take this second lock.
 async function updateLockGuard(lock, io) {
   const file=lock+'.guard';
   if(process.platform==='win32') {
-    const handle=await io.open(file,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|unshared|deleteOnClose,0o600)
-      .catch(error=>{if(['EEXIST','EBUSY'].includes(error.code))return null;throw error;});
+    const handle=await openWindowsUpdateGuard(file,io);
     return handle && (()=>handle.close());
   }
   if(process.platform==='darwin') {
-    for(;;) {
+    for(let attempt=0;attempt<lockAttempts;attempt++) {
+      if(attempt>=4)await sleep(5);
       const handle=await io.open(file,constants.O_CREAT|constants.O_RDWR|constants.O_NOFOLLOW|
         constants.O_NONBLOCK|darwinExclusive,0o600)
         .catch(error=>{if(['EAGAIN','EWOULDBLOCK'].includes(error.code))return null;throw error;});
@@ -119,8 +133,9 @@ async function updateLockGuard(lock, io) {
         current=named && stat.dev===named.dev && stat.ino===named.ino;
       } finally {if(!current)await handle.close();}
       // open() may have resolved a previous inode just before it was unlinked.
-      if(current)return async()=>{try{await io.unlink(file);}finally{await handle.close();}};
+      if(current)return async()=>{try{await io.unlink(file).catch(absent);}finally{await handle.close();}};
     }
+    return null;
   }
   // Linux abstract sockets are local to the kernel and disappear on exit.
   const parent=await io.realpath(path.dirname(lock));
@@ -151,7 +166,7 @@ async function removeLockDirectory(lock, io) {
 }
 
 async function canReclaimOwner(file, io) {
-  if(!await ownerGone(file))return false;
+  if(!await ownerGone(file,io))return false;
   if(process.platform!=='win32')return true;
   // A shared read fails while the previous updater has the file open without
   // sharing. Keep the old owner files until ours is in place.
@@ -170,7 +185,8 @@ async function tryUpdateLock(lock, role, log, io) {
   if(!unlock)return {busy:'owner'};
   let keep=false;
   try {
-    for(;;) {
+    for(let attempt=0;attempt<lockAttempts;attempt++) {
+      if(attempt>=4)await sleep(5);
       let created=true, directory, owners=[];
       try{await io.mkdir(lock);}catch(error){if(error.code!=='EEXIST')throw error;created=false;}
       if(!created) {
@@ -214,6 +230,7 @@ async function tryUpdateLock(lock, role, log, io) {
       keep=true;
       return {held};
     }
+    return {busy:'owner'};
   } finally {if(!keep)await unlock();}
 }
 

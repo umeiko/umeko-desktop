@@ -916,6 +916,122 @@ console.log('held');setInterval(()=>{},1000);`;
   assert.deepEqual(await fs.readdir(base),[]);
 });
 
+const lockFsError = code=>Object.assign(Error(code),{code});
+
+test('a leftover update lock guard is reclaimed',{skip:process.platform==='linux'},async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const guard=lock+'.guard';
+  await fs.writeFile(guard,'leftover');
+  const {held}=await acquireUpdateLock(lock,'test');
+  assert.ok(held);
+  await held.release();
+  assert.deepEqual(await fs.readdir(base),[]);
+  if(process.platform==='darwin') {
+    const {held:next}=await acquireUpdateLock(lock,'test');
+    assert.ok(next);
+    await fs.unlink(guard);
+    await next.release();
+    assert.deepEqual(await fs.readdir(base),[]);
+  }
+});
+
+test('a delete-pending update guard that still exists is busy',{skip:process.platform!=='win32'},async t=>{
+  const {lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  await fs.writeFile(guard,'pending');
+  const io={...fs,async open(file,...args) {
+    if(file===guard)throw lockFsError('EPERM');
+    return fs.open(file,...args);
+  }};
+  assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:io}),{busy:'owner'});
+});
+
+test('an update guard that vanished after access denial is reopened',{skip:process.platform!=='win32'},async t=>{
+  const {base,lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  let opens=0;
+  const io={...fs,async open(file,...args) {
+    if(file===guard && ++opens===1)throw lockFsError('EACCES');
+    return fs.open(file,...args);
+  }};
+  const {held}=await acquireUpdateLock(lock,'test',{fs:io});
+  assert.ok(held);
+  await held.release();
+  assert.equal(opens,2);
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+test('persistent update guard access denial is reported',{skip:process.platform!=='win32'},async t=>{
+  const {lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  let opens=0;
+  const io={...fs,async open(file,...args) {
+    if(file===guard){opens++;throw lockFsError('EACCES');}
+    return fs.open(file,...args);
+  }};
+  await assert.rejects(acquireUpdateLock(lock,'test',{fs:io}),{code:'EACCES'});
+  assert.equal(opens,2);
+});
+
+test('continuous update lock changes yield the guard and honor the wait budget',{timeout:5000},async t=>{
+  const {lock}=await expiredUpdateLock(t);
+  let reads=0;
+  const io={...fs,async lstat(file,...args) {
+    const stat=await fs.lstat(file,...args);
+    if(file!==lock)return stat;
+    if(++reads>160)throw Error('update lock never yielded');
+    return {dev:stat.dev,ino:stat.ino,birthtimeNs:stat.birthtimeNs,isDirectory:()=>true,
+      mtimeMs:stat.mtimeMs,mtimeNs:stat.mtimeNs+BigInt(reads)};
+  }};
+  let started=performance.now();
+  assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:io}),{busy:'owner'});
+  assert.ok(performance.now()-started<600);
+  assert.ok(reads>10 && reads<=32,String(reads));
+
+  const script=`const {acquireUpdateLock}=await import(process.argv[1]);
+const {held}=await acquireUpdateLock(process.argv[2],'next',{wait:700});
+if(!held)throw Error('guard was not yielded');
+console.log('held');
+await new Promise(resolve=>process.stdin.once('data',resolve));
+process.stdin.pause();
+await held.release();`;
+  let waits=0, child, childHeld, exited, heldBetweenAttempts=false;
+  t.after(()=>{if(child?.exitCode===null && child.signalCode===null)child.kill();});
+  started=performance.now();
+  const result=await acquireUpdateLock(lock,'test',{wait:1000,fs:io,onWait:reason=>{
+    assert.equal(reason,'owner');
+    waits++;
+    child=spawn(process.execPath,['--input-type=module','-e',script,cleanupModule.href,lock],{windowsHide:true});
+    exited=once(child,'exit');
+    childHeld=Promise.race([once(child.stdout,'data').then(([chunk])=>{
+      const state=chunk.toString().trim();
+      heldBetweenAttempts=state==='held';
+      return state;
+    }),
+      exited.then(([code])=>`exit ${code}`)]);
+  }});
+  const elapsed=performance.now()-started;
+  assert.deepEqual(result,{busy:'owner'});
+  assert.equal(waits,1);
+  assert.ok(elapsed>=990 && elapsed<1550,String(elapsed));
+  assert.ok(heldBetweenAttempts);
+  assert.equal(await childHeld,'held');
+  child.stdin.end('release');
+  assert.equal((await exited)[0],0);
+
+  if(process.platform==='darwin') {
+    let guardReads=0;
+    const mismatchedGuard={...fs,async lstat(file,...args) {
+      const stat=await fs.lstat(file,...args);
+      if(file!==lock+'.guard')return stat;
+      if(++guardReads>20)throw Error('macOS update guard never yielded');
+      return {dev:stat.dev,ino:stat.ino+1n};
+    }};
+    assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:mismatchedGuard}),{busy:'owner'});
+    assert.ok(guardReads>5 && guardReads<=16,String(guardReads));
+    const {held}=await acquireUpdateLock(lock,'test');
+    assert.ok(held);
+    await held.release();
+  }
+});
+
 test('the installer waits for a startup cleanup that still holds the lock, then installs',async t=>{
   const f=await fixture(t,zip(entries())), holder=await lockHolder(t,lockOf(f.job.installDir));
   const started=Date.now();
