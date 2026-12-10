@@ -94,6 +94,11 @@ jobs:
       - name: Test the Rust umeko-core text engine
         run: cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
 
+      - name: Build and test the Rust transcript worker
+        run: |
+          cargo test --locked --manifest-path native/transcript-worker/Cargo.toml --target-dir build/transcript-worker/target
+          .venv/bin/python scripts/build-transcript-worker.py
+
       - name: Package optional CodeArts provider
         run: .venv/bin/python scripts/package-codearts-provider.py
 
@@ -261,6 +266,12 @@ jobs:
         run: |
           cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
           python scripts/build-umeko-core.py
+
+      - name: Async transcript worker
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path native/transcript-worker/Cargo.toml --target-dir build/transcript-worker/target
+          python scripts/build-transcript-worker.py
 
       - name: Native platform regressions
         shell: bash
