@@ -22,12 +22,18 @@ OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
 DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
+DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
 
 
 def _diagnostic(event):
-    if target := os.environ.get('UMEKO_DIAGNOSTICS'):
+    if target := os.environ.get(DIAGNOSTIC_LOG_ENV):
         with suppress(OSError), open(target, 'a', encoding='utf-8') as log:
             log.write(f'local-capabilities timestamp_ms={time_ns() // 1_000_000} {event}\n')
+
+
+def _trace_job_done(name, result):
+    if name.startswith('local-capabilities:'):
+        _diagnostic(f'job_done_emitted token={name} ok={result["ok"]}')
 
 
 def _invalid_response(operation, returncode):
@@ -156,6 +162,9 @@ class LocalCapabilities(QObject):
         self._legacy_scan_running = False
         self._legacy_scan_next = None
         self.refreshRequested.connect(self._refresh_after_prepare)
+        if os.environ.get(DIAGNOSTIC_LOG_ENV):
+            # This observer runs in the emitting thread and only records diagnostics.
+            self.b.jobDone.connect(_trace_job_done, Qt.ConnectionType.DirectConnection)
         self.b.jobDone.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self._legacyScanDone.connect(self._finish_legacy_scan, Qt.ConnectionType.QueuedConnection)
         QTimer.singleShot(0, self.refresh)
@@ -491,9 +500,12 @@ class LocalCapabilities(QObject):
     @Slot(str, 'QVariantMap')
     @Slot(str, object)
     def _complete(self, name, result):
-        if not self._pending or name != self._pending[0]:
+        if not name.startswith('local-capabilities:'):
             return
         _diagnostic(f'completion_received token={name}')
+        if not self._pending or name != self._pending[0]:
+            _diagnostic(f'completion_ignored token={name}')
+            return
         snapshot = None
         try:
             if result['ok']:

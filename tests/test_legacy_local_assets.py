@@ -45,6 +45,12 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             return {'tts-engine': {'engine': f'fixture-{len(calls)}'}}
 
         with TemporaryDirectory() as directory, patch('app.local_capabilities.scan_generation_assets', scan):
+            startup_log = Path(directory) / 'startup.log'
+            diagnostic = Path(directory) / 'capabilities.log'
+            self.enterContext(patch.dict('os.environ', {
+                'UMEKO_DIAGNOSTICS': str(startup_log),
+                'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS': str(diagnostic),
+            }))
             host = Host()
             host.store = SimpleNamespace(directory=Path(directory),
                                          data={'providers': [], 'multimodal': {}})
@@ -76,6 +82,10 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 wait_for(lambda: not manager.busy)
                 self.assertIn('KeyError', manager.error)
                 self.assertEqual(manager.rows[0]['id'], 'tts-engine')
+                log = diagnostic.read_text(encoding='utf-8')
+                self.assertIn('completion_failed type=KeyError', log)
+                self.assertLess(log.index('job_done_emitted'), log.index('completion_received'))
+                self.assertFalse(startup_log.exists())
             finally:
                 release.set()
                 host._closing = True
