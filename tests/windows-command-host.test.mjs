@@ -29,7 +29,7 @@ async function workspace(t) {
   const cwd = await mkdtemp(join(tmpdir(), "umeko-command-host-"));
   t.after(async () => {
     await closeCommandHost();
-    await rm(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   return cwd;
 }
@@ -77,7 +77,7 @@ test("Windows command host is shared by nine managers and stopping one leaves th
   })));
   t.after(async () => {
     await Promise.allSettled(managers.map(manager => manager.dispose()));
-    await Promise.all(managers.map(manager => rm(manager.directory, { recursive: true, force: true })));
+    await Promise.all(managers.map(manager => rm(manager.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
   });
   const jobs = await Promise.all(managers.map(manager => manager.start({
     shellConfig: { shell: python, args: ["-c"] }, command: processTree,
