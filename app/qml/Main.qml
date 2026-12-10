@@ -460,7 +460,8 @@ ApplicationWindow {
             if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (window.page === "settings") window.page = "chat"
-            else modelPopup.close()
+            else if (modelPopup.visible) modelPopup.close()
+            else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }

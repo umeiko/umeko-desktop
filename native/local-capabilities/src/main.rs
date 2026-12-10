@@ -18,11 +18,16 @@ use tempfile::Builder;
 
 const CATALOG: &str = include_str!("../catalog.json");
 const MAX_METADATA: u64 = 8 * 1024 * 1024;
+const BF16_PARTS: [&str; 2] = ["image-bf16-part1", "image-bf16-part2"];
 
 #[derive(Deserialize)]
 struct Catalog {
     schema: u32,
     assets: Vec<Asset>,
+    #[serde(default, rename = "previousAssets")]
+    previous_assets: Vec<Asset>,
+    #[serde(rename = "imageBf16Model")]
+    image_bf16_model: Option<FileInfo>,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +250,80 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
+    fn list(&self, catalog: &Catalog) -> Result<Vec<Value>> {
+        let mut rows = catalog
+            .assets
+            .iter()
+            .map(|asset| self.row(asset))
+            .collect::<Result<Vec<_>>>()?;
+        for asset in &catalog.previous_assets {
+            // These versions remain usable by existing accounts. They are not
+            // candidates for new downloads, imports, or removals.
+            if let Ok(previous) = self.row(asset)
+                && let Some(paths) = previous.get("paths")
+                && let Some(current) = rows.iter_mut().find(|row| row["id"] == asset.id)
+            {
+                current["previousPaths"][asset.version.as_str()] = paths.clone();
+            }
+        }
+        if let Ok(model) = self.bf16_view(catalog, false)
+            && let Some(row) = rows.iter_mut().find(|row| row["id"] == BF16_PARTS[1])
+        {
+            row["paths"]["model"] = json!(model);
+        }
+        Ok(rows)
+    }
+
+    fn bf16_view(&self, catalog: &Catalog, assemble: bool) -> Result<PathBuf> {
+        let expected = catalog
+            .image_bf16_model
+            .as_ref()
+            .context("BF16 model is unavailable")?;
+        let mut parts = Vec::with_capacity(BF16_PARTS.len());
+        let mut folder = PathBuf::new();
+        for identifier in BF16_PARTS {
+            let asset = catalog
+                .assets
+                .iter()
+                .find(|asset| asset.id == identifier)
+                .context("BF16 model part is unavailable")?;
+            let (platform, source) = self
+                .variant(asset)
+                .context("BF16 model part is unsupported")?;
+            self.installed(asset, platform, source)?;
+            folder = self.folder(asset, platform);
+            parts.push(folder.join(portable_path(
+                source.paths.get("part").context("Missing BF16 part path")?,
+            )?));
+        }
+        let model = folder.join("haidass-bf16.himg");
+        checked_path(self.root, &model)?;
+        if !assemble {
+            if model.is_file() && model.metadata()?.len() == expected.bytes {
+                return Ok(model);
+            }
+            bail!("BF16 model has not been assembled");
+        }
+        let _lock = lock_directory(folder.parent().context("Missing BF16 asset folder")?)?;
+        if model.is_file() {
+            if archive::verify_file(&model, expected).is_ok() {
+                return Ok(model);
+            }
+            fs::remove_file(&model)?;
+        }
+        // The published ZIPs contain consecutive sections of one HIMG file.
+        // Verify the complete file before publishing it to the Provider.
+        let mut output = Builder::new().prefix(".bf16-model-").tempfile_in(&folder)?;
+        let input = File::open(&parts[0])?.chain(File::open(&parts[1])?);
+        let actual = copy_hashed(input, &mut output, expected.bytes)?;
+        if actual.bytes != expected.bytes || actual.sha256 != expected.sha256 {
+            bail!("Assembled BF16 model checksum mismatch");
+        }
+        output.as_file().sync_all()?;
+        output.persist(&model)?;
+        Ok(model)
+    }
+
     fn variant<'a>(&self, asset: &'a Asset) -> Option<(&'a str, &'a Source)> {
         asset
             .variants
@@ -590,6 +669,15 @@ impl Store<'_> {
         let _lock = lock_directory(folder.parent().unwrap())?;
         self.installed_record(asset, platform, source)?;
 
+        if asset.id == BF16_PARTS[0]
+            && let Ok(model) = self.bf16_view(catalog, false)
+        {
+            let _model_lock = lock_directory(model.parent().unwrap().parent().unwrap())?;
+            if model.is_file() {
+                fs::remove_file(model).context("Could not remove assembled BF16 model")?;
+            }
+        }
+
         let views = self.root.join("weights").join(".tts-runtime");
         let views_lock = if asset.capability == "speech-output" && asset.kind == "weights" {
             checked_path(self.root, &views)?;
@@ -816,14 +904,11 @@ fn run(request: Request) -> Result<Value> {
                     fs::create_dir_all(path)?;
                 }
             }
-            let rows: Vec<_> = catalog
-                .assets
-                .iter()
-                .map(|asset| store.row(asset))
-                .collect::<Result<_>>()?;
+            let rows = store.list(&catalog)?;
             Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
         }
         "tts-view" => store.tts_view(&catalog, &request.id),
+        "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
         "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
             let asset = catalog
                 .assets
@@ -866,9 +951,24 @@ mod tests {
     #[test]
     fn catalog_pins_versioned_release_assets() -> Result<()> {
         let catalog: Catalog = serde_json::from_str(CATALOG)?;
-        let mut ids = BTreeSet::new();
-        for asset in catalog.assets {
-            assert!(ids.insert(asset.id.clone()), "duplicate {}", asset.id);
+        let ids: BTreeSet<_> = catalog
+            .assets
+            .iter()
+            .map(|asset| asset.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), catalog.assets.len(), "duplicate active asset ID");
+        let mut versions = BTreeSet::new();
+        for asset in catalog.assets.iter().chain(&catalog.previous_assets) {
+            assert!(
+                ids.contains(asset.id.as_str()),
+                "no active asset for {}",
+                asset.id
+            );
+            assert!(
+                versions.insert((&asset.id, &asset.version)),
+                "duplicate version of {}",
+                asset.id
+            );
             assert!(matches!(asset.kind.as_str(), "engines" | "weights"));
             assert_eq!(asset.version.split('.').count(), 3);
             for source in asset.variants.values() {
@@ -895,6 +995,99 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn list_includes_validated_paths_to_previous_versions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let input = root.join("old-model.bin");
+        fs::write(&input, b"old model")?;
+        let info = copy_hashed(File::open(&input)?, io::sink(), 100)?;
+        let old = json!({
+            "id": "image-test", "capability": "image-q8", "kind": "weights",
+            "version": "0.1.0", "names": ["模型", "Model"],
+            "variants": {"all": {
+                "url": "https://github.com/Haidass/Haidass_rs/releases/download/v1/old-model.bin",
+                "sha256": info.sha256, "bytes": info.bytes, "format": "file",
+                "paths": {"model": "old-model.bin"}
+            }}
+        });
+        let mut current = old.clone();
+        current["version"] = json!("0.2.0");
+        let catalog: Catalog = serde_json::from_value(json!({
+            "schema": 1, "assets": [current], "previousAssets": [old]
+        }))?;
+        let request = serde_json::from_value(json!({
+            "operation": "import", "root": root, "resources": root,
+            "id": "image-test", "path": input
+        }))?;
+        let store = Store {
+            root,
+            resources: root,
+            platform: platform(),
+        };
+        let installed = store.install(&catalog.previous_assets[0], &request)?;
+        let rows = store.list(&catalog)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["version"], "0.2.0");
+        assert_eq!(rows[0]["state"], "missing");
+        assert_eq!(rows[0]["previousPaths"]["0.1.0"], installed["paths"]);
+        fs::write(installed["paths"]["model"].as_str().unwrap(), b"short")?;
+        assert!(store.list(&catalog)?[0].get("previousPaths").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn bf16_view_checks_joined_model_and_clears_it_when_a_part_is_removed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resources = tempfile::tempdir()?;
+        let store = Store {
+            root: root.path(),
+            resources: resources.path(),
+            platform: platform(),
+        };
+        let mut assets = Vec::new();
+        for (part, contents) in BF16_PARTS
+            .into_iter()
+            .zip([b"HIMG".as_slice(), b"0001".as_slice()])
+        {
+            let path = resources.path().join(part);
+            fs::write(&path, contents)?;
+            let digest = copy_hashed(contents, io::sink(), contents.len() as u64)?;
+            let asset = serde_json::from_value(json!({
+                "id": part, "capability": "image-bf16", "kind": "weights", "version": "0.2.0",
+                "names": [part, part], "variants": {"all": {
+                    "url": format!("https://github.com/fixture/{part}"), "sha256": digest.sha256,
+                    "bytes": digest.bytes, "format": "file", "paths": {"part": part}
+                }}
+            }))?;
+            let request = serde_json::from_value(json!({"operation":"import", "root":root.path(),
+                "resources":resources.path(), "id":part, "path":path}))?;
+            store.install(&asset, &request)?;
+            assets.push(asset);
+        }
+        let expected = copy_hashed(b"HIMG0001".as_slice(), io::sink(), 8)?;
+        let mut catalog = Catalog {
+            schema: 1,
+            assets,
+            previous_assets: vec![],
+            image_bf16_model: Some(expected),
+        };
+        assert!(store.bf16_view(&catalog, false).is_err());
+        let model = store.bf16_view(&catalog, true)?;
+        assert_eq!(fs::read(&model)?, b"HIMG0001");
+        assert_eq!(store.list(&catalog)?[1]["paths"]["model"], json!(model));
+        fs::write(&model, b"bad data")?;
+        catalog.image_bf16_model.as_mut().unwrap().sha256 = "0".repeat(64);
+        assert!(store.bf16_view(&catalog, true).is_err());
+        assert!(!model.exists());
+        catalog.image_bf16_model = Some(copy_hashed(b"HIMG0001".as_slice(), io::sink(), 8)?);
+        store.bf16_view(&catalog, true)?;
+        store.remove(&catalog, &catalog.assets[0])?;
+        assert!(!model.exists());
+        assert!(store.bf16_view(&catalog, true).is_err());
         Ok(())
     }
 
@@ -945,6 +1138,8 @@ mod tests {
         let catalog = Catalog {
             schema: 1,
             assets: vec![],
+            previous_assets: vec![],
+            image_bf16_model: None,
         };
         fs::write(&input, b"wrong model")?;
         assert!(store.install(&asset, &request).is_err());
@@ -1025,7 +1220,10 @@ mod tests {
         fs::create_dir_all(&frameworks)?;
         fs::create_dir_all(&skill_dir)?;
         fs::write(skill_dir.join("SKILL.md"), "# slides")?;
-        symlink("../Resources/cowork-skills", frameworks.join("cowork-skills"))?;
+        symlink(
+            "../Resources/cowork-skills",
+            frameworks.join("cowork-skills"),
+        )?;
 
         let outside = tmp.path().join("outside");
         fs::create_dir_all(&outside)?;
@@ -1033,7 +1231,10 @@ mod tests {
         symlink(&outside, frameworks.join("escaped"))?;
 
         let bundled = BTreeMap::from([
-            ("skill".into(), "cowork-skills/frontend-slides/SKILL.md".into()),
+            (
+                "skill".into(),
+                "cowork-skills/frontend-slides/SKILL.md".into(),
+            ),
             ("engine".into(), "cowork-skills/frontend-slides".into()),
         ]);
         let resolved = bundled_path_map(&frameworks, &bundled)?;

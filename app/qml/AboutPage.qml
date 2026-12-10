@@ -74,7 +74,7 @@ Column {
                 BusyIndicator { visible: root.about.busy; running: visible; implicitWidth: 22; implicitHeight: 22 }
                 ActionButton { objectName: "checkAppUpdatesButton"; text: root.about.busy ? I18n.t("检查中…") : I18n.t("检查更新"); glyph: "refresh"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.checkUpdates() }
             }
-            Text { font.family: Theme.fontFamily; objectName: "appUpdateStatus"; Layout.fillWidth: true; text: I18n.t(root.about.release.message) || I18n.t("检查 GitHub 上的最新正式发布版本。"); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.about.release.state === "error" ? Theme.danger : root.about.release.state === "available" ? Theme.accent : Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; objectName: "appUpdateStatus"; Layout.fillWidth: true; text: I18n.t(root.about.release.message) || (root.about.updateChannel === "custom" ? I18n.t("检查第三方更新通道的最新版本。") : I18n.t("检查 GitHub 上的最新正式发布版本。")); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.about.release.state === "error" ? Theme.danger : root.about.release.state === "available" ? Theme.accent : Theme.ink; font.pixelSize: Theme.font(12, visible) }
             Text { font.family: Theme.fontFamily; visible: root.about.checkedAt !== ""; text: I18n.t("上次检查：") + root.about.checkedAt; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
             Text { font.family: Theme.fontFamily; objectName: "appDownloadStatus"; Layout.fillWidth: true; visible: !!root.about.download.state; text: I18n.t(root.about.download.message) + (root.about.download.state === "downloading" ? " " + (root.about.download.progress || 0) + "%" : root.about.download.state === "ready" ? " · " + root.about.download.path : ""); color: root.about.download.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
             Text { font.family: Theme.fontFamily;
@@ -108,7 +108,7 @@ Column {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                ActionButton { objectName: "openAppReleasesButton"; text: I18n.t("查看发布页"); glyph: "external-link"; onClicked: root.about.openReleases() }
+                ActionButton { objectName: "openAppReleasesButton"; visible: root.about.updateChannel !== "custom" || !!(root.about.release.url || root.about.customChannelUrl); text: root.about.updateChannel === "custom" ? I18n.t("打开通道地址") : I18n.t("查看发布页"); glyph: "external-link"; onClicked: root.about.openReleases() }
                 ActionButton { objectName: "downloadAppUpdateButton"; visible: !!root.about.release.asset && root.about.download.state !== "ready"; text: I18n.t(root.about.download.state === "paused" || root.about.download.resumable ? "继续下载" : "下载更新"); glyph: "download"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.downloadUpdate() }
                 ActionButton { objectName: "installAppUpdateButton"; visible: root.about.download.state === "ready"; text: I18n.t("安装新版本"); glyph: "refresh"; primary: true; enabled: !root.about.busy; onClicked: installConfirmation.open() }
                 ActionButton { objectName: "cancelAppDownloadButton"; visible: root.transferring; text: I18n.t("暂停下载"); onClicked: root.about.cancelUpdate() }

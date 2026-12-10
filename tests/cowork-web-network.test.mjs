@@ -393,3 +393,33 @@ test("commerce and semantic-ID queries use paper search and ignore single-word m
   }});
   assert.deepEqual(result.results.map(row => row.title), [title]);
 });
+
+test("proxy failures name the hop that failed", async t => {
+  const target = "https://docs.corp.test/page";
+  const lookupHost = async () => [{address:"1.1.1.1", family:4}];
+  const closed = http.createServer();
+  const closedPort = await listen(t, closed);
+  await new Promise(resolve => closed.close(resolve));
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://user:fixture-password@127.0.0.1:${closedPort}`, mode:"system"})}),
+  error => error.stage === "proxy" && error.code === "ECONNREFUSED"
+    && error.message === `Could not connect to the proxy at 127.0.0.1:${closedPort} (ECONNREFUSED). Check that the proxy program is running`);
+
+  const refusing = http.createServer();
+  refusing.on("connect", (_req, socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+  const refusingPort = await listen(t, refusing);
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://127.0.0.1:${refusingPort}`, mode:"system"})}),
+  {stage:"proxy", code:"PROXY_HTTP_502", message:"The proxy could not establish a connection to the target (HTTP 502)"});
+
+  const silent = http.createServer();
+  silent.on("connect", () => {});
+  const silentPort = await listen(t, silent);
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:`http://127.0.0.1:${silentPort}`, mode:"system"})}),
+  {stage:"proxy", code:"ETIMEDOUT", message:`The proxy at 127.0.0.1:${silentPort} did not connect to the target within 7 seconds`});
+
+  await assert.rejects(downloadCoworkPage(target, {lookupHost,
+    resolveRoute:async () => ({proxy:"http://[not-a-host", mode:"manual"})}),
+  {stage:"proxy", code:"PROXY_URL", message:"The proxy address is not a valid URL. Check the proxy in Cowork network settings"});
+});

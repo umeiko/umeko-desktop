@@ -245,7 +245,16 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             host._closing = False
             manager._finish_legacy_scan(scan_generation_assets(profile, host.providerPlugins, accounts, snapshot))
             self.assertEqual({row['id']: row['legacyPaths'] for row in manager.rows}, expected)
-            self.assertEqual({row['state'] for row in manager.providerRows}, {'legacy'})
+            updated = {**snapshot, 'assets': [
+                dict(row, version='0.5.0' if row['kind'] == 'engines' else '0.2.0')
+                if row['capability'] == 'image-q8' else row for row in snapshot['assets']
+            ]}
+            self.assertEqual(scan_generation_assets(profile, host.providerPlugins, accounts, updated),
+                             {identifier: paths for identifier, paths in expected.items()
+                              if not identifier.startswith('image-q8-')})
+            self.assertEqual({row['id']: row['state'] for row in manager.providerRows}, {
+                'speech-input': 'legacy', 'speech-output': 'legacy', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
+            })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])
             self.assertFalse(target.exists())

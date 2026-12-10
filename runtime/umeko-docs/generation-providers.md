@@ -79,6 +79,6 @@
 
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
-- `image-q8` 对应 Haidass Image Q8，模型 ID 为 `haidass-image-q8`。引擎和两份权重可以分别下载或导入。
+- Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。
 
 点击输入框中的禁用麦克风，再点「让 Umeko 帮你部署」，会填入准备本地 ASR 的草稿。用户发送后，Agent 调用 `localCapabilities.installProvider` 安装 `speech-input`，待桌面任务空闲后应用供应商配置。用 `jobs.get` 看安装结果，并用 `generation.get` 核对语音输入开关。

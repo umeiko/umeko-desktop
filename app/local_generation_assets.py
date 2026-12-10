@@ -8,7 +8,16 @@ from umeko_provider_sdk import ProviderError
 
 ASR = 'haidass-asr'
 IMAGE = 'haidass-image-q8'
+IMAGE_BF16 = 'haidass-image-bf16'
+IMAGE_CAPABILITIES = {IMAGE: 'image-q8', IMAGE_BF16: 'image-bf16'}
 TTS = 'umeko-tts-provider'
+IMAGE_ASSET_VERSIONS = {
+    '0.1.1': ('0.1.0', '0.1.0'),
+    '0.1.2': ('0.1.0', '0.1.0'),
+    '0.1.3': ('0.1.0', '0.1.0'),
+    '0.2.0': ('0.5.0', '0.2.0'),
+}
+IMAGE_BF16_ASSET_VERSIONS = {'0.4.0': ('0.5.0', '0.2.0')}
 _tts_paths = ContextVar('umeko_tts_asset_paths', default=None)
 
 
@@ -55,6 +64,9 @@ class ManagedImageWeights:
     def archive_dir(self, value):
         return self.original.archive_dir(value)
 
+    def status(self, zh, en):
+        self.original.status(zh, en)
+
     def path(self, asset):
         return self.files[asset['model']]
 
@@ -75,7 +87,7 @@ class ManagedGeneration:
         self._image_lock = Lock()
 
     @contextmanager
-    def use(self, plugin, version, client, credentials, parameters):
+    def use(self, plugin, version, client, credentials, parameters, *, managed=False):
         if plugin == TTS:
             selected = {}
             engine = self.assets.paths('tts-engine').get('engine')
@@ -92,16 +104,22 @@ class ManagedGeneration:
             finally:
                 _tts_paths.reset(token)
             return
-        if plugin != IMAGE or version not in ('0.1.1', '0.1.2', '0.1.3') or not (
+        versions = IMAGE_BF16_ASSET_VERSIONS if plugin == IMAGE_BF16 else IMAGE_ASSET_VERSIONS
+        if plugin not in IMAGE_CAPABILITIES or version not in versions or not (
             hasattr(client, 'weights') and callable(getattr(client, 'engine', None))
         ):
             yield
             return
+        engine_version, weights_version = versions[version]
+        capability = IMAGE_CAPABILITIES[plugin]
+        main_asset = 'image-bf16-part2' if plugin == IMAGE_BF16 else 'image-q8-main'
         with self._image_lock:
-            engine = self.assets.paths('image-q8-engine').get('engine')
-            main = self.assets.paths('image-q8-main').get('model')
-            writing = self.assets.paths('image-q8-writing').get('model')
-            if not (main and writing) or credentials.get('archive_dir'):
+            engine = self.assets.paths(f'{capability}-engine', version=engine_version).get('engine')
+            main = self.assets.paths(main_asset, version=weights_version).get('model')
+            writing = self.assets.paths(f'{capability}-writing', version=weights_version).get('model')
+            if not (main and writing) or (credentials.get('archive_dir') and not managed):
+                if managed and plugin == IMAGE_BF16:
+                    raise ProviderError('MODEL_NOT_READY: Managed BF16 image weights are missing')
                 yield
                 return
             original_weights, original_engine = client.weights, client.engine

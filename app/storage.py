@@ -121,6 +121,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
+    "update": {"channel": "release", "customUrl": ""},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3},
 }
 
@@ -158,6 +159,12 @@ class Store:
             saved_server = saved.get("server", {})
             self.data["server"] = {**copy.deepcopy(DEFAULTS["server"]), **saved_server}
             self.data["agent"] = {**copy.deepcopy(DEFAULTS["agent"]), **saved.get("agent", {})}
+            upd = saved.get("update", {})
+            self.data["update"] = {**copy.deepcopy(DEFAULTS["update"]), **(upd if isinstance(upd, dict) else {})}
+            if self.data["update"].get("channel") not in ("release", "custom"):
+                self.data["update"]["channel"] = "release"
+            if not isinstance(self.data["update"].get("customUrl"), str):
+                self.data["update"]["customUrl"] = ""
             ui = saved.get("ui", {})
             self.data["ui"] = {**DEFAULTS["ui"], **(ui if isinstance(ui, dict) else {})}
             width = self.data["ui"]["sidebarWidth"]
