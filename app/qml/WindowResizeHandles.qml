@@ -5,10 +5,11 @@ Item {
     id: root
     objectName: "windowResizeHandles"
     required property var targetWindow
+    property bool active: true
     readonly property int edgeSize: 10
     readonly property int cornerSize: 30
     readonly property int cornerDepth: 12
-    enabled: targetWindow.visibility !== Window.Maximized && targetWindow.visibility !== Window.FullScreen
+    enabled: active && targetWindow.visibility !== Window.Maximized && targetWindow.visibility !== Window.FullScreen
 
     // Disjoint corner and edge regions keep diagonal drags from hitting a single edge.
     Repeater {

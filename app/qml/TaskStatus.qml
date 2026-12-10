@@ -5,10 +5,14 @@ Item {
     property var status: ({})
     property bool compact: false
     property bool iconOnly: false
+    property bool boldIcons: false
     property bool unread: false
     readonly property string state: status.state || ""
     readonly property bool live: state === "running" || state === "stopping"
+    readonly property bool finished: state === "finished"
+    readonly property bool stopped: state === "stopped"
     readonly property bool failed: state === "failed" || state === "stop_failed" || state === "stop_timed_out"
+    readonly property bool boldGlyph: boldIcons && (finished || stopped || failed)
     readonly property string stopLabel: ({stop_requested: "正在停止（已请求）", stopping: "正在清理进程"})[status.stopStage] || "正在停止"
     readonly property string runningLabel: !compact && status.waitingSubagent ? "正在等待 subagent 结果" : "运行中"
     readonly property string label: I18n.t(({running: runningLabel, stopping: stopLabel, finished: "已完成", failed: "失败", stopped: "已停止", stop_failed: "停止清理失败", stop_timed_out: "停止清理超时", unread: "未读"})[state] || "")
@@ -16,8 +20,10 @@ Item {
     readonly property int seconds: Math.max(0, Math.floor(live && status.startedAt ? (clock - status.startedAt) / 1000 : status.elapsed || 0))
     readonly property string duration: seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s"
     readonly property string text: label + (unread && state !== "unread" ? " · " + I18n.t("未读") : "") + (!compact && (live || typeof status.elapsed === "number") ? " · " + duration : "")
-    readonly property color tint: failed ? Theme.danger : live || unread ? Theme.accent : Theme.muted
-    readonly property real fullWidth: Theme.icon(13) + statusRow.spacing + statusLabel.implicitWidth
+    readonly property color tint: boldIcons && finished ? (Theme.dark ? "#4ade80" : "#16a34a")
+                                : boldIcons && (stopped || failed) ? (Theme.dark ? "#f87171" : "#dc2626")
+                                : failed ? Theme.danger : live || unread ? Theme.accent : Theme.muted
+    readonly property real fullWidth: Theme.icon(boldGlyph ? 14 : 13) + statusRow.spacing + statusLabel.implicitWidth
     implicitWidth: statusRow.implicitWidth
     implicitHeight: Theme.control(24)
     visible: state.length > 0
@@ -26,7 +32,16 @@ Item {
     Row {
         id: statusRow; spacing: 6; anchors.verticalCenter: parent.verticalCenter
         ActivitySpinner { objectName: "taskStatusSpinner"; visible: root.live; running: visible; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter; color: root.tint }
-        Glyph { objectName: "taskStatusIcon"; visible: !root.live; name: root.state === "finished" ? "check" : root.failed ? "x" : root.state === "unread" ? "chat" : "stop"; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter; color: root.tint }
+        Glyph {
+            objectName: "taskStatusIcon"
+            visible: !root.live
+            name: root.finished ? "check" : root.failed ? "x" : root.state === "unread" ? "chat" : "stop"
+            sourceName: root.boldGlyph ? name + "-bold" : ""
+            width: Theme.icon(root.boldGlyph ? 14 : 13); height: width
+            anchors.verticalCenter: parent.verticalCenter
+            color: root.tint
+            opacity: root.boldGlyph ? 1 : (enabled ? 0.9 : 0.4)
+        }
         Text {
             id: statusLabel; objectName: "taskStatusText"
             visible: !root.iconOnly

@@ -1623,6 +1623,8 @@ var strings = {
   "暂时无法打开所选聊天，请重试": "Unable to open this conversation. Please try again.",
   "更新内核": "Update engine",
   "更新包及完整说明在 GitHub 发布页查看。": "Find packages and complete release notes on GitHub.",
+  "全屏": "Full Screen",
+  "退出全屏": "Exit Full Screen",
   "最大化": "Maximize",
   "最小化": "Minimize",
   "最近活跃": "Last active",

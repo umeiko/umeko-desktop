@@ -84,7 +84,7 @@ FocusScope {
         }
     }
     RowLayout {
-        id: header; x: 12; y: 19; width: parent.width - 24; height: Theme.control(30); spacing: 1
+        id: header; x: 12; y: 10; width: parent.width - 24; height: Theme.control(30); spacing: 1
         SearchAction { objectName: "searchBackButton"; glyph: "arrow-left"; hint: I18n.t("返回并清空搜索"); onClicked: { root.reset(); root.backRequested() } }
         Text { font.family: Theme.fontFamily; text: I18n.t("搜索"); color: Theme.ink; font.pixelSize: Theme.font(11, visible); Layout.fillWidth: true; elide: Text.ElideRight; leftPadding: 5 }
         SearchAction { objectName: "searchRefreshButton"; glyph: root.service.busy ? "stop" : "refresh-cw"; hint: root.service.busy ? I18n.t("停止搜索") : I18n.t("重新搜索"); onClicked: root.service.busy ? root.service.cancel() : root.execute() }

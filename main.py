@@ -135,6 +135,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.window_chrome import NativeWindowChrome
     from app.quick_wake import QuickWake
     quick_wake = QuickWake(controller)
     engine.rootContext().setContextProperty("quickWake", quick_wake)
@@ -150,6 +151,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     if not engine.rootObjects():
         controller.close()
         raise RuntimeError("QML 界面加载失败")
+    controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
     app.aboutToQuit.connect(controller.close)

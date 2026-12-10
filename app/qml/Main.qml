@@ -24,6 +24,8 @@ ApplicationWindow {
     title: "Umeko"
     font.family: Theme.fontFamily
     color: Theme.bg
+    readonly property bool macChromeLayout: Qt.platform.os === "osx"
+    readonly property int titleBarHeight: Math.max(38, Theme.control(38))
     flags: Qt.Window | Qt.FramelessWindowHint
     // Formula images follow the reply text colour, font and screen scale.
     readonly property var mathStyle: [String(Theme.ink), Theme.fontFamily, Theme.font(13), Screen.devicePixelRatio]
@@ -541,6 +543,144 @@ ApplicationWindow {
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
 
+    Item {
+        id: header
+        objectName: "windowTopBar"
+        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+        height: window.titleBarHeight
+        z: 20
+
+        Rectangle { anchors.fill: parent; color: Theme.bg }
+        Rectangle {
+            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+            width: sidebar.width; visible: width > 0.5; color: Theme.sidebar
+            Rectangle { width: 1; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; color: Theme.line }
+        }
+        Rectangle {
+            x: window.macChromeLayout ? sidebar.width : 0
+            width: Math.max(0, parent.width - x)
+            anchors.bottom: parent.bottom
+            height: 1; color: Theme.line; opacity: 0.7
+        }
+        TitleBarDrag { objectName: "mainTitleDrag"; anchors.fill: parent; enabled: !chatSelection.dragging; targetWindow: window }
+
+        MacTrafficLights {
+            id: macTrafficLights
+            objectName: "macTrafficLights"
+            visible: window.macChromeLayout
+            x: 14
+            anchors.verticalCenter: parent.verticalCenter
+            activeWindow: window.active
+            maximized: window.visibility === Window.FullScreen
+            onCloseClicked: window.close()
+            onMinimizeClicked: window.showMinimized()
+            onMaximizeClicked: window.visibility === Window.FullScreen ? window.showNormal() : window.showFullScreen()
+        }
+
+        ActionButton {
+            id: sidebarToggle; objectName: "toggleSidebarButton"; glyph: "layout"; quiet: true
+            x: window.macChromeLayout ? macTrafficLights.x + macTrafficLights.implicitWidth + 14 : 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.control(28); height: Theme.control(28)
+            hint: window.sidebarCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
+            Accessible.name: window.sidebarCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
+            property real collapseHint: 0
+            function flashCollapseHint() { collapseHintPulse.restart() }
+            function stopCollapseHint() { collapseHintPulse.stop(); collapseHint = 0 }
+            background: Rectangle {
+                radius: 8
+                color: sidebarToggle.interactionHovered ? Theme.hover : Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.16)
+                border.color: Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.55)
+            }
+            SequentialAnimation {
+                id: collapseHintPulse; objectName: "sidebarCollapseHintPulse"; loops: 2
+                NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 0; to: 1; duration: 180; easing.type: Easing.InOutSine }
+                NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 1; to: 0; duration: 260; easing.type: Easing.InOutSine }
+                onStopped: sidebarToggle.collapseHint = 0
+            }
+            onClicked: window.toggleSidebar()
+        }
+
+        Row {
+            id: headerTitleRow
+            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Text {
+                id: headerSectionTitle
+                font.family: Theme.fontFamily
+                text: window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
+                color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
+                font.pixelSize: Theme.font(11, visible)
+                anchors.verticalCenter: parent.verticalCenter
+                MouseArea {
+                    id: coworkHeaderOverview
+                    objectName: "coworkHeaderOverview"
+                    anchors.fill: parent; anchors.margins: -6
+                    enabled: window.page === "chat" && backend.cowork.active && !window.coworkEmpty
+                    hoverEnabled: enabled
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: window.startChat()
+                }
+            }
+            Rectangle {
+                id: coworkHeaderBadge
+                objectName: "coworkHeaderExperimentalBadge"
+                visible: window.page === "chat" && backend.cowork.active
+                anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
+                height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
+                Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
+            }
+            Text {
+                id: headerTitleDivider
+                visible: window.page !== "chat" || !window.coworkEmpty
+                font.family: Theme.fontFamily; text: "/"; color: Theme.line
+                font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                objectName: "workspacePageTitle"
+                visible: window.page !== "chat" || !window.coworkEmpty
+                font.family: Theme.fontFamily
+                text: {
+                    if (window.groupPageOpen)
+                        return (backend.language === "en" ? "Group chat" : "群聊")
+                            + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
+                    if (window.page !== "chat")
+                        return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
+                    const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
+                    return title || I18n.t("新会话")
+                }
+                color: Theme.ink; font.pixelSize: Theme.font(11, visible)
+                readonly property real rightEdge: subagentIndicator.visible ? subagentIndicator.x - 16
+                                                : windowControls.visible ? windowControls.x - 16
+                                                : header.width - 16
+                readonly property real prefixWidth: headerSectionTitle.implicitWidth
+                                                  + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
+                                                  + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
+                width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+
+        Row {
+            id: windowControls
+            visible: !window.macChromeLayout
+            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+            spacing: 0
+            WindowControlButton { objectName: "minimizeWindowButton"; operation: "minimize"; width: 46; height: parent.height; hint: I18n.t("最小化"); onClicked: window.showMinimized() }
+            WindowControlButton { objectName: "maximizeWindowButton"; operation: "maximize"; width: 46; height: parent.height; maximized: window.visibility === Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
+            WindowControlButton { objectName: "closeToTrayButton"; operation: "close"; width: 46; height: parent.height; hint: I18n.t("收起到托盘"); onClicked: window.close() }
+        }
+        SubagentIndicator {
+            id: subagentIndicator
+            anchors.right: windowControls.visible ? windowControls.left : parent.right
+            anchors.rightMargin: windowControls.visible ? 10 : 14
+            anchors.verticalCenter: parent.verticalCenter
+            visible: window.page === "chat" && backend.subagents.activeCount > 0
+        }
+    }
+
     PidMotion {
         id: sidebarWidthMotion; objectName: "sidebarWidthMotion"
         targetRect: Qt.rect(0, 0, (window.sidebarLayoutCollapsed ? 0 : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth)) + 1, 1)
@@ -558,7 +698,7 @@ ApplicationWindow {
         id: sidebar; objectName: "sidebar"
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
         visible: width > 0.5; clip: true
-        anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.top: header.bottom; anchors.bottom: parent.bottom
         color: Theme.sidebar
         // Only reveal the list scroll bar while the pointer is in the panel.
         HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
@@ -571,11 +711,10 @@ ApplicationWindow {
             width: Math.max(window.sidebarMinimumWidth, sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth))
             anchors.top: parent.top; anchors.bottom: parent.bottom
             enabled: (!window.sidebarCollapsed || window.searchVisible) && !sidebarWidthMotion.moving
-            TitleBarDrag { objectName: "sidebarTitleDrag"; width: parent.width; height: 20; enabled: !chatSelection.dragging; targetWindow: window }
             Item { anchors.fill: parent; visible: !window.searchVisible
             Row {
                 id: sidebarActions
-                x: 16; y: 24; width: parent.width - 32; height: Math.min(Theme.control(42), 58); spacing: 8
+                x: 16; y: 10; width: parent.width - 32; height: Math.min(Theme.control(40), 54); spacing: 8
                 ActionButton {
                     id: newChatAction
                     objectName: "newChatButton"
@@ -602,7 +741,7 @@ ApplicationWindow {
             }
             RowLayout {
                 id: sidebarSectionHeader
-                x: 16; y: sidebarActions.y + sidebarActions.height + 21; width: parent.width - 32
+                x: 16; y: sidebarActions.y + sidebarActions.height + 16; width: parent.width - 32
                 height: sidebarContent.headerActionSize; spacing: 5
                 Text {
                     objectName: "sidebarSectionLabel"
@@ -796,7 +935,9 @@ ApplicationWindow {
                             id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                             compact: true
-                            iconOnly: state === "finished" || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
+                            boldIcons: true
+                            iconOnly: (state === "finished" || state === "stopped" || failed)
+                                      || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
                             status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
                             unread: modelData.unread === true && !modelData.running
                         }
@@ -1093,7 +1234,7 @@ ApplicationWindow {
 
     MouseArea {
         id: sidebarResizeHandle; objectName: "sidebarResizeHandle"
-        x: sidebar.width - width / 2; y: 5; width: 22; height: window.height - 10; z: 40
+        x: sidebar.width - width / 2; y: header.height; width: 22; height: window.height - header.height - 5; z: 40
         // A PID target change must not hide the active handle and cancel its grab.
         visible: resizing || !window.sidebarCollapsed && !sidebarWidthMotion.moving; enabled: !chatSelection.dragging
         cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -1145,85 +1286,11 @@ ApplicationWindow {
     Item {
         id: mainArea; objectName: "mainArea"
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
-        anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-        Item {
-            id: header; height: 72; width: parent.width
-            TitleBarDrag { objectName: "mainTitleDrag"; anchors.fill: parent; enabled: !chatSelection.dragging; targetWindow: window }
-            Row { x: 20; anchors.verticalCenter: parent.verticalCenter; spacing: 10
-                ActionButton {
-                    id: sidebarToggle; objectName: "toggleSidebarButton"; glyph: "layout"; quiet: true
-                    width: Theme.control(30); height: Theme.control(30)
-                    hint: window.sidebarCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
-                    Accessible.name: window.sidebarCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
-                    property real collapseHint: 0
-                    function flashCollapseHint() { collapseHintPulse.restart() }
-                    function stopCollapseHint() { collapseHintPulse.stop(); collapseHint = 0 }
-                    background: Rectangle {
-                        radius: 8
-                        color: sidebarToggle.interactionHovered ? Theme.hover : Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.16)
-                        border.color: Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.55)
-                    }
-                    SequentialAnimation {
-                        id: collapseHintPulse; objectName: "sidebarCollapseHintPulse"; loops: 2
-                        NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 0; to: 1; duration: 180; easing.type: Easing.InOutSine }
-                        NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 1; to: 0; duration: 260; easing.type: Easing.InOutSine }
-                        onStopped: sidebarToggle.collapseHint = 0
-                    }
-                    onClicked: window.toggleSidebar()
-                }
-                Text {
-                    font.family: Theme.fontFamily
-                    text: window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
-                    color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
-                    font.pixelSize: Theme.font(11, visible)
-                    anchors.verticalCenter: parent.verticalCenter
-                    MouseArea {
-                        id: coworkHeaderOverview
-                        objectName: "coworkHeaderOverview"
-                        anchors.fill: parent; anchors.margins: -6
-                        enabled: window.page === "chat" && backend.cowork.active && !window.coworkEmpty
-                        hoverEnabled: enabled
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: window.startChat()
-                    }
-                }
-                Rectangle {
-                    objectName: "coworkHeaderExperimentalBadge"
-                    visible: window.page === "chat" && backend.cowork.active
-                    anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
-                    height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
-                    Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
-                }
-                Text { visible: window.page !== "chat" || !window.coworkEmpty; font.family: Theme.fontFamily; text: "/"; color: Theme.line; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                    objectName: "workspacePageTitle"
-                    visible: window.page !== "chat" || !window.coworkEmpty
-                    font.family: Theme.fontFamily
-                    text: {
-                        if (window.groupPageOpen)
-                            return (backend.language === "en" ? "Group chat" : "群聊")
-                                + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
-                        if (window.page !== "chat")
-                            return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
-                        const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
-                        return title || I18n.t("新会话")
-                    }
-                    color: Theme.ink; font.pixelSize: Theme.font(11, visible)
-                    width: 225; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-            Row { id: windowControls; anchors.right: parent.right; anchors.rightMargin: 14; anchors.top: parent.top; anchors.topMargin: 18; spacing: 2
-                WindowControlButton { objectName:"minimizeWindowButton";operation:"minimize"; hint: I18n.t("最小化"); onClicked: window.showMinimized() }
-                WindowControlButton { objectName:"maximizeWindowButton";operation:"maximize";maximized:window.visibility===Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
-                WindowControlButton { objectName:"closeToTrayButton";operation:"close"; hint: I18n.t("收起到托盘"); onClicked: window.close() }
-            }
-            SubagentIndicator { id: subagentIndicator; anchors.right: windowControls.left; anchors.rightMargin: 13; anchors.verticalCenter: windowControls.verticalCenter; visible: window.page === "chat" && backend.subagents.activeCount > 0 }
-        }
+        anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
 
         Loader {
             id: coworkHomeLoader
-            anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
             active: window.page === "chat" && window.coworkEmpty
             visible: active
             sourceComponent: CoworkOverview {
@@ -1239,7 +1306,7 @@ ApplicationWindow {
         }
 
         Item {
-            id: chatPage; objectName: "chatPage"; anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
+            id: chatPage; objectName: "chatPage"; anchors.top: parent.top; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
             readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
             visible: window.page === "chat" && !window.coworkEmpty
             opacity: visible ? 1 : 0
@@ -1550,7 +1617,7 @@ ApplicationWindow {
         Loader {
             id: workspaceGroupLoader
             property bool visited: false
-            anchors { left: parent.left; top: header.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
             Component.onCompleted: width = mainArea.width
             Binding on width {
                 value: mainArea.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
@@ -1573,7 +1640,7 @@ ApplicationWindow {
             onSideConfigureProvider: window.settings(0)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
-            anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
+            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
             preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, window.webPreferredWidth > 0 ? window.webPreferredWidth : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress : Math.min(540, Math.max(350, parent.width * 0.46))))
             dragWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.dragWidth))
             onStudyAttachFile: path => window.attachChatFile(path)
@@ -1586,7 +1653,7 @@ ApplicationWindow {
             id: webResizeHandle; objectName: "webPaneResizeHandle"
             // Keep the extra hit area on the chat side, clear of the native browser.
             readonly property int paneOverhang: 6
-            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: header.bottom; anchors.bottom: parent.bottom; z: 40
+            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
             visible: resizing || webPane.visible && webPane.opened && !webPane.moving
             enabled: !webPane.blocked && !chatSelection.dragging
             cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -1635,7 +1702,7 @@ ApplicationWindow {
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
-            anchors.top: header.bottom; anchors.bottom: parent.bottom
+            anchors.top: parent.top; anchors.bottom: parent.bottom
             Component.onCompleted: width = mainArea.width
             Binding on width {
                 value: mainArea.width
