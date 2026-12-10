@@ -180,6 +180,64 @@ fn path_map(root: &Path, paths: &BTreeMap<String, String>) -> Result<BTreeMap<St
         .collect()
 }
 
+fn allowed_resource_roots(resources: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(canon) = fs::canonicalize(resources) {
+        roots.push(canon);
+    }
+    // PyInstaller macOS .app bundles place --add-data files in Contents/Resources
+    // and expose them through symlinks inside Contents/Frameworks.
+    if resources.file_name().and_then(|name| name.to_str()) == Some("Frameworks")
+        && let Some(contents) = resources.parent()
+        && contents.file_name().and_then(|name| name.to_str()) == Some("Contents")
+        && let Ok(canon) = fs::canonicalize(contents.join("Resources"))
+        && !roots.contains(&canon)
+    {
+        roots.push(canon);
+    }
+    roots
+}
+
+fn checked_bundled_path(resources: &Path, allowed_roots: &[PathBuf], path: &Path) -> Result<()> {
+    let mut cur = path;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(metadata) if is_redirected(&metadata) => {
+                let target = fs::canonicalize(cur)
+                    .context("Bundled resource symlink target could not be resolved")?;
+                if !allowed_roots.iter().any(|root| target.starts_with(root)) {
+                    bail!("Bundled resource paths cannot redirect outside the application bundle");
+                }
+            }
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+            _ => (),
+        }
+        if cur == resources {
+            return Ok(());
+        }
+        cur = cur.parent().context("Path escaped application resources")?;
+    }
+}
+
+fn bundled_path_map(
+    resources: &Path,
+    paths: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, PathBuf>> {
+    let allowed_roots = allowed_resource_roots(resources);
+    paths
+        .iter()
+        .map(|(key, relative)| {
+            let path = if relative == "." {
+                resources.to_path_buf()
+            } else {
+                resources.join(portable_path(relative)?)
+            };
+            checked_bundled_path(resources, &allowed_roots, &path)?;
+            Ok((key.clone(), path))
+        })
+        .collect()
+}
+
 struct Store<'a> {
     root: &'a Path,
     resources: &'a Path,
@@ -270,7 +328,7 @@ impl Store<'_> {
         let mut row = json!({"id":asset.id, "capability":asset.capability, "kind":asset.kind,
             "version":asset.version, "names":asset.names, "state":"unsupported"});
         if let Some(paths) = &asset.bundled {
-            let values = path_map(self.resources, paths)?;
+            let values = bundled_path_map(self.resources, paths)?;
             row["state"] = json!(if values.values().all(|path| path.exists()) {
                 "bundled"
             } else {
@@ -952,5 +1010,38 @@ mod tests {
             assert!(portable_path(path).is_err(), "{path}");
         }
         assert!(portable_path("relative/file.onnx").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundled_resources_allow_macos_frameworks_to_resources_symlinks_only() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir()?;
+        let contents = tmp.path().join("Umeko.app/Contents");
+        let frameworks = contents.join("Frameworks");
+        let resources = contents.join("Resources");
+        let skill_dir = resources.join("cowork-skills/frontend-slides");
+        fs::create_dir_all(&frameworks)?;
+        fs::create_dir_all(&skill_dir)?;
+        fs::write(skill_dir.join("SKILL.md"), "# slides")?;
+        symlink("../Resources/cowork-skills", frameworks.join("cowork-skills"))?;
+
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside)?;
+        fs::write(outside.join("secret.txt"), "nope")?;
+        symlink(&outside, frameworks.join("escaped"))?;
+
+        let bundled = BTreeMap::from([
+            ("skill".into(), "cowork-skills/frontend-slides/SKILL.md".into()),
+            ("engine".into(), "cowork-skills/frontend-slides".into()),
+        ]);
+        let resolved = bundled_path_map(&frameworks, &bundled)?;
+        assert!(resolved["skill"].is_file());
+        assert!(resolved["engine"].is_dir());
+
+        let escaped = BTreeMap::from([("bad".into(), "escaped/secret.txt".into())]);
+        assert!(bundled_path_map(&frameworks, &escaped).is_err());
+        Ok(())
     }
 }
