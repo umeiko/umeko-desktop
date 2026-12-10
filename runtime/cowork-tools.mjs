@@ -233,6 +233,21 @@ async function request(url, {signal, accept, resolveRoute, lookupHost, steps, bi
   return requestOnRoute(url, {signal, accept, steps, binary, image, hostname, addresses, family, route, proxyDns, dnsStep, proxyStep});
 }
 
+const proxyConnectTimeout = 7000;
+const proxyUnreachable = /^(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|ENOTFOUND|EAI_AGAIN)$/;
+
+// Name the failing hop when the proxy itself is the problem, as curl and browsers
+// do: the proxy cannot be reached, or its CONNECT did not finish in time. Replies
+// from the proxy (407, other HTTP statuses) keep their own messages.
+function proxyFailure(error, proxyHost) {
+  if (error.proxyStatus) return null;
+  if (error.code === "ETIMEDOUT")
+    return "The proxy at " + proxyHost + " did not connect to the target within " + proxyConnectTimeout / 1000 + " seconds";
+  if (proxyUnreachable.test(error.code || ""))
+    return "Could not connect to the proxy at " + proxyHost + " (" + error.code + "). Check that the proxy program is running";
+  return null;
+}
+
 function retryPdfRoute(error) {
   if (error.code === "INVALID_CA" || error.code === "PROXY_AUTH") return false;
   return error.stage === "proxy" || error.stage === "tls"
@@ -262,12 +277,15 @@ async function requestOnRoute(url, {signal, accept, steps, binary, image, hostna
       target.hostname = isIP(address) === 6 ? "[" + address + "]" : address;
     }
     let socket;
-    const proxy = new URL(route.proxy);
+    let proxy;
     try {
-      socket = await proxyTunnel(proxy, target, signal, 7000, ca);
+      proxy = new URL(route.proxy);
+      socket = await proxyTunnel(proxy, target, signal, proxyConnectTimeout, ca);
       signal.throwIfAborted();
     } catch (error) {
       socket?.destroy();
+      if (!proxy)
+        throw networkError("proxy", "PROXY_URL", "The proxy address is not a valid URL. Check the proxy in Cowork network settings");
       if (certificateError(error.code))
         throw networkError("proxy", "PROXY_TLS", "TLS verification failed for the HTTPS proxy. Check its certificate and hostname");
       if (error.proxyStatus) proxyStep.httpStatus = error.proxyStatus;
@@ -277,13 +295,13 @@ async function requestOnRoute(url, {signal, accept, steps, binary, image, hostna
         if (schemes.length && !schemes.includes("basic"))
           throw networkError("proxy", "PROXY_AUTH_SCHEME",
             "The proxy requires " + schemes.join(", ") + " authentication (HTTP 407). Cowork supports Basic for HTTP proxies");
-        throw networkError("proxy", "PROXY_AUTH", proxy.username
+        throw networkError("proxy", "PROXY_AUTH", proxy?.username
           ? "Proxy rejected the saved credentials (HTTP 407). Check the domain, username and password in Cowork network settings"
           : "Proxy authentication is required (HTTP 407). Enter the proxy address, domain username and password in Cowork network settings → Manual proxy");
       }
       const code = error.proxyStatus ? "PROXY_HTTP_" + error.proxyStatus : error.code || "PROXY_CONNECT";
-      throw networkError("proxy", code,
-        "The proxy could not establish a connection to the target" + (error.proxyStatus ? " (HTTP " + error.proxyStatus + ")" : ""));
+      throw networkError("proxy", code, proxyFailure(error, proxy?.host)
+        || "The proxy could not establish a connection to the target" + (error.proxyStatus ? " (HTTP " + error.proxyStatus + ")" : ""));
     }
     agent = secure ? new https.Agent() : new http.Agent();
     agent.createConnection = options => secure
