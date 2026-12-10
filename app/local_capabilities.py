@@ -226,8 +226,10 @@ class LocalCapabilities(QObject):
         plugins.finished.connect(self._provider_finished)
         plugins.finished.connect(lambda *_: self.refreshRequested.emit())
 
-    def paths(self, identifier):
+    def paths(self, identifier, *, version=None):
         row = self._rows.get(identifier, {})
+        if version is not None and version != row.get('version'):
+            return row.get('previousPaths', {}).get(version, {})
         return row.get('paths', {}) if row.get('state') in READY else {}
 
     def tts_directory(self, voice):

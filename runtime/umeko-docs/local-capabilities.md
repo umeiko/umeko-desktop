@@ -6,11 +6,11 @@
 - 首页按能力包显示。点进能力包可查看平台支持、必需组件和可选音色。「下载必需组件」会补齐该能力包缺失的引擎与权重。全部必需组件齐备后，能力包显示「就绪」。
 - 下载按队列逐项执行。首页显示排队、下载和校验等状态，详情显示组件进度和下载速率。网络中断时会尝试自动重连，未完成文件保留在资产库。再次下载时，服务器支持 HTTP Range 就从已有位置继续，否则重新下载。所有文件安装前都验证大小和 SHA-256。
 - 有下载链接的组件可点外链图标，在系统浏览器打开对应版本的发布文件。组件支持「打开所在路径」和「校验」。资产库安装的组件还可删除。删除必需组件后，需要补齐该组件才能恢复能力包的就绪状态。
-- Haidass ASR、Umeko Local TTS 和 Haidass Image Q8 可在各自的详情页安装供应商。安装会准备必需组件、配置本地账号、刷新模型并选中该功能。卸载移除本地能力管理配置的账号，共用同一插件的其他账号可继续使用。已下载的资产可复用。
+- Haidass ASR、Umeko Local TTS 和 Haidass 生图可在各自的详情页安装供应商。安装会准备必需组件、配置本地账号、刷新模型并选中该功能。卸载移除本地能力管理配置的账号，共用同一插件的其他账号可继续使用。已下载的资产可复用。
 - Umeko Local TTS 默认准备女声旁白。其他音色按需下载，点击「部署」后可在供应商里选用。已有可用音色时会保留当前选择。
 - HTML 演示模板随 Umeko 提供。Linux x64 的内嵌网页预览可安装 Qt WebEngine，重启应用后加载。视频渲染的 HyperFrames 是 Windows x64 的可选下载，运行时还需要本机 Chrome 或 Edge 与 FFmpeg。
 - 历史版本已配置的 PDF 翻译、HyperFrames 和供应商自定义路径可继续使用。也可用 `localCapabilities.import` 把官方原始发布文件纳入统一目录。下载和导入使用同一校验。
-- 对已有的 Haidass Image Q8、Umeko Local TTS 和 Haidass ASR，管理器会显示旧版账号和发现的资产路径。升级无需重新配置账号，也不会移动旧文件。手动下载或导入新版时，组件写入当前资产目录。点击旧版组件旁的「迁移」，即可校验本机文件并复制到当前资产库。迁移保留原文件和供应商配置。若文件和当前版本不匹配，仍可下载新版。
+- 对已有的 Haidass 生图、Umeko Local TTS 和 Haidass ASR，管理器会显示已有账号和可迁移的资产路径。手动下载或导入新版时，组件写入当前资产目录。点击旧版组件旁的「迁移」，即可校验本机文件并复制到当前资产库。迁移保留原文件和供应商配置。若文件和当前版本不匹配，仍可下载新版。
 
 ## 在 Agent 中使用
 
@@ -23,7 +23,7 @@
 | `localCapabilities.download` | `id` 可用资产或能力 ID。按能力准备当前平台所需的资产 |
 | `localCapabilities.import` | 传入资产 `id` 和官方原始文件在桌面设备上的绝对 `path` |
 | `localCapabilities.verify` | 传入已安装资产的 `id`，重新计算文件校验值 |
-| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output` 或 `image-q8`），准备资产并启用模型 |
+| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
 | `localCapabilities.uninstallProvider` | 传入供应商能力 `id`，卸载管理器配置的账号 |
 | `localCapabilities.deploy` | 传入权重资产 `id`，例如 `tts-narrator-male`，部署并登记到对应供应商 |
 | `localCapabilities.setRoot` | `path` 为用户指定的本机绝对目录，空字符串恢复默认目录 |
@@ -40,6 +40,9 @@
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
 | `speech-output` | 安装 Umeko Local TTS 引擎和共享权重，再按用户选择准备音色。用 `get` 查看每个音色的资产 ID |
-| `image-q8` | 安装 Haidass Image Q8 引擎与两份权重，使用同名 Provider |
+| `image-q8` | 安装 Haidass 生图 0.2.0 轻量版 |
+| `image-bf16` | 安装 Haidass 生图 0.2.0 BF16 版，管理器会自动合并两卷主模型 |
 
-Provider 的安装、登录、模型选择和工具开关沿用 [多模态工具](generation-providers.md) 指南。内置 Haidass ASR 可通过 `plugins.installBundled` 传 `{"plugin":"haidass-asr"}` 安装。官方本地 Provider 可使用已准备的资产，手动填写的路径优先。网络服务的模型及账号通过「账号与供应商」管理。
+已有的 Haidass 生图旧账号可在能力详情页选择「升级供应商」。能力管理器先下载并校验新版引擎、权重和供应商包，再更新原账号。账号设置和已下载的旧版权重保留。两版可独立安装，装齐后在生图设置里切换。BF16 三份权重压缩包合计约 4.66 GB，合并的主模型在同一能力目录额外占用约 3.44 GB。
+
+Provider 的安装、登录、模型选择和工具开关沿用 [多模态工具](generation-providers.md) 指南。内置 Haidass ASR 可通过 `plugins.installBundled` 传 `{"plugin":"haidass-asr"}` 安装。通过能力管理器部署的 Haidass 生图优先使用能力目录中与当前 Provider 版本配套的资产。手动安装的官方 Provider 优先使用用户填写的路径。网络服务的模型及账号通过「账号与供应商」管理。
