@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtCore import QObject, Signal
@@ -139,6 +140,7 @@ class AboutTests(unittest.TestCase):
             def __init__(self, root):
                 super().__init__()
                 self.root, self._closing, self.jobs = root, False, []
+                self.store = SimpleNamespace(data={})
             def _job(self, name, work): self.jobs.append((name, work))
         with tempfile.TemporaryDirectory() as temp:
             host = Host(Path(temp))
