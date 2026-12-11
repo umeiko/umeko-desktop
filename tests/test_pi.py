@@ -1300,6 +1300,7 @@ class PiTests(unittest.TestCase):
     def test_native_rename_export_and_fork_target(self):
         self.command(self.payload)
         first = next(e for e in self.command({"type": "prompt", "text": "first session"}) if e["type"] == "state")
+        self.assertNotIn("sessions", first)
         first_file = Path(first["session"]["file"])
         title = "A long conversation title that keeps the fork marker visible at the front"
         self.command({"type": "rename", "title": title})

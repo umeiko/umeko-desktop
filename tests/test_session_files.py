@@ -1,4 +1,5 @@
 """Real off-thread lifecycle operations in disposable application profiles."""
+import copy
 import json
 import os
 import tempfile
@@ -64,6 +65,203 @@ class SessionFilesTests(unittest.TestCase):
 
     def finished(self):
         wait(lambda:not self.files.busy)
+
+    def state(self, record, session, **extra):
+        self.b._handle_pi_event(record, {
+            'type': 'state', 'session': session, 'messages': [], 'tree': [], 'resources': {}, **extra,
+        })
+
+    def assert_index(self, expected):
+        for rows in (self.b._sessions, self.b.store.load_sessions()):
+            self.assertCountEqual([row['id'] for row in rows], expected)
+
+    def test_fork_ready_does_not_change_unrenamed_source_or_share_settings(self):
+        source = self.session('source')
+        source['title'] = 'Title from first message'
+        original_row = copy.deepcopy(source)
+        inherited = {'reasoningEffort': 'high', 'extensionModes': {'search': 'disabled'},
+                     'skillModes': {'guide': False}, 'blockedTools': ['bash'],
+                     'piCapabilities': {'tools': [{'name': 'read'}]}}
+        original_meta = {**inherited, 'dangerousAllowed': True, 'archived': True,
+                         'pinned': True, 'unread': True, 'pluginSession': {'owner': 'example'}}
+        metadata = self.b.store.data['sessionMeta']
+        metadata[source['id']] = copy.deepcopy(original_meta)
+        self.b.store.data['ui']['reasoningEffort'] = 'low'
+        self.b._save_session()
+        with patch.object(self.b, '_reasoning_levels', return_value=['low', 'high']), \
+                patch.object(self.b, '_start_pi') as start:
+            self.b.forkSessionById(source['id'])
+        record = self.b._view
+        self.assertEqual(record.action, 'fork')
+        self.assertEqual(start.call_args.args[1]['targetFile'], source['file'])
+        self.b._handle_pi_event(record, {'type': 'ready', 'session': {**source, 'title': '新会话'}})
+        title_after_ready = source['title']
+        fork_file = Path(source['file']).with_name('fork.jsonl')
+        fork_file.write_text(history('fork', self.workspace), encoding='utf-8')
+        self.state(record, {'id': 'fork', 'title': 'Title from first message (Fork1)',
+                            'file': str(fork_file), 'workspace': str(self.workspace)})
+
+        self.assert_index(['source', 'fork'])
+        self.assertEqual(title_after_ready, original_row['title'])
+        for rows in (self.b._sessions, self.b.store.load_sessions()):
+            self.assertEqual(next(row for row in rows if row['id'] == 'source'), original_row)
+        for saved_meta in (metadata, Store(self.profile).data['sessionMeta']):
+            self.assertEqual(saved_meta['source'], original_meta)
+            self.assertEqual(saved_meta['fork'], inherited)
+        self.assertEqual(start.call_args.args[1]['reasoningEffort'], 'high')
+        record.extension_modes['search'] = 'session'
+        record.skill_modes['guide'] = True
+        record.blocked_tools.append('write')
+        record.pi_capabilities['tools'][0]['name'] = 'write'
+        self.assertEqual(metadata['source'], original_meta)
+
+    def test_pending_row_yields_to_first_native_session(self):
+        record = self.b._view
+        record.id = 'pending-example'
+        record.action = 'prompt'
+        self.b._sessions.append({'id': record.id, 'title': 'Pending', 'workspace': str(self.workspace)})
+        metadata = self.b.store.data['sessionMeta']
+        metadata[record.id] = {'reasoningEffort': 'high', 'dangerousAllowed': True}
+        native = self.session('saved')
+        self.state(record, native)
+        self.assert_index(['saved'])
+        self.assertNotIn('pending-example', metadata)
+        self.assertEqual(metadata['saved']['reasoningEffort'], 'high')
+        self.assertNotIn('dangerousAllowed', metadata['saved'])
+
+    def test_history_only_row_yields_to_native_session(self):
+        legacy = {'id': 'legacy', 'title': 'Imported conversation', 'workspace': str(self.workspace),
+                  'backend': 'dsh', 'messages': [{'role': 'user', 'text': 'Older message'}]}
+        self.b._sessions.append(legacy)
+        self.b.store.data['sessionMeta']['legacy'] = {'archived': True, 'reasoningEffort': 'high'}
+        record = self.b._saved_pi_record(legacy, read_transcript=False)
+        self.assertTrue(record.history_only)
+        native_file = self.session('native')['file']
+        self.b._sessions.pop()
+        self.state(record, {'id': 'native', 'file': native_file, 'title': legacy['title']})
+        self.assert_index(['native'])
+        metadata = Store(self.profile).data['sessionMeta']
+        self.assertNotIn('legacy', metadata)
+        self.assertTrue(metadata['native']['archived'])
+        self.assertEqual(metadata['native']['reasoningEffort'], 'high')
+
+    def test_in_process_new_leaves_saved_row_and_clears_the_live_file(self):
+        source = self.session('source')
+        metadata = self.b.store.data['sessionMeta']
+        metadata['source'] = {'reasoningEffort': 'high', 'archived': True}
+        record = self.b._saved_pi_record(source, read_transcript=False)
+        record.action = 'mcp-command'
+        self.state(record, {'id': 'new', 'title': '新会话', 'workspace': source['workspace']})
+        self.assertEqual(record.file, '')
+        self.assert_index(['source'])
+        self.assertEqual(metadata['source'], {'reasoningEffort': 'high', 'archived': True})
+        self.assertNotIn('archived', metadata['new'])
+
+    def test_in_process_resume_preserves_existing_session_metadata(self):
+        source = self.session('source')
+        target = self.session('target')
+        metadata = self.b.store.data['sessionMeta']
+        expected = {'source': {'reasoningEffort': 'low', 'blockedTools': ['bash'], 'archived': True},
+                    'target': {'reasoningEffort': 'high', 'blockedTools': ['write'], 'archived': False}}
+        metadata.update(copy.deepcopy(expected))
+        record = self.b._saved_pi_record(source, read_transcript=False)
+        record.action = 'mcp-command'
+        self.state(record, target)
+        self.assert_index(['source', 'target'])
+        self.assertEqual(metadata, expected)
+        self.assertEqual(record.reasoning_effort, 'high')
+        self.assertEqual(record.blocked_tools, ['write'])
+        self.state(record, target)
+        self.assertEqual({key: metadata['target'][key] for key in expected['target']}, expected['target'])
+
+    def test_global_agent_keeps_its_file_and_stays_out_of_sidebar(self):
+        self.session('main')
+        record = self.b._view
+        record.global_agent = 'global'
+        self.b._handle_pi_event(record, {'type': 'ready', 'session': {'id': 'global', 'file': 'global.jsonl'}})
+        self.state(record, {'id': 'global'}, sessions=[{'id': 'unrelated'}])
+        self.assertEqual((record.id, record.file), ('global', 'global.jsonl'))
+        self.assert_index(['main'])
+        self.assertNotIn('global', self.b.store.data['sessionMeta'])
+
+    def test_cowork_updates_only_its_own_index_row(self):
+        self.session('main')
+        record = self.b._new_view(str(self.workspace))
+        record.cowork = 'room'
+        session = {'id': 'shared', 'file': 'shared.jsonl', 'workspace': str(self.workspace), 'title': 'Shared'}
+        self.b._handle_pi_event(record, {'type': 'ready', 'session': session})
+        self.state(record, session, sessions=[{'id': 'unrelated'}])
+        self.assert_index(['main', 'shared'])
+        row = next(row for row in self.b.store.load_sessions() if row['id'] == 'shared')
+        self.assertEqual(row['cowork'], 'room')
+        self.assertNotIn('shared', [row['id'] for row in self.b.projectRows])
+
+    def test_native_empty_session_title_matches_desktop_default(self):
+        self.session('header', self.workspace)
+        header = Path(self.b._sessions.pop()['file'])
+        header.write_text(history('header', self.workspace, messages=0), encoding='utf-8')
+        self.b.loadNativeIndex()
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(self.b.store.load_sessions()[0]['title'], '新会话')
+
+    def test_index_notifies_new_projects_and_is_silent_for_an_unchanged_poll(self):
+        workspace = self.root / 'external-project'
+        workspace.mkdir()
+        external = self.session('external', workspace)
+        self.b._sessions.remove(external)
+        project_notifications = []
+        self.b.changed.connect(lambda: project_notifications.append(len(self.b.store.data['projects'])))
+        project_count = len(self.b.store.data['projects'])
+        self.b.loadNativeIndex()
+        wait(lambda: self.files._native_pending is None)
+        self.assertIn(str(workspace), [project['path'] for project in self.b.store.data['projects']])
+        self.assertEqual(project_notifications, [project_count + 1])
+        self.files._refresh_native_index()
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(project_notifications, [project_count + 1])
+
+    def test_state_keeps_saved_rows_with_absent_or_partial_catalog(self):
+        saved = self.session('saved')
+        record = self.b._view
+        record.action = 'prompt'
+        event = {'type': 'state', 'session': {'id': 'current', 'title': 'Current', 'workspace': str(self.workspace)},
+                 'messages': [], 'tree': [], 'resources': {}}
+        self.b._handle_pi_event(record, event)
+        indexed = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(indexed['saved'], saved)
+        self.assertEqual(indexed['current']['title'], 'Current')
+        self.b._handle_pi_event(record, {**event, 'sessions': [{'id': 'saved', 'title': 'Renamed'}]})
+        indexed = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(indexed['saved'], {**saved, 'title': 'Renamed'})
+        self.assertEqual(indexed['current']['title'], 'Current')
+
+    def test_native_discovery_imports_external_metadata_and_keeps_a_newer_local_title(self):
+        from app.windows_job import run_managed
+
+        existing = self.session('existing')
+        self.b.loadNativeIndex()
+        wait(lambda: self.files._native_pending is None)
+        self.assertTrue(existing['title'].startswith('private '))
+        directory = self.profile / 'pi/sessions'
+        external = directory / 'external.jsonl'
+        external.write_text(history('external', self.workspace) + '{"type":"session_info","name":" External name "}\n', encoding='utf-8')
+        child = directory / 'existing/tasks/child.jsonl'
+        child.parent.mkdir(parents=True)
+        child.write_text(history('child', self.workspace), encoding='utf-8')
+        with patch('app.windows_job.run_managed', wraps=run_managed) as worker:
+            self.files._refresh_native_index()
+            wait(lambda: self.files._native_pending is None)
+            self.assertEqual(json.loads(worker.call_args.kwargs['input']), ['external.jsonl'])
+        rows = {row['id']: row for row in self.b.store.load_sessions()}
+        self.assertEqual(rows['external']['title'], 'External name')
+        self.assertNotIn('child', rows)
+
+        with Path(existing['file']).open('a', encoding='utf-8') as output:
+            output.write('{"type":"session_info","name":"Earlier disk title"}\n')
+        self.files._refresh_native_index()
+        existing['title'] = 'Newer local title'
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(existing['title'], 'Newer local title')
 
     def test_project_delete_erases_archived_and_unindexed_sessions_and_keeps_source_files(self):
         a=self.session('first');b=self.session('archived');self.b.store.data['sessionMeta']['archived']={'archived':True,'dangerousAllowed':True}

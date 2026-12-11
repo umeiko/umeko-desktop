@@ -27,7 +27,7 @@ from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, node_executable, npm_command, project_runtime, verify_runtime
 from .npm_config import npm_environment
 from .storage import Store
-from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
+from .pi_sessions import PiSessionPool, SessionState
 from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
@@ -1475,6 +1475,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.history = copy.deepcopy(session.get("history", []))
             record.model = session.get("model") or record.model
             record.provider = session.get("provider") or record.provider
+            self._apply_session_settings(record, self.store.data["sessionMeta"].get(session_id, {}))
             self._activate(record)
             self._command_pi("fork", targetFile=session.get("file", ""))
 
@@ -3263,12 +3264,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.cowork = session.get("cowork", "")
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
-        record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
-        record.skill_modes = clean_skill_modes(self.store.data["sessionMeta"].get(session_id, {}).get("skillModes"))
-        record.blocked_tools = clean_blocked_tools(self.store.data["sessionMeta"].get(session_id, {}).get("blockedTools"))
-        record.pi_capabilities = self.store.data["sessionMeta"].get(session_id, {}).get("piCapabilities") or {}
-        effort = self.store.data["sessionMeta"].get(session_id, {}).get("reasoningEffort", record.reasoning_effort)
-        record.reasoning_effort = effort
+        self._apply_session_settings(record, self.store.data["sessionMeta"].get(session_id, {}))
         record.history = copy.deepcopy(session.get("history", []))
         record.messages = copy.deepcopy(session.get("messages", []))
         record.model, record.provider = session.get("model") or record.model, session.get("provider") or record.provider
@@ -3318,17 +3314,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             paused=lambda: self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
-        directory = self.store.directory / "pi/sessions"
-        if not directory.is_dir():
-            return
-        def load():
-            from .windows_job import run_managed
-            result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
-                capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("原生会话索引暂时无法读取")
-            return json.loads(result.stdout)["sessions"]
-        self._job("index", load)
+        self._session_files.load_native_index()
 
     @Slot(str, result=bool)
     def send(self, text):
@@ -3484,13 +3470,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit(str(result["value"]))
             self.chatChanged.emit()
         elif name == "index":
-            if result["ok"]:
-                native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-                self._merge_native_sessions(native)
-                self.store.save()
-                self._save_session()
+            projects_before = len(self.store.data["projects"])
+            if self._session_files.complete_native_index(result):
                 self.chatChanged.emit()
+            if len(self.store.data["projects"]) != projects_before:
+                self.changed.emit()
             self._schedule_transcript_warmup()
+            return
         elif name == "check":
             self._kernel_busy = False
             if result["ok"]:
