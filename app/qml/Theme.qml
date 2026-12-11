@@ -4,7 +4,8 @@ import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
-    readonly property string codeFontFamily: backend.fixedFontFamily
+    readonly property string codeFontFamily: typeof backend.fixedFontFamily === "string" && backend.fixedFontFamily.length > 0
+                                             ? backend.fixedFontFamily : "monospace"
     readonly property int proseSize: 13
     readonly property int codeSize: 12
     readonly property real proseLineHeight: ({compact: 1.0, standard: 1.35, relaxed: 1.5})[backend.lineSpacing || "standard"]
