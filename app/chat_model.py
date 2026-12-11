@@ -20,6 +20,26 @@ MAX_GROUP_ROWS = 512
 OPEN_ROWS = 20
 
 
+def group_reply_prose(tool):
+    """Project only host-confirmed, directed group replies from the native tool log."""
+    if tool.get('name') != 'reply_to_groupchat' or tool.get('state') != 'done':
+        return None
+    try:
+        receipt = json.loads(tool.get('result', ''))
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(receipt, dict) or receipt.get('ok') is not True
+            or receipt.get('operation') != 'agent_bus.reply_to_groupchat'
+            or receipt.get('showInConversation') is not True
+            or type(receipt.get('messageId')) is not int or receipt['messageId'] <= 0):
+        return None
+    args = tool.get('arguments')
+    text = args.get('text') if isinstance(args, dict) else None
+    if isinstance(text, str) and text.strip():
+        return receipt['messageId'], text.strip()
+    return None
+
+
 class ChatModel(QAbstractListModel):
     MessageRole = Qt.UserRole + 1
     questionsChanged = Signal()
@@ -788,6 +808,7 @@ class ChatModel(QAbstractListModel):
     def project(messages, with_starts=False, max_group=None):
         """Keep ordered process steps under one assistant, leaving Pi's log intact."""
         rows, starts, compactions = [], [], {}
+        seen_group_replies = set()
         for source_index, message in enumerate(messages):
             current = dict(message)
             current['_entries'] = [value for value in (message.get('entryId'), message.get('_searchId')) if value]
@@ -843,6 +864,16 @@ class ChatModel(QAbstractListModel):
                     current["tools"] = [dict(tool) for tool in current["tools"]]
                     batch = []
                     for tool in current["tools"]:
+                        reply = group_reply_prose(tool)
+                        if reply is not None:
+                            identifier, text = reply
+                            if identifier not in seen_group_replies:
+                                if batch:
+                                    steps.append({"kind": "tools", "tools": batch})
+                                    batch = []
+                                steps.append({"kind": "text", "text": text, "error": False, "groupReply": True})
+                                seen_group_replies.add(identifier)
+                            continue
                         if tool.get("subagent"):
                             if batch:
                                 steps.append({"kind": "tools", "tools": batch})
@@ -884,9 +915,9 @@ class ChatModel(QAbstractListModel):
                     # Keep a code fence/table/word continuous across output limits.
                     # Only join prose after the last completed tool/media step.
                     tail, head = [], []
-                    while group['activity'] and group['activity'][-1]['kind'] in ('thinking', 'text'):
+                    while group['activity'] and group['activity'][-1]['kind'] in ('thinking', 'text') and not group['activity'][-1].get('groupReply'):
                         tail.insert(0, group['activity'].pop())
-                    while steps and steps[0]['kind'] in ('thinking', 'text'):
+                    while steps and steps[0]['kind'] in ('thinking', 'text') and not steps[0].get('groupReply'):
                         head.append(steps.pop(0))
                     for kind in ('thinking', 'text'):
                         text = ''.join(step['text'] for step in tail + head if step['kind'] == kind)
