@@ -59,17 +59,17 @@ class TextSpacingTests(unittest.TestCase):
             return
         document = QTextDocument()
         from app.chat_presentation import qt_markdown_html
-        document.setHtml(qt_markdown_html("# Heading `x` after **strong**\n\nRegular **strong** and `code`"))
+        document.setHtml(qt_markdown_html("# Heading `x` after **strong** tail\n\nRegular **strong** and `code`"))
         original = document.toPlainText()
-        apply_spacing(document, 1.35)
+        apply_spacing(document, 1.35, style_inline_code=True)
         heading = document.begin()
-        self.assertEqual(heading.begin().fragment().charFormat().fontWeight(), QFont.DemiBold)
         runs = heading.begin()
+        weights = {}
         while not runs.atEnd():
             run = runs.fragment()
-            if run.text().strip() in ("after", "strong"):
-                self.assertEqual(run.charFormat().fontWeight(), 700 if run.text() == "strong" else 600)
+            weights[run.text().strip()] = run.charFormat().fontWeight()
             runs += 1
+        self.assertEqual(weights, {"Heading": 600, "x": 700, "after": 600, "strong": 700, "tail": 600})
         fragment = heading.next().begin()
         formats = {}
         while not fragment.atEnd():
@@ -78,7 +78,7 @@ class TextSpacingTests(unittest.TestCase):
             fragment += 1
         self.assertEqual(formats["Regular "].fontWeight(), QFont.Normal)
         self.assertEqual(formats["strong"].fontWeight(), QFont.Bold)
-        self.assertIn("monospace", formats["code"].fontFamilies())
+        self.assertTrue(formats["code"].fontFixedPitch())
         self.assertEqual(document.toPlainText(), original)
 
     def test_noop_width_updates_do_not_emit_contents_change(self):

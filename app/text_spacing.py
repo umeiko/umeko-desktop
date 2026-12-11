@@ -419,6 +419,7 @@ def apply_spacing(document, factor, width=0.0, style_inline_code=False, dark=Fal
 def _style_block_inline_code(edit_cursor, block, heading_level, default_family_lower, fixed_family_lower, code_px):
     heading_size_adj = max(0, 4 - heading_level) if 1 <= heading_level <= 3 else 0
     seen_code_in_heading = False
+    edits = []
     iterator = block.begin()
     while not iterator.atEnd():
         fragment = iterator.fragment()
@@ -450,10 +451,7 @@ def _style_block_inline_code(edit_cursor, block, heading_level, default_family_l
                     font.setFixedPitch(True)
                     font.setPixelSize(code_px)
                     updated.setFont(font, QTextCharFormat.FontPropertiesSpecifiedOnly)
-                c = edit_cursor()
-                c.setPosition(fragment.position())
-                c.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
-                c.mergeCharFormat(updated)
+                edits.append((fragment.position(), fragment.length(), updated))
         elif seen_code_in_heading and not fragment.charFormat().isImageFormat():
             # Qt's Markdown importer resets heading size/weight for prose after inline code.
             cf = fragment.charFormat()
@@ -461,11 +459,14 @@ def _style_block_inline_code(edit_cursor, block, heading_level, default_family_l
                 updated = QTextCharFormat()
                 updated.setProperty(QTextFormat.FontSizeAdjustment, heading_size_adj)
                 updated.setFontWeight(max(600, cf.fontWeight()))
-                c = edit_cursor()
-                c.setPosition(fragment.position())
-                c.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
-                c.mergeCharFormat(updated)
+                edits.append((fragment.position(), fragment.length(), updated))
         iterator += 1
+    # A format merge may coalesce adjacent fragments and invalidate a live iterator.
+    for position, length, updated in edits:
+        c = edit_cursor()
+        c.setPosition(position)
+        c.setPosition(position + length, QTextCursor.KeepAnchor)
+        c.mergeCharFormat(updated)
 
 
 def _compute_table_bands(document, doc_layout):

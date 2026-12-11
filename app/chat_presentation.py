@@ -25,6 +25,7 @@ def qt_markdown_html(text):
     while block.isValid():
         level = block.blockFormat().headingLevel()
         if level:
+            edits = []
             iterator = block.begin()
             while not iterator.atEnd():
                 run = iterator.fragment()
@@ -35,11 +36,13 @@ def qt_markdown_html(text):
                     if fmt.hasProperty(QTextFormat.FontSizeAdjustment) or fmt.fontWeight() < 600:
                         style.setFontWeight(600)
                     style.setProperty(QTextFormat.FontSizeAdjustment, max(0, 4 - level))
-                    cursor = QTextCursor(document)
-                    cursor.setPosition(run.position())
-                    cursor.setPosition(run.position() + run.length(), QTextCursor.KeepAnchor)
-                    cursor.mergeCharFormat(style)
+                    edits.append((run.position(), run.length(), style))
                 iterator += 1
+            for position, length, style in edits:
+                cursor = QTextCursor(document)
+                cursor.setPosition(position)
+                cursor.setPosition(position + length, QTextCursor.KeepAnchor)
+                cursor.mergeCharFormat(style)
         block = block.next()
     return re.sub(r'<body[^>]*>', '<body>', document.toHtml())
 
