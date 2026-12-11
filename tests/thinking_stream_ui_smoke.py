@@ -225,7 +225,7 @@ def run_gui(args, server):
             assert any(s['statusVisible'] and s['statusState']=='running' and 'Running' in s['statusText'] for s in active)
             assert status.isVisible() and final_status == 'finished' and 'Done' in final_label
             assert summary['fontSizes'] == [13], summary
-            assert summary['lineHeights'] == [120], summary
+            assert summary['lineHeights'] == [135], summary
             assert summary['secondLineY'][1]-summary['secondLineY'][0] <= 1, summary
             assert not backwards, summary
             assert summary['browseDrift'] <= 1, summary
