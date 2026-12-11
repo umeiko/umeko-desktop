@@ -113,7 +113,8 @@ Item {
     Item {
         id: leftZone
         objectName: "chatWidthLeftHoverZone"
-        x: 0; y: 0; width: root.composerLeft; height: root.height
+        // Leave the outer 24 pixels available to the left-side question navigation rail.
+        x: 24; y: 0; width: Math.max(0, root.composerLeft - 24); height: root.height
         visible: root.hintsEnabled && root.expandable
         MarginHover { objectName: "chatWidthLeftPointer" }
         EdgeButton {
@@ -121,7 +122,7 @@ Item {
             objectName: "expandChatLeft"
             nearby: root.canReveal && root.inside(leftZone)
             leftSide: true; collapsing: root.expandedLeft
-            x: (root.composerLeft - width) / 2
+            x: (parent.width - width) / 2
             text: root.expandedLeft ? "\u25b6" : "\u25c0"
             hint: root.expandedLeft ? Character.scene("layout.collapseLeft", "") : Character.scene("layout.expandLeft", "")
             onClicked: root.expandedLeft = !root.expandedLeft
@@ -131,7 +132,7 @@ Item {
         id: rightZone
         objectName: "chatWidthRightHoverZone"
         x: root.width - root.composerRight; y: 0
-        // Leave the outer 24 pixels available to the question navigation rail.
+        // Leave the outer 24 pixels available to the right-side hover scrollbar and window resize edge.
         width: Math.max(0, root.composerRight - 24); height: root.height; visible: root.hintsEnabled && root.expandable
         MarginHover { objectName: "chatWidthRightPointer" }
         EdgeButton {

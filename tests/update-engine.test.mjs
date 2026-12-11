@@ -290,6 +290,42 @@ test('Windows rename diagnostics identify an external executable holding the ins
   }
 });
 
+test('Windows guard stopBlockers terminates locking process so rename succeeds while sparing sibling', {skip:process.platform!=='win32'}, async t=>{
+  const {job,jobFile,base}=await fixture(t,zip(entries()));
+  const sibling=job.installDir+'-sibling';await fs.mkdir(sibling);
+  const launch=cwd=>spawn(process.execPath,['-e',"console.log('ready');setInterval(()=>{},1000)"],{cwd,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const holder=launch(job.installDir), unrelated=launch(sibling);
+  t.after(()=>{for(const worker of [holder,unrelated])if(worker.exitCode===null && worker.signalCode===null)worker.kill();});
+  await Promise.all([once(holder.stdout,'data'),once(unrelated.stdout,'data')]);
+  const guard=await windowsProcessGuard(job,jobFile);
+  t.after(()=>guard.close());
+  try {
+    assert.equal(await guard.wait(0),true);
+    const target=path.join(base,'renamed-after-stop');
+    let stoppedViaCallback=false;
+    await renameRetry(job.installDir,target,{
+      guard,
+      async onBlocked(error, ctx) {
+        assert.ok(error.blockers.includes(path.basename(process.execPath)));
+        const stopped=await ctx.guard.stopBlockers({elevate:false});
+        assert.ok(stopped.stopped.includes(path.basename(process.execPath)));
+        assert.deepEqual(stopped.remaining,[]);
+        stoppedViaCallback=true;
+        return true;
+      },
+    });
+    assert.equal(stoppedViaCallback,true);
+    assert.equal(await fs.readFile(path.join(target,exe),'utf8'),'old app');
+    assert.equal(unrelated.exitCode,null);
+    assert.equal(unrelated.signalCode,null);
+  } finally {
+    for (const worker of [holder,unrelated]) {
+      if (worker.exitCode===null && worker.signalCode===null) {const exited=once(worker,'exit');worker.kill();await exited;}
+    }
+    await guard.close();
+  }
+});
+
 test('Windows locked-folder diagnostics localize unknown owners and preserve the error code',async t=>{
   const rename=fs.rename;
   fs.rename=async()=>{throw Object.assign(Error('locked'),{code:'EACCES'});};

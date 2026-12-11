@@ -103,12 +103,12 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       if (getPetAssistantBinding()) pi.registerTool({
         name: SEND_TO_USER, label: '告诉用户', exposure: 'direct',
-        description: 'Speak through your bound desktop pet. For pet input, task briefs and notifications, reply here without repeating it in ordinary chat. Direct questions in the agent chat may use ordinary chat. Prefer 10–30 visible characters per call, at most 80. Longer replies may use multiple calls; each returns after a reading pause and concurrent calls are displayed in order. Stop on unavailable or binding_changed.',
+        description: 'Speak through your bound desktop pet. For pet input, task briefs and notifications, reply here without repeating it in ordinary chat (direct questions in agent chat may use ordinary chat). Keep each bubble short (prefer 10–30 visible characters, hard max 80); if you have more to say, split naturally across multiple send_to_user calls instead of one long bubble. During multi-step or tool-using tasks, proactively share timely progress bubbles while working (think, call tools, and report incrementally) rather than staying silent until the end. Multiple and concurrent calls are queued and displayed in order after a reading pause. Stop on unavailable or binding_changed.',
         parameters: Type.Object({ text: Type.String({minLength: 1, maxLength: 1024}) }),
         execute: async (_id, params, signal) => {
           const text = typeof params.text === 'string' ? params.text.trim().replace(/\s+/gu, ' ') : '';
           if (!text || [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].length > 80)
-            return {content:[{type:'text',text:'Use 1–80 visible characters in one short sentence.'}],isError:true};
+            return {content:[{type:'text',text:'Keep each send_to_user bubble to 1–80 visible characters (prefer 10–30). Split longer content across multiple send_to_user calls.'}],isError:true};
           const speechSignal = signal ? AbortSignal.any([signal,speechLife.signal]) : speechLife.signal;
           const run = speechTail.then(async () => {
             speechSignal.throwIfAborted();

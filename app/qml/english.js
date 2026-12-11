@@ -1404,6 +1404,8 @@ var strings = {
   "与模型 ID 相同": "Same as model ID",
   "主题": "Theme",
   "仅本机可访问": "Local access only",
+  "换行": "Wrap",
+  "取消换行": "No wrap",
   "代码": "Code",
   "以 Pi Coding Agent 为内核的桌面 Agent 客户端": "A desktop agent powered by Pi Coding Agent",
   "任务进行中，显示当前已加载的能力。配置改动在任务结束后应用。": "Showing the capabilities loaded for the running task. Changes apply when it finishes.",

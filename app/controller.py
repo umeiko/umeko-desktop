@@ -1160,6 +1160,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    @Slot(str, bool, int, result=str)
+    def renderMarkdownHtml(self, text, dark, base_px):
+        from . import native_core
+        html = native_core.render_markdown_html(text, bool(dark), int(base_px))
+        return html or ""
+
     @Slot(str, bool)
     def openChatboxPath(self, raw, reveal):
         path = Path(raw)
@@ -3619,3 +3625,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._provider_plugins.close()
         if hasattr(self.adapter, "close"):
             self.adapter.close()
+        try:
+            from .math_render import close_shared
+            close_shared()
+        except Exception:
+            pass

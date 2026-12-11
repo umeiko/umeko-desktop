@@ -130,10 +130,16 @@ def read_preview(path, kind='', cancelled=lambda: False):
             line, truncated = line[:LINE_LENGTH] + ' …', True
         lines.append(line)
     text = '\n'.join(lines)
-    highlight = kind == 'code' and len(text) <= 24000 and len(lines) <= 500 and all(len(line) <= 1000 for line in lines)
+    highlight = (
+        kind == 'code'
+        and not truncated
+        and len(text) <= TEXT_LIMIT
+        and len(lines) <= LINE_LIMIT
+        and all(len(line) <= 1500 for line in lines)
+    )
     suffix = Path(path).suffix.lower()
     file_type = 'html' if suffix in ('.html', '.htm') else kind
-    result.update(kind=kind, fileType=file_type, text=text, html='', language=suffix.lstrip('.'), bytes=info.st_size, truncated=truncated, simple=False, highlight=highlight)
+    result.update(kind=kind, fileType=file_type, text=text, html='', language=suffix.lstrip('.'), lineCount=len(lines), bytes=info.st_size, truncated=truncated, simple=False, highlight=highlight)
     return result
 
 

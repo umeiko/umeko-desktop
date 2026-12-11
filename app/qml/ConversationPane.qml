@@ -60,6 +60,7 @@ Item {
         }
     }
     property bool openAtBottom: false
+    property bool showInternalScrollBar: true
     property bool renderReady: true
     readonly property int renderGeneration: openAtBottom && messageModel ? messageModel.openGeneration : 0
     readonly property int firstFrameRows: openAtBottom && messageModel ? messageModel.firstFrameRows : 0
@@ -783,30 +784,8 @@ Item {
                 event.accepted = true;
             }
         }
-        // Keep the control detached so programmatic size changes cannot write
-        // back to the ListView while a loaded row replaces its estimate.
-        ScrollBar {
-            objectName: pane.current ? "conversationScrollBar" : ""
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            orientation: Qt.Vertical
-            size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
-            position: conversation.visibleArea.yPosition
-            active: pressed || hovered || conversation.moving
-            visible: size < 1 && pane.current
-            onPressedChanged: if (pressed) {
-                conversation.forceActiveFocus()
-                conversation.beginBrowsing()
-            }
-            onPositionChanged: {
-                if (pressed && !conversation.anchoring) {
-                    const target = conversation.originY + position * conversation.contentHeight;
-                    if (Math.abs(target - conversation.contentY) > 1)
-                        conversation.scrollBy(target - conversation.contentY);
-                }
-            }
-        }
+        // Keep the scrollbar detached outside ListView so programmatic size
+        // changes cannot write back while a loaded row replaces its estimate.
         onFollowTailChanged: saveViewport()
         onContentYChanged: {
             saveViewport();
@@ -1702,6 +1681,38 @@ Item {
         sessionActive: pane.current
         renderGeneration: pane.renderGeneration
         onDecodedImageBytesChanged: if (pane.openAtBottom && !pane.released) imageBudget.restart()
+    }
+    HoverScrollBar {
+        id: internalScrollBar
+        objectName: pane.current && pane.showInternalScrollBar ? pane.viewName + "ScrollBar" : ""
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 10
+        orientation: Qt.Vertical
+        enabled: pane.showInternalScrollBar && pane.current && !pane.blocked && conversation.visible
+        reveal: chatSelection.hovering
+        size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
+        Binding {
+            target: internalScrollBar
+            property: "position"
+            value: conversation.visibleArea.yPosition
+            when: !internalScrollBar.pressed
+            restoreMode: Binding.RestoreNone
+        }
+        onPressedChanged: if (pressed) {
+            conversation.forceActiveFocus()
+            conversation.beginBrowsing()
+        }
+        onPositionChanged: {
+            if (pressed && !conversation.anchoring) {
+                const maxRange = Math.max(0.0001, 1 - size)
+                const progress = Math.max(0, Math.min(1, position / maxRange))
+                const target = conversation.originY + progress * Math.max(0, conversation.contentHeight - conversation.height)
+                if (Math.abs(target - conversation.contentY) > 1)
+                    conversation.scrollBy(target - conversation.contentY)
+            }
+        }
     }
     Timer {
         id: imageBudget

@@ -68,10 +68,15 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded, loaded=No
         for segment in value.toVariant():
             sources = []
             if segment.get('markdown'):
+                from . import native_core
                 spans = engine.evaluate('mathRequests(mathSpans(' + json.dumps(segment['text']) + '))').toVariant() if formulas else []
                 table = formulas.wait_table(spans, 2.0)[0] if spans else None
                 formatted = engine.evaluate('forQt(' + json.dumps(segment['text']) + ',' + json.dumps(table) + ')').toString()
-                document.setMarkdown(formatted)
+                html = native_core.render_markdown_html(formatted, False, 13)
+                if html is not None:
+                    document.setHtml(html)
+                else:
+                    document.setMarkdown(formatted)
                 if table:
                     sources = formulas.image_sources(document)
             else:
@@ -85,7 +90,12 @@ def selected_text(script, snapshot, overlay, anchor, cursor, expanded, loaded=No
             hi = end['offset'] if last > order(end) else len(raw) // 2
             selected = restore(raw[lo * 2:hi * 2], sources, lo)
             if segment.get('copyPrefix') and (start['row'] < row or start['block'] < segment['block']):
-                document.setMarkdown(segment['copyPrefix'])
+                from . import native_core
+                prefix_html = native_core.render_markdown_html(segment['copyPrefix'], False, 13)
+                if prefix_html is not None:
+                    document.setHtml(prefix_html)
+                else:
+                    document.setMarkdown(segment['copyPrefix'])
                 prefix = document.toPlainText()
                 if selected.startswith(prefix):
                     selected = selected[len(prefix):]

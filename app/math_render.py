@@ -6,6 +6,7 @@ device pixel ratio. Visible QML receives PNG data URLs, so Qt can load images
 on its render thread without calling Python. Prepared history keeps short
 references to the finished images.
 """
+import base64
 import hashlib
 from html import escape
 import json
@@ -13,6 +14,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -32,6 +34,8 @@ URL_PREFIX = 'image://umath/'  # short references in prepared history and copy d
 PNG_PREFIX = 'data:image/png;umath='
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 IMAGE_BYTES = 96 * 1024 * 1024
+DISK_CACHE_BYTES = 64 * 1024 * 1024
+IDLE_TIMEOUT_SECONDS = 180.0
 OBJECT_CHARACTER = '\ufffc'.encode('utf-16-le')
 # V8 grows its heap lazily: 5,008 real formulas left an unlimited service at
 # 330 MB. A 256 MB old space keeps it near 230 MB at the same speed; 64 and
@@ -53,10 +57,13 @@ def service_script():
 class MathService:
     """One Node process for all callers. Requests carry ids, so the GUI thread and
     the paging workers can ask at the same time. If the process exits, it is
-    started again and every unanswered request is sent again."""
+    started again and every unanswered request is sent again. When idle for
+    `idle_timeout` seconds with no pending requests, the child is stopped cleanly
+    to release V8 memory and transparently restarted on the next request."""
 
-    def __init__(self, command, env=None, assign=None):
+    def __init__(self, command, env=None, assign=None, idle_timeout=IDLE_TIMEOUT_SECONDS):
         self.command, self.env, self.assign = command, env, assign
+        self.idle_timeout = float(idle_timeout) if idle_timeout else 0.0
         self.lock = threading.Lock()        # pending map and process handle
         self.outgoing = SimpleQueue()
         self.writer = None
@@ -64,7 +71,49 @@ class MathService:
         self.pending = {}
         self.next_id = 0
         self.restarts = 0
+        self.idle_stops = 0
         self.closed = False
+        self._idle_timer = None
+        self._idle_gen = 0
+
+    def _cancel_idle_locked(self):
+        self._idle_gen += 1
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_idle_locked(self):
+        if self.closed or self.idle_timeout <= 0 or self.process is None or self.pending:
+            return
+        self._cancel_idle_locked()
+        gen = self._idle_gen
+        expected = self.process
+        timer = threading.Timer(self.idle_timeout, self._on_idle, args=(gen, expected))
+        timer.daemon = True
+        self._idle_timer = timer
+        timer.start()
+
+    def _on_idle(self, gen, expected):
+        with self.lock:
+            if self.closed or self._idle_gen != gen or self.process is not expected or self.pending:
+                return
+            process, self.process = self.process, None
+            self._idle_timer = None
+            self.idle_stops += 1
+        _log.info('math service idle for %.0fs; stopping child to reclaim memory', self.idle_timeout)
+        try:
+            if process.stdin:
+                process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
 
     def _start_locked(self):
         try:
@@ -93,6 +142,8 @@ class MathService:
                     continue
                 with self.lock:
                     entry = self.pending.pop(reply.get('id'), None)
+                    if not self.pending and self.process is process:
+                        self._arm_idle_locked()
                 if entry:
                     entry[1](reply)
         try:
@@ -145,6 +196,7 @@ class MathService:
         with self.lock:
             if self.closed:
                 return
+            self._cancel_idle_locked()
             # The reader owns recovery until it has drained the replies and
             # transferred pending requests, even if the child has exited.
             if self.process is not None or self._start_locked():
@@ -157,11 +209,13 @@ class MathService:
     def start(self):
         with self.lock:
             if not self.closed and self.process is None:
-                self._start_locked()
+                if self._start_locked() and not self.pending:
+                    self._arm_idle_locked()
 
     def close(self):
         with self.lock:
             self.closed = True
+            self._cancel_idle_locked()
             process, self.process = self.process, None
             self.pending.clear()
             if self.writer is not None:
@@ -208,12 +262,20 @@ def formula_key(name):
     return ''
 
 
-def png_url(image, key):
+def png_bytes(image):
     output = QBuffer()
     output.open(QIODevice.WriteOnly)
     if not image.save(output, 'PNG'):
         raise ValueError('could not encode formula image')
-    return PNG_PREFIX + key + ';base64,' + bytes(output.data().toBase64()).decode('ascii')
+    return bytes(output.data())
+
+
+def png_url_from_bytes(raw, key):
+    return PNG_PREFIX + key + ';base64,' + base64.b64encode(raw).decode('ascii')
+
+
+def png_url(image, key):
+    return png_url_from_bytes(png_bytes(image), key)
 
 
 def image_tag(entry, *, embedded=False):
@@ -258,6 +320,180 @@ class ImageCache:
                 self.size -= dropped['bytes']
 
 
+class FormulaDiskCache:
+    """Bounded persistent SQLite (WAL) cache for MathJax SVGs and rasterized PNGs.
+
+    Always accessed from worker threads (never on the GUI thread), so historical
+    sessions render formulas immediately after restart without spawning Node.
+    """
+
+    def __init__(self, path, limit_bytes=DISK_CACHE_BYTES, prune_interval=32):
+        self.path = Path(path)
+        self.limit_bytes = max(4096, int(limit_bytes))
+        self.prune_interval = max(1, int(prune_interval))
+        self.lock = threading.Lock()
+        self._conn = None
+        self._disabled = False
+        self._writes = 0
+
+    def _connect_locked(self):
+        if self._disabled:
+            return None
+        if self._conn is not None:
+            return self._conn
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
+            conn.execute('PRAGMA journal_mode=WAL')
+            conn.execute('PRAGMA synchronous=NORMAL')
+            conn.execute('PRAGMA temp_store=MEMORY')
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS svgs ('
+                'source_key TEXT PRIMARY KEY, svg TEXT NOT NULL, width REAL NOT NULL, '
+                'height REAL NOT NULL, depth REAL NOT NULL, bytes INTEGER NOT NULL, '
+                'accessed_at INTEGER NOT NULL)'
+            )
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_svgs_accessed ON svgs(accessed_at)')
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS images ('
+                'key TEXT PRIMARY KEY, w INTEGER NOT NULL, h INTEGER NOT NULL, '
+                'f INTEGER NOT NULL, dpr REAL NOT NULL, png BLOB NOT NULL, '
+                'bytes INTEGER NOT NULL, accessed_at INTEGER NOT NULL)'
+            )
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_images_accessed ON images(accessed_at)')
+            conn.commit()
+            self._conn = conn
+            return conn
+        except (sqlite3.Error, OSError):
+            _log.warning('formula disk cache unavailable at %s', self.path, exc_info=True)
+            self._disabled = True
+            return None
+
+    def _touch_now(self):
+        return time.time_ns()
+
+    def get_image(self, key):
+        with self.lock:
+            conn = self._connect_locked()
+            if conn is None:
+                return None
+            try:
+                row = conn.execute(
+                    'SELECT w, h, f, dpr, png FROM images WHERE key = ?', (key,)
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute('UPDATE images SET accessed_at = ? WHERE key = ?', (self._touch_now(), key))
+                conn.commit()
+                return {'w': row[0], 'h': row[1], 'f': row[2], 'dpr': row[3], 'png': bytes(row[4])}
+            except sqlite3.Error:
+                return None
+
+    def put_image(self, key, w, h, f, dpr, raw_png):
+        with self.lock:
+            conn = self._connect_locked()
+            if conn is None:
+                return
+            try:
+                now = self._touch_now()
+                size = len(raw_png) + len(key) + 32
+                conn.execute(
+                    'INSERT OR REPLACE INTO images (key, w, h, f, dpr, png, bytes, accessed_at) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (key, int(w), int(h), int(f), float(dpr), sqlite3.Binary(raw_png), size, now),
+                )
+                self._writes += 1
+                if self._writes >= self.prune_interval:
+                    self._writes = 0
+                    self._prune_locked(conn)
+                conn.commit()
+            except sqlite3.Error:
+                pass
+
+    def get_svg(self, source_key):
+        with self.lock:
+            conn = self._connect_locked()
+            if conn is None:
+                return None
+            try:
+                row = conn.execute(
+                    'SELECT svg, width, height, depth FROM svgs WHERE source_key = ?', (source_key,)
+                ).fetchone()
+                if row is None:
+                    return None
+                conn.execute('UPDATE svgs SET accessed_at = ? WHERE source_key = ?', (self._touch_now(), source_key))
+                conn.commit()
+                return {'svg': row[0], 'width': row[1], 'height': row[2], 'depth': row[3]}
+            except sqlite3.Error:
+                return None
+
+    def put_svg(self, source_key, reply):
+        svg = reply.get('svg')
+        if not svg:
+            return
+        with self.lock:
+            conn = self._connect_locked()
+            if conn is None:
+                return
+            try:
+                now = self._touch_now()
+                size = len(svg.encode('utf-8')) + len(source_key) + 32
+                conn.execute(
+                    'INSERT OR REPLACE INTO svgs (source_key, svg, width, height, depth, bytes, accessed_at) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    (source_key, svg, float(reply['width']), float(reply['height']), float(reply['depth']), size, now),
+                )
+                self._writes += 1
+                if self._writes >= self.prune_interval:
+                    self._writes = 0
+                    self._prune_locked(conn)
+                conn.commit()
+            except sqlite3.Error:
+                pass
+
+    def _prune_locked(self, conn):
+        svg_total = conn.execute('SELECT COALESCE(SUM(bytes), 0) FROM svgs').fetchone()[0]
+        img_total = conn.execute('SELECT COALESCE(SUM(bytes), 0) FROM images').fetchone()[0]
+        total = svg_total + img_total
+        if total <= self.limit_bytes:
+            return
+        target = int(self.limit_bytes * 0.8)
+        # Evict oldest PNGs first (re-rasterizable from SVGs), then oldest SVGs.
+        for table, pk in (('images', 'key'), ('svgs', 'source_key')):
+            if total <= target:
+                break
+            rows = conn.execute(f'SELECT {pk}, bytes FROM {table} ORDER BY accessed_at ASC').fetchall()
+            drop = []
+            for item_key, item_bytes in rows:
+                if total <= target:
+                    break
+                drop.append((item_key,))
+                total -= item_bytes
+            if drop:
+                conn.executemany(f'DELETE FROM {table} WHERE {pk} = ?', drop)
+
+    def total_bytes(self):
+        with self.lock:
+            conn = self._connect_locked()
+            if conn is None:
+                return 0
+            try:
+                s = conn.execute('SELECT COALESCE(SUM(bytes), 0) FROM svgs').fetchone()[0]
+                i = conn.execute('SELECT COALESCE(SUM(bytes), 0) FROM images').fetchone()[0]
+                return int(s + i)
+            except sqlite3.Error:
+                return 0
+
+    def close(self):
+        with self.lock:
+            conn, self._conn = self._conn, None
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+
+
 class MathRenderer(QObject):
     """Shared by QML (table) and the paging workers (wait_table)."""
     revisionChanged = Signal()
@@ -266,9 +502,11 @@ class MathRenderer(QObject):
 
     # One drawing thread: QtSvg drawing holds the Python lock, so two threads
     # drew the 5,008 test formulas 11% slower than one.
-    def __init__(self, command=None, env=None, assign=None, workers=1, parent=None):
+    def __init__(self, command=None, env=None, assign=None, workers=1, parent=None,
+                 cache_path=None, disk_limit_bytes=DISK_CACHE_BYTES, idle_timeout=IDLE_TIMEOUT_SECONDS):
         super().__init__(parent)
-        self.service = MathService(command, env, assign) if command else None
+        self.service = MathService(command, env, assign, idle_timeout=idle_timeout) if command else None
+        self.disk_cache = FormulaDiskCache(cache_path, limit_bytes=disk_limit_bytes) if cache_path else None
         self.cache = ImageCache()
         self.selected = ImageCache(8 * 1024 * 1024)
         self.svgs = OrderedDict()   # (tex, display, em, ex, family) -> Node reply
@@ -366,12 +604,17 @@ class MathRenderer(QObject):
         key = self.key(tex, display, style['color'], style['dpr'], px, ex, style['family'])
         return key, px, ex
 
+    @staticmethod
+    def source_key(tex, display, em, ex, family):
+        raw = json.dumps([tex, bool(display), em, ex, family], ensure_ascii=False)
+        return ('d' if display else 'i') + hashlib.sha1(raw.encode('utf-8')).hexdigest()
+
     def ensure(self, tex, display, style=None, done=None):
         """Cached image entry or None after queueing the work. `done(entry or None)` runs on a worker."""
         style = style or self._style
         key, em, ex = self._entry(tex, display, style)
         entry = self.cache.get(key)
-        if entry is not None or key in self.failed or self.service is None:
+        if entry is not None or key in self.failed or (self.service is None and self.disk_cache is None):
             if done:
                 done(entry)
             return entry
@@ -383,7 +626,19 @@ class MathRenderer(QObject):
                 return None
             self.inflight[key] = [done] if done else []
         source = (tex, bool(display), em, ex, style['family'])
+        skey = self.source_key(tex, display, em, ex, style['family'])
         color, dpr = style['color'], style['dpr']
+
+        def deliver(result):
+            with self.lock:
+                waiters = self.inflight.pop(key, [])
+            for waiter in waiters:
+                if waiter:
+                    waiter(result)
+            try:
+                self._landed.emit()
+            except RuntimeError:
+                pass
 
         def finish(reply):
             result = None
@@ -393,37 +648,67 @@ class MathRenderer(QObject):
                 else:
                     lift, font_px = self._line_middle(style['family'], style['px'])
                     image, w, h, top = render_svg(reply['svg'], reply['width'], reply['height'], reply['depth'], color, dpr, lift)
-                    url = png_url(image, key)
+                    raw_png = png_bytes(image)
+                    url = png_url_from_bytes(raw_png, key)
                     result = {'key': key, 'src': URL_PREFIX + key, 'url': url, 'w': w, 'h': h, 'f': font_px,
                               'image': image, 'bytes': image.sizeInBytes() + len(url)}
                     self.sources[key] = (tex, bool(display))
                     self.cache.put(key, result)
+                    if self.disk_cache is not None:
+                        self.disk_cache.put_image(key, w, h, font_px, dpr, raw_png)
             except Exception:
                 self.failed.add(key)
                 _log.warning('formula image failed', exc_info=True)
-            finally:
-                with self.lock:
-                    waiters = self.inflight.pop(key, [])
-            for waiter in waiters:
-                if waiter:
-                    waiter(result)
-            try:
-                self._landed.emit()
-            except RuntimeError:
-                pass
+            deliver(result)
+
+        def request_from_service():
+            if self.service is None:
+                deliver(None)
+                return
+            def on_reply(reply):
+                if 'error' not in reply:
+                    self.svgs[source] = reply
+                    while len(self.svgs) > 20000:
+                        self.svgs.popitem(last=False)
+                    if self.disk_cache is not None:
+                        self.disk_cache.put_svg(skey, reply)
+                self.pool.submit(finish, reply)
+            self.service.request({'tex': tex, 'display': bool(display), 'em': em, 'ex': ex, 'family': style['family']}, on_reply)
 
         reply = self.svgs.get(source)
         if reply is not None:
             self.pool.submit(finish, reply)
             return None
 
-        def on_reply(reply):
-            if 'error' not in reply:
-                self.svgs[source] = reply
-                while len(self.svgs) > 20000:
-                    self.svgs.popitem(last=False)
-            self.pool.submit(finish, reply)
-        self.service.request({'tex': tex, 'display': bool(display), 'em': em, 'ex': ex, 'family': style['family']}, on_reply)
+        if self.disk_cache is not None:
+            def lookup_disk():
+                cached_img = self.disk_cache.get_image(key)
+                if cached_img is not None:
+                    image = QImage()
+                    if image.loadFromData(cached_img['png'], 'PNG'):
+                        image.setDevicePixelRatio(cached_img['dpr'])
+                        url = png_url_from_bytes(cached_img['png'], key)
+                        result = {
+                            'key': key, 'src': URL_PREFIX + key, 'url': url,
+                            'w': cached_img['w'], 'h': cached_img['h'], 'f': cached_img['f'],
+                            'image': image, 'bytes': image.sizeInBytes() + len(url),
+                        }
+                        self.sources[key] = (tex, bool(display))
+                        self.cache.put(key, result)
+                        deliver(result)
+                        return
+                cached_svg = self.disk_cache.get_svg(skey)
+                if cached_svg is not None:
+                    self.svgs[source] = cached_svg
+                    while len(self.svgs) > 20000:
+                        self.svgs.popitem(last=False)
+                    finish(cached_svg)
+                    return
+                request_from_service()
+            self.pool.submit(lookup_disk)
+            return None
+
+        request_from_service()
         return None
 
     @staticmethod
@@ -557,6 +842,8 @@ class MathRenderer(QObject):
         if self.service is not None:
             self.service.close()
         self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.disk_cache is not None:
+            self.disk_cache.close()
 
 
 def restore(raw, sources, start=0):
@@ -698,6 +985,15 @@ _shared = None
 _shared_lock = threading.Lock()
 
 
+def close_shared():
+    """Close the process-wide shared MathRenderer (if created) so SQLite/Node handles release cleanly."""
+    global _shared
+    with _shared_lock:
+        renderer, _shared = _shared, None
+    if renderer is not None:
+        renderer.close()
+
+
 def shared():
     """The application's renderer; created on first use, the process starts at the first formula."""
     global _shared
@@ -722,5 +1018,11 @@ def shared():
                 assign = assign_subprocess
             except Exception:
                 pass
-            _shared = MathRenderer(command, env, assign)
+            cache_path = None
+            try:
+                from .data_location import resolve_data_location
+                cache_path = resolve_data_location().directory / 'cache' / 'math-cache-v1.sqlite'
+            except Exception:
+                cache_path = None
+            _shared = MathRenderer(command, env, assign, cache_path=cache_path)
         return _shared
