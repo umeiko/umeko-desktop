@@ -2732,6 +2732,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             app.setFont(font)
         self.changed.emit()
 
+    @Property(str, constant=True)
+    def fixedFontFamily(self):
+        return QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
+
     @Property('QVariantList', notify=changed)
     def availableFonts(self):
         if not isinstance(QGuiApplication.instance(), QGuiApplication):

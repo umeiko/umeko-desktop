@@ -89,6 +89,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-large-markdown-') as temporary:
 
         # Real pointer double-click, then asynchronous copy from the block model.
         editor = next(i for i in editors if 'alpha beta' in str(i.property('text')))
+        for setting, percent in (('compact', 100), ('relaxed', 150), ('standard', 135)):
+            backend.setLineSpacing(setting)
+            wait(lambda: editor.property('textDocument').textDocument().begin().blockFormat().lineHeight() == percent)
         plain = QMetaObject.invokeMethod(editor, 'getText', Qt.DirectConnection, Q_RETURN_ARG(str), Q_ARG(int,0), Q_ARG(int,editor.property('length')))
         rect = QMetaObject.invokeMethod(editor, 'positionToRectangle', Qt.DirectConnection, Q_RETURN_ARG(QRectF), Q_ARG(int,plain.index('beta')+2))
         point = editor.mapToScene(QPointF(rect.x()+1, rect.y()+rect.height()/2)).toPoint()

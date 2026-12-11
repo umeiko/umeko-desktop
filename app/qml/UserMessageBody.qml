@@ -42,7 +42,7 @@ Item {
             id: prose; visible: root.text.length > 0
             width: Math.min(root.width, Math.max(1, Math.ceil(textMeasure.advanceWidth) + 1))
             text: root.text; color: Theme.ink; textFormat: TextEdit.PlainText
-            font.pixelSize: Theme.font(13, visible, root.selectionController); wrapMode: TextEdit.Wrap; topPadding: 3; bottomPadding: 3
+            font.pixelSize: Theme.font(Theme.proseSize, visible, root.selectionController); wrapMode: TextEdit.Wrap; topPadding: 3; bottomPadding: 3
             TextSpacing { document: prose.textDocument; factor: Theme.proseLineHeight }
             selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: 0
         }

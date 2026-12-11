@@ -64,7 +64,7 @@ Column {
                     text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
-                    font.pixelSize: Theme.font(13, visible, root.selectionController)
+                    font.pixelSize: Theme.font(Theme.proseSize, visible, root.selectionController)
                     readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
                     // The width lets a display formula wider than a narrow pane shrink to fit.
                     // TextEdit can replace the Markdown block formats without a document contentsChange signal.
@@ -103,7 +103,7 @@ Column {
                 Rectangle {
                     height: codeText.contentHeight + 60
                     radius: 9; color: Theme.dark ? "#171c19" : "#f3f5f0"; border.color: Theme.line
-                    Text { x: 14; y: 12; text: part.modelData.language || I18n.t("代码"); font.pixelSize: Theme.font(10, visible, root.selectionController); color: Theme.muted; font.family: "Consolas" }
+                    Text { x: 14; y: 12; text: part.modelData.language || I18n.t("代码"); font.pixelSize: Theme.font(10, visible, root.selectionController); color: Theme.muted; font.family: Theme.fontFamily }
                     ActionButton {
                         id: copyButton; objectName: "copyCode_" + part.index
                         selectionController: root.selectionController
@@ -120,7 +120,7 @@ Column {
                         x: 14; y: 42; width: parent.width - 28
                         text: part.modelData.text; color: Theme.ink
                         wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
-                        font.family: "Consolas"; font.pixelSize: Theme.font(12, visible, root.selectionController)
+                        font.family: Theme.codeFontFamily; font.pixelSize: Theme.font(Theme.codeSize, visible, root.selectionController)
                         SyntaxHighlighter {
                             id: codeColors
                             objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)

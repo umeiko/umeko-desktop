@@ -280,7 +280,7 @@ with ExitStack() as mocks:
         settle()
 
         heights = {}
-        for setting, percent in (("standard", 120), ("compact", 100), ("relaxed", 150)):
+        for setting, percent in (("standard", 135), ("compact", 100), ("relaxed", 150)):
             window.setProperty("page", "settings")
             signal("lineSpacing_" + setting, "clicked")
             assert backend.lineSpacing == setting

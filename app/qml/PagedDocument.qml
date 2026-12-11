@@ -30,6 +30,7 @@ Item {
             required property int index
             property bool pooled: false
             readonly property bool code:block.kind==="code"
+            readonly property bool sourceText: code || block.kind === "source"
             width:documentList.width;height:Math.max(22,body.contentHeight)+(code ? 42 : 0)
             function syncBlock() {
                 if (!body) return
@@ -55,14 +56,20 @@ Item {
                 width:part.width-2*x;height:contentHeight
                 selectionController:selection;messageIndex:part.pooled ? -1 : part.index;blockIndex:0
                 textFormat:TextEdit.PlainText
-                wrapMode:part.code || part.block.kind==="source" ? TextEdit.WrapAnywhere : TextEdit.Wrap
+                wrapMode:part.sourceText ? TextEdit.WrapAnywhere : TextEdit.Wrap
                 color:Theme.ink
-                font.family:part.code || part.block.kind==="source" ? "Consolas" : Theme.fontFamily
-                font.pixelSize:Theme.font(part.code || part.block.kind==="source" ? 12 : 13)
+                font.family:part.sourceText ? Theme.codeFontFamily : Theme.fontFamily
+                font.pixelSize:Theme.font(part.sourceText ? Theme.codeSize : Theme.proseSize)
                 onLinkActivated:link=>{
                     if(link[0]==="#") {const row=root.preview.anchorIndex(link);if(row>=0)documentList.positionViewAtIndex(row,ListView.Beginning)}
                     else if(/^https?:\/\//i.test(link))Qt.openUrlExternally(link)
                 }
+                TextSpacing {
+                    id: proseSpacing
+                    document: part.pooled || part.sourceText ? null : body.textDocument
+                    factor: Theme.proseLineHeight
+                }
+                onTextChanged: if (proseSpacing && !part.sourceText) proseSpacing.refresh()
                 SyntaxHighlighter {
                     document:body.textDocument;language:part.block.language || "";dark:Theme.dark
                     enabled:!part.pooled && part.code && (part.block.text || "").length<8192
