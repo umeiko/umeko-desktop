@@ -5,6 +5,7 @@ use reqwest::{
     header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, RANGE},
 };
 use std::{
+    error::Error,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::Path,
@@ -23,18 +24,64 @@ pub fn partial_bytes(path: &Path, total: u64) -> Result<u64> {
     }
 }
 
+pub struct Route {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub client: reqwest::Result<Client>,
+}
+
 pub fn fetch(
+    routes: &[Route],
+    url: &Url,
+    path: &Path,
+    total: u64,
+    progress: impl Fn(&str, u64, u64, &str),
+) -> Result<Option<&'static str>> {
+    if partial_bytes(path, total)? == total {
+        return Ok(None);
+    }
+    let mut failures = Vec::new();
+    for (index, route) in routes.iter().enumerate() {
+        let alternate = index + 1 < routes.len();
+        let failure = match &route.client {
+            Ok(client) => {
+                match fetch_on_route(client, url, path, total, alternate, |state, bytes, rate| {
+                    let state = if state == "connecting" && index > 0 {
+                        "switching-route"
+                    } else {
+                        state
+                    };
+                    progress(state, bytes, rate, route.id)
+                })? {
+                    None => return Ok(Some(route.id)),
+                    Some(reason) => reason,
+                }
+            }
+            Err(_) => "网络或代理配置无效".into(),
+        };
+        failures.push(format!("{}：{failure}", route.label));
+    }
+    let reason = failures.join("；");
+    if partial_bytes(path, total)? > 0 {
+        bail!("网络连接中断，进度已保存，点击继续下载（{reason}）");
+    }
+    bail!("无法下载资产，请稍后重试（{reason}）");
+}
+
+fn fetch_on_route(
     client: &Client,
     url: &Url,
     path: &Path,
     total: u64,
+    alternate: bool,
     progress: impl Fn(&str, u64, u64),
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut resume = true;
+    let mut failure = "网络连接中断".into();
     for attempt in 0..3 {
         let cached = partial_bytes(path, total)?;
         if cached == total {
-            return Ok(());
+            return Ok(None);
         }
         let mut offset = if resume { cached } else { 0 };
         progress(
@@ -55,14 +102,31 @@ pub fn fetch(
         }
         let mut response = match request.send() {
             Ok(response) => response,
+            Err(error) if error.is_redirect() => bail!("下载重定向地址不受信任或次数过多"),
+            // reqwest does not expose CONNECT's status. Its tunnel error records
+            // 407 in the cause chain, which must remain terminal like the updater.
             Err(error)
-                if error.is_connect()
-                    || error.is_timeout()
-                    || error.is_request() && !error.is_redirect() =>
+                if std::iter::successors(error.source(), |&source| source.source()).any(
+                    |source| source.to_string() == "tunnel error: proxy authorization required",
+                ) =>
             {
+                bail!("代理需要认证（HTTP 407），请检查代理设置");
+            }
+            Err(error) if error.is_connect() || error.is_timeout() || error.is_request() => {
+                failure = if error.is_timeout() {
+                    "连接超时"
+                } else if error.is_connect() {
+                    "连接或 TLS 证书验证失败"
+                } else {
+                    "网络请求失败"
+                }
+                .into();
+                if alternate {
+                    break;
+                }
                 continue;
             }
-            Err(error) => return Err(error.without_url().into()),
+            Err(_) => bail!("无法发起资产下载请求"),
         };
         let status = response.status();
         if status == StatusCode::OK {
@@ -77,10 +141,12 @@ pub fn fetch(
                 != Some(expected.as_str())
             {
                 resume = false;
+                failure = "续传范围无效".into();
                 continue;
             }
         } else if status == StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
             resume = false;
+            failure = format!("HTTP {}", status.as_u16());
             continue;
         } else if status.is_server_error()
             || matches!(
@@ -88,6 +154,17 @@ pub fn fetch(
                 StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
             )
         {
+            failure = format!("HTTP {}", status.as_u16());
+            if alternate
+                && matches!(
+                    status,
+                    StatusCode::BAD_GATEWAY
+                        | StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::GATEWAY_TIMEOUT
+                )
+            {
+                break;
+            }
             continue;
         } else {
             bail!("HTTP {status}");
@@ -143,13 +220,11 @@ pub fn fetch(
         }
         if received == total {
             file.sync_all().context("无法保存资产下载文件")?;
-            return Ok(());
+            return Ok(None);
         }
+        failure = "网络连接中断".into();
     }
-    if partial_bytes(path, total)? > 0 {
-        bail!("网络连接中断，进度已保存，点击继续下载");
-    }
-    bail!("无法下载资产，请稍后重试")
+    Ok(Some(failure))
 }
 
 #[cfg(test)]
@@ -160,6 +235,14 @@ mod tests {
         net::TcpListener,
         thread::JoinHandle,
     };
+
+    fn direct() -> Route {
+        Route {
+            id: "direct",
+            label: "直连",
+            client: Client::builder().no_proxy().build(),
+        }
+    }
 
     fn server(responses: &[&'static str]) -> Result<(Url, JoinHandle<Result<Vec<String>>>)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -196,15 +279,9 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
         let stages = std::cell::RefCell::new(Vec::new());
-        fetch(
-            &Client::builder().no_proxy().build()?,
-            &url,
-            &path,
-            10,
-            |state, bytes, _| {
-                stages.borrow_mut().push((state.to_string(), bytes));
-            },
-        )?;
+        fetch(&[direct()], &url, &path, 10, |state, bytes, _, _| {
+            stages.borrow_mut().push((state.to_string(), bytes));
+        })?;
         let requests = requests.join().unwrap()?;
         assert!(!requests[0].contains("range:"));
         assert!(requests[1].contains("range: bytes=4-"));
@@ -221,13 +298,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
         fs::write(&path, b"1234")?;
-        fetch(
-            &Client::builder().no_proxy().build()?,
-            &url,
-            &path,
-            10,
-            |_, _, _| {},
-        )?;
+        fetch(&[direct()], &url, &path, 10, |_, _, _, _| {})?;
         assert!(requests.join().unwrap()?[0].contains("range: bytes=4-"));
         assert_eq!(fs::read(path)?, b"1234567890");
         Ok(())
@@ -244,16 +315,90 @@ mod tests {
         ])?;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
-        let client = Client::builder().no_proxy().build()?;
-        assert!(fetch(&client, &url, &path, 10, |_, _, _| {}).is_err());
+        let routes = [direct()];
+        assert!(fetch(&routes, &url, &path, 10, |_, _, _, _| {}).is_err());
         assert!(requests.join().unwrap()?[2].contains("range: bytes=4-"));
         assert_eq!(fs::read(&path)?, b"1234");
         let (new_url, resumed) = server(&[
             "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n567890",
         ])?;
-        fetch(&client, &new_url, &path, 10, |_, _, _| {})?;
+        fetch(&routes, &new_url, &path, 10, |_, _, _, _| {})?;
         assert!(resumed.join().unwrap()?[0].contains("range: bytes=4-"));
         assert_eq!(fs::read(path)?, b"1234567890");
+        Ok(())
+    }
+
+    #[test]
+    fn switches_from_failing_proxy_to_direct_and_continues_from_saved_offset() -> Result<()> {
+        let (proxy, proxy_requests) = server(&[
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n1234",
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ])?;
+        let (url, direct_requests) = server(&[
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n567890",
+        ])?;
+        let routes = [
+            Route {
+                id: "system-proxy",
+                label: "系统代理",
+                client: Client::builder()
+                    .no_proxy()
+                    .proxy(reqwest::Proxy::all(proxy.as_str())?)
+                    .build(),
+            },
+            direct(),
+        ];
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("asset.part");
+        let stages = std::cell::RefCell::new(Vec::new());
+        assert_eq!(
+            fetch(&routes, &url, &path, 10, |state, bytes, _, route| {
+                stages
+                    .borrow_mut()
+                    .push((state.to_string(), bytes, route.to_string()));
+            })?,
+            Some("direct")
+        );
+        assert!(proxy_requests.join().unwrap()?[1].contains("range: bytes=4-"));
+        assert!(direct_requests.join().unwrap()?[0].contains("range: bytes=4-"));
+        assert!(
+            stages
+                .borrow()
+                .contains(&("switching-route".into(), 4, "direct".into()))
+        );
+        assert_eq!(fs::read(path)?, b"1234567890");
+        Ok(())
+    }
+
+    #[test]
+    fn authentication_failure_in_a_connect_tunnel_does_not_switch_routes() -> Result<()> {
+        let (proxy, proxy_requests) = server(&[
+            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ])?;
+        let url = Url::parse("https://asset.example.invalid/model")?;
+        let routes = [
+            Route {
+                id: "system-proxy",
+                label: "系统代理",
+                client: Client::builder()
+                    .no_proxy()
+                    .proxy(reqwest::Proxy::https(proxy.as_str())?)
+                    .build(),
+            },
+            direct(),
+        ];
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("asset.part");
+        let stages = std::cell::RefCell::new(Vec::new());
+        let error = fetch(&routes, &url, &path, 10, |_, _, _, route| {
+            stages.borrow_mut().push(route.to_string());
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("HTTP 407"));
+        assert_eq!(stages.into_inner(), ["system-proxy"]);
+        assert!(
+            proxy_requests.join().unwrap()?[0].starts_with("connect asset.example.invalid:443")
+        );
         Ok(())
     }
 }

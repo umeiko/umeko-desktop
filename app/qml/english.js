@@ -22,6 +22,8 @@ var strings = {
   "迁移": "Migrate",
   "无法下载资产，请稍后重试": "Could not download the asset. Try again later.",
   "正在准备下载…": "Preparing download…",
+  "正在切换到%1…": "Switching to %1…",
+  "代理需要认证（HTTP 407），请检查代理设置": "Proxy authentication required (HTTP 407). Check your proxy settings.",
   "资产下载大小超过预期": "The asset download exceeds the expected size",
   "无法保存资产下载文件": "Cannot save the downloaded asset",
   "下载缓存文件无效": "Invalid partial download file",

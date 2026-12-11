@@ -54,7 +54,8 @@ PidPopup {
 
     function transferLabel(transfer, details) {
         const state = transfer.state
-        const label = I18n.t(({
+        const route = transfer.route === "direct" ? I18n.t("直连") : I18n.t("系统代理")
+        const label = state === "switching-route" ? I18n.t("正在切换到%1…").replace("%1", route) : I18n.t(({
             queued: "排队中", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
             installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
