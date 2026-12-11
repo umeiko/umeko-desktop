@@ -152,6 +152,8 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller.close()
         raise RuntimeError("QML 界面加载失败")
     controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
+    from app.font_shortcuts import WindowFontShortcuts
+    controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
     app.aboutToQuit.connect(controller.close)
