@@ -38,7 +38,7 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
         ActionButton { objectName: "mcpSaveButton"; text: I18n.t("保存并连接"); primary: true; enabled: !backend.busy; onClicked: backend.saveMcp(root.scope, editor.text) }
     }
-    Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
+    Text { objectName: "mcpConfigPathLabel"; font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope, backend.workspacePath); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
     InlineScrollView {
         objectName: "mcpEditorScroll"
         Layout.fillWidth: true; Layout.preferredHeight: 230; clip: true

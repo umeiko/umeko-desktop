@@ -80,6 +80,7 @@ ApplicationWindow {
     Umeko.ModelPopup { parent: composer.modelAnchor }
     Umeko.ConversationSearch { id: search; visible: false }
     Umeko.McpPanel { objectName: "testMcpPanel"; visible: false }
+    Umeko.McpInstaller {}
 }'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
         self.engine.loadData(source.encode('utf-8'))
         self.assertTrue(self.engine.rootObjects(), '\n'.join(self.warnings))
@@ -120,13 +121,15 @@ ApplicationWindow {
 
     def session(self, identifier, workspace, *, provider='fixture-one', model='fixture-alpha',
                 effort='low', tokens=1200, percent=12.0):
-        path = self.directory / workspace
-        path.mkdir(exist_ok=True)
-        record = SessionState(id=identifier, title=identifier, workspace=str(path),
+        path = self.directory / workspace if workspace else None
+        if path is not None:
+            path.mkdir(exist_ok=True)
+        workspace_path = str(path) if path is not None else ''
+        record = SessionState(id=identifier, title=identifier, workspace=workspace_path,
                               provider=provider, model=model, reasoning_effort=effort,
                               context_usage={'model': model, 'tokens': tokens,
                                              'contextWindow': 10000, 'percent': percent})
-        self.controller._sessions.append({'id': identifier, 'title': identifier, 'file': '', 'workspace': str(path)})
+        self.controller._sessions.append({'id': identifier, 'title': identifier, 'file': '', 'workspace': workspace_path})
         self.controller.store.data['sessionMeta'][identifier] = {'unread': False}
         self.controller._pool.touch(record)
         return record
@@ -221,6 +224,10 @@ ApplicationWindow {
         c.openSession(first.id)
         self.assert_display(first, 'auto')
         self.assertEqual(self.window.property('searchContext'), first.workspace)
+        panel = self.find('testMcpPanel')
+        panel.setProperty('scope', 'project')
+        label = self.find('mcpConfigPathLabel')
+        self.assertEqual(label.property('text'), str(Path(first.workspace) / '.pi/mcp.json'))
 
         changed, workspace = QSignalSpy(c.changed), QSignalSpy(c.workspaceChanged)
         view = QSignalSpy(c.viewChanged)
@@ -233,11 +240,74 @@ ApplicationWindow {
         self.assertEqual(c.config['workspace'], second.workspace)
         self.assertEqual(self.window.property('searchContext'), second.workspace)
         self.assertEqual(json.loads(self.find('testMcpPanel').property('contextKey'))[1], second.workspace)
+        self.assertEqual(label.property('text'), str(Path(second.workspace) / '.pi/mcp.json'))
 
         c.openSession(new_project.id)
         self.assertEqual(changed.count(), 1)
         self.assertEqual(workspace.count(), 2)
         self.assert_display(new_project, 'auto')
+
+    def test_model_switch_between_existing_projects_refreshes_global_settings(self):
+        c = self.controller
+        first = self.session('model-first', 'project-alpha')
+        second = self.session('model-second', 'project-beta', provider='fixture-two', model='fixture-beta')
+        c._ensure_project(first.workspace)
+        c._ensure_project(second.workspace)
+        c.openSession(first.id)
+        changed = QSignalSpy(c.changed)
+        c.openSession(second.id)
+        self.assertEqual(changed.count(), 1)
+        self.assertEqual(c.config['selectedModel'], 'fixture-beta')
+
+    def test_tool_approval_switch_between_existing_projects_refreshes_global_settings(self):
+        c = self.controller
+        first = self.session('approval-first', 'project-alpha')
+        second = self.session('approval-second', 'project-beta')
+        c._ensure_project(first.workspace)
+        c._ensure_project(second.workspace)
+        c.store.data['sessionMeta'][second.id]['dangerousAllowed'] = True
+        c.openSession(first.id)
+        changed = QSignalSpy(c.changed)
+        c.openSession(second.id)
+        self.assertEqual(changed.count(), 1)
+        self.assertTrue(c._dangerous_allowed(c._view))
+
+    def test_reopening_removed_project_refreshes_global_settings(self):
+        c = self.controller
+        first = self.session('open-project', 'project-alpha')
+        removed = self.session('removed-project', 'project-beta')
+        project = c._ensure_project(removed.workspace)
+        c.store.data['projects'].remove(project)
+        c.store.data['removedProjects'].append(project['id'])
+        c.openSession(first.id)
+        changed = QSignalSpy(c.changed)
+        c.openSession(removed.id)
+        self.assertEqual(changed.count(), 1)
+        self.assertNotIn(project['id'], c.store.data['removedProjects'])
+        self.assertEqual(c.config['activeProject'], project['id'])
+
+    def test_switch_to_session_without_workspace_refreshes_global_settings_and_mcp_scope(self):
+        c = self.controller
+        first = self.session('with-workspace', 'project-alpha')
+        second = self.session('without-workspace', None)
+        c.openSession(first.id)
+        installer = self.find('mcpInstaller')
+        QMetaObject.invokeMethod(installer, 'open', Qt.DirectConnection)
+        scope = self.find('mcpInstallScope')
+        scope.setProperty('currentIndex', 1)
+        self.find('mcpInstallCommand').setProperty('text', 'pi mcp add fixture -- echo fixture')
+        self.application.processEvents()
+        self.assertEqual(scope.property('currentIndex'), 1)
+        button = self.find('confirmMcpInstallButton')
+        self.assertTrue(button.property('enabled'))
+        changed = QSignalSpy(c.changed)
+        c.openSession(second.id)
+        self.application.processEvents()
+        self.assertEqual(changed.count(), 1)
+        self.assertEqual(c.workspacePath, '')
+        # The updated workspace name also rebuilds the picker model.
+        scope.setProperty('currentIndex', 1)
+        self.assertFalse(button.property('enabled'))
 
 
 def load_tests(loader, tests, pattern):

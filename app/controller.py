@@ -714,7 +714,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
         cowork_changed = (previous.cowork or record.cowork) and (
             workspace_changed or (previous.workspace, previous.cowork) != (record.workspace, record.cowork))
-        if (model_changed or projects_changed or cowork_changed or (workspace_changed and not record.id)
+        if (model_changed or projects_changed or cowork_changed
+                or (workspace_changed and (not record.id or not record.workspace))
                 or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
         elif workspace_changed:
@@ -2297,9 +2298,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return '{\n  "mcpServers": {}\n}'
 
     @Slot(str, result=str)
-    def mcpConfigPath(self, scope):
+    @Slot(str, str, result=str)
+    def mcpConfigPath(self, scope, workspace=None):
         try:
-            return str(self._mcp_path(scope))
+            return str(self._mcp_path(scope, workspace))
         except ValueError:
             return "请先打开项目"
 
