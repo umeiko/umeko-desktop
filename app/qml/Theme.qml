@@ -5,10 +5,15 @@ QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
     readonly property int headingWeight: Font.Medium
-    readonly property string codeFontFamily: typeof backend.fixedFontFamily === "string" && backend.fixedFontFamily.length > 0
-                                             ? backend.fixedFontFamily : "monospace"
     readonly property int proseSize: 13
     readonly property int codeSize: 12
+    readonly property string monoFont: {
+        const available = Qt.fontFamilies()
+        for (const name of ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"]) {
+            if (available.indexOf(name) >= 0) return name
+        }
+        return "monospace"
+    }
     readonly property real proseLineHeight: ({compact: 1.0, standard: 1.35, relaxed: 1.5})[backend.lineSpacing || "standard"]
     // Retained pages keep the same font metrics while hidden. Visibility
     // changes must not invalidate every cached QTextDocument layout.

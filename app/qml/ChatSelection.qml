@@ -204,8 +204,10 @@ Item {
             if (editor.visible && editor.messageIndex === row && editor.blockIndex === block)
                 return mathText(editor)
         }
-        renderer.textFormat = markdown ? TextEdit.MarkdownText : TextEdit.PlainText
-        renderer.text = markdown ? formulaMarkup(text) : text
+        const formatted = markdown ? formulaMarkup(text) : text
+        const nativeHtml = markdown && backend.renderMarkdownHtml ? backend.renderMarkdownHtml(formatted, Theme.dark, Theme.font(13)) : ""
+        renderer.textFormat = nativeHtml.length ? TextEdit.RichText : markdown ? TextEdit.MarkdownText : TextEdit.PlainText
+        renderer.text = nativeHtml.length ? nativeHtml : formatted
         return mathText(renderer)
     }
     function plain(text, markdown, row, block) { return plainWithMath(text, markdown, row, block).text }

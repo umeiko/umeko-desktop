@@ -31,6 +31,10 @@ export function markdownBlocks(source) {
     const label = this.parser.parseInline(tokens);
     return /^(?:https?:|#)/i.test(href) ? `<a href="${escape(href)}">${label}</a>` : label;
   };
+  renderer.heading = function({depth, tokens}) {
+    const content = this.parser.parseInline(tokens).replace(/<code>/g, '<code style="font-weight:700">');
+    return `<h${depth} style="font-weight:600">${content}</h${depth}>\n`;
+  };
   renderer.checkbox = ({checked}) => checked ? '☑ ' : '☐ ';
   const md = new Marked({gfm:true, renderer});
   const tokens = md.lexer(source), blocks = [], slugs = new Map();

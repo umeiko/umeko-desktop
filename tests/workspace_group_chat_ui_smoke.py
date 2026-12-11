@@ -154,7 +154,7 @@ def run(folder):
             assert visual.parentItem() is item and title.parentItem() is visual
             title_width = title.width()
             assert status.property('state') == 'finished' and status.property('iconOnly')
-            assert status.findChild(QObject, 'taskStatusIcon').property('name') == 'check'
+            assert not status.isVisible()
             assert not status.findChild(QObject, 'taskStatusText').property('visible')
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
         QTest.mouseMove(window, point + QPoint(20, 0), 35)

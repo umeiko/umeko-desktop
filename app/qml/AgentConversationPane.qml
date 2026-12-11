@@ -17,7 +17,7 @@ Item {
     property alias selection: chat.selection
     ConversationPane {
         id: chat
-        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+        anchors.fill: parent; anchors.leftMargin: 22; anchors.rightMargin: 12
         controller: root.controller
         turnStatusOverride: root.turnStatusOverride
         viewKey: root.controller ? root.controller.viewKey : ""
@@ -51,7 +51,8 @@ Item {
     }
     QuestionNavigator {
         objectName: root.viewName + "Questions"
-        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 20
+        anchors.left: parent.left; anchors.leftMargin: 2; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 20
+        side: "left"
         view: chat.view; messageModel: root.controller.messageModel; enabled: root.active
     }
     ActionButton {

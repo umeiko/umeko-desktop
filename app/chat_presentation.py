@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from PySide6.QtGui import QGuiApplication, QTextDocument
+from PySide6.QtGui import QGuiApplication, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat
 from PySide6.QtQml import QJSEngine
 import shiboken6
 
@@ -16,6 +16,32 @@ IMAGE = re.compile(r'<img\b[^>]*>', re.I)
 class LocalDocument(QTextDocument):
     def loadResource(self, kind, url):
         return None
+
+
+def qt_markdown_html(text):
+    document = LocalDocument()
+    document.setMarkdown(text)
+    block = document.begin()
+    while block.isValid():
+        level = block.blockFormat().headingLevel()
+        if level:
+            iterator = block.begin()
+            while not iterator.atEnd():
+                run = iterator.fragment()
+                fmt = run.charFormat()
+                # Qt gives heading prose a size adjustment, explicit strong only a weight.
+                if not fmt.fontFixedPitch() and not fmt.isImageFormat():
+                    style = QTextCharFormat()
+                    if fmt.hasProperty(QTextFormat.FontSizeAdjustment) or fmt.fontWeight() < 600:
+                        style.setFontWeight(600)
+                    style.setProperty(QTextFormat.FontSizeAdjustment, max(0, 4 - level))
+                    cursor = QTextCursor(document)
+                    cursor.setPosition(run.position())
+                    cursor.setPosition(run.position() + run.length(), QTextCursor.KeepAnchor)
+                    cursor.mergeCharFormat(style)
+                iterator += 1
+        block = block.next()
+    return re.sub(r'<body[^>]*>', '<body>', document.toHtml())
 
 
 def _keep_formula(match):
@@ -64,15 +90,18 @@ class HistoryPresentation:
             return None
 
         # Pass 1: split new bodies into blocks and collect their formulas.
+        from . import native_core
         pending = {}
         def want(text, compact):
             if cached(text, compact) is not None or (text, compact) in pending:
                 return
-            blocks = call('blocks', text, True, compact).toVariant()
+            blocks = native_core.split_blocks(text, True, compact)
+            if blocks is None:
+                blocks = call('blocks', text, True, compact).toVariant()
             spans = []
             if gui:
                 for block in blocks:
-                    if not block['code']:
+                    if not block['code'] and ('$' in block['text'] or '\\' in block['text']):
                         spans.extend(span for span in call('mathSpans', block['text']).toVariant() if span['closed'])
             pending[text, compact] = blocks, spans
 
@@ -106,16 +135,16 @@ class HistoryPresentation:
                     if cancelled():
                         return None
                     if not block['code']:
-                        normalized = call('forQt', block['text'], table if spans else None).toString()
-                        document = LocalDocument()
-                        document.setMarkdown(normalized)
-                        html = document.toHtml()
-                        # Inherit the current theme/font instead of baking the
-                        # worker's application default font into cached HTML.
-                        html = re.sub(r'<body[^>]*>', '<body>', html)
-                        html = IMAGE.sub(_keep_formula, html)
-                        if spans:
-                            html = renderer.retag(html)
+                        if spans or '<br' in block['text'].lower():
+                            normalized = call('forQt', block['text'], table if spans else None).toString()
+                        else:
+                            normalized = block['text']
+                        html = native_core.render_markdown_html(normalized, False, 13)
+                        if html is None:
+                            html = qt_markdown_html(normalized)
+                            html = IMAGE.sub(_keep_formula, html)
+                            if spans:
+                                html = renderer.retag(html)
                         block['html'] = html
             return self.cache.put(key(text, compact, complete if spans else None), result)
 

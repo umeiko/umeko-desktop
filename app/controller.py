@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
 from app.ui_fonts import default_ui_font
-from PySide6.QtGui import QGuiApplication, QDesktopServices, QFontDatabase, QImageReader, QWindow
+from PySide6.QtGui import QGuiApplication, QDesktopServices, QImageReader, QWindow
 
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
@@ -1150,6 +1150,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    @Slot(str, bool, int, result=str)
+    def renderMarkdownHtml(self, text, dark, base_px):
+        from . import native_core
+        html = native_core.render_markdown_html(text, bool(dark), int(base_px))
+        if html is None:
+            from .chat_presentation import qt_markdown_html
+            return qt_markdown_html(text)
+        return html
+
     @Slot(str, bool)
     def openChatboxPath(self, raw, reveal):
         path = Path(raw)
@@ -1316,7 +1325,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     by_workspace.setdefault(key, []).append(item)
         visible_sessions.sort(key=lambda s: not s["pinned"])
         for children in by_workspace.values():
-            children.sort(key=lambda s: not s["pinned"])
+            # Unranked (including newly created) sessions retain catalog order
+            # above manually ordered peers within their pin group.
+            children.sort(key=lambda s: (not s["pinned"], metadata.get(s["id"], {}).get("sidebarOrder", -1)))
         for project in sorted(self.store.data["projects"], key=lambda p: not p.get("pinned", False)):
             if project.get('archived') and not self._show_archived:
                 continue
@@ -1496,6 +1507,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property("QVariantList", notify=attachmentsChanged)
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
+
+    @Slot(str, str, str, bool, result=bool)
+    def reorderProjectSession(self, project_id, session_id, target_id, after):
+        if not project_id or self._show_archived or session_id == target_id:
+            return False
+        siblings = [row for row in self.projectRows
+                    if row["kind"] == "session" and row["projectId"] == project_id]
+        target = next((row for row in siblings if row["id"] == target_id), None)
+        if target is None:
+            return False
+        order = [row["id"] for row in siblings if row["pinned"] == target["pinned"]]
+        if session_id not in order:
+            return False
+        reordered = order.copy()
+        reordered.remove(session_id)
+        reordered.insert(reordered.index(target_id) + int(after), session_id)
+        if reordered == order:
+            return False
+        for rank, identifier in enumerate(reordered):
+            self.store.data["sessionMeta"].setdefault(identifier, {})["sidebarOrder"] = rank
+        self.store.save()
+        self.chatChanged.emit()
+        return True
 
     @Slot(str, str, result=bool)
     def moveProject(self, project_id, before_id=""):
@@ -2733,10 +2767,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             app.setFont(font)
         self.changed.emit()
 
-    @Property(str, constant=True)
-    def fixedFontFamily(self):
-        return QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
-
     @Property('QVariantList', notify=changed)
     def availableFonts(self):
         if not isinstance(QGuiApplication.instance(), QGuiApplication):
@@ -3584,3 +3614,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._provider_plugins.close()
         if hasattr(self.adapter, "close"):
             self.adapter.close()
+        try:
+            from .math_render import close_shared
+            close_shared()
+        except Exception:
+            pass

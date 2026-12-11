@@ -15,6 +15,7 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from .legacy_local_assets import scan_generation_assets
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
+from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
 
@@ -333,15 +334,23 @@ class LocalCapabilities(QObject):
                                     'bytes': row.get('partialBytes', 0)}
                         for row in rows if row['state'] not in READY})
             prepared = []
+            preferred_routes = {}
             for row in rows:
                 if row['state'] in READY:
                     prepared.append(row)
                     continue
                 identifier = row['id']
                 options = dict(connection)
+                proxy = ''
+                if route is None:
+                    proxy = system_proxy(row['source']['url'])
+                    options.update(systemProxy=proxy, preferDirect=preferred_routes.get(proxy) == 'direct')
                 if report:
                     options['on_progress'] = lambda update: report({identifier: update})
-                prepared.append(self._request(root, 'download', id=identifier, **options))
+                asset = self._request(root, 'download', id=identifier, **options)
+                if proxy and asset.get('downloadRoute'):
+                    preferred_routes[proxy] = asset['downloadRoute']
+                prepared.append(asset)
                 if report:
                     report({identifier: {'state': 'done', 'total': row['source']['bytes'],
                                          'bytes': row['source']['bytes']}})

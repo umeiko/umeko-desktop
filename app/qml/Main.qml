@@ -123,8 +123,9 @@ ApplicationWindow {
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
+    signal cancelSessionDrag()
     property var draggedSession: null
-    property rect sessionDragRect: Qt.rect(0, 0, 0, 0)
+    property rect sidebarDragRect: Qt.rect(0, 0, 0, 0)
     property color sessionDragColor: "transparent"
     // Dragging a sidebar project folder reorders it instead of starting a
     // session transfer, so it uses plain pointer tracking and one write on drop.
@@ -459,7 +460,9 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
         onActivated: {
-            if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
+            if (window.draggingProjectId) window.endProjectDrag()
+            else if (window.draggedSession) window.cancelSessionDrag()
+            else if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (window.page === "settings") window.page = "chat"
             else if (modelPopup.visible) modelPopup.close()
@@ -881,12 +884,11 @@ ApplicationWindow {
                     readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
-                    opacity: reordering ? 0.55 : 1
                     Item {
                         id: rowVisual
                         objectName: "sidebarRowVisual_" + modelData.id
-                        readonly property bool lifted: window.draggedSession?.id === modelData.id
-                        parent: lifted ? sessionDragPreview : sidebarItem
+                        readonly property bool lifted: sidebarItem.reordering || modelData.kind === "session" && window.draggedSession?.id === modelData.id
+                        parent: lifted ? sidebarDragPreview : sidebarItem
                         anchors.fill: parent
                         Rectangle {
                             id: rowBackground
@@ -894,7 +896,8 @@ ApplicationWindow {
                             radius: 7
                             border.width: rowVisual.lifted ? 1 : 0
                             border.color: Theme.line
-                            color: rowVisual.lifted ? window.sessionDragColor
+                            color: sidebarItem.reordering ? Theme.sidebar
+                                 : rowVisual.lifted ? window.sessionDragColor
                                  : backend.cowork.active && modelData.selected ? Theme.accentBg
                                  : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
                                  : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
@@ -945,13 +948,15 @@ ApplicationWindow {
                             id: sidebarPin
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
-                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 11
-                            width: Math.min(Theme.icon(12), 18); height: width
-                            name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
+                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 10
+                            width: Math.min(Theme.icon(14), 20); height: width
+                            name: "pin"; sourceName: "pin-solid"
+                            opacity: 0.65
+                            visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
                         }
                     }
                     Component.onDestruction: {
-                        if (window.draggedSession?.id === modelData?.id) window.draggedSession = null
+                        if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
                     }
                     Item {
                         id: dragProxy
@@ -969,6 +974,15 @@ ApplicationWindow {
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
+                        Connections {
+                            target: window
+                            function onCancelSessionDrag() {
+                                if (!rowMouse.draggingSession) return
+                                dragProxy.Drag.cancel()
+                                window.draggedSession = null
+                                rowMouse.dragRow = null
+                            }
+                        }
                         property var dragRow: null
                         property point pressPoint: Qt.point(0, 0)
                         property bool draggingSession: false
@@ -991,10 +1005,14 @@ ApplicationWindow {
                             }
                             if (modelData.kind !== "session") return
                             backend.sessionPreview.prefetch(modelData.id)
-                            if (modelData.draggable && !backend.cowork.active && !backend.sessionFiles.busy) {
+                            if ((modelData.draggable || (modelData.projectId && !backend.showArchived)) && !backend.cowork.active && !backend.sessionFiles.busy) {
                                 dragRow = modelData
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                             }
+                        }
+                        function positionPreview(mouse) {
+                            const topLeft = mapToItem(window.contentItem, mouse.x - pressPoint.x, mouse.y - pressPoint.y)
+                            window.sidebarDragRect = Qt.rect(topLeft.x, topLeft.y, sidebarItem.width, sidebarItem.height)
                         }
                         onPositionChanged: mouse => {
                             // Once a folder drag is active it keeps tracking even if
@@ -1009,7 +1027,10 @@ ApplicationWindow {
                                 window.projectDragStartScroll = sessionList.contentY
                             }
                             if (draggingProject) {
-                                if (window.draggingProjectId) window.updateProjectDrag(mapToItem(sessionList, mouse.x, mouse.y).y)
+                                if (window.draggingProjectId) {
+                                    positionPreview(mouse)
+                                    window.updateProjectDrag(mapToItem(sessionList, mouse.x, mouse.y).y)
+                                }
                                 return
                             }
                             if (!dragRow || !(pressedButtons & Qt.LeftButton)) return
@@ -1017,8 +1038,7 @@ ApplicationWindow {
                                 return
                             dragProxy.x = mouse.x
                             dragProxy.y = mouse.y
-                            const topLeft = mapToItem(window.contentItem, mouse.x - pressPoint.x, mouse.y - pressPoint.y)
-                            window.sessionDragRect = Qt.rect(topLeft.x, topLeft.y, sidebarItem.width, sidebarItem.height)
+                            positionPreview(mouse)
                             if (!draggingSession) {
                                 draggingSession = true
                                 window.sessionDragColor = sessionList.selectedRowId === modelData.id && window.page === "chat"
@@ -1037,7 +1057,7 @@ ApplicationWindow {
                                     && point.y > -16 && point.y < sessionList.height + 16)
                                 return
                             }
-                            if (!draggingSession || mouse.button !== Qt.LeftButton) return
+                            if (!draggingSession || !dragRow || mouse.button !== Qt.LeftButton) return
                             const point = mapToItem(window.contentItem, mouse.x, mouse.y)
                             if (window.contentItem.contains(point)) {
                                 dragProxy.x = mouse.x
@@ -1071,7 +1091,7 @@ ApplicationWindow {
                     }
                     Accessible.role: Accessible.Button
                     Accessible.name: (modelData.studyLabel ? modelData.studyLabel + " · " : "") + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
-                    ActionButton { objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
+                    ActionButton { parent: sidebarItem.reordering ? rowVisual : sidebarItem; objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
                         active: sidebarItem.coworkType && !backend.showArchived
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
@@ -1102,6 +1122,7 @@ ApplicationWindow {
                         sourceComponent: HoverTip { active: true; text: modelData.path || "" }
                     }
                     ActionButton {
+                        parent: sidebarItem.reordering ? rowVisual : sidebarItem
                         objectName: sidebarItem.coworkType ? "toggleCoworkType_" + modelData.typeId : "toggleProject_" + modelData.id
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width; quiet: true
@@ -1114,13 +1135,22 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
+                    parent: sessionList.contentItem
+                    visible: projectDrop.insertionY >= 0
+                    x: 22; width: Math.max(0, sessionList.width - 30)
+                    y: projectDrop.insertionY - 1
+                    height: 2; radius: 1; color: Theme.accent; z: 2
+                }
+                Rectangle {
                     id: projectDropIndicator
                     objectName: "projectDropIndicator"
-                    parent: sessionList.contentItem
-                    visible: window.draggingProjectId.length > 0 && window.projectDropLine >= 0
-                    x: 8; width: Math.max(0, sessionList.width - 16)
-                    y: Math.max(0, window.projectDropLine - 1)
-                    height: 2; radius: 1; color: Theme.accent; z: 2
+                    parent: window.contentItem
+                    readonly property real viewportY: Math.max(0, window.projectDropLine - 1) - sessionList.contentY
+                    visible: !!window.draggingProjectId && window.projectDropLine >= 0
+                             && viewportY >= -1 && viewportY < sessionList.height
+                    readonly property point origin: sessionList.mapToItem(parent, 8, viewportY)
+                    x: origin.x; y: origin.y; width: Math.max(0, sessionList.width - 16)
+                    height: 2; radius: 1; color: Theme.accent; z: sidebarDragPreview.z + 1
                 }
             }
             Timer {
@@ -1518,7 +1548,7 @@ ApplicationWindow {
                             when: visible
                             restoreMode: Binding.RestoreNone
                         }
-                        openAtBottom: true; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
+                        openAtBottom: true; showInternalScrollBar: false; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
                     }
                 }
             }
@@ -1530,10 +1560,51 @@ ApplicationWindow {
             }
             Connections { target: backend; function onViewChanged() { widthLimitMascot.reset() } }
 
-            QuestionNavigator {
-                anchors.right: parent.right
+            Item {
+                id: conversationHoverArea
+                x: 0; width: parent.width
                 anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: -1
+                HoverHandler { id: conversationAreaHover; blocking: false }
+            }
+
+            QuestionNavigator {
+                anchors.left: parent.left; anchors.leftMargin: sidebar.width < 10 ? 10 : 4
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                side: "left"
                 view: conversation; enabled: !chatCover.visible; z: 20
+            }
+
+            HoverScrollBar {
+                id: mainConversationScrollBar
+                objectName: "conversationScrollBar"
+                anchors.right: parent.right; anchors.rightMargin: webPane.opened ? 13 : 10
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: 26
+                orientation: Qt.Vertical
+                enabled: conversation.visible && !chatCover.visible
+                reveal: conversationAreaHover.hovered || !!(conversationHost.currentPane && conversationHost.currentPane.selection.hovering)
+                size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
+                Binding {
+                    target: mainConversationScrollBar
+                    property: "position"
+                    value: conversation.visibleArea.yPosition
+                    when: !mainConversationScrollBar.pressed
+                    restoreMode: Binding.RestoreNone
+                }
+                onPressedChanged: if (pressed) {
+                    conversation.forceActiveFocus()
+                    conversation.beginBrowsing()
+                }
+                onPositionChanged: {
+                    if (pressed && !conversation.anchoring) {
+                        const maxRange = Math.max(0.0001, 1 - size)
+                        const progress = Math.max(0, Math.min(1, position / maxRange))
+                        const target = conversation.originY + progress * Math.max(0, conversation.contentHeight - conversation.height)
+                        if (Math.abs(target - conversation.contentY) > 1)
+                            conversation.scrollBy(target - conversation.contentY)
+                    }
+                }
             }
             ActionButton {
                 id: latestMessages; objectName: "latestMessagesButton"
@@ -1797,11 +1868,11 @@ ApplicationWindow {
     }
     ApprovalDialog { objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay; approvalBackend: backend.desktopPlugins.hostServices }
     Item {
-        id: sessionDragPreview
+        id: sidebarDragPreview
         objectName: "sidebarSessionDragPreview"
-        visible: !!window.draggedSession
-        x: window.sessionDragRect.x; y: window.sessionDragRect.y
-        width: window.sessionDragRect.width; height: window.sessionDragRect.height
+        visible: !!window.draggedSession || !!window.draggingProjectId
+        x: window.sidebarDragRect.x; y: window.sidebarDragRect.y
+        width: window.sidebarDragRect.width; height: window.sidebarDragRect.height
         z: 120
     }
     SidebarMenus {

@@ -97,6 +97,10 @@ struct Request {
     #[serde(default)]
     proxy: Option<String>,
     #[serde(default)]
+    system_proxy: Option<String>,
+    #[serde(default)]
+    prefer_direct: bool,
+    #[serde(default)]
     ca_file: Option<PathBuf>,
     #[serde(default)]
     progress: bool,
@@ -466,14 +470,14 @@ impl Store<'_> {
             bail!("旧文件已经位于目标目录，请先选择其他资产目录");
         }
         let staging = Builder::new().prefix(".prepare-").tempdir_in(parent)?;
-        let progress = |state: &str, bytes: u64, rate: u64| {
+        let progress = |state: &str, bytes: u64, rate: u64, route: &str| {
             if request.progress {
                 let mut output = io::stdout().lock();
                 let _ = writeln!(
                     output,
                     "{}",
                     json!({"progress": {
-                        "state": state, "bytes": bytes, "total": source.bytes, "rate": rate
+                        "state": state, "bytes": bytes, "total": source.bytes, "rate": rate, "route": route
                     }})
                 );
                 let _ = output.flush();
@@ -486,6 +490,7 @@ impl Store<'_> {
         };
         let payload = staging.path().join("payload");
         fs::create_dir(&payload)?;
+        let mut download_route = None;
         let files = if migrating && request.anchor != "archive" {
             migrate_files(source, &request.path, &request.anchor, &payload)?
         } else {
@@ -495,14 +500,14 @@ impl Store<'_> {
                 if !release_url(&url) {
                     bail!("Invalid catalog download URL");
                 }
-                download::fetch(
-                    &download_client(request)?,
+                download_route = download::fetch(
+                    &download_routes(request)?,
                     &url,
                     &archive,
                     source.bytes,
                     progress,
                 )?;
-                progress("checking", source.bytes, 0);
+                progress("checking", source.bytes, 0, "");
                 if fs::metadata(&archive)?.len() != source.bytes {
                     fs::remove_file(&archive)?;
                     bail!("SHA-256 校验失败，已清除损坏缓存，请重新下载");
@@ -534,7 +539,7 @@ impl Store<'_> {
             if self.installed(asset, platform, source).is_ok() {
                 return self.row(asset);
             }
-            progress("installing", source.bytes, 0);
+            progress("installing", source.bytes, 0, "");
             archive::extract(
                 &archive,
                 &payload,
@@ -599,7 +604,11 @@ impl Store<'_> {
             let _ = fs::remove_file(&archive);
         }
         drop(lock);
-        self.row(asset)
+        let mut row = self.row(asset)?;
+        if let Some(route) = download_route {
+            row["downloadRoute"] = json!(route);
+        }
+        Ok(row)
     }
 
     fn tts_view(&self, catalog: &Catalog, voice_id: &str) -> Result<Value> {
@@ -852,7 +861,7 @@ fn release_url(url: &Url) -> bool {
         )
 }
 
-fn download_client(request: &Request) -> Result<Client> {
+fn download_client(proxy: Option<&str>, certificates: &[Certificate]) -> reqwest::Result<Client> {
     let mut client = Client::builder()
         .user_agent("Umeko-Local-Capabilities/0.1")
         .connect_timeout(Duration::from_secs(20))
@@ -864,24 +873,68 @@ fn download_client(request: &Request) -> Result<Client> {
                 attempt.error("Asset download left the trusted release hosts")
             }
         }));
-    if let Some(proxy) = &request.proxy {
+    if let Some(proxy) = proxy {
         client = client.no_proxy();
         if !proxy.is_empty() {
             client = client.proxy(reqwest::Proxy::https(proxy)?);
         }
     }
-    if let Some(path) = request
+    for certificate in certificates {
+        client = client.add_root_certificate(certificate.clone());
+    }
+    client.build()
+}
+
+fn download_routes(request: &Request) -> Result<Vec<download::Route>> {
+    let ca_file = request
         .ca_file
         .clone()
         .or_else(|| env::var_os("UMEKO_DOWNLOAD_CA_FILE").map(PathBuf::from))
-    {
-        for certificate in
-            Certificate::from_pem_bundle(&fs::read(&path).context("Cannot read download CA file")?)?
-        {
-            client = client.add_root_certificate(certificate);
+        .or_else(|| {
+            env::var_os("NODE_EXTRA_CA_CERTS")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        });
+    let certificates = match ca_file {
+        Some(path) => {
+            Certificate::from_pem_bundle(&fs::read(path).context("无法读取下载 CA 证书")?)
+                .context("下载 CA 证书格式无效")?
         }
+        None => Vec::new(),
+    };
+    let route = |id, label, proxy| download::Route {
+        id,
+        label,
+        client: download_client(proxy, &certificates),
+    };
+    let direct = || route("direct", "直连", Some(""));
+    if let Some(proxy) = request.proxy.as_deref() {
+        return Ok(if proxy.is_empty() {
+            vec![direct()]
+        } else {
+            vec![route("configured-proxy", "指定代理", Some(proxy))]
+        });
     }
-    Ok(client.build()?)
+    if let Some(proxy) = request.system_proxy.as_deref() {
+        if proxy.is_empty() {
+            return Ok(vec![direct()]);
+        }
+        // Like the updater, a SOCKS system proxy resolves destination names remotely.
+        let remote_dns = proxy
+            .strip_prefix("socks5://")
+            .map(|address| format!("socks5h://{address}"));
+        let system = route(
+            "system-proxy",
+            "系统代理",
+            Some(remote_dns.as_deref().unwrap_or(proxy)),
+        );
+        return Ok(if request.prefer_direct {
+            vec![direct(), system]
+        } else {
+            vec![system, direct()]
+        });
+    }
+    Ok(vec![route("environment", "环境网络", None)])
 }
 
 fn run(request: Request) -> Result<Value> {
@@ -1103,6 +1156,8 @@ mod tests {
             id: "tts-test-voice".into(),
             path: input.clone(),
             proxy: None,
+            system_proxy: None,
+            prefer_direct: false,
             ca_file: None,
             progress: false,
             anchor: String::new(),

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 Column {
@@ -64,10 +63,9 @@ Column {
         background: Rectangle { radius: 12; color: pluginsCard.hovered ? Theme.hover : Theme.surface; border.color: pluginsCard.activeFocus ? Theme.accent : Theme.line }
         contentItem: RowLayout {
             spacing: 16
-            Rectangle {
-                Layout.preferredWidth: Theme.icon(40); Layout.preferredHeight: Theme.icon(40)
-                radius: 10; color: "transparent"
-                IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; color: Theme.ink; width: Theme.icon(32); height: Theme.icon(32); sourceSize: Qt.size(96,96); fillMode: Image.PreserveAspectFit }
+            Item {
+                Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
+                Image { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Theme.icon(38); height: Theme.icon(38); sourceSize: Qt.size(96,96); fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Theme.headingWeight; Layout.fillWidth: true }
             Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
@@ -85,7 +83,7 @@ Column {
         contentItem: RowLayout {
             spacing: 16
             Item {
-                Layout.preferredWidth: Theme.icon(40); Layout.preferredHeight: Theme.icon(40)
+                Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
                 CharacterArt {
                     objectName: "umekoDesktopSettingsArtwork"
                     anchors.centerIn: parent; width: Theme.icon(42); height: width

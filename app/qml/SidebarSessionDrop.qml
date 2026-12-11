@@ -13,20 +13,44 @@ DropArea {
     signal folderOpened()
     property string targetProjectId: ""
     property string targetProjectTitle: ""
+    property string targetSessionId: ""
+    property bool insertAfter: false
+    property real insertionY: -1
     function locate(x, y) {
+        targetSessionId = ""; insertionY = -1
         targetProjectId = ""; targetProjectTitle = ""
         groupTarget = !!internalSession && !!groupButton?.visible
             && groupButton.contains(groupButton.mapFromItem(root, x, y))
             && backend.sessionGroup.candidates.some(row => row.id === internalSession.id)
         if (groupTarget || internalSession?.busy || !(sessionDrop || backend.cowork.active) || !listView) return
         const point = listView.mapFromItem(root, x, y)
-        const index = listView.indexAt(point.x + listView.contentX, point.y + listView.contentY)
+        if (!listView.contains(point)) return
+        const contentX = point.x + listView.contentX, contentY = point.y + listView.contentY
+        let index = listView.indexAt(contentX, contentY)
+        if (index < 0 && internalSession?.projectId) {
+            // The narrow gap between two rows is a natural insertion point.
+            const previous = listView.indexAt(contentX, contentY - listView.spacing)
+            if (previous >= 0 && listView.sidebarRows[previous].kind === "session") index = previous
+        }
         if (index < 0) return
         const row = listView.sidebarRows[index]
         if (backend.cowork.active) {
             targetProjectId = row.typeId || ""
             return
         }
+        if (internalSession?.projectId && row.kind === "session") {
+            if (!backend.showArchived && row.projectId === internalSession.projectId
+                    && row.pinned === internalSession.pinned && row.id !== internalSession.id) {
+                const item = listView.itemAtIndex(index)
+                if (item) {
+                    targetSessionId = row.id
+                    insertAfter = contentY >= item.y + item.height / 2
+                    insertionY = item.y + (insertAfter ? item.height : 0)
+                }
+            }
+            return
+        }
+        if (internalSession && !internalSession.draggable) return
         targetProjectId = row.kind === "project" ? row.id : row.projectId || ""
         const project = listView.sidebarRows.find(item => item.kind === "project" && item.id === targetProjectId)
         if (internalSession && targetProjectId === internalSession.projectId) {
@@ -54,6 +78,7 @@ DropArea {
     onPositionChanged: drag => locate(drag.x, drag.y)
     function clearDrop() {
         internalSession = null
+        targetSessionId = ""; insertionY = -1
         groupTarget = false
         targetProjectId = ""
         targetProjectTitle = ""
@@ -66,6 +91,10 @@ DropArea {
             if (groupTarget) {
                 root.groupInviteRequested(internalSession.id)
                 drop.accept(Qt.CopyAction)
+            } else if (targetSessionId) {
+                const accepted = backend.reorderProjectSession(internalSession.projectId, internalSession.id,
+                                                               targetSessionId, insertAfter)
+                drop.accepted = accepted
             } else if (targetProjectId) {
                 root.sessionTransferRequested(internalSession, targetProjectId, targetProjectTitle)
                 drop.accept(Qt.CopyAction)

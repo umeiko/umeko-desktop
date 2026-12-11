@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
-from threading import Event
+from threading import Event, Lock
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
@@ -152,6 +152,38 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 selectors = [call.args[0] for call in assets.prepare.call_args_list]
                 self.assertEqual(selectors, ['speech-output', *([voice_id] if voice_id else []), 'provider-tts'])
 
+    def test_prepares_assets_with_updater_routes_and_keeps_configured_routes_explicit(self):
+        root = Path('/fixture-library')
+        rows = [
+            {'id': name, 'capability': 'image-q8', 'state': 'missing',
+             'source': {'url': f'https://github.com/example/example/releases/download/v1/{name}.zip'}}
+            for name in ('engine', 'weights')
+        ]
+        automatic_proxy = 'http://proxy.example.invalid:8080'
+
+        def request(_root, operation, **arguments):
+            if operation == 'list':
+                return {'assets': rows}
+            return {'id': arguments['id'], 'state': 'installed', 'downloadRoute': 'direct'}
+
+        manager = SimpleNamespace(_lock=Lock(), _request=Mock(side_effect=request))
+        with patch('app.local_capabilities.system_proxy', return_value=automatic_proxy) as resolve:
+            LocalCapabilities.prepare(manager, 'image-q8', root, publish=False)
+            self.assertEqual([call.args[0] for call in resolve.call_args_list], [row['source']['url'] for row in rows])
+            self.assertEqual([call.kwargs for call in manager._request.call_args_list[1:]], [
+                {'id': 'engine', 'systemProxy': automatic_proxy, 'preferDirect': False},
+                {'id': 'weights', 'systemProxy': automatic_proxy, 'preferDirect': True},
+            ])
+            resolve.reset_mock()
+            manager._request.reset_mock()
+            configured = Mock(return_value={'ok': True, 'proxy': '', 'caFile': '/fixture-ca.pem'})
+            LocalCapabilities.prepare(manager, 'image-q8', root, route=configured, publish=False)
+            resolve.assert_not_called()
+            configured.assert_called_once_with(rows[0]['source']['url'])
+            self.assertEqual([call.kwargs for call in manager._request.call_args_list[1:]], [
+                {'id': row['id'], 'proxy': '', 'caFile': '/fixture-ca.pem'} for row in rows
+            ])
+
     def test_old_assets_are_discovered_without_changing_the_new_install_root(self):
         for platform in ('macos-arm64', 'windows-x64'):
             with self.subTest(platform=platform):
@@ -236,7 +268,8 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 return {'root': str(root), 'platform': platform, 'assets': [
                     {'id': name, 'capability': {'asr': 'speech-input', 'tts': 'speech-output',
                                                'image': 'image-q8'}[name.split('-')[0]],
-                     'kind': 'engines' if name.endswith('-engine') else 'weights', 'state': 'missing'}
+                     'kind': 'engines' if name.endswith('-engine') else 'weights', 'state': 'missing',
+                     'source': {'url': f'https://github.com/example/example/releases/download/v1/{name}.zip'}}
                     for name in expected]}
 
             manager._request = request
@@ -258,8 +291,9 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])
             self.assertFalse(target.exists())
-            manager.prepare('tts-shared', target, publish=False)
-            self.assertEqual(calls[-1], (target, 'download', {'id': 'tts-shared'}))
+            with patch('app.local_capabilities.system_proxy', return_value=''):
+                manager.prepare('tts-shared', target, publish=False)
+            self.assertEqual(calls[-1], (target, 'download', {'id': 'tts-shared', 'systemProxy': '', 'preferDirect': False}))
             self.assertTrue(Path(voice).is_file())
             self.assertEqual(host.store.data['multimodal']['speech']['providerId'], TTS)
             if windows:

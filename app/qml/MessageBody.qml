@@ -61,24 +61,70 @@ Column {
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})
-                    text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
+                    readonly property string nativeHtml: {
+                        if (part.modelData.html !== undefined || !root.markdown || !backend.renderMarkdownHtml) return ""
+                        const source = root.markup(part.modelData.text, proseText)
+                        return backend.renderMarkdownHtml(source, Theme.dark, proseText.font.pixelSize)
+                    }
+                    text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText)
+                        : nativeHtml.length ? nativeHtml
+                        : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
                     color: root.textColor
-                    wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    textFormat: (part.modelData.html !== undefined || nativeHtml.length) ? TextEdit.RichText
+                              : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(Theme.proseSize, visible, root.selectionController)
                     readonly property bool hasFormula: proseText.text.indexOf("umath") >= 0
                     // The width lets a display formula wider than a narrow pane shrink to fit.
                     // TextEdit can replace the Markdown block formats without a document contentsChange signal.
-                    onTextChanged: if (proseSpacing) proseSpacing.refresh()
+                    onTextChanged: {
+                        if (proseSpacing) proseSpacing.refresh()
+                        if (inlineCodeBackdrop) inlineCodeBackdrop.refresh()
+                    }
                     TextSpacing {
                         id: proseSpacing
                         Component.onCompleted: refresh()
                         document: proseText.textDocument
                         factor: Theme.proseLineHeight
+                        styleInlineCode: root.markdown
+                        dark: Theme.dark
+                        lineColor: Theme.line
                         width: 0
                         Binding on width {
                             value: proseText.hasFormula ? proseText.width - proseText.leftPadding - proseText.rightPadding : 0
                             when: !proseText.hasFormula || !proseText.Window.window || !proseText.Window.window.paneResizing
                             restoreMode: Binding.RestoreNone
+                        }
+                    }
+                    InlineCodeBackdrop {
+                        id: inlineCodeBackdrop
+                        objectName: "inlineCodeBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index)
+                        document: proseText.textDocument
+                        active: root.markdown && proseText.visible
+                        paused: !!(proseText.Window.window && proseText.Window.window.paneResizing)
+                        layoutWidth: proseText.width
+                        dark: Theme.dark
+                        inkColor: Theme.ink
+                        pillColor: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.11 : 0.068)
+                        pillBorderColor: Theme.dark ? Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.08) : Qt.rgba(0, 0, 0, 0)
+                        lineColor: Theme.line
+                        radius: 4.5
+                    }
+                    Item {
+                        z: -1
+                        anchors.fill: parent
+                        visible: root.markdown && inlineCodeBackdrop.hasCode
+                        Repeater {
+                            model: inlineCodeBackdrop.items
+                            Rectangle {
+                                required property var modelData
+                                x: modelData.x; y: modelData.y
+                                width: modelData.w; height: modelData.h
+                                radius: modelData.r
+                                color: modelData.c
+                                border.color: modelData.bc
+                                border.width: modelData.bw
+                            }
                         }
                     }
                     // Selected formulas are drawn again in the selection text colour.
@@ -100,33 +146,143 @@ Column {
             }
             Component {
                 id: code
-                Rectangle {
-                    height: codeText.contentHeight + 60
-                    radius: 9; color: Theme.dark ? "#171c19" : "#f3f5f0"; border.color: Theme.line
-                    Text { x: 14; y: 12; text: part.modelData.language || I18n.t("代码"); font.pixelSize: Theme.font(10, visible, root.selectionController); color: Theme.muted; font.family: Theme.fontFamily }
-                    ActionButton {
-                        id: copyButton; objectName: "copyCode_" + part.index
-                        selectionController: root.selectionController
-                        property bool copied: false
-                        anchors.right: parent.right; anchors.rightMargin: 6; y: 4; height: Theme.control(28)
-                        text: copied ? I18n.t("已复制") : I18n.t("复制"); glyph: copied ? "check" : "copy"; quiet: true
-                        onClicked: { backend.copy(part.modelData.text); copied = true; resetCopy.restart() }
-                        Timer { id: resetCopy; interval: 1600; onTriggered: copyButton.copied = false }
-                    }
-                    SelectableText {
-                        selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
-                        id: codeText; objectName: "codeBlock_" + part.index
-                        readonly property var syntaxColors: codeColors
-                        x: 14; y: 42; width: parent.width - 28
-                        text: part.modelData.text; color: Theme.ink
-                        wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
-                        font.family: Theme.codeFontFamily; font.pixelSize: Theme.font(Theme.codeSize, visible, root.selectionController)
-                        SyntaxHighlighter {
-                            id: codeColors
-                            objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)
-                            document: codeText.textDocument; language: part.modelData.language || ""; dark: Theme.dark
-                            enabled: codeText.visible && (!root.selectionController || root.selectionController.sessionActive)
-                            renderGeneration: root.selectionController ? root.selectionController.renderGeneration : 0
+                Item {
+                    id: codeShell
+                    readonly property real indentPx: Math.min(48, (part.modelData.indent || 0) * 16)
+                    property bool wrapCode: false
+                    readonly property bool overflowsX: !wrapCode && codeText.implicitWidth > codeViewport.width + 2
+                    height: codeCard.height
+                    Rectangle {
+                        id: codeCard
+                        x: codeShell.indentPx
+                        width: Math.max(0, codeShell.width - codeShell.indentPx)
+                        height: codeHeader.height + codeText.contentHeight + (codeShell.overflowsX ? 28 : 20)
+                        radius: 9; clip: true
+                        color: Theme.dark ? Qt.rgba(Theme.sidebar.r, Theme.sidebar.g, Theme.sidebar.b, 0.92)
+                                          : Qt.rgba(Theme.surface.r, Theme.surface.g, Theme.surface.b, 0.78)
+                        border.color: Theme.line
+                        Rectangle {
+                            id: codeHeader
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            height: Theme.control(32)
+                            color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, Theme.dark ? 0.06 : 0.045)
+                            Text {
+                                x: 14; anchors.verticalCenter: parent.verticalCenter
+                                text: part.modelData.language || I18n.t("代码")
+                                font.pixelSize: Theme.font(10, visible, root.selectionController)
+                                font.weight: Font.Medium
+                                color: Theme.muted; font.family: Theme.monoFont
+                            }
+                            Row {
+                                anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                ActionButton {
+                                    id: wrapButton; objectName: "wrapCode_" + part.index
+                                    selectionController: root.selectionController
+                                    height: Theme.control(26)
+                                    text: codeShell.wrapCode ? I18n.t("取消换行") : I18n.t("换行")
+                                    quiet: true
+                                    onClicked: codeShell.wrapCode = !codeShell.wrapCode
+                                }
+                                ActionButton {
+                                    id: copyButton; objectName: "copyCode_" + part.index
+                                    selectionController: root.selectionController
+                                    property bool copied: false
+                                    height: Theme.control(26)
+                                    text: copied ? I18n.t("已复制") : I18n.t("复制"); glyph: copied ? "check" : "copy"; quiet: true
+                                    onClicked: { backend.copy(part.modelData.text); copied = true; resetCopy.restart() }
+                                    Timer { id: resetCopy; interval: 1600; onTriggered: copyButton.copied = false }
+                                }
+                            }
+                            Rectangle {
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                height: 1; color: Theme.line
+                            }
+                        }
+                        Flickable {
+                            id: codeViewport
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.top: codeHeader.bottom; anchors.bottom: parent.bottom
+                            anchors.leftMargin: 12; anchors.rightMargin: 12
+                            anchors.topMargin: 10; anchors.bottomMargin: codeShell.overflowsX ? 12 : 10
+                            clip: true
+                            interactive: false
+                            flickableDirection: Flickable.HorizontalFlick
+                            boundsBehavior: Flickable.StopAtBounds
+                            contentWidth: codeShell.wrapCode ? width : Math.max(width, codeText.implicitWidth + 4)
+                            contentHeight: codeText.contentHeight
+                            WheelHandler {
+                                enabled: codeShell.overflowsX
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: wheel => {
+                                    const delta = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x
+                                        : (wheel.modifiers & Qt.ShiftModifier) ? wheel.angleDelta.y : 0
+                                    if (!delta) { wheel.accepted = false; return }
+                                    const maxX = Math.max(0, codeViewport.contentWidth - codeViewport.width)
+                                    codeViewport.contentX = Math.max(0, Math.min(maxX, codeViewport.contentX - delta * 0.6))
+                                    wheel.accepted = true
+                                }
+                            }
+                            SelectableText {
+                                selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
+                                id: codeText; objectName: "codeBlock_" + part.index
+                                readonly property var syntaxColors: codeColors
+                                width: codeShell.wrapCode ? codeViewport.width : Math.max(codeViewport.width, implicitWidth)
+                                text: part.modelData.text; color: Theme.ink
+                                wrapMode: codeShell.wrapCode ? TextEdit.WrapAtWordBoundaryOrAnywhere : TextEdit.NoWrap
+                                textFormat: TextEdit.PlainText
+                                font.family: Theme.monoFont; font.pixelSize: Theme.font(Theme.codeSize, visible, root.selectionController)
+                                DiffLineBackdrop {
+                                    id: diffBackdrop
+                                    objectName: "diffBackdrop_" + root.messageIndex + "_" + (root.blockOffset + part.index)
+                                    document: codeText.textDocument
+                                    active: (part.modelData.language || "").toLowerCase() === "diff"
+                                    dark: Theme.dark
+                                }
+                                Item {
+                                    z: -1
+                                    anchors.fill: parent
+                                    visible: diffBackdrop.active && diffBackdrop.hasBands
+                                    Repeater {
+                                        model: diffBackdrop.bands
+                                        Rectangle {
+                                            required property var modelData
+                                            x: 0; y: modelData.y
+                                            width: parent.width; height: modelData.h
+                                            color: modelData.c
+                                        }
+                                    }
+                                }
+                                SyntaxHighlighter {
+                                    id: codeColors
+                                    objectName: "syntax_" + root.messageIndex + "_" + (root.blockOffset + part.index)
+                                    document: codeText.textDocument; language: part.modelData.language || ""; dark: Theme.dark
+                                    enabled: codeText.visible && (!root.selectionController || root.selectionController.sessionActive)
+                                    renderGeneration: root.selectionController ? root.selectionController.renderGeneration : 0
+                                }
+                            }
+                        }
+                        ScrollBar {
+                            id: codeHScroll
+                            orientation: Qt.Horizontal
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.leftMargin: 8; anchors.rightMargin: 8; anchors.bottomMargin: 2
+                            height: 8
+                            policy: codeShell.overflowsX ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                            visible: codeShell.overflowsX
+                            interactive: true
+                            size: codeViewport.contentWidth > 0 ? Math.min(1, codeViewport.width / codeViewport.contentWidth) : 1
+                            position: codeViewport.contentWidth > codeViewport.width
+                                ? codeViewport.contentX / codeViewport.contentWidth : 0
+                            onPositionChanged: {
+                                if (pressed && codeViewport.contentWidth > codeViewport.width) {
+                                    const maxX = codeViewport.contentWidth - codeViewport.width
+                                    codeViewport.contentX = Math.max(0, Math.min(maxX, position * codeViewport.contentWidth))
+                                }
+                            }
+                            property int interactionPriority: 10
+                            Component.onCompleted: if (root.selectionController) root.selectionController.attachInteraction(codeHScroll)
+                            Component.onDestruction: if (root.selectionController) root.selectionController.detachInteraction(codeHScroll)
                         }
                     }
                 }
