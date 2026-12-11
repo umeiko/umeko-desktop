@@ -638,11 +638,18 @@ Rectangle {
                                         wrapMode: Text.Wrap
                                         font.weight: Font.DemiBold
                                     }
-                                    Caption {
+                                    TextEdit {
+                                        objectName: "groupChatMessageText_" + entry.modelData.id
                                         Layout.fillWidth: true
                                         visible: !!entry.modelData.text
                                         text: entry.modelData.text
-                                        wrapMode: Text.Wrap
+                                        textFormat: TextEdit.PlainText
+                                        wrapMode: TextEdit.Wrap
+                                        readOnly: true
+                                        selectByMouse: true
+                                        font.family: Umeko.Theme.fontFamily
+                                        font.pixelSize: 12 * root.scale
+                                        color: root.c.ink
                                     }
                                 }
                                 MouseArea {

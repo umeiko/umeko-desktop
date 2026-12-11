@@ -206,7 +206,7 @@ def run(directory):
             pass
         else:
             raise AssertionError("An agent could reply to everyone")
-        assert service.execute("agent_bus.reply_to_groupchat", {"text": "handoff", "recipient": relay}, record)["forwarded"]
+        assert service.execute("agent_bus.reply_to_groupchat", {"text": "进度 handoff 完成", "recipient": relay}, record)["forwarded"]
         record_b = deliver(next(iter(service.outbox.values())))
         assert not service.execute("agent_bus.reply_to_groupchat", {"text": "no cascade", "recipient": third}, record_b)["forwarded"]
         assert not service.outbox
@@ -218,10 +218,30 @@ def run(directory):
         original = group_history[1]
         original_bubble = f'groupChatBubble_{original["id"]}'
         composer.setProperty("text", "draft")
+        body_name = f'groupChatMessageText_{original["id"]}'
+        body = find(body_name)
+
+        def character_point(offset):
+            rect = evaluate(body_name, f"positionToRectangle({offset})")
+            return body.mapToScene(QPointF(rect.x(), rect.center().y())).toPoint()
+
+        start = character_point(3)
+        end = character_point(10)
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+        for step in range(1, 7):
+            QTest.mouseMove(window, start + (end - start) * (step / 6))
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
+        assert body.property("selectedText") == "handoff"
+        neighbor = find(f'groupChatMessageText_{group_history[2]["id"]}')
+        assert not neighbor.property("selectedText")
+        app.clipboard().setText("unchanged clipboard")
+        QTest.keyClick(window, Qt.Key_C, Qt.ControlModifier)
+        assert app.clipboard().text() == "handoff"
+        assert composer.property("text") == "draft"
         click(original_bubble, Qt.RightButton)
         wait_menu("groupChatMessageMenu")
         click("groupChatCopyMessage")
-        assert app.clipboard().text() == "handoff"
+        assert app.clipboard().text() == "进度 handoff 完成"
         click(original_bubble, Qt.RightButton)
         wait_menu("groupChatMessageMenu")
         click("groupChatQuoteMessage")
@@ -242,12 +262,12 @@ def run(directory):
         assert quoted["target"] == direct and "data.quote" in quoted["message"]
         assert quoted["data"]["quote"] == {
             "messageId": original["id"], "author": direct, "authorName": "研发甲",
-            "text": "handoff", "files": [],
+            "text": "进度 handoff 完成", "files": [],
         }
         deliver(quoted)
         quote_key = f'groupChatQuote_{quoted["data"]["sequence"]}'
         wait(lambda: (item := find(quote_key)) and item.isVisible(), "Sent quote did not render under the bubble")
-        assert find(quote_key).property("summary") == "研发甲: handoff"
+        assert find(quote_key).property("summary") == "研发甲: 进度 handoff 完成"
         assert find(quote_key).property("trailingRule")
         assert not find("groupChatDraftQuote").isVisible()
 
@@ -302,7 +322,7 @@ def run(directory):
             assert command["notification"]["data"]["text"] == "user 拍了拍你"
         history = service.handle("groupChatHistory", {})
         assert [row["text"] for row in history["messages"]] == [
-            "Please review", "handoff", "no cascade", "I saw that", "queue while busy", "user 拍了拍你"]
+            "Please review", "进度 handoff 完成", "no cascade", "I saw that", "queue while busy", "user 拍了拍你"]
         assert history["messages"][3]["quote"] == quoted["data"]["quote"]
         record.busy = False
 
