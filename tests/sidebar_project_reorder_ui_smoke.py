@@ -186,6 +186,13 @@ try:
         def first_drag_state():
             source = next(row["id"] for row in rows() if row["name"] == NAMES[2])
             assert window.property("draggingProjectId") == source, window.property("draggingProjectId")
+            visual = find("sidebarRowVisual_" + source)
+            preview = find("sidebarSessionDragPreview")
+            assert visual.parentItem() == preview and visual.size() == row_item(NAMES[2]).size()
+            assert find("newProjectSession_" + source).parentItem() == visual
+            assert find("toggleProject_" + source).parentItem() == visual
+            center = visual.mapToScene(QPointF(visual.width() / 2, visual.height() / 2)).toPoint()
+            assert (center - row_point(NAMES[0], 3)).manhattanLength() <= 2
             line = window.property("projectDropLine")
             target = row_item(NAMES[0])
             assert abs(line - target.y()) < 1, (line, target.y())
@@ -193,6 +200,10 @@ try:
             assert names() == list(NAMES), "Dragging reordered folders before release"
             assert stored_names() == list(NAMES), "Dragging persisted before release"
             capture("sidebar-project-order-dragging")
+        drag(NAMES[2], row_point(NAMES[0], 3), lambda: QTest.keyClick(window, Qt.Key_Escape))
+        assert not window.property("draggingProjectId") and stored_names() == list(NAMES)
+        drag(NAMES[2], row_point(NAMES[0], 3) + QPoint(500, 0))
+        assert not window.property("draggingProjectId") and stored_names() == list(NAMES)
         drag(NAMES[2], row_point(NAMES[0], 3), first_drag_state)
         settle((NAMES[2], NAMES[0], NAMES[1]))
         assert stored_names() == [NAMES[2], NAMES[0], NAMES[1]], stored_names()
