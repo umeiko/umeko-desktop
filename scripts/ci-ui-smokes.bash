@@ -73,6 +73,7 @@ smokes=(
   tests/image_providers_ui_smoke.py
   tests/auxiliary_vision_ui_smoke.py
   tests/appearance_ui_smoke.py
+  tests/chat_font_shortcuts_ui_smoke.py
   tests/characters_ui_smoke.py
   tests/sidebar_animation_ui_smoke.py
   tests/extension_details_ui_smoke.py
