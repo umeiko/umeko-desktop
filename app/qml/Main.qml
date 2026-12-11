@@ -947,9 +947,11 @@ ApplicationWindow {
                             id: sidebarPin
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
-                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 11
-                            width: Math.min(Theme.icon(12), 18); height: width
-                            name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
+                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 10
+                            width: Math.min(Theme.icon(14), 20); height: width
+                            name: "pin"; sourceName: "pin-solid"
+                            opacity: 0.65
+                            visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
                         }
                     }
                     Component.onDestruction: {
