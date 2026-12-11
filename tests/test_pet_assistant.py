@@ -327,7 +327,11 @@ class PetAssistantTests(unittest.TestCase):
 
     def test_visible_character_limit_and_reminder_priority(self):
         record = self.bind()
-        self.assertEqual(self.speak(record, '字'*81)['status'], 'invalid_text')
+        too_long = self.speak(record, '字'*81)
+        self.assertEqual(too_long['status'], 'invalid_text')
+        self.assertIn('分多次调用 send_to_user', too_long['error'])
+        self.assertIn('边 ReAct 边回复进展', self.helper.prompt(record))
+        self.assertIn('分气泡', self.helper.prompt(record))
         self.assertEqual(self.speak(record, '<'*2000)['status'], 'invalid_text')
         self.assertEqual(self.speak(record, ' \n\t')['status'], 'invalid_text')
         self.pet._reminder_card = [{'id':'reminder'}]

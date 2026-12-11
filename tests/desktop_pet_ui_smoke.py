@@ -437,7 +437,25 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
+    # Long 80-grapheme assistant speech must render completely with zero ellipsis
+    # truncation and expand window headroom upward without moving the pet.
+    pet.ui('configure', {'size': 192}); QTest.qWait(80)
+    base_y, base_h = window.y(), window.height()
+    long_reply = '我已经帮你把所有相关模块、接口参数和历史日志都完整排查了一遍，目前核心功能运行正常，只剩最后一项缓存开关需要你确认，接下来我会按步骤分条把具体改动发给你！'
+    pet.assistantSpeech.emit(long_reply)
+    speech_text = window.findChild(QObject, 'desktopPetSpeechText')
+    wait(lambda: window.property('revealedCaption') == long_reply, 'Long reply did not finish revealing')
+    QTest.qWait(60)
+    assert not speech_text.property('truncated'), 'Speech bubble truncated long text with ellipsis'
+    assert speech_text.property('lineCount') > 4, f'Expected >4 wrapped lines, got {speech_text.property("lineCount")}'
+    assert bubble.y() >= 4 and bubble.y() + bubble.height() <= window.height(), 'Long speech bubble clipped'
+    picture_top = loader.y() + loader.height() - animation.property('paintedHeight') * (1 - pet.state['contentTop'])
+    assert 0 <= picture_top - (bubble.y() + bubble.height()) <= 24, 'Long speech bubble overlapped or detached from pet'
+    assert window.y() + window.height() == base_y + base_h, 'Expanding bubble shifted the pet vertically'
+    window.grabWindow().save(str(out/'long-speech-full.png'))
     pet.assistantSpeech.emit('')
+    wait(lambda: not bubble.property('visible') and window.height() == base_h, 'Window did not restore base height')
+    assert window.y() == base_y, f'Window Y drifted after clearing long bubble: {window.y()} vs {base_y}'
     original=(window.x(),window.y())
     QCursor.setPos(window.mapToGlobal(point))
     QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,point)

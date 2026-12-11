@@ -115,8 +115,17 @@ Window {
         syncReminderCard()
         updateInputMask()
     }
+    readonly property real baseHeight: config.size * 1.5 + 72
+    readonly property real artHeight: config.size * 1.5
+    readonly property real baseHeadTop: baseHeight - (art.item ? art.item.paintedHeight : artHeight) * (1 - (root.state.contentTop || 0))
+    readonly property real maxExtraHeight: Math.max(0, (root.screen ? root.screen.desktopAvailableHeight : 1080) - baseHeight - 8)
+    readonly property real extraBubbleHeight: bubble.visible
+        ? Math.min(maxExtraHeight, Math.max(0, Math.ceil(bubble.height + 12 - baseHeadTop)))
+        : 0
+    property real lastExtraHeight: 0
+    property real shiftedForBubble: 0
     width: config.size + 32
-    height: config.size * 1.5 + 72
+    height: baseHeight + extraBubbleHeight
     color: "transparent"
     visible: pet.visible
     transientParent: null
@@ -138,6 +147,7 @@ Window {
         const area = bounds()
         const pos = pet.position()
         const saved = !reset && (pos.x !== -1 || pos.y !== -1)
+        shiftedForBubble = 0
         x = saved ? pos.x : area.x + area.width - width - 32
         y = saved ? pos.y : area.y + area.height - height - 28
         constrain()
@@ -157,6 +167,24 @@ Window {
     }
     onAssistantChanged: {
         if (taskComposer && (!assistant.bound || taskComposer.targetId !== assistant.id)) taskComposer.close()
+    }
+    onExtraBubbleHeightChanged: {
+        const delta = extraBubbleHeight - lastExtraHeight
+        lastExtraHeight = extraBubbleHeight
+        if (!placed || !visible || delta === 0) return
+        if (delta > 0) {
+            const prevY = y
+            y = Math.round(y - delta)
+            constrain()
+            shiftedForBubble += prevY - y
+        } else {
+            const restore = Math.min(shiftedForBubble, -delta)
+            if (restore > 0) {
+                y = Math.round(y + restore)
+                shiftedForBubble -= restore
+            }
+            constrain()
+        }
     }
     onWidthChanged: if (placed && visible) constrain()
     onHeightChanged: if (placed && visible) constrain()
@@ -230,22 +258,27 @@ Window {
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
         z: root.assistantCaption ? 2 : 0
-        width: Math.min(root.width, Math.max(captionMeasure.implicitWidth + textInset + 12,
+        width: Math.min(root.width, Math.max(captionMeasure.width + textInset + 12,
                                              root.modelFailureCaption ? modelSettings.implicitWidth + 24 : 0))
         height: bodyHeight + (root.modelFailureCaption ? modelSettings.height + 6 : 0)
         radius:12
         color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
         Text {
-            id:captionMeasure; visible:false
-            width:Math.min(implicitWidth,root.width-bubble.textInset-12);text:root.caption;textFormat:Text.PlainText
-            wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight
+            id:captionUnwrapped; visible:false
+            text:root.caption;textFormat:Text.PlainText
             font.family:Theme.fontFamily;font.pixelSize:Theme.font(11,bubble.visible)
+        }
+        Text {
+            id:captionMeasure; visible:false
+            width:Math.min(captionUnwrapped.implicitWidth,Math.max(48,root.width-bubble.textInset-12));text:root.caption;textFormat:Text.PlainText
+            wrapMode:Text.Wrap
+            font:captionUnwrapped.font
         }
         Text {
             objectName:"desktopPetSpeechText"
             anchors.left:parent.left;anchors.leftMargin:bubble.textInset;anchors.top:parent.top;anchors.topMargin:8
             width:captionMeasure.width;text:root.revealedCaption;textFormat:Text.PlainText
-            wrapMode:Text.Wrap;maximumLineCount:4;elide:Text.ElideRight;color:Theme.ink;font:captionMeasure.font
+            wrapMode:Text.Wrap;color:Theme.ink;font:captionMeasure.font
         }
         ActionButton {
             id: soundToggle
@@ -352,13 +385,13 @@ Window {
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
-            if(root.dragged){root.constrain();root.pet.savePosition(root.x,root.y)}
+            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
             else root.pet.interact("tap")
         }
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
         }
-        onCanceled:if(root.dragged){root.constrain();root.pet.savePosition(root.x,root.y)}
+        onCanceled:if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
     }
     function openTaskComposer() {
         if (!root.assistant.bound) return
