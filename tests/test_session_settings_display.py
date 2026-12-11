@@ -1,4 +1,5 @@
 """Real QML settings bindings across cached sessions; no provider or desktop I/O."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -73,9 +74,12 @@ import QtQuick.Controls
 import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 1200; height: 950; visible: true
+    readonly property string searchContext: search.contextKey()
     Umeko.Composer { id: composer; width: parent.width; anchors.bottom: parent.bottom }
     Umeko.AgentSettings { width: parent.width }
     Umeko.ModelPopup { parent: composer.modelAnchor }
+    Umeko.ConversationSearch { id: search; visible: false }
+    Umeko.McpPanel { objectName: "testMcpPanel"; visible: false }
 }'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
         self.engine.loadData(source.encode('utf-8'))
         self.assertTrue(self.engine.rootObjects(), '\n'.join(self.warnings))
@@ -206,6 +210,34 @@ ApplicationWindow {
         self.assertEqual(reasoning.count(), 1)
         self.assertEqual(context.count(), 1)
         self.assert_display(second, 'auto')
+
+    def test_existing_project_switch_refreshes_workspace_bindings_without_global_refresh(self):
+        c = self.controller
+        first = self.session('cross-first', 'project-alpha')
+        second = self.session('cross-second', 'project-beta', effort='high')
+        new_project = self.session('cross-new', 'project-new')
+        c._ensure_project(first.workspace)
+        c._ensure_project(second.workspace)
+        c.openSession(first.id)
+        self.assert_display(first, 'auto')
+        self.assertEqual(self.window.property('searchContext'), first.workspace)
+
+        changed, workspace = QSignalSpy(c.changed), QSignalSpy(c.workspaceChanged)
+        view = QSignalSpy(c.viewChanged)
+        c.openSession(second.id)
+        self.assertEqual(changed.count(), 0)
+        self.assertEqual(workspace.count(), 1)
+        self.assertEqual(view.count(), 1)
+        self.assert_display(second, 'auto')
+        self.assertEqual(c.workspacePath, second.workspace)
+        self.assertEqual(c.config['workspace'], second.workspace)
+        self.assertEqual(self.window.property('searchContext'), second.workspace)
+        self.assertEqual(json.loads(self.find('testMcpPanel').property('contextKey'))[1], second.workspace)
+
+        c.openSession(new_project.id)
+        self.assertEqual(changed.count(), 1)
+        self.assertEqual(workspace.count(), 2)
+        self.assert_display(new_project, 'auto')
 
 
 def load_tests(loader, tests, pattern):

@@ -14,7 +14,7 @@ FocusScope {
     signal dismissRequested()
     signal resultRequested(int row)
     signal newChatRequested()
-    function contextKey() { return (backend.config.workspace || "") + (scope.currentIndex === 1 ? "/" + backend.activeSession : "") }
+    function contextKey() { return backend.workspacePath + (scope.currentIndex === 1 ? "/" + backend.activeSession : "") }
     function focusSearch() {
         if (searchInput.text.trim() && searchedContext !== contextKey()) execute()
         searchInput.forceActiveFocus(); searchInput.selectAll()
