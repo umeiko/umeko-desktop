@@ -23,7 +23,7 @@ Item {
     }
 
     BackgroundJobDetails { id: details }
-    function closeDetails() { details.close() }
+    function closeDetails() { details.closeTop() }
 
     ActionButton {
         id: badge
