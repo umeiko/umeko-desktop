@@ -309,6 +309,17 @@ ApplicationWindow {
         scope.setProperty('currentIndex', 1)
         self.assertFalse(button.property('enabled'))
 
+        changed, workspace = QSignalSpy(c.changed), QSignalSpy(c.workspaceChanged)
+        c.openSession(first.id)
+        self.application.processEvents()
+        self.assertEqual(changed.count(), 0)
+        self.assertEqual(workspace.count(), 1)
+        scope.setProperty('currentIndex', 1)
+        self.assertEqual(scope.property('currentIndex'), 1)
+        self.assertTrue(button.property('enabled'), 'Project-scope installation must be enabled')
+        self.assertTrue(self.find('mcpProjectTab').property('enabled'), 'The MCP project tab must be enabled')
+        self.assertIn(Path(first.workspace).name, self.find('promptInput').property('placeholderText'))
+
 
 def load_tests(loader, tests, pattern):
     if __name__ == '__main__':
