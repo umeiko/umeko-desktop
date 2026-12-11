@@ -284,7 +284,7 @@ Item {
                                 Layout.fillWidth: true; spacing: 16
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 5
-                                    Text { font.family: Theme.fontFamily; text: I18n.t("常见供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
+                                    Text { font.family: Theme.fontFamily; text: I18n.t("常见供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight }
                                     Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t("填写 API Key，快速接入常见模型服务"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
                                 }
                                 ActionButton { objectName: "addCommonProviderButton"; glyph: "plus"; hint: I18n.t("添加常见供应商"); onClicked: commonProviders.open() }
@@ -303,7 +303,7 @@ Item {
                         width: parent.width
                         ColumnLayout { id: apiProviderContent; width: parent.width; spacing: 18
                             RowLayout { Layout.fillWidth: true
-                                Text { font.family: Theme.fontFamily; text: I18n.t("API 供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
+                                Text { font.family: Theme.fontFamily; text: I18n.t("API 供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight }
                                 HelpButton { help: I18n.t("手动配置 API 地址和密钥。一个供应商可以添加多个模型，在聊天框底部选择使用。只连接你明确保存的服务地址。") }
                                 Item { Layout.fillWidth: true }
                                 ActionButton { objectName: "addProviderButton"; text: I18n.t("添加供应商"); glyph: "plus"; onClicked: root.editProvider(null) }
@@ -337,7 +337,7 @@ Item {
                         ColumnLayout { width: parent.width; spacing: 20
                             RowLayout { Layout.fillWidth: true
                                 ActionButton { objectName: "backToMappingProviders"; visible: !!root.mappingAccount; glyph: "arrow-left"; quiet: true; hint: I18n.t("返回供应商"); onClicked: root.openMappingProvider("") }
-                                Text { font.family: Theme.fontFamily; text: root.mappingAccount ? root.mappingAccount.name : I18n.t("模型映射"); textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Text { font.family: Theme.fontFamily; text: root.mappingAccount ? root.mappingAccount.name : I18n.t("模型映射"); textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight; Layout.fillWidth: true; elide: Text.ElideRight }
                                 HelpButton { objectName: "mappingHelp"; help: I18n.t("左侧填写供应商的原始模型名称，右侧是聊天与 API 代理服务使用的别名。每个供应商可有多条映射，别名必须唯一。插件供应商的模型 ID 由模型发现提供。") }
                             }
                             ColumnLayout { visible: !root.mappingAccount; Layout.fillWidth: true; spacing: 8
@@ -462,7 +462,7 @@ Item {
             spacing: 20
             RowLayout {
                 id: providerHeader; Layout.fillWidth: true; spacing: 16
-                Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: root.editId ? I18n.t("编辑供应商与模型") : I18n.t("添加供应商"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+                Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: root.editId ? I18n.t("编辑供应商与模型") : I18n.t("添加供应商"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Theme.headingWeight; wrapMode: Text.Wrap }
                 ActionButton { objectName: "closeProviderEditorButton"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: providerPopup.close() }
             }
             ScrollView {

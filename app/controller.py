@@ -20,7 +20,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot, QBuffer, QIODevice, QMimeData
-from PySide6.QtGui import QGuiApplication, QDesktopServices, QFont, QFontDatabase, QImageReader, QWindow
+from app.ui_fonts import default_ui_font
+from PySide6.QtGui import QGuiApplication, QDesktopServices, QFontDatabase, QImageReader, QWindow
 
 from .gateway import Gateway, LocalServer, validate_base_url
 from .integration import load_adapter, UnconfiguredAdapter
@@ -2728,7 +2729,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 font = app.font()
                 font.setFamily(family)
             else:
-                font = QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont)
+                font = default_ui_font()
             app.setFont(font)
         self.changed.emit()
 

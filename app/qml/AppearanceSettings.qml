@@ -38,7 +38,7 @@ Column {
                 Text {
                     Layout.fillWidth: true
                     text: I18n.t("聊天背景"); color: Theme.ink; font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                    font.pixelSize: Theme.font(14); font.weight: Theme.headingWeight
                 }
                 Text {
                     Layout.fillWidth: true
@@ -62,7 +62,7 @@ Column {
         width: parent.width
         ColumnLayout {
             width: parent.width; spacing: 18
-            Text { font.family: Theme.fontFamily; text: I18n.t("语言与字号"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
+            Text { font.family: Theme.fontFamily; text: I18n.t("语言与字号"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight }
             RowLayout {
                 Layout.fillWidth: true
                 Text { font.family: Theme.fontFamily; text: I18n.t("界面语言"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
@@ -194,7 +194,7 @@ Column {
             width: parent.width; spacing: 12
             RowLayout {
                 Layout.fillWidth: true
-                Text { font.family: Theme.fontFamily; text: I18n.t("用户数据目录"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
+                Text { font.family: Theme.fontFamily; text: I18n.t("用户数据目录"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight }
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "openUserDataDirectory"; text: I18n.t("打开目录"); glyph: "folder"; onClicked: backend.openChatboxPath(backend.userDataDirectory, false) }
             }

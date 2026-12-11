@@ -47,7 +47,8 @@ configure_qml_gc()
 configure_input_method()
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon, QFont, QFontDatabase
+from app.ui_fonts import default_ui_font
+from PySide6.QtGui import QGuiApplication, QIcon, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtWidgets import QApplication
@@ -91,7 +92,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     app.setApplicationName("Umeko")
     app.setApplicationVersion(VERSION)
     app.setOrganizationName("Umeko")
-    app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+    app.setFont(default_ui_font())
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
     if "--install-update" in sys.argv:
         from app.update import UpdateInstaller

@@ -920,7 +920,7 @@ ApplicationWindow {
                             text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
                             elide: Text.ElideRight
                             font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
-                            font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
+                            font.weight: sidebarItem.coworkType ? Theme.headingWeight : Font.Normal
                             color: modelData.kind === "label" ? Theme.muted : Theme.ink
                         }
                         Text {

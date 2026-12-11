@@ -78,17 +78,14 @@ class PreferencesTests(unittest.TestCase):
 
     def test_reset_font_family_restores_platform_default(self):
         from app.controller import Controller
-        for platform_name, expected in (('nt', 'Microsoft YaHei UI'), ('posix', 'Fixture Default')):
-            with self.subTest(platform=platform_name):
-                application = Mock(spec=QGuiApplication)
-                controller = SimpleNamespace(store=SimpleNamespace(data={'fontFamily': 'Custom Font'}, save=Mock()),
-                                             changed=Mock())
-                with patch('app.controller.QGuiApplication.instance', return_value=application), \
-                     patch('app.controller.os.name', platform_name), \
-                     patch('app.controller.QFontDatabase.systemFont', return_value=QFont('Fixture Default', 10)):
-                    Controller.setFontFamily(controller, '系统默认')
-                self.assertEqual(controller.store.data['fontFamily'], '')
-                self.assertEqual(application.setFont.call_args.args[0].family(), expected)
+        application = Mock(spec=QGuiApplication)
+        controller = SimpleNamespace(store=SimpleNamespace(data={'fontFamily': 'Custom Font'}, save=Mock()),
+                                     changed=Mock())
+        with patch('app.controller.QGuiApplication.instance', return_value=application), \
+             patch('app.controller.default_ui_font', return_value=QFont('Fixture Default', 10)):
+            Controller.setFontFamily(controller, '系统默认')
+        self.assertEqual(controller.store.data['fontFamily'], '')
+        self.assertEqual(application.setFont.call_args.args[0].family(), 'Fixture Default')
 
     def test_output_default_migrates_once_and_keeps_other_custom_limits(self):
         with tempfile.TemporaryDirectory() as temp:

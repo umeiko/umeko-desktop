@@ -40,7 +40,7 @@ Column {
                 anchors.right: piAction.left; anchors.rightMargin: 24
                 anchors.verticalCenter: parent.verticalCenter; spacing: 7
                 Row { spacing: 10
-                    Text { font.family: Theme.fontFamily; text: "Pi Coding Agent"; color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold }
+                    Text { font.family: Theme.fontFamily; text: "Pi Coding Agent"; color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Theme.headingWeight }
                     Text { font.family: Theme.fontFamily; text: "v" + backend.kernelVersion; color: Theme.muted; font.pixelSize: Theme.font(11, visible); anchors.verticalCenter: parent.verticalCenter }
                 }
                 Text { font.family: Theme.fontFamily; width: parent.width; text: I18n.t("能力、扩展、MCP 与运行配置"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight }
@@ -69,7 +69,7 @@ Column {
                 radius: 10; color: "transparent"
                 IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; color: Theme.ink; width: Theme.icon(32); height: Theme.icon(32); sourceSize: Qt.size(96,96); fillMode: Image.PreserveAspectFit }
             }
-            Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Theme.headingWeight; Layout.fillWidth: true }
             Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
         }
         onClicked: root.openPlugins()
@@ -95,7 +95,7 @@ Column {
                     fillMode: Image.PreserveAspectFit; mipmap: true
                 }
             }
-            Text { font.family: Theme.fontFamily; text: "Umeko Desktop"; color: Theme.ink; font.pixelSize: Theme.font(16); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; text: "Umeko Desktop"; color: Theme.ink; font.pixelSize: Theme.font(16); font.weight: Theme.headingWeight; Layout.fillWidth: true }
             Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
         }
         onClicked: root.desktopOpen = true

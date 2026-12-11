@@ -12,7 +12,7 @@ OFFSCREEN_CHILD = '--offscreen-child' in sys.argv
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtCore import QObject
-from PySide6.QtGui import QGuiApplication, QTextCursor, QTextDocument, QTextImageFormat
+from PySide6.QtGui import QFont, QGuiApplication, QTextCursor, QTextDocument, QTextImageFormat
 from app.text_spacing import TextSpacing, apply_spacing
 
 
@@ -40,6 +40,27 @@ class TextSpacingTests(unittest.TestCase):
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_heading_weight_preserves_body_emphasis_and_text(self):
+        if not OFFSCREEN_CHILD:
+            self.run_in_child()
+            return
+        document = QTextDocument()
+        document.setMarkdown("# Heading\n\nRegular **strong** and `code`")
+        original = document.toPlainText()
+        apply_spacing(document, 1.35)
+        heading = document.begin()
+        self.assertEqual(heading.begin().fragment().charFormat().fontWeight(), QFont.DemiBold)
+        fragment = heading.next().begin()
+        formats = {}
+        while not fragment.atEnd():
+            run = fragment.fragment()
+            formats[run.text()] = run.charFormat()
+            fragment += 1
+        self.assertEqual(formats["Regular "].fontWeight(), QFont.Normal)
+        self.assertEqual(formats["strong"].fontWeight(), QFont.Bold)
+        self.assertTrue(formats["code"].fontFixedPitch())
+        self.assertEqual(document.toPlainText(), original)
 
     def test_noop_width_updates_do_not_emit_contents_change(self):
         if not OFFSCREEN_CHILD:

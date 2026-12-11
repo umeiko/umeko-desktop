@@ -1,6 +1,6 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
 from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal, Slot
-from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
+from PySide6.QtGui import QFont, QFontMetricsF, QTextCharFormat, QTextBlockFormat, QTextCursor, QTextFormat
 from .math_render import formula_key
 
 
@@ -103,6 +103,24 @@ def apply_spacing(document, factor, width=0.0):
             c = edit_cursor()
             c.setPosition(block.position())
             c.setBlockFormat(style)
+        # Qt imports Markdown headings at Bold. Change only their default
+        # heading runs; preserve body emphasis, code spans and formula objects.
+        if style.headingLevel():
+            runs = []
+            fragment = block.begin()
+            while not fragment.atEnd():
+                run = fragment.fragment()
+                fmt = run.charFormat()
+                if fmt.fontWeight() == QFont.Bold and not fmt.fontFixedPitch() and not fmt.isImageFormat():
+                    runs.append((run.position(), run.length()))
+                fragment += 1
+            for start, length in runs:
+                c = edit_cursor()
+                c.setPosition(start)
+                c.setPosition(start + length, QTextCursor.KeepAnchor)
+                heading = QTextCharFormat()
+                heading.setFontWeight(QFont.DemiBold)
+                c.mergeCharFormat(heading)
         if formulas == DISPLAY and width > 0:
             fit_display(edit_cursor, block, document, width)
         block = block.next()

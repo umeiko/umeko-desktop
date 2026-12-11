@@ -12,7 +12,7 @@ SectionCard {
         Text {
             objectName: "sessionCacheTitle"
             font.family: Theme.fontFamily; text: I18n.t("会话缓存"); color: Theme.ink
-            font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+            font.pixelSize: Theme.font(14, visible); font.weight: Theme.headingWeight
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 18

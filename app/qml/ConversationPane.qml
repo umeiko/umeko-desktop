@@ -1248,7 +1248,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             color: Theme.ink
                             font.pixelSize: Theme.font(11, visible, chatSelection)
-                            font.weight: Font.DemiBold
+                            font.weight: Theme.headingWeight
                         }
                     }
                     Rectangle {

@@ -4,6 +4,7 @@ import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
+    readonly property int headingWeight: Font.Medium
     readonly property string codeFontFamily: typeof backend.fixedFontFamily === "string" && backend.fixedFontFamily.length > 0
                                              ? backend.fixedFontFamily : "monospace"
     readonly property int proseSize: 13
