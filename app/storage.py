@@ -121,7 +121,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
-    "update": {"channel": "release", "customUrl": ""},
+    "update": {"channel": "release", "customUrl": "", "deletePackageAfterInstall": False},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3},
 }
 
