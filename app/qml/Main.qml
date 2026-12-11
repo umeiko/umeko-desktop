@@ -1538,7 +1538,7 @@ ApplicationWindow {
                             when: visible
                             restoreMode: Binding.RestoreNone
                         }
-                        openAtBottom: true; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
+                        openAtBottom: true; showInternalScrollBar: false; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
                     }
                 }
             }
@@ -1550,10 +1550,51 @@ ApplicationWindow {
             }
             Connections { target: backend; function onViewChanged() { widthLimitMascot.reset() } }
 
-            QuestionNavigator {
-                anchors.right: parent.right
+            Item {
+                id: conversationHoverArea
+                x: 0; width: parent.width
                 anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: -1
+                HoverHandler { id: conversationAreaHover; blocking: false }
+            }
+
+            QuestionNavigator {
+                anchors.left: parent.left; anchors.leftMargin: sidebar.width < 10 ? 10 : 4
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                side: "left"
                 view: conversation; enabled: !chatCover.visible; z: 20
+            }
+
+            HoverScrollBar {
+                id: mainConversationScrollBar
+                objectName: "conversationScrollBar"
+                anchors.right: parent.right; anchors.rightMargin: webPane.opened ? 13 : 10
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: 26
+                orientation: Qt.Vertical
+                enabled: conversation.visible && !chatCover.visible
+                reveal: conversationAreaHover.hovered || !!(conversationHost.currentPane && conversationHost.currentPane.selection.hovering)
+                size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
+                Binding {
+                    target: mainConversationScrollBar
+                    property: "position"
+                    value: conversation.visibleArea.yPosition
+                    when: !mainConversationScrollBar.pressed
+                    restoreMode: Binding.RestoreNone
+                }
+                onPressedChanged: if (pressed) {
+                    conversation.forceActiveFocus()
+                    conversation.beginBrowsing()
+                }
+                onPositionChanged: {
+                    if (pressed && !conversation.anchoring) {
+                        const maxRange = Math.max(0.0001, 1 - size)
+                        const progress = Math.max(0, Math.min(1, position / maxRange))
+                        const target = conversation.originY + progress * Math.max(0, conversation.contentHeight - conversation.height)
+                        if (Math.abs(target - conversation.contentY) > 1)
+                            conversation.scrollBy(target - conversation.contentY)
+                    }
+                }
             }
             ActionButton {
                 id: latestMessages; objectName: "latestMessagesButton"
