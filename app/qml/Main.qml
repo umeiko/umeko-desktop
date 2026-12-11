@@ -1360,20 +1360,6 @@ ApplicationWindow {
             Item {
                 id: conversationHost
                 objectName: "conversationHost"
-                // Handle unclaimed keys bubbling from the main transcript only.
-                Keys.onPressed: event => {
-                    const modifiers = event.modifiers & ~Qt.KeypadModifier
-                    const ctrl = modifiers === Qt.ControlModifier
-                    const ctrlShift = modifiers === (Qt.ControlModifier | Qt.ShiftModifier)
-                    const increase = (ctrl || ctrlShift) && event.key === Qt.Key_Plus
-                                     || ctrlShift && event.key === Qt.Key_Equal
-                    const decrease = ctrl && event.key === Qt.Key_Minus
-                    if (increase || decrease) {
-                        // Match the spacing of the Small, Medium and Large font presets.
-                        backend.setFontScale(backend.fontScale + (increase ? 0.25 : -0.25))
-                        event.accepted = true
-                    }
-                }
                 property var panes: ({})
                 property var paneOrder: []
                 property var currentPane: null

@@ -1,4 +1,4 @@
-"""Exercise transcript font shortcuts in a real window and reopen the saved profile."""
+"""Exercise window-wide font shortcuts in a real window and reopen the saved profile."""
 import os
 from pathlib import Path
 import subprocess
@@ -12,6 +12,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from main import create_application
 from app.terminal_view import TerminalView
+
+
+def windows_key(window, virtual_key, shift=False):
+    """Deliver a Windows keyboard message to this HWND with its native scan code."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user.SendMessageW.restype = ctypes.c_ssize_t
+    saved = (ctypes.c_ubyte * 256)()
+    assert user.GetKeyboardState(saved)
+    state = type(saved).from_buffer_copy(saved)
+    state[0x11] = state[0xA2] = 0x80  # VK_CONTROL and VK_LCONTROL
+    if shift:
+        state[0x10] = state[0xA0] = 0x80  # VK_SHIFT and VK_LSHIFT
+    scan = user.MapVirtualKeyW(virtual_key, 0)
+    assert scan and user.SetKeyboardState(state)
+    try:
+        flags = 1 | (scan << 16)
+        user.SendMessageW(int(window.winId()), 0x100, virtual_key, flags)
+        user.SendMessageW(int(window.winId()), 0x101, virtual_key, flags | (3 << 30))
+    finally:
+        assert user.SetKeyboardState(saved)
+    QTest.qWait(50)
 
 
 def exercise(directory, restore):
@@ -47,7 +72,7 @@ def exercise(directory, restore):
         backend.newSession()
         backend._view.messages = [
             dict(role='user', text='整理今天的阅读笔记', error=False),
-            dict(role='assistant', text='阅读笔记 · Reading notes\n\n在会话正文中按快捷键，可以调整阅读字号。'
+            dict(role='assistant', text='阅读笔记 · Reading notes\n\n在主窗口内按快捷键，即可调整阅读字号。'
                  '\n\nKeep the window in place while comparing the text size.', error=False),
         ]
         backend.chatChanged.emit()
@@ -62,19 +87,11 @@ def exercise(directory, restore):
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
         size = window.size()
         capture('before')
-        press(Qt.Key_Equal, Qt.ControlModifier | Qt.ShiftModifier)
-        assert backend.fontScale == 1.25, (backend.fontScale, window.activeFocusItem().objectName())
-        assert find('selectText_1_0').property('font').pixelSize() > normal
-        capture('larger')
-        press(Qt.Key_Minus, Qt.AltModifier | Qt.ControlModifier)
         press(Qt.Key_Equal)
-        assert backend.fontScale == 1.25
-        press(Qt.Key_Plus, Qt.ControlModifier | Qt.ShiftModifier)
-        assert backend.fontScale == 1.5
+        assert backend.fontScale == 1.25 and find('selectText_1_0').property('font').pixelSize() > normal
+        capture('larger')
         press(Qt.Key_Minus)
-        press(Qt.Key_Minus)
-        assert backend.fontScale == 1 and find('selectText_1_0').property('font').pixelSize() == normal
-        press(Qt.Key_Minus)
+        press(Qt.Key_Minus, Qt.ControlModifier | Qt.KeypadModifier)
         assert backend.fontScale == .75
         capture('smaller')
         assert window.size() == size
@@ -84,19 +101,43 @@ def exercise(directory, restore):
         for _ in range(8):
             press(Qt.Key_Plus, Qt.ControlModifier | Qt.KeypadModifier)
         assert backend.fontScale == 2
-        for _ in range(3):
-            press(Qt.Key_Minus)
-        assert backend.fontScale == 1.25
+        backend.setFontScale(1)
         prompt = find('promptInput')
         prompt.forceActiveFocus()
+        press(Qt.Key_Equal, Qt.NoModifier)
         press(Qt.Key_Minus, Qt.NoModifier)
-        assert '-' in prompt.property('text')
-        press(Qt.Key_Minus)
+        assert '=-' in prompt.property('text')
+        press(Qt.Key_Equal, Qt.ControlModifier | Qt.ShiftModifier)
+        assert backend.fontScale == 1.25
+        press(Qt.Key_Minus, Qt.AltModifier | Qt.ControlModifier)
         assert backend.fontScale == 1.25
         terminal = TerminalView(window.contentItem())
         terminal.forceActiveFocus()
+        sent = []
+        terminal.input.connect(sent.append)
+        press(Qt.Key_Plus, Qt.ControlModifier | Qt.ShiftModifier)
+        assert backend.fontScale == 1.5 and not sent
+        press(Qt.Key_Minus)
+        assert backend.fontScale == 1.25 and not sent
+        find('settingsButton').forceActiveFocus()
         press(Qt.Key_Plus)
+        assert backend.fontScale == 1.5
+        window.setProperty('page', 'settings')
+        window.setProperty('settingsTab', 5)
+        QTest.qWait(300)
+        find('fontScaleValue').forceActiveFocus()
+        press(Qt.Key_Minus)
         assert backend.fontScale == 1.25
+        if app.platformName() == 'windows':
+            for key, shift, expected in [
+                (0xBB, False, 1.5), (0xBB, True, 1.75),  # physical = and Shift+=
+                (0xBD, False, 1.5), (0x6B, False, 1.75), (0x6D, False, 1.5),
+                (0xBD, False, 1.25),
+            ]:
+                windows_key(window, key, shift)
+                assert backend.fontScale == expected, (hex(key), shift, backend.fontScale, expected)
+            print('WINDOWS_NATIVE_FONT_KEYS_OK')
+        capture('settings')
         terminal.timer.stop()
     finally:
         backend.close()
