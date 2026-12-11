@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 import struct
@@ -20,9 +21,11 @@ LIBRARY_NAME = ('umeko_core.dll' if sys.platform == 'win32' else
 HIGHLIGHT_GROUPS = (
     'keyword', 'string', 'comment', 'number', 'name', 'type', 'operator', 'deleted', 'inserted',
 )
+DIFF_KINDS = ('', 'add', 'del', 'hunk')
 _HIGHLIGHT_SPAN_STRUCT = struct.Struct('<IIIB3x')
 _LINK_SPAN_STRUCT = struct.Struct('<IIIIBB2x')
 _FENCED_RANGE_STRUCT = struct.Struct('<IIII')
+_DIFF_LINE_STRUCT = struct.Struct('<IB3x')
 
 
 class _HighlightView(ctypes.Structure):
@@ -46,6 +49,22 @@ class _FencedView(ctypes.Structure):
     _fields_ = [
         ('handle', ctypes.c_void_p),
         ('ranges', ctypes.c_void_p),
+        ('count', ctypes.c_size_t),
+    ]
+
+
+class _BytesView(ctypes.Structure):
+    _fields_ = [
+        ('handle', ctypes.c_void_p),
+        ('data', ctypes.c_void_p),
+        ('len', ctypes.c_size_t),
+    ]
+
+
+class _DiffView(ctypes.Structure):
+    _fields_ = [
+        ('handle', ctypes.c_void_p),
+        ('lines', ctypes.c_void_p),
         ('count', ctypes.c_size_t),
     ]
 
@@ -87,6 +106,26 @@ def _library():
         lib.umeko_core_fenced_ranges.restype = ctypes.c_bool
         lib.umeko_core_fenced_free.argtypes = [ctypes.c_void_p]
         lib.umeko_core_fenced_free.restype = None
+
+        if hasattr(lib, 'umeko_core_split_blocks'):
+            lib.umeko_core_split_blocks.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.c_bool, ctypes.POINTER(_BytesView),
+            ]
+            lib.umeko_core_split_blocks.restype = ctypes.c_bool
+            lib.umeko_core_render_markdown_html.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint32, ctypes.POINTER(_BytesView),
+            ]
+            lib.umeko_core_render_markdown_html.restype = ctypes.c_bool
+            lib.umeko_core_bytes_free.argtypes = [ctypes.c_void_p]
+            lib.umeko_core_bytes_free.restype = None
+            lib.umeko_core_is_code_path.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            lib.umeko_core_is_code_path.restype = ctypes.c_bool
+            lib.umeko_core_classify_diff_lines.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_DiffView),
+            ]
+            lib.umeko_core_classify_diff_lines.restype = ctypes.c_bool
+            lib.umeko_core_diff_free.argtypes = [ctypes.c_void_p]
+            lib.umeko_core_diff_free.restype = None
         return lib
     except (AttributeError, OSError):
         return None
@@ -162,3 +201,64 @@ def scan_links(text: str):
         return list(_LINK_SPAN_STRUCT.iter_unpack(raw))
     finally:
         lib.umeko_core_links_free(view.handle)
+
+
+def split_blocks(text: str, markdown: bool = True, compact: bool = False):
+    """Split Markdown into prose & fenced code blocks in Rust, or None if unavailable."""
+    lib = _library()
+    if lib is None or not hasattr(lib, 'umeko_core_split_blocks'):
+        return None
+    src = text.encode('utf-8')
+    view = _BytesView()
+    if not lib.umeko_core_split_blocks(src, len(src), bool(markdown), bool(compact), ctypes.byref(view)):
+        return None
+    try:
+        if view.len == 0:
+            return []
+        raw = ctypes.string_at(view.data, view.len).decode('utf-8')
+        return json.loads(raw)
+    finally:
+        lib.umeko_core_bytes_free(view.handle)
+
+
+def render_markdown_html(text: str, dark: bool = False, base_px: int = 13):
+    """Compile CommonMark/GFM Markdown directly to Qt RichText HTML in Rust, or None."""
+    lib = _library()
+    if lib is None or not hasattr(lib, 'umeko_core_render_markdown_html'):
+        return None
+    src = text.encode('utf-8')
+    view = _BytesView()
+    if not lib.umeko_core_render_markdown_html(src, len(src), bool(dark), max(10, int(base_px)), ctypes.byref(view)):
+        return None
+    try:
+        return ctypes.string_at(view.data, view.len).decode('utf-8')
+    finally:
+        lib.umeko_core_bytes_free(view.handle)
+
+
+def is_code_path(text: str):
+    """Pure syntax check for workspace file paths inside inline code in Rust, or None."""
+    lib = _library()
+    if lib is None or not hasattr(lib, 'umeko_core_is_code_path'):
+        return None
+    src = text.encode('utf-8')
+    return bool(lib.umeko_core_is_code_path(src, len(src)))
+
+
+def classify_diff_lines(text: str):
+    """Return list of `(line_index, kind_str)` for diff blocks in Rust, or None."""
+    lib = _library()
+    if lib is None or not hasattr(lib, 'umeko_core_classify_diff_lines'):
+        return None
+    src = text.encode('utf-8')
+    view = _DiffView()
+    if not lib.umeko_core_classify_diff_lines(src, len(src), ctypes.byref(view)):
+        return None
+    try:
+        if view.count == 0:
+            return []
+        raw = ctypes.string_at(view.lines, view.count * _DIFF_LINE_STRUCT.size)
+        kinds = DIFF_KINDS
+        return [(line, kinds[k]) for line, k in _DIFF_LINE_STRUCT.iter_unpack(raw)]
+    finally:
+        lib.umeko_core_diff_free(view.handle)

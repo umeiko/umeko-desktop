@@ -4,6 +4,13 @@ import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
     readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
+    readonly property string monoFont: {
+        const available = Qt.fontFamilies()
+        for (const name of ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"]) {
+            if (available.indexOf(name) >= 0) return name
+        }
+        return "monospace"
+    }
     readonly property real proseLineHeight: ({compact: 1.0, standard: 1.2, relaxed: 1.5})[backend.lineSpacing || "standard"]
     // Retained pages keep the same font metrics while hidden. Visibility
     // changes must not invalidate every cached QTextDocument layout.

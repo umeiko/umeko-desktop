@@ -64,15 +64,18 @@ class HistoryPresentation:
             return None
 
         # Pass 1: split new bodies into blocks and collect their formulas.
+        from . import native_core
         pending = {}
         def want(text, compact):
             if cached(text, compact) is not None or (text, compact) in pending:
                 return
-            blocks = call('blocks', text, True, compact).toVariant()
+            blocks = native_core.split_blocks(text, True, compact)
+            if blocks is None:
+                blocks = call('blocks', text, True, compact).toVariant()
             spans = []
             if gui:
                 for block in blocks:
-                    if not block['code']:
+                    if not block['code'] and ('$' in block['text'] or '\\' in block['text']):
                         spans.extend(span for span in call('mathSpans', block['text']).toVariant() if span['closed'])
             pending[text, compact] = blocks, spans
 
@@ -106,16 +109,21 @@ class HistoryPresentation:
                     if cancelled():
                         return None
                     if not block['code']:
-                        normalized = call('forQt', block['text'], table if spans else None).toString()
-                        document = LocalDocument()
-                        document.setMarkdown(normalized)
-                        html = document.toHtml()
-                        # Inherit the current theme/font instead of baking the
-                        # worker's application default font into cached HTML.
-                        html = re.sub(r'<body[^>]*>', '<body>', html)
-                        html = IMAGE.sub(_keep_formula, html)
-                        if spans:
-                            html = renderer.retag(html)
+                        if spans or '<br' in block['text'].lower():
+                            normalized = call('forQt', block['text'], table if spans else None).toString()
+                        else:
+                            normalized = block['text']
+                        html = native_core.render_markdown_html(normalized, False, 13)
+                        if html is None:
+                            document = LocalDocument()
+                            document.setMarkdown(normalized)
+                            html = document.toHtml()
+                            # Inherit the current theme/font instead of baking the
+                            # worker's application default font into cached HTML.
+                            html = re.sub(r'<body[^>]*>', '<body>', html)
+                            html = IMAGE.sub(_keep_formula, html)
+                            if spans:
+                                html = renderer.retag(html)
                         block['html'] = html
             return self.cache.put(key(text, compact, complete if spans else None), result)
 

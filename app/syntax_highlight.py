@@ -13,13 +13,13 @@ from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocu
 from PySide6.QtQml import qmlRegisterType
 
 MAX_CHARS, MAX_LINES, MAX_LINE = 48_000, 1_000, 2_000
-MAX_SPANS, MAX_PENDING, CACHE_BYTES, CACHE_ENTRIES = 12_000, 8, 4 * 1024 * 1024, 64
+MAX_SPANS, MAX_PENDING, CACHE_BYTES, CACHE_ENTRIES = 32_000, 8, 8 * 1024 * 1024, 64
 ALIASES = {
-    "py": "python", "python3": "python", "js": "javascript", "jsx": "javascript",
+    "py": "python", "pyi": "python", "python3": "python", "js": "javascript", "jsx": "javascript",
     "ts": "typescript", "tsx": "typescript", "sh": "bash", "shell": "bash", "zsh": "bash",
     "ps1": "powershell", "pwsh": "powershell", "yml": "yaml", "c++": "cpp", "cc": "cpp",
     "mjs": "javascript", "cjs": "javascript", "pyw": "python", "hpp": "cpp", "h": "c", "cxx": "cpp", "jsonc": "json", "qml": "javascript", "scss": "css", "svg": "xml",
-    "cs": "csharp", "c#": "csharp", "rs": "rust", "golang": "go", "htm": "html",
+    "cs": "csharp", "c#": "csharp", "rs": "rust", "golang": "go", "htm": "html", "patch": "diff",
 }
 LANGUAGES = {"python", "javascript", "typescript", "json", "yaml", "bash", "powershell",
              "c", "cpp", "csharp", "java", "go", "rust", "sql", "html", "xml", "css", "diff"}
@@ -185,9 +185,10 @@ class SyntaxHighlighter(QObject):
         self._language, self._dark, self._enabled = "", False, True
         self._generation, self._attempts, self._status = 0, 0, "plain"
         self._activation_epoch, self._render_generation = 0, 0
+        self._debounce_ms = 180
         self.native = SpanHighlighter(self)
         self.timer = QTimer(self)
-        self.timer.setSingleShot(True); self.timer.setInterval(180)
+        self.timer.setSingleShot(True); self.timer.setInterval(self._debounce_ms)
         self.timer.timeout.connect(self._prepare)
         self._palette()
 
@@ -207,7 +208,7 @@ class SyntaxHighlighter(QObject):
         self.changed.emit()
         if not shiboken6.isValid(self.native):
             return
-        if self._enabled: self.timer.start()
+        if self._enabled: self.timer.start(self._debounce_ms)
         else: self.timer.stop(); self.native.setDocument(None)
 
     def get_document(self): return self._quick
@@ -272,6 +273,17 @@ class SyntaxHighlighter(QObject):
     def _ticket(self):
         return self._generation, self._activation_epoch, self._render_generation
 
+    def get_debounce_ms(self): return self._debounce_ms
+
+    def set_debounce_ms(self, value):
+        value = max(0, int(value))
+        if value != self._debounce_ms:
+            self._debounce_ms = value
+            self.timer.setInterval(value)
+            self.changed.emit()
+
+    debounceMs = Property(int, get_debounce_ms, set_debounce_ms, notify=changed)
+
     def get_dark(self): return self._dark
 
     def set_dark(self, value):
@@ -312,9 +324,11 @@ class SyntaxHighlighter(QObject):
 def register_text_types():
     global _registered
     if not _registered:
-        from .text_spacing import TextSpacing
+        from .text_spacing import DiffLineBackdrop, InlineCodeBackdrop, TextSpacing
         from .text_links import TextLinks
         qmlRegisterType(TextSpacing, "Umeko.Text", 1, 0, "TextSpacing")
+        qmlRegisterType(InlineCodeBackdrop, "Umeko.Text", 1, 0, "InlineCodeBackdrop")
+        qmlRegisterType(DiffLineBackdrop, "Umeko.Text", 1, 0, "DiffLineBackdrop")
         qmlRegisterType(TextLinks, "Umeko.Text", 1, 0, "TextLinks")
         from .math_render import FormulaSelection
         qmlRegisterType(FormulaSelection, "Umeko.Text", 1, 0, "FormulaSelection")

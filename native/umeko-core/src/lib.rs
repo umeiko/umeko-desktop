@@ -5,12 +5,14 @@
 //! offline/locked builds stay fast and reproducible across all targets.
 
 mod links;
+mod markdown;
 mod syntax;
 
 use std::ffi::c_void;
 use std::slice;
 
 pub use links::{FencedRange, LinkSpan};
+pub use markdown::DiffLine;
 pub use syntax::HighlightSpan;
 
 #[repr(C)]
@@ -35,6 +37,20 @@ pub struct FencedView {
     pub count: usize,
 }
 
+#[repr(C)]
+pub struct BytesView {
+    pub handle: *mut c_void,
+    pub data: *const u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+pub struct DiffView {
+    pub handle: *mut c_void,
+    pub lines: *const DiffLine,
+    pub count: usize,
+}
+
 struct HighlightBox {
     spans: Vec<HighlightSpan>,
 }
@@ -45,6 +61,14 @@ struct LinkBox {
 
 struct FencedBox {
     ranges: Vec<FencedRange>,
+}
+
+struct BytesBox {
+    data: String,
+}
+
+struct DiffBox {
+    lines: Vec<DiffLine>,
 }
 
 fn read_utf8<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
@@ -172,6 +196,121 @@ pub extern "C" fn umeko_core_fenced_free(handle: *mut c_void) {
     if !handle.is_null() {
         unsafe {
             drop(Box::from_raw(handle as *mut FencedBox));
+        }
+    }
+}
+
+/// Split Markdown text into prose and fenced code blocks (returned as UTF-8 JSON).
+#[no_mangle]
+pub extern "C" fn umeko_core_split_blocks(
+    text: *const u8,
+    text_len: usize,
+    is_markdown: bool,
+    compact: bool,
+    out: *mut BytesView,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(src) = read_utf8(text, text_len) else {
+        return false;
+    };
+    let data = markdown::split_blocks_json(src, is_markdown, compact);
+    let boxed = Box::new(BytesBox { data });
+    let ptr = boxed.data.as_ptr();
+    let len = boxed.data.len();
+    let handle = Box::into_raw(boxed) as *mut c_void;
+    unsafe {
+        *out = BytesView {
+            handle,
+            data: ptr,
+            len,
+        };
+    }
+    true
+}
+
+/// Compile CommonMark/GFM Markdown directly to Qt RichText HTML in native Rust.
+#[no_mangle]
+pub extern "C" fn umeko_core_render_markdown_html(
+    text: *const u8,
+    text_len: usize,
+    dark: bool,
+    base_px: u32,
+    out: *mut BytesView,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(src) = read_utf8(text, text_len) else {
+        return false;
+    };
+    let data = markdown::render_markdown_html(src, dark, base_px);
+    let boxed = Box::new(BytesBox { data });
+    let ptr = boxed.data.as_ptr();
+    let len = boxed.data.len();
+    let handle = Box::into_raw(boxed) as *mut c_void;
+    unsafe {
+        *out = BytesView {
+            handle,
+            data: ptr,
+            len,
+        };
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn umeko_core_bytes_free(handle: *mut c_void) {
+    if !handle.is_null() {
+        unsafe {
+            drop(Box::from_raw(handle as *mut BytesBox));
+        }
+    }
+}
+
+/// Pure syntax check for plausible workspace file path tokens inside inline code.
+#[no_mangle]
+pub extern "C" fn umeko_core_is_code_path(text: *const u8, text_len: usize) -> bool {
+    let Some(src) = read_utf8(text, text_len) else {
+        return false;
+    };
+    markdown::is_code_path(src)
+}
+
+/// Classify lines of a `diff` block into add/del/hunk bands in a single pass.
+#[no_mangle]
+pub extern "C" fn umeko_core_classify_diff_lines(
+    text: *const u8,
+    text_len: usize,
+    out: *mut DiffView,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(src) = read_utf8(text, text_len) else {
+        return false;
+    };
+    let lines = markdown::classify_diff_lines(src);
+    let boxed = Box::new(DiffBox { lines });
+    let ptr = boxed.lines.as_ptr();
+    let count = boxed.lines.len();
+    let handle = Box::into_raw(boxed) as *mut c_void;
+    unsafe {
+        *out = DiffView {
+            handle,
+            lines: ptr,
+            count,
+        };
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn umeko_core_diff_free(handle: *mut c_void) {
+    if !handle.is_null() {
+        unsafe {
+            drop(Box::from_raw(handle as *mut DiffBox));
         }
     }
 }
