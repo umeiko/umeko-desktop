@@ -64,8 +64,8 @@ def run(directory):
                 pending.extend(item.childItems())
         return window.findChild(QObject, name)
 
-    def wait(check, label):
-        deadline = monotonic() + 8
+    def wait(check, label, *, timeout=8):
+        deadline = monotonic() + timeout
         while monotonic() < deadline:
             QTest.qWait(20)
             if check():
@@ -374,7 +374,7 @@ def run(directory):
                 calls.append(last["content"])
                 if last.get("tool_call_id") == "outside":
                     return Completion(tool_calls=[{"id": "artifact", "name": "reply_to_groupchat",
-                        "arguments": {"items": [{"path": generated.name}, {"path": generated_image.as_uri()}]}}])
+                        "arguments": {"text": "定向回复：已完成资料检查。", "items": [{"path": generated.name}, {"path": generated_image.as_uri()}]}}])
                 return Completion("Delivered")
 
         backend.adapter = backend.gateway.adapter = FileModel()
@@ -382,12 +382,12 @@ def run(directory):
         assert fresh["id"] > history["messages"][-1]["id"]
         service.tick()
         wait(lambda: find("groupChatMessages").property("count") == 2 or record.failed,
-             "The native tool's attachments did not arrive")
+             "The native tool's attachments did not arrive", timeout=90)
         assert not record.failed, (model_tools, record.messages[-2:])
         wait(lambda: len(calls) == 2, "Pi did not receive both tool results")
         assert "必须来自当前工作目录" in str(calls[0]) and "forwarded" in str(calls[1])
         delivery = service.handle("groupChatHistory", {})["messages"][-1]
-        assert delivery["author"] == direct and delivery["text"] == ""
+        assert delivery["author"] == direct and delivery["text"] == "定向回复：已完成资料检查。"
         saved_zip, saved_image = delivery["files"]
         assert saved_zip["name"] == generated.name and saved_zip["bytes"] == generated.stat().st_size
         assert saved_image["pixelWidth"] == image.width() and saved_image["pixelHeight"] == image.height()
@@ -398,6 +398,34 @@ def run(directory):
         assert not record.failed, (model_tools, record.messages[-2:])
         assert "umeko_desktop" in private_tool_names[0] and "reply_to_groupchat" not in private_tool_names[0]
         wait(lambda: not record.busy, "Private turn did not finish")
+        from app.chat_model import ChatModel
+        from app.transcripts import preview
+
+        def group_prose(rows):
+            return [step["text"] for row in rows for step in row.get("activity", []) if step.get("groupReply")]
+
+        expected = ["定向回复：已完成资料检查。"]
+        assert group_prose(ChatModel.project(record.messages)) == expected
+        assert group_prose(ChatModel.project(preview(record.file)[0])) == expected
+        assert not group_prose(ChatModel.project(record_b.messages))
+        assert [entry["text"] for entry in service.handle("groupChatHistory", {})["messages"]] == [
+            "after clear", *expected]
+
+        screenshot_dir = os.environ.get("UMEKO_GROUP_REPLY_SCREENSHOTS")
+        if screenshot_dir:
+            capture = Path(screenshot_dir)
+            capture.mkdir(parents=True, exist_ok=True)
+            assert window.grabWindow().save(str(capture / "group-chat.png"))
+        before_switch = len(model_tools)
+        evaluate("groupChat", f'openAgent("{identifiers[0]}")')
+        wait(lambda: (label := find("conversationGroupReplyLabel")) and label.isVisible(),
+             "Directed reply not visible in independent conversation")
+        assert find("conversationGroupReplyLabel").property("text") == "来自群聊"
+        if screenshot_dir:
+            assert window.grabWindow().save(str(capture / "agent-conversation.png"))
+        evaluate("groupChat", 'openAgent("")')
+        wait(lambda: find("groupChat").property("active"), "Returning to group chat did not restore the view")
+        assert len(model_tools) == before_switch
         file_card = f'groupChatFile_{delivery["id"]}_0'
 
         with patch("app.group_chat.open_attachment", return_value=True) as open_file:

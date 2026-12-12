@@ -324,6 +324,7 @@ class GroupChat(QObject):
             instruction += ' The user is replying to the earlier message in data.quote.'
         self.bus.enqueue_group_message(member, message, sender, {
             'instruction': instruction, 'chain': chain, 'members': aliases,
+            'directUserMessage': author == 'user' and message['recipient'] == member['targetId'] and not message['poke'],
             'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
         })
 
@@ -332,6 +333,7 @@ class GroupChat(QObject):
             entries = self.active.setdefault(record.key, {})
             entries.setdefault(item['data']['sequence'], {
                 'chain': item['groupChat']['chain'], 'replied': False,
+                'directUserMessage': item['groupChat'].get('directUserMessage') is True,
                 'files': [file['path'] for file in item['data']['files']]})
 
     def reply_sources(self, items, workspace, delivered_files):
@@ -428,4 +430,9 @@ class GroupChat(QObject):
             chain['forwarded'] = True
             self.enqueue(member, message, chain)
         self.bus.changed(persist=False)
-        return {'messageId': message['id'], 'recipient': recipient, 'forwarded': forwarded}
+        result = {'messageId': message['id'], 'recipient': recipient, 'forwarded': forwarded}
+        if context.get('directUserMessage') and recipient == 'user' and message['text']:
+            # A native tool receipt persists with the same Pi session that posted
+            # the reply. Project it for display without submitting another turn.
+            result['showInConversation'] = True
+        return result
