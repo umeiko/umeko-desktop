@@ -270,6 +270,8 @@ if __name__ == "__main__":
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
+        if instance_lock is not None and '--cli-host' not in sys.argv:
+            controller.localCapabilities.start_automatic_speech()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

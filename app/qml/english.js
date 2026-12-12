@@ -601,6 +601,8 @@ var strings = {
   "启用识图工具": "Enable image analysis tool",
   "语音输入引擎当前不可用": "The voice input engine is currently unavailable.",
   "让 Umeko 帮你部署": "Set up with Umeko",
+  "等待当前任务结束后部署": "Waiting for current tasks to finish before setup",
+  "正在部署…": "Setting up…",
   "请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。": "Set up HAIDASS ASR on this computer and enable voice input in Umeko Desktop.",
   "All-in-One 下载：%1": "All-in-One download: %1",
   "SHA-256 校验文件：%1": "SHA-256 checksum file: %1",

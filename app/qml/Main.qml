@@ -325,6 +325,20 @@ ApplicationWindow {
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
     function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    function openLocalCapabilities(packageId) {
+        capabilitiesDialog.packageId = packageId
+        if (capabilitiesDialog.item) {
+            capabilitiesDialog.item.packageId = packageId
+            capabilitiesDialog.item.open()
+        } else capabilitiesDialog.active = true
+    }
+    Loader {
+        id: capabilitiesDialog
+        property string packageId: ""
+        active: false
+        sourceComponent: LocalCapabilitiesDialog {}
+        onLoaded: window.openLocalCapabilities(packageId)
+    }
     function finishProviderWelcome(focusChat) {
         if (!backend.dismissProviderWelcome()) return
         welcomeOverlay.finished = true
@@ -1624,6 +1638,7 @@ ApplicationWindow {
                 visible: !backend.historyOnly
                 enabled: visible && !chatCover.visible
                 onConfigureProvider: window.settings(0)
+                onSetupVoiceInput: window.openLocalCapabilities("speech-input")
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
                 anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
                 width: chatWidth.composerWidth
