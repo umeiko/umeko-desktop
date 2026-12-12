@@ -33,6 +33,7 @@ class SubagentIndexProjectionTests(unittest.TestCase):
                 CREATE TABLE branch(id TEXT);
                 CREATE TABLE display(seq INTEGER, first_native INTEGER, last_native INTEGER, role TEXT, hint REAL, body BLOB, logical TEXT, continuation INTEGER, last INTEGER);
                 CREATE TABLE questions(seq INTEGER, row INTEGER, title TEXT);
+                CREATE TABLE subagents(seq INTEGER, id TEXT, PRIMARY KEY(seq, id));
             ''')
             for i, entry in enumerate(entries):
                 db.execute('INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?,?)',

@@ -63,6 +63,10 @@ class ChatModel(QAbstractListModel):
         self._open_generation = 0
         self._first_frame = False
         self._inflight_snapshot = None
+        # View state, not part of the immutable index snapshot: the session's
+        # queued or running children, and the indexed rows that store them.
+        self._live_subagents = frozenset()
+        self._subagent_index = (None, {})
         self.pageReady.connect(self._page_ready)
 
     def suspend(self, value):
@@ -164,6 +168,7 @@ class ChatModel(QAbstractListModel):
         self._heights.clear()
         self._height_keys.clear()
         self.snapshot = snapshot
+        self._subagent_index = (None, {})
         self.rows, self._questions, self._source_starts = [], [], []
         self._live_hints = []
         self._reset_groups()
@@ -174,6 +179,41 @@ class ChatModel(QAbstractListModel):
         self.endResetModel()
         self.sourceChanged.emit()
         self.questionsChanged.emit()
+
+    def _subagent_rows(self):
+        """Indexed rows of the current snapshot -> children stored unfinished in them."""
+        snapshot = self.snapshot
+        if self._subagent_index[0] is not snapshot:
+            rows = {}
+            for seq, child in snapshot.subagent_rows if snapshot else ():
+                row = seq - snapshot.row_offset
+                if 0 <= row < snapshot.count:
+                    rows.setdefault(row, set()).add(child)
+            self._subagent_index = snapshot, {row: frozenset(children) for row, children in rows.items()}
+        return self._subagent_index[1]
+
+    def set_live_subagents(self, live):
+        """Re-read only the indexed rows whose children started or stopped running."""
+        live = frozenset(live)
+        changed = live ^ self._live_subagents
+        if not changed:
+            return
+        self._live_subagents = live
+        if not self.snapshot or self._closed:
+            return
+        rows = sorted(row for row, children in self._subagent_rows().items() if children & changed)
+        if not rows:
+            return
+        # Pages read with the previous children are dropped, then re-read.
+        self._generation += 1
+        self._pending.clear()
+        for row in rows:
+            self._prepared.pop(row, None)
+        self.viewportAboutToChange.emit()
+        for row in rows:
+            self.dataChanged.emit(self.index(row), self.index(row), [self.MessageRole])
+        self.viewportChanged.emit()
+        self._pump()
 
     def _prepend(self, snapshot):
         """Complete a partial history by inserting its earlier rows above.
@@ -349,7 +389,7 @@ class ChatModel(QAbstractListModel):
             group = self.groupOf(page)
             members = range(self.groupFirst(group), self.groupLast(group) + 1)
             pages = [p for p in self._wanted if p in members and p not in self._failed and p not in self._prepared]
-        snapshot, generation = self.snapshot, self._generation
+        snapshot, generation, live = self.snapshot, self._generation, self._live_subagents
         self._inflight_snapshot = snapshot
         self._job = generation, page
         self._pending.update(pages)
@@ -360,7 +400,7 @@ class ChatModel(QAbstractListModel):
             if cancelled(): return {}
             rows = {}
             for number in sorted({p * RENDER_ROWS // PAGE_ROWS for p in pages}):
-                rows.update(snapshot.page(number))
+                rows.update(snapshot.page(number, live))
             wanted = {row for p in pages for row in range(p * RENDER_ROWS, (p + 1) * RENDER_ROWS)}
             rows = {row:value for row,value in rows.items() if row in wanted}
             return {} if cancelled() else self._presentation.prepare(rows, cancelled)
@@ -462,7 +502,8 @@ class ChatModel(QAbstractListModel):
         if not message:
             return None
         if indexed:
-            revision_key = self.snapshot.key(row), self.snapshot.active_compactions
+            children = self._subagent_rows().get(row, frozenset())
+            revision_key = self.snapshot.key(row), self.snapshot.active_compactions, children & self._live_subagents
             value = self._indexed_content_keys.get(revision_key)
             if value is not None:
                 self._indexed_content_keys.move_to_end(revision_key)
@@ -604,7 +645,7 @@ class ChatModel(QAbstractListModel):
         if value is not None:
             return value
         if synchronous:
-            return self.snapshot.row(row)
+            return self.snapshot.row(row, self._live_subagents)
         self._request(row // RENDER_ROWS)
         meta = self._metadata.get(row)
         if meta is None:

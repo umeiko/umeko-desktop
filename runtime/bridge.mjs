@@ -825,7 +825,11 @@ async function bindSession(session) {
       clearTimeout(retryTimer);
       if (retryState.active) retry({ active: false });
     }
-    if (["entry_appended", "message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
+    if (event.type === "entry_appended") {
+      // Context edits can alter an earlier message without projecting a message of their own.
+      if (event.entry?.type === "context_edit" ||
+          (event.entry && Pi.sessionEntryToContextMessages(event.entry).length)) publishContext();
+    } else if (["message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
     asyncCompaction.observeEvent(event);
     sideChat.observe(session, event);
   });
@@ -1907,7 +1911,7 @@ async function shutdown() {
   umekoControl.clear();
   remoteEnvironments.dispose();
   subagentAdmission.close();
-  subagents.dispose();
+  subagents.dispose({ persistInterrupted: true });
   piCommands.clear();
   clearDialogs();
   await backgroundJobs.disposeAll();

@@ -261,3 +261,167 @@ test("terminal failure channel preserves a native queued or running stop", () =>
   assert.equal(genuine.state, "error");
   assert.equal(genuine.result, "Provider failed");
 });
+
+for (const hook of ["session_before_switch", "session_shutdown"]) {
+  test(`${hook} saves interrupted subagents with their latest tool count`, async () => {
+    const handlers = new Map(), events = new Map(), snapshots = [];
+    const child = { id: "child", status: "running", isBackground: true, outputFile: "child.jsonl", toolUses: 0 };
+    const adapter = createSubagentExtension({
+      loadPackage: async () => ({ getService: () => ({ getRecord: () => child }), factory() {} }), emit() {},
+    });
+    try {
+      await adapter.extension({
+        events: { on: (type, handler) => { events.set(type, handler); return () => events.delete(type); } },
+        on: (type, handler) => handlers.set(type, handler),
+        appendEntry: (type, data) => { if (type === "umeko-subagent") snapshots.push(data.tool); },
+      });
+      events.get("subagents:started")({ id: child.id });
+      child.toolUses = 9;
+      events.get("subagents:update")({ id: child.id });
+      assert.equal(snapshots.length, 1);
+      await handlers.get(hook)({ type: hook });
+      assert.equal(snapshots.length, 2);
+      const { state, subagent } = snapshots.at(-1);
+      assert.deepEqual([state, subagent.status, subagent.toolUses, subagent.outputFile],
+        ["interrupted", "stopped", 9, "child.jsonl"]);
+    } finally { adapter.dispose(); }
+  });
+}
+
+test("subagent progress stays live and the parent stores only restorable state", async () => {
+  const events = [], entries = [], finished = [], handlers = new Map();
+  const child = { id: "child", status: "running", isBackground: false, toolUses: 0 };
+  const service = { getRecord: () => child, listAgents: () => linked ? [{ ...child, outputFile: "first.jsonl" }] : [] };
+  let linked = false;
+  const adapter = createSubagentExtension({ emit: event => events.push(event),
+    loadPackage: async () => ({ getService: () => service, factory() {} }),
+    childSessionFinished: id => finished.push(id) });
+  const send = (channel, data = {}) => handlers.get(`subagents:${channel}`)({ id: child.id, ...data });
+  const snapshots = () => entries.filter(entry => entry.customType === "umeko-subagent")
+    .map(entry => entry.data.tool.subagent);
+  try {
+    await adapter.extension({ events: { on: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); } },
+      on() {}, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) });
+    globalThis[Symbol.for("umeko:subagent-session")]({ prompt() {}, subscribe: () => () => {}, getActiveToolNames: () => [],
+      clearQueue: () => ({ steering: [], followUp: [] }),
+      sessionManager: { getSessionId: () => "child-session", getSessionFile: () => "first.jsonl", getCwd: () => "." } });
+    linked = true;
+    send("started");
+    assert.deepEqual(snapshots().map(row => row.outputFile), ["", "first.jsonl"]);
+    assert.equal(events.at(-1).subagent.outputFile, "first.jsonl");
+
+    for (const [index, channel] of ["update", "steered", "compacted"].entries()) {
+      child.toolUses = index + 1;
+      send(channel, { activity: channel });
+      assert.equal(events.at(-1).subagent.toolUses, index + 1);
+    }
+    assert.equal(snapshots().length, 2);
+
+    child.isBackground = true;
+    send("update");
+    child.outputFile = "continued.jsonl";
+    send("update");
+    assert.deepEqual(snapshots().slice(-2).map(row => [row.isBackground, row.outputFile]),
+      [[true, "first.jsonl"], [true, "continued.jsonl"]]);
+
+    Object.assign(child, { status: "completed", toolUses: 4, result: "Compared" });
+    send("completed");
+    assert.equal(snapshots().at(-1).result, "Compared");
+    assert.equal(snapshots().at(-1).toolUses, 4);
+    assert.equal(snapshots().length, 5);
+    assert.deepEqual(finished, ["child-session"]);
+
+    Object.assign(child, { status: "running", toolUses: 4 });
+    send("resuming");
+    child.toolUses = 9;
+    send("update");
+    assert.equal(snapshots().length, 6);
+    adapter.dispose({ persistInterrupted: true });
+    assert.equal(snapshots().length, 7);
+    const last = entries.at(-1).data.tool;
+    assert.equal(last.state, "interrupted");
+    assert.deepEqual([last.subagent.status, last.subagent.toolUses, last.subagent.outputFile],
+      ["stopped", 9, "continued.jsonl"]);
+    adapter.hydrate([{ type: "custom", customType: "subagents:record",
+      data: { id: child.id, outputFile: "first.jsonl" } }, ...entries]);
+    assert.deepEqual(events.at(-1).agents, [last.subagent]);
+  } finally { adapter.dispose(); }
+});
+
+// A child transcript with 12 finished calls on its active branch, an automatic
+// compaction between them and two results on an abandoned branch.
+const childTranscript = (directory, name = "child.jsonl") => {
+  const file = join(directory, name), lines = [{ type: "session", version: 3, id: "child-session", cwd: directory }];
+  let parent = null;
+  const add = (entry, from = parent) => { const id = `e${lines.length}`; lines.push({ ...entry, id, parentId: from }); parent = id; return id; };
+  add({ type: "message", message: { role: "user", content: "Inspect" } });
+  let fork;
+  for (let index = 0; index < 12; index++) {
+    add({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: `call-${index}`, name: "read" }] } });
+    add({ type: "message", message: { role: "toolResult", toolCallId: `call-${index}`, content: [] } });
+    if (index === 5) {
+      fork = parent;
+      add({ type: "message", message: { role: "toolResult", toolCallId: "abandoned-1", content: [] } });
+      add({ type: "message", message: { role: "toolResult", toolCallId: "abandoned-2", content: [] } });
+      parent = fork;
+      add({ type: "compaction", summary: "Earlier reads", firstKeptEntryId: fork });
+    }
+  }
+  writeFileSync(file, lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+  return file;
+};
+
+const runningSnapshot = (id, outputFile, toolUses = 0) => ({ type: "custom", customType: "umeko-subagent", data: { version: 1,
+  toolCallId: "launch-" + id, tool: { id: "subagent:" + id, name: "subagent", state: "running",
+    subagent: { id, status: "running", toolUses, outputFile } } } });
+
+test("reopening after a kill restores stopped children with the calls their transcripts finished", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "umeko-subagent-recovery-"));
+  const events = [], file = childTranscript(directory);
+  const truncated = join(directory, "truncated.jsonl");
+  writeFileSync(truncated, readFileSync(file, "utf8") + '{"type":"message","id":"partial","parentId":"e30","message":{"role":"toolRes');
+  const adapter = createSubagentExtension({ emit: event => events.push(event),
+    loadPackage: async () => ({ getService: () => ({ getRecord: id => id === "live" ? { id, status: "running" } : undefined }), factory() {} }) });
+  try {
+    await adapter.extension({ events: { on: () => () => {} }, on() {}, appendEntry() {} });
+    adapter.hydrate([runningSnapshot("killed", file), runningSnapshot("partial", truncated),
+      runningSnapshot("missing", join(directory, "missing.jsonl"), 5), runningSnapshot("empty", "", 3),
+      runningSnapshot("live", file, 4)]);
+    const agents = Object.fromEntries(events.at(-1).agents.map(row => [row.id, [row.status, row.toolUses]]));
+    assert.deepEqual(agents, { killed: ["stopped", 12], partial: ["stopped", 12], missing: ["stopped", 5],
+      empty: ["stopped", 3], live: ["running", 4] });
+  } finally { adapter.dispose(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("resuming a recovered child counts on from its transcript", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "umeko-subagent-resume-"));
+  const events = [], entries = [], file = childTranscript(directory);
+  const listeners = new Set(), send = event => { for (const listener of [...listeners]) listener(event); };
+  const session = { model: { id: "test" }, isIdle: true, isStreaming: false, messages: [],
+    getSteeringMessages: () => [], getFollowUpMessages: () => [], clearQueue: () => ({ steering: [], followUp: [] }),
+    sessionManager: { getSessionFile: () => file, getSessionId: () => "child-session", getCwd: () => directory },
+    getActiveToolNames: () => [], subscribe: handler => { listeners.add(handler); return () => listeners.delete(handler); },
+    prompt: async () => {
+      send({ type: "tool_execution_start", toolName: "read", args: { path: "README.md" } });
+      send({ type: "tool_execution_end", toolName: "read", args: { path: "README.md" } });
+      running = events.filter(event => event.subagent?.status === "running").at(-1).subagent.toolUses;
+      send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }], stopReason: "stop" } });
+    }, dispose: async () => {} };
+  let running;
+  const adapter = createSubagentExtension({ emit: event => events.push(event), restoreSession: async () => session,
+    loadPackage: async () => ({ getService: () => ({ getRecord: () => undefined }), factory() {} }) });
+  try {
+    await adapter.extension({ events: { on: () => () => {} }, on() {},
+      appendEntry: (customType, data) => entries.push({ customType, data }) });
+    adapter.hydrate([runningSnapshot("killed", file)]);
+    await adapter.command({ action: "send", id: "killed", text: "One more read" });
+    const deadline = Date.now() + 5000;
+    while (events.filter(event => event.subagent?.status === "completed").length === 0) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for the resumed child");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(running, 13);
+    const saved = entries.filter(entry => entry.customType === "umeko-subagent").at(-1).data.tool.subagent;
+    assert.deepEqual([saved.status, saved.toolUses], ["completed", 13]);
+  } finally { adapter.dispose(); rmSync(directory, { recursive: true, force: true }); }
+});
