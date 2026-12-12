@@ -9,27 +9,27 @@ if [[ ${1:-} == --run-one ]]; then
   log="$log_dir/$name.log"
   started=$SECONDS
   status=0
-  dbus-run-session -- bash -ec '
+  (
     profile=$(mktemp -d "${RUNNER_TEMP:-/tmp}/umeko-ui.XXXXXX")
-    trap '\''rm -rf -- "$profile"'\'' EXIT
+    trap 'rm -rf -- "$profile"' EXIT
     export XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config"
     export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/run"
     export UMEKO_DATA_DIR="$profile/profile"
     export PI_CODING_AGENT_DIR="$profile/agent"
     mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$UMEKO_DATA_DIR"
     chmod 700 "$XDG_RUNTIME_DIR"
-    start_keyring() {
-      local output line
-      output=$(printf "ci-ephemeral-password" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)
-      while IFS= read -r line; do
-        if [[ $line =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-          export "$line"
-        fi
-      done <<< "$output"
-    }
-    start_keyring
-    if [[ "${DBUS_SESSION_BUS_ADDRESS:-}" != fixture:* && -x .venv/bin/python ]]; then
-      if ! .venv/bin/python - <<'\''PY'\''
+    dbus-run-session -- bash -ec '
+      start_keyring() {
+        local output line
+        output=$(printf "ci-ephemeral-password" | gnome-keyring-daemon --replace --daemonize --unlock --components=secrets 2>/dev/null || true)
+        while IFS= read -r line; do
+          if [[ $line =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            export "$line"
+          fi
+        done <<< "$output"
+      }
+      probe_keyring() {
+        .venv/bin/python - <<'\''PY'\''
 import time
 try:
     import secretstorage
@@ -45,6 +45,8 @@ while time.monotonic() < deadline:
             if col.is_locked():
                 col.unlock()
             if not col.is_locked():
+                item = col.create_item("ci-probe", {"service": "umeko-ci-probe"}, b"ok", replace=True)
+                item.delete()
                 raise SystemExit(0)
         finally:
             conn.close()
@@ -53,12 +55,17 @@ while time.monotonic() < deadline:
     time.sleep(0.05)
 raise SystemExit(f"gnome-keyring readiness check failed: {last_error}")
 PY
-      then
-        start_keyring
+      }
+      start_keyring
+      if [[ "${DBUS_SESSION_BUS_ADDRESS:-}" != fixture:* && -x .venv/bin/python ]]; then
+        if ! probe_keyring; then
+          start_keyring
+          probe_keyring
+        fi
       fi
-    fi
-    .venv/bin/python -X faulthandler "$1"
-  ' _ "$script" >"$log" 2>&1 || status=$?
+      .venv/bin/python -X faulthandler "$1"
+    ' _ "$script"
+  ) >"$log" 2>&1 || status=$?
   elapsed=$((SECONDS - started))
   printf '%s\t%s\t%s\n' "$script" "$elapsed" "$status" >"$log_dir/$name.result"
   # One output lock keeps completed-script groups readable while xargs schedules.
