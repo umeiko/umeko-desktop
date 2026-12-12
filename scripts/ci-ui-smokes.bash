@@ -221,4 +221,5 @@ if (( ${#selected[@]} > 0 )); then
   printf '%s\0' "${selected[@]}" | xargs -0 -n 1 -P "$jobs" bash "$0" --run-one "$log_dir" || status=$?
 fi
 echo "ui_smokes completed in $((SECONDS - started)) seconds (exit=$status)"
-exit "$status"
+if (( status != 0 )); then exit 1; fi
+exit 0

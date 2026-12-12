@@ -69,7 +69,7 @@ class PackageChangesTests(unittest.TestCase):
         workflow=(ROOT/'.github/workflows/build.yml').read_text(encoding='utf-8')
         self.assertIn('needs: [checks-runtime, checks-unit, checks-ui]', workflow)
         self.assertIn('bash scripts/ci-with-keyring.bash .venv/bin/python scripts/ci-unit-tests.py --jobs "$(nproc)"', workflow)
-        self.assertIn('bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/3" --jobs "$(nproc)"', workflow)
+        self.assertIn('bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/4" --jobs 2', workflow)
         keyring_helper=(ROOT/'scripts/ci-with-keyring.bash').read_text(encoding='utf-8')
         runner=(ROOT/'scripts/ci-ui-smokes.bash').read_text(encoding='utf-8')
         smoke_names=('fixture_first_ui_smoke.py','fixture_second_ui_smoke.py','fixture_third_ui_smoke.py')

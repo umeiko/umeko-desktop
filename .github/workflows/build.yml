@@ -243,14 +243,14 @@ jobs:
         run: bash scripts/ci-with-keyring.bash .venv/bin/python scripts/ci-unit-tests.py --jobs "$(nproc)"
 
   checks-ui:
-    name: UI smokes (${{ matrix.shard }}/3)
+    name: UI smokes (${{ matrix.shard }}/4)
     needs: changes
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
@@ -306,8 +306,8 @@ jobs:
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install Pillow==13.0.0
 
-      - name: Linux UI smokes (shard ${{ matrix.shard }}/3)
-        run: bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/3" --jobs "$(nproc)"
+      - name: Linux UI smokes (shard ${{ matrix.shard }}/4)
+        run: bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/4" --jobs 2
 
   checks:
     name: checks
