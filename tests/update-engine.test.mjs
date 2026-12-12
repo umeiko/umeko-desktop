@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
@@ -11,7 +12,7 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry} from '../runtime/update-engine.mjs';
-import {cleanupStartup} from '../runtime/update-cleanup.mjs';
+import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const repo = 'umeko-desktop-cpp', version = 'v0.3.0';
@@ -284,6 +285,42 @@ test('Windows rename diagnostics identify an external executable holding the ins
     console.log('cwd-lock: holder terminated => rename succeeded; sibling process remained running');
   } finally {
     for (const worker of [child,unrelated]) {
+      if (worker.exitCode===null && worker.signalCode===null) {const exited=once(worker,'exit');worker.kill();await exited;}
+    }
+    await guard.close();
+  }
+});
+
+test('Windows guard stopBlockers terminates locking process so rename succeeds while sparing sibling', {skip:process.platform!=='win32'}, async t=>{
+  const {job,jobFile,base}=await fixture(t,zip(entries()));
+  const sibling=job.installDir+'-sibling';await fs.mkdir(sibling);
+  const launch=cwd=>spawn(process.execPath,['-e',"console.log('ready');setInterval(()=>{},1000)"],{cwd,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const holder=launch(job.installDir), unrelated=launch(sibling);
+  t.after(()=>{for(const worker of [holder,unrelated])if(worker.exitCode===null && worker.signalCode===null)worker.kill();});
+  await Promise.all([once(holder.stdout,'data'),once(unrelated.stdout,'data')]);
+  const guard=await windowsProcessGuard(job,jobFile);
+  t.after(()=>guard.close());
+  try {
+    assert.equal(await guard.wait(0),true);
+    const target=path.join(base,'renamed-after-stop');
+    let stoppedViaCallback=false;
+    await renameRetry(job.installDir,target,{
+      guard,
+      async onBlocked(error, ctx) {
+        assert.ok(error.blockers.includes(path.basename(process.execPath)));
+        const stopped=await ctx.guard.stopBlockers({elevate:false});
+        assert.ok(stopped.stopped.includes(path.basename(process.execPath)));
+        assert.deepEqual(stopped.remaining,[]);
+        stoppedViaCallback=true;
+        return true;
+      },
+    });
+    assert.equal(stoppedViaCallback,true);
+    assert.equal(await fs.readFile(path.join(target,exe),'utf8'),'old app');
+    assert.equal(unrelated.exitCode,null);
+    assert.equal(unrelated.signalCode,null);
+  } finally {
+    for (const worker of [holder,unrelated]) {
       if (worker.exitCode===null && worker.signalCode===null) {const exited=once(worker,'exit');worker.kill();await exited;}
     }
     await guard.close();
@@ -741,6 +778,293 @@ if(result.held){await new Promise(resolve=>setTimeout(resolve,4000));await resul
     const results=await Promise.all(runs);
     assert.equal(results.filter(result=>result==='held').length,1,`${stale}: ${results.join(',')}`);
     assert.equal(await present(lock),false,stale);
+  }
+});
+
+const pending = () => {
+  let resolve;
+  const promise=new Promise(done=>{resolve=done;});
+  return {promise,resolve};
+};
+const lockOwnerPath = (lock, n) => path.join(lock,'owner.00000000-0000-0000-0000-'+String(n).padStart(12,'0')+'.json');
+
+async function expiredUpdateLock(t, count=0) {
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'umeko-lock-reclaim-'));
+  t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const lock=lockOf(path.join(base,'Umeko'));
+  await fs.mkdir(lock);
+  for(let n=1;n<=count;n++)await fs.writeFile(lockOwnerPath(lock,n),JSON.stringify({pid:0,createdAt:0}));
+  const old=new Date(Date.now()-16*60*1000);
+  await fs.utimes(lock,old,old);
+  return {base,lock,old};
+}
+
+// Park the old implementation at filesystem operations where it could remove
+// the directory twice. With a guard and in-place takeover, the first writer
+// waits for the losing attempt and then publishes its owner.
+async function racingReclaimers(t, scenario) {
+  const count=scenario==='empty'?0:scenario==='stale stat'?1:3;
+  const {base,lock}=await expiredUpdateLock(t,count);
+  const leadReady=pending(), followerReady=pending(), leadCreated=pending(), followerCreated=pending();
+  const bothReading=pending(), bothRead=pending();
+  let followerRemoves=false, reading=0, read=0;
+  function contender(first) {
+    let wroteOwner=false, snapshotted=false, removedDeadOwner=false;
+    return {...fs,
+      async mkdir(file,...args) {
+        await fs.mkdir(file,...args);
+        if(file===lock)(first?leadCreated:followerCreated).resolve();
+      },
+      async lstat(file,...args) {
+        const result=await fs.lstat(file,...args);
+        if(first && file===lock && scenario==='stale stat' && !snapshotted) {
+          snapshotted=true;
+          leadReady.resolve();
+          await followerReady.promise;
+        }
+        return result;
+      },
+      async unlink(file,...args) {
+        await fs.unlink(file,...args);
+        if(first && scenario==='several owners' && !wroteOwner && !removedDeadOwner && path.dirname(file)===lock) {
+          removedDeadOwner=true;
+          leadReady.resolve();
+          await followerReady.promise;
+        }
+      },
+      async rmdir(file,...args) {
+        // Releases run after both calls return. Only takeover can get here
+        // before that point in the original implementation.
+        if(file===lock && !wroteOwner) {
+          if(first) {
+            leadReady.resolve();
+            await followerReady.promise;
+          } else {
+            followerRemoves=true;
+            followerReady.resolve();
+            await leadCreated.promise;
+          }
+        }
+        return fs.rmdir(file,...args);
+      },
+      async open(file,flags,...args) {
+        if(path.dirname(file)===lock && (flags & constants.O_CREAT)) {
+          if(first) {
+            leadReady.resolve();
+            await followerReady.promise;
+            if(followerRemoves)await followerCreated.promise;
+          }
+          wroteOwner=true;
+        }
+        return fs.open(file,flags,...args);
+      },
+      async readdir(file,...args) {
+        if(!wroteOwner || !followerRemoves || file!==lock)return fs.readdir(file,...args);
+        if(++reading===2)bothReading.resolve();
+        await bothReading.promise;
+        const names=await fs.readdir(file,...args);
+        if(++read===2)bothRead.resolve();
+        await bothRead.promise;
+        return names;
+      }
+    };
+  }
+
+  const lead=acquireUpdateLock(lock,'lead',{fs:contender(true)});
+  await leadReady.promise;
+  const follower=acquireUpdateLock(lock,'follower',{fs:contender(false)}).finally(()=>followerReady.resolve());
+  const results=await Promise.all([lead,follower]);
+  const holders=results.flatMap(result=>result.held?[result.held]:[]);
+  for(const holder of holders)await holder.release();
+  assert.deepEqual({holders:holders.length,leftovers:await fs.readdir(base)},{holders:1,leftovers:[]});
+}
+
+test('two reclaimers of an expired empty update lock leave one holder',{timeout:10000},async t=>{
+  await racingReclaimers(t,'empty');
+});
+
+test('a stale update lock stat cannot race removal of its last dead owner',{timeout:10000},async t=>{
+  await racingReclaimers(t,'stale stat');
+});
+
+test('reclaimers of several dead update lock owners leave one holder',{timeout:10000},async t=>{
+  await racingReclaimers(t,'several owners');
+});
+
+test('an update lock can be acquired after more than four disappearing observations',async t=>{
+  const {base,lock,old}=await expiredUpdateLock(t);
+  let remaining=5;
+  const io={...fs,async lstat(file,...args) {
+    if(file!==lock || !remaining)return fs.lstat(file,...args);
+    remaining--;
+    await fs.rmdir(file);
+    try{return await fs.lstat(file,...args);}
+    finally{await fs.mkdir(file);await fs.utimes(file,old,old);}
+  }};
+  const {held}=await acquireUpdateLock(lock,'test',{fs:io});
+  if(held)await held.release();
+  assert.deepEqual({holders:Number(!!held),leftovers:await fs.readdir(base)},{holders:1,leftovers:[]});
+});
+
+test('releasing an old update lock refreshes the ownerless grace before a takeover',async t=>{
+  const {lock}=await expiredUpdateLock(t,1);
+  let removed=false;
+  const io={...fs,async lstat(file,...args) {
+    const before=await fs.lstat(file,...args);
+    if(file===lock && !removed){removed=true;await fs.unlink(lockOwnerPath(lock,1));}
+    return before;
+  }};
+  const {held,busy}=await acquireUpdateLock(lock,'test',{fs:io});
+  if(held)await held.release();
+  assert.equal(busy,'ownerless');
+  assert.deepEqual(await fs.readdir(lock),[]);
+});
+
+test('failure to publish a reclaimed update lock owner removes the empty directory',async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const io={...fs,async open(file,...args) {
+    const handle=await fs.open(file,...args);
+    if(path.dirname(file)===lock)return {
+      close:()=>handle.close(),
+      writeFile:async()=>{throw Object.assign(Error('owner write failed'),{code:'ENOSPC'});}
+    };
+    return handle;
+  }};
+  await assert.rejects(acquireUpdateLock(lock,'test',{fs:io}),{code:'ENOSPC'});
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+test('an update lock guard is released when its process exits without cleanup',{timeout:10000},async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const script=`const {acquireUpdateLock}=await import(process.argv[1]);
+const {held}=await acquireUpdateLock(process.argv[2],'test');
+if(!held)throw Error('lock unavailable');
+console.log('held');setInterval(()=>{},1000);`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script,cleanupModule.href,lock],
+    {windowsHide:true,stdio:['ignore','pipe','inherit']});
+  t.after(()=>{if(child.exitCode===null && child.signalCode===null)child.kill();});
+  await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('holder exited');})]);
+  assert.equal((await acquireUpdateLock(lock,'test')).busy,'owner');
+  const exited=once(child,'exit');child.kill();await exited;
+  const {held}=await acquireUpdateLock(lock,'test');
+  assert.ok(held);
+  await held.release();
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+const lockFsError = code=>Object.assign(Error(code),{code});
+
+test('a leftover update lock guard is reclaimed',{skip:process.platform==='linux'},async t=>{
+  const {base,lock}=await expiredUpdateLock(t);
+  const guard=lock+'.guard';
+  await fs.writeFile(guard,'leftover');
+  const {held}=await acquireUpdateLock(lock,'test');
+  assert.ok(held);
+  await held.release();
+  assert.deepEqual(await fs.readdir(base),[]);
+  if(process.platform==='darwin') {
+    const {held:next}=await acquireUpdateLock(lock,'test');
+    assert.ok(next);
+    await fs.unlink(guard);
+    await next.release();
+    assert.deepEqual(await fs.readdir(base),[]);
+  }
+});
+
+test('a delete-pending update guard that still exists is busy',{skip:process.platform!=='win32'},async t=>{
+  const {lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  await fs.writeFile(guard,'pending');
+  const io={...fs,async open(file,...args) {
+    if(file===guard)throw lockFsError('EPERM');
+    return fs.open(file,...args);
+  }};
+  assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:io}),{busy:'owner'});
+});
+
+test('an update guard that vanished after access denial is reopened',{skip:process.platform!=='win32'},async t=>{
+  const {base,lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  let opens=0;
+  const io={...fs,async open(file,...args) {
+    if(file===guard && ++opens===1)throw lockFsError('EACCES');
+    return fs.open(file,...args);
+  }};
+  const {held}=await acquireUpdateLock(lock,'test',{fs:io});
+  assert.ok(held);
+  await held.release();
+  assert.equal(opens,2);
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+test('persistent update guard access denial is reported',{skip:process.platform!=='win32'},async t=>{
+  const {lock}=await expiredUpdateLock(t), guard=lock+'.guard';
+  let opens=0;
+  const io={...fs,async open(file,...args) {
+    if(file===guard){opens++;throw lockFsError('EACCES');}
+    return fs.open(file,...args);
+  }};
+  await assert.rejects(acquireUpdateLock(lock,'test',{fs:io}),{code:'EACCES'});
+  assert.equal(opens,2);
+});
+
+test('continuous update lock changes yield the guard and honor the wait budget',{timeout:5000},async t=>{
+  const {lock}=await expiredUpdateLock(t);
+  let reads=0;
+  const io={...fs,async lstat(file,...args) {
+    const stat=await fs.lstat(file,...args);
+    if(file!==lock)return stat;
+    if(++reads>160)throw Error('update lock never yielded');
+    return {dev:stat.dev,ino:stat.ino,birthtimeNs:stat.birthtimeNs,isDirectory:()=>true,
+      mtimeMs:stat.mtimeMs,mtimeNs:stat.mtimeNs+BigInt(reads)};
+  }};
+  let started=performance.now();
+  assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:io}),{busy:'owner'});
+  assert.ok(performance.now()-started<600);
+  assert.ok(reads>10 && reads<=32,String(reads));
+
+  const script=`const {acquireUpdateLock}=await import(process.argv[1]);
+const {held}=await acquireUpdateLock(process.argv[2],'next',{wait:700});
+if(!held)throw Error('guard was not yielded');
+console.log('held');
+await new Promise(resolve=>process.stdin.once('data',resolve));
+process.stdin.pause();
+await held.release();`;
+  let waits=0, child, childHeld, exited, heldBetweenAttempts=false;
+  t.after(()=>{if(child?.exitCode===null && child.signalCode===null)child.kill();});
+  started=performance.now();
+  const result=await acquireUpdateLock(lock,'test',{wait:1000,fs:io,onWait:reason=>{
+    assert.equal(reason,'owner');
+    waits++;
+    child=spawn(process.execPath,['--input-type=module','-e',script,cleanupModule.href,lock],{windowsHide:true});
+    exited=once(child,'exit');
+    childHeld=Promise.race([once(child.stdout,'data').then(([chunk])=>{
+      const state=chunk.toString().trim();
+      heldBetweenAttempts=state==='held';
+      return state;
+    }),
+      exited.then(([code])=>`exit ${code}`)]);
+  }});
+  const elapsed=performance.now()-started;
+  assert.deepEqual(result,{busy:'owner'});
+  assert.equal(waits,1);
+  assert.ok(elapsed>=990 && elapsed<1550,String(elapsed));
+  assert.ok(heldBetweenAttempts);
+  assert.equal(await childHeld,'held');
+  child.stdin.end('release');
+  assert.equal((await exited)[0],0);
+
+  if(process.platform==='darwin') {
+    let guardReads=0;
+    const mismatchedGuard={...fs,async lstat(file,...args) {
+      const stat=await fs.lstat(file,...args);
+      if(file!==lock+'.guard')return stat;
+      if(++guardReads>20)throw Error('macOS update guard never yielded');
+      return {dev:stat.dev,ino:stat.ino+1n};
+    }};
+    assert.deepEqual(await acquireUpdateLock(lock,'test',{fs:mismatchedGuard}),{busy:'owner'});
+    assert.ok(guardReads>5 && guardReads<=16,String(guardReads));
+    const {held}=await acquireUpdateLock(lock,'test');
+    assert.ok(held);
+    await held.release();
   }
 });
 

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from .legacy_local_assets import scan_generation_assets
-from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
+from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
@@ -99,12 +99,21 @@ def _read_download(executable, request, timeout, progress):
 
 
 def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, **arguments):
+    from . import native_diagnostics
     executable = 'umeko-local-capabilities.exe' if os.name == 'nt' else 'umeko-local-capabilities'
     if binary is None:
         bundle = getattr(sys, '_MEIPASS', '')
         binary = (Path(bundle) / 'local-capabilities' if bundle else
                   resources / 'build/local-capabilities') / executable
     if not binary.is_file():
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='missing',
+            path=binary,
+            reason='Native executable not found',
+            detail=f'Expected path: {binary}',
+            increment_failures=False,
+        )
         raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
     request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
     if timeout is None:
@@ -115,13 +124,41 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         else:
             response, returncode = _read_download(binary, request, timeout, on_progress)
     except subprocess.TimeoutExpired:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Timed out ({operation}, {timeout}s)',
+        )
         raise ValueError(f'本地能力组件响应超时 / Asset manager timed out ({operation}, {timeout}s)') from None
+    except OSError as exc:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='spawn',
+            path=binary,
+            reason=f'{type(exc).__name__}: {exc}',
+            detail=f'operation={operation}',
+        )
+        raise
     if not isinstance(response, dict) or not isinstance(response.get('ok'), bool):
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Invalid response for {operation} (code={returncode})',
+        )
         raise _invalid_response(operation, returncode)
     if not response['ok']:
         raise ValueError(response.get('error', 'Asset operation failed'))
     if returncode or 'result' not in response:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Non-zero exit or missing result for {operation} (code={returncode})',
+        )
         raise _invalid_response(operation, returncode)
+    native_diagnostics.record_ok('local-capabilities', path=binary, detail=f'Last op: {operation}')
     return response['result']
 
 
@@ -162,6 +199,12 @@ class LocalCapabilities(QObject):
         self._error = ''
         self._pending = None
         self._pending_login = None
+        self._pending_automatic = False
+        self._startup_speech = []
+        self._waiting_speech = {}
+        self._startup_speech_timer = QTimer(self)
+        self._startup_speech_timer.setSingleShot(True)
+        self._startup_speech_timer.timeout.connect(self._advance_startup_speech)
         self._download_active = ''
         self._download_queue = {}
         self._download_progress = {}
@@ -191,6 +234,8 @@ class LocalCapabilities(QObject):
     @Property('QVariantMap', notify=downloadsChanged)
     def downloads(self):
         return {'active': self._download_active, 'queued': list(self._download_queue),
+                'waiting': list(self._waiting_speech),
+                'deploying': self.activeAsset if self._pending_automatic and not self._download_active else '',
                 'progress': self._download_progress, 'failed': self._download_failed}
 
     @Slot(str, object)
@@ -358,12 +403,13 @@ class LocalCapabilities(QObject):
             self.refreshRequested.emit()
         return {'assets': prepared}
 
-    def _start(self, selector, action, *, root=None, download=False):
+    def _start(self, selector, action, *, root=None, download=False, automatic=False):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         root = root or self._root
         token = 'local-capabilities:' + uuid4().hex
         self._pending = (token, selector)
+        self._pending_automatic = automatic
         if download:
             self._download_active = selector
             self._download_failed.pop(selector, None)
@@ -390,6 +436,74 @@ class LocalCapabilities(QObject):
         self.b._job(token, run)
         return True
 
+    def start_automatic_speech(self):
+        self._startup_speech = list(STARTUP_SPEECH)
+        self._startup_speech_timer.start(1500)
+
+    def _advance_startup_speech(self):
+        if self.b._closing:
+            return
+        if self._pending or self._download_queue:
+            self._startup_speech_timer.start(1000)
+            return
+        if self._waiting_speech and self._speech_deployment_idle():
+            capability = min(self._waiting_speech, key=lambda key: not self._waiting_speech[key][2])
+            root, deployment, identifier = self._waiting_speech.pop(capability)
+            self.downloadsChanged.emit()
+            if root == self._root and self._deployment.startup_assets_ready(capability, deployment):
+                self._apply_startup_speech(capability, deployment, identifier)
+            elif self._startup_speech or self._waiting_speech:
+                self._startup_speech_timer.start(0)
+            return
+        while self._startup_speech:
+            capability = self._startup_speech.pop(0)
+            try:
+                bundled = self._deployment.startup_source(capability)
+            except (OSError, RuntimeError, ValueError) as error:
+                self._download_failed[capability] = str(error)
+                self.downloadsChanged.emit()
+                continue
+            if bundled is None:
+                continue
+            self._start(capability, lambda root, report: self._deployment.prepare(
+                capability, root, bundled=bundled, report=report), download=True, automatic=True)
+            return
+        if self._waiting_speech:
+            self._startup_speech_timer.start(1000)
+
+    def _speech_deployment_idle(self):
+        pool = self.b._pool
+        plugins = self.b.providerPlugins
+        return not (self.b.voiceInput.active or plugins.busy or any(plugins.leases.copy().values())
+                    or any(pool.protected(record) for record in pool.records.values()))
+
+    def _apply_startup_speech(self, capability, deployment, identifier):
+        name = 'local-capabilities:' + uuid4().hex
+        self._pending = (name, capability)
+        self._pending_automatic = True
+        self.downloadsChanged.emit()
+        self.changed.emit()
+        try:
+            if identifier:
+                value = self._deployment.finish(identifier, deployment, automatic=True)
+                result = {'ok': True, 'value': value}
+            else:
+                self._begin_deployment(name, deployment)
+                return
+        except Exception as error:
+            result = self._completion_error(error)
+        self._finish_operation(name, result)
+
+    def _defer_startup_speech(self, name, deployment, identifier=''):
+        self._waiting_speech[deployment['capability']] = (self._root, deployment, identifier)
+        self.downloadsChanged.emit()
+        self._finish_operation(name, {'ok': True, 'value': {}})
+
+    def _begin_deployment(self, name, deployment):
+        identifier = self._deployment.begin(deployment, automatic=self._pending_automatic)
+        self._pending_login = (name, identifier, deployment)
+        self.changed.emit()
+
     @Slot()
     def _refresh_after_prepare(self):
         if self._pending:
@@ -410,6 +524,10 @@ class LocalCapabilities(QObject):
                 raise ValueError('未知本地供应商或权重 / Unknown local Provider or weight')
             if self.b._models_busy():
                 raise ValueError('请等待当前任务结束后管理供应商')
+            if self._waiting_speech.pop(capability, None):
+                self.downloadsChanged.emit()
+            if capability in self._startup_speech:
+                self._startup_speech.remove(capability)
             if operation == 'uninstallProvider':
                 return self._start(identifier, lambda root: {'uninstall': capability})
             provider = next((row for row in self.providerRows if row['id'] == capability), {})
@@ -535,9 +653,10 @@ class LocalCapabilities(QObject):
                 self._apply_catalog(snapshot, value.get('selectedRoot'))
                 result = {'ok': True, 'value': value}
                 if deployment := value.get('deployment'):
-                    identifier = self._deployment.begin(deployment)
-                    self._pending_login = (name, identifier, deployment)
-                    self.changed.emit()
+                    if self._pending_automatic:
+                        self._defer_startup_speech(name, deployment)
+                    else:
+                        self._begin_deployment(name, deployment)
                     if snapshot is not None:
                         self._scan_legacy_assets(snapshot)
                     return
@@ -591,6 +710,10 @@ class LocalCapabilities(QObject):
         try:
             if payload.get('cancelled') or payload.get('error'):
                 raise ValueError(payload.get('error') or '供应商安装已取消')
+            if self._pending_automatic:
+                # A new turn can start while the Provider logs in.
+                self._defer_startup_speech(name, deployment, identifier)
+                return
             result = {'ok': True, 'value': self._deployment.finish(identifier, deployment)}
         except Exception as error:
             result = self._completion_error(error)
@@ -598,7 +721,9 @@ class LocalCapabilities(QObject):
 
     def _finish_operation(self, name, result):
         active = self.activeAsset
+        automatic = self._pending_automatic
         self._pending = None
+        self._pending_automatic = False
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
@@ -608,11 +733,17 @@ class LocalCapabilities(QObject):
             self._download_active = ''
             self._download_progress.clear()
             self.downloadsChanged.emit()
-        if active and self._error:
+        elif automatic:
+            if self._error:
+                self._download_failed[active] = self._error
+            self.downloadsChanged.emit()
+        if active and self._error and not automatic:
             self.b.toast.emit(self._error)
         self.changed.emit()
         self.operationFinished.emit(name, result)
         QTimer.singleShot(0, self._start_next_download)
+        if self._startup_speech or self._waiting_speech:
+            self._startup_speech_timer.start(0)
 
     @Slot()
     def _start_next_download(self):

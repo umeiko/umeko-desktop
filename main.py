@@ -246,10 +246,22 @@ if __name__ == "__main__":
             ensure_managed_job()
         app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
     except Exception as exc:
-        diagnostic(str(exc))
+        import traceback
+        details = traceback.format_exc()
+        diagnostic(details)
+        log_path = None
+        try:
+            data_location.directory.mkdir(parents=True, exist_ok=True)
+            log_path = data_location.directory / "startup-error.log"
+            log_path.write_text(details, encoding="utf-8")
+        except OSError:
+            log_path = None
         if not remote_smoke and not workdir_smoke and "--smoke" not in sys.argv and os.name == "nt":
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, "应用启动失败。请检查本机设置或从源码启动查看诊断。", "Umeko", 0x10)
+            body = "应用启动失败。请检查本机设置或从源码启动查看诊断。"
+            if log_path is not None:
+                body += f"\n\n诊断日志：{log_path}"
+            ctypes.windll.user32.MessageBoxW(None, body, "Umeko", 0x10)
         sys.exit(1)
     if instance_lock is not None and not any(arg in sys.argv for arg in (
             "--install-update", "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
@@ -270,6 +282,8 @@ if __name__ == "__main__":
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
+        if instance_lock is not None and '--cli-host' not in sys.argv:
+            controller.localCapabilities.start_automatic_speech()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

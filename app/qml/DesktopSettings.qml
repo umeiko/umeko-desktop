@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Window
 
 Column {
     id: root
@@ -24,12 +25,6 @@ Column {
     onVisibleChanged: if (startupSettingsReady && visible) {
         backend.loginStartup.refresh()
         if (remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
-    }
-    Loader {
-        id: capabilitiesDialog
-        active: false
-        sourceComponent: LocalCapabilitiesDialog {}
-        onLoaded: item.open()
     }
     SectionCard {
         width: parent.width
@@ -56,10 +51,7 @@ Column {
             ActionButton {
                 objectName: "openLocalCapabilities"
                 text: I18n.t("管理")
-                onClicked: {
-                    if (capabilitiesDialog.active) capabilitiesDialog.item.open()
-                    else capabilitiesDialog.active = true
-                }
+                onClicked: root.Window.window.openLocalCapabilities("")
             }
         }
     }

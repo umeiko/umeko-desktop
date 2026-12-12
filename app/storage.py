@@ -121,7 +121,7 @@ DEFAULTS = {
               "npmRegistry": "", "npmUserconfig": "", "npmCafile": "",
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
-    "update": {"channel": "release", "customUrl": ""},
+    "update": {"channel": "release", "customUrl": "", "deletePackageAfterInstall": False},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3},
 }
 
@@ -150,45 +150,120 @@ class Store:
         self._disk_text = None
         self.external_change = None
         saved = {}
+        settings_recovered = False
         if self.path.exists():
-            self._disk_text = self.path.read_text(encoding="utf-8")
-            saved = json.loads(self._disk_text)
+            try:
+                self._disk_text = self.path.read_text(encoding="utf-8")
+                loaded = json.loads(self._disk_text)
+                if not isinstance(loaded, dict):
+                    raise ValueError("settings.json root must be a JSON object")
+                saved = loaded
+            except (OSError, UnicodeError, ValueError) as error:
+                LOG.warning("Failed to parse settings.json (%s); backing up and falling back to defaults", error)
+                settings_recovered = True
+                try:
+                    backup = self.path.with_name(f"settings.corrupt-{uuid.uuid4().hex[:8]}.json")
+                    shutil.copy2(self.path, backup)
+                except OSError:
+                    pass
+                saved = {}
+        if saved:
             self.data.update(copy.deepcopy(saved))
             # Preserve explicit legacy light/dark choices; new profiles use white.
             self.data["theme"] = saved.get("theme", ("dark" if saved["dark"] else "light") if "dark" in saved else DEFAULTS["theme"])
-            saved_server = saved.get("server", {})
+            saved_server = saved.get("server")
+            if not isinstance(saved_server, dict):
+                saved_server = {}
             self.data["server"] = {**copy.deepcopy(DEFAULTS["server"]), **saved_server}
-            self.data["agent"] = {**copy.deepcopy(DEFAULTS["agent"]), **saved.get("agent", {})}
-            upd = saved.get("update", {})
+            saved_agent = saved.get("agent")
+            self.data["agent"] = {**copy.deepcopy(DEFAULTS["agent"]), **(saved_agent if isinstance(saved_agent, dict) else {})}
+            upd = saved.get("update")
             self.data["update"] = {**copy.deepcopy(DEFAULTS["update"]), **(upd if isinstance(upd, dict) else {})}
             if self.data["update"].get("channel") not in ("release", "custom"):
                 self.data["update"]["channel"] = "release"
             if not isinstance(self.data["update"].get("customUrl"), str):
                 self.data["update"]["customUrl"] = ""
-            ui = saved.get("ui", {})
+            ui = saved.get("ui")
             self.data["ui"] = {**DEFAULTS["ui"], **(ui if isinstance(ui, dict) else {})}
             width = self.data["ui"]["sidebarWidth"]
             if type(width) not in (int, float) or not math.isfinite(width):
                 width = DEFAULTS["ui"]["sidebarWidth"]
             self.data["ui"]["sidebarWidth"] = max(200, min(480, round(width)))
             self.data["ui"]["sidebarCollapsed"] = self.data["ui"]["sidebarCollapsed"] is True
-            self.data["password"] = protect(self.data.get("password", ""), True)
-            if "keys" in saved_server:
+            raw_password = self.data.get("password", "")
+            try:
+                self.data["password"] = protect(raw_password, True) if isinstance(raw_password, str) else ""
+            except (OSError, RuntimeError, ValueError, TypeError) as error:
+                LOG.warning("Failed to decrypt saved password; clearing unreadable credential: %s", error)
+                self.data["password"] = ""
+            if "keys" in saved_server and isinstance(saved_server.get("keys"), list):
                 # Proxy credentials are verifiers only; complete keys are never
                 # recoverable from this profile after their creation dialog closes.
+                clean_keys = []
                 for row in self.data["server"]["keys"]:
+                    if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("digest"), str):
+                        continue
+                    try:
+                        bytes.fromhex(row["digest"])
+                    except ValueError:
+                        continue
+                    row.setdefault("enabled", True)
                     row.setdefault("lastUsedAt", "")
+                    clean_keys.append(row)
+                self.data["server"]["keys"] = clean_keys
             else:
-                legacy = protect(saved_server.get("token", ""), True)
-                self.data["server"]["keys"] = [make_key(value=legacy)] if legacy else []
+                raw_token = saved_server.get("token", "")
+                try:
+                    legacy = protect(raw_token, True) if isinstance(raw_token, str) else ""
+                except (OSError, RuntimeError, ValueError, TypeError) as error:
+                    LOG.warning("Failed to decrypt legacy server token: %s", error)
+                    legacy = ""
+                try:
+                    self.data["server"]["keys"] = [make_key(value=legacy)] if legacy else []
+                except ValueError:
+                    self.data["server"]["keys"] = []
             self.data["server"].pop("token", None)
-            for p in self.data["providers"]:
-                p["key"] = protect(p.get("key", ""), True)
+            raw_providers = self.data.get("providers")
+            clean_providers = []
+            if isinstance(raw_providers, list):
+                for p in raw_providers:
+                    if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not p["id"]:
+                        continue
+                    raw_key = p.get("key", "")
+                    try:
+                        p["key"] = protect(raw_key, True) if isinstance(raw_key, str) else ""
+                    except (OSError, RuntimeError, ValueError, TypeError) as error:
+                        LOG.warning("Failed to decrypt provider %s key; clearing unreadable credential: %s", p["id"], error)
+                        p["key"] = ""
+                    clean_providers.append(p)
+            self.data["providers"] = clean_providers
+        if not isinstance(self.data.get("sessionMeta"), dict):
+            self.data["sessionMeta"] = {}
+        else:
+            self.data["sessionMeta"] = {
+                str(k): v for k, v in self.data["sessionMeta"].items() if isinstance(v, dict)
+            }
+        if not isinstance(self.data.get("projects"), list):
+            self.data["projects"] = []
+        if not isinstance(self.data.get("removedProjects"), list):
+            self.data["removedProjects"] = []
+        else:
+            self.data["removedProjects"] = [v for v in self.data["removedProjects"] if isinstance(v, str)]
+        if not isinstance(self.data.get("providers"), list):
+            self.data["providers"] = []
+        if not isinstance(self.data.get("modelGroup"), dict):
+            self.data["modelGroup"] = copy.deepcopy(DEFAULTS["modelGroup"])
         # Retain the encrypted references read from disk. Ordinary UI saves
         # must not rewrite unchanged secrets through Secret Service/Keychain.
         self._namespace = hashlib.sha256(str(self.directory.resolve()).encode()).hexdigest()[:24]
-        self._remember_secret('password', self.data.get('password', ''), saved.get('password', ''))
-        saved_keys = {p['id']: p.get('key', '') for p in saved.get('providers', [])}
+        saved_password = saved.get('password', '')
+        self._remember_secret('password', self.data.get('password', ''), saved_password if isinstance(saved_password, str) else '')
+        raw_saved_providers = saved.get('providers', [])
+        saved_keys = {
+            p['id']: (p.get('key', '') if isinstance(p.get('key', ''), str) else '')
+            for p in (raw_saved_providers if isinstance(raw_saved_providers, list) else [])
+            if isinstance(p, dict) and isinstance(p.get('id'), str)
+        }
         for provider in self.data['providers']:
             self._remember_secret('provider:' + provider['id'], provider.get('key', ''), saved_keys.get(provider['id'], ''))
         image_limit = self.data['agent'].get('maxContextImages', 3)
@@ -198,9 +273,10 @@ class Store:
         migrate_generation_providers(self.data)
         try:
             self.data['auxiliaryVision'] = vision_settings(self.data.get('auxiliaryVision', {}))
-        except ValueError:
+        except (ValueError, TypeError):
             self.data['auxiliaryVision'] = copy.deepcopy(VISION_DEFAULTS)
-        output_default_migrated = saved.get('agent', {}).get('outputLimitDefaultVersion') != 1
+        saved_agent_dict = saved.get('agent') if isinstance(saved.get('agent'), dict) else {}
+        output_default_migrated = saved_agent_dict.get('outputLimitDefaultVersion') != 1
         if output_default_migrated:
             if self.data['agent']['maxTokens'] == 8192:
                 self.data['agent']['maxTokens'] = 32768
@@ -220,7 +296,8 @@ class Store:
         line_spacing_migrated = line_spacing not in ('compact', 'standard', 'relaxed')
         ui['lineSpacing'] = 'standard' if line_spacing_migrated else line_spacing
         projects_migrated = normalize_projects(self.data)
-        if not self.path.exists() or "keys" not in saved.get("server", {}) or output_default_migrated or projects_migrated or line_spacing_migrated:
+        saved_server_dict = saved.get("server") if isinstance(saved.get("server"), dict) else {}
+        if not self.path.exists() or settings_recovered or "keys" not in saved_server_dict or output_default_migrated or projects_migrated or line_spacing_migrated:
             self.save()
 
     def _remember_secret(self, name, value, protected):
@@ -323,11 +400,55 @@ class Store:
         path = self.directory / "sessions.json"
         if not path.exists():
             return []
-        sessions = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            raw_sessions = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(raw_sessions, list):
+                raise ValueError("sessions.json root must be a JSON array")
+        except (OSError, ValueError) as error:
+            LOG.warning("Failed to load sessions.json (%s); preserving backup and continuing with empty catalog", error)
+            try:
+                backup = self.directory / f"sessions.corrupt-{uuid.uuid4().hex[:8]}.json"
+                shutil.copy2(path, backup)
+            except OSError:
+                pass
+            return []
         legacy = self.directory / "sessions-legacy.json"
-        if any("history" in session for session in sessions) and not legacy.exists():
-            shutil.copy2(path, legacy)
-        return sessions
+        if any(isinstance(session, dict) and "history" in session for session in raw_sessions) and not legacy.exists():
+            try:
+                shutil.copy2(path, legacy)
+            except OSError:
+                pass
+        cleaned = []
+        seen_ids = set()
+        skipped = 0
+        for item in raw_sessions:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            sid = item.get("id")
+            if not isinstance(sid, str) or not sid.strip() or sid in seen_ids:
+                skipped += 1
+                continue
+            session = dict(item)
+            session["id"] = sid
+            title = session.get("title")
+            session["title"] = title if isinstance(title, str) else ("" if title is None else str(title))
+            workspace = session.get("workspace")
+            if not isinstance(workspace, str) or "\0" in workspace:
+                session["workspace"] = ""
+            file_path = session.get("file")
+            if file_path is not None and (not isinstance(file_path, str) or "\0" in file_path):
+                session["file"] = ""
+            cowork = session.get("cowork")
+            if cowork is not None and not isinstance(cowork, str):
+                session.pop("cowork", None)
+            if "history" in session and not isinstance(session["history"], list):
+                session.pop("history", None)
+            seen_ids.add(sid)
+            cleaned.append(session)
+        if skipped:
+            LOG.warning("Skipped %d incompatible session entry/entries while loading sessions.json", skipped)
+        return cleaned
 
     def save_sessions(self, sessions):
         path = self.directory / "sessions.json"

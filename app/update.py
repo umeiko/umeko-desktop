@@ -152,13 +152,15 @@ class AppUpdater(QObject):
             cache.mkdir(parents=True, mode=0o700)
             directory = Path(sys.executable).resolve().parent
             if sys.platform == 'darwin': directory = directory.parent.parent
+            delete_package = bool(self.controller.store.data.get('update', {}).get('deletePackageAfterInstall', False))
             self.job = dict(repo='umeko-desktop', version=download.get('version', release['version']),
                 archive=download['path'], archiveName=download.get('name', Path(download['path']).name), sha256=download['sha256'], cache=str(cache),
                 installDir=str(directory), executable=sys.executable,
                 resourceRelative=os.path.relpath(self.controller.root, directory),
                 payloadRelative='Umeko.app' if sys.platform == 'darwin' else 'Umeko', parentPid=os.getpid(),
                 restartArgs=[], profileDir=str(self.controller.store.directory),
-                profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language)
+                profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language,
+                deleteArchiveOnExit=delete_package)
             self.job_file = cache / 'job.json'; save_job(self.job_file, self.job)
             self.run('prepare')
         except (OSError, KeyError, ValueError) as error:
@@ -345,6 +347,7 @@ class UpdateInstaller(QObject):
     def begin(self):
         try:
             self.job = json.loads(self.job_file.read_text(encoding='utf-8'))
+            self.delete_archive_on_exit = self._load_delete_archive_preference()
             self.changed.emit()
             if self.migration:
                 self.worker = DataMigrationWorker(self.job, self.job_file, self)
@@ -434,9 +437,57 @@ class UpdateInstaller(QObject):
         except FileNotFoundError:
             pass
 
+    @Property(bool, notify=changed)
+    def deleteArchiveOnExit(self):
+        return self.delete_archive_on_exit
+
+    def _settings_path(self):
+        profile = self.job.get('profileOverride') or self.job.get('profileDir')
+        if not isinstance(profile, str) or not profile.strip():
+            return None
+        path = Path(profile)
+        return path / 'settings.json' if path.is_absolute() else None
+
+    def _load_delete_archive_preference(self):
+        path = self._settings_path()
+        if path is not None and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                update = data.get('update') if isinstance(data, dict) else None
+                if isinstance(update, dict) and isinstance(update.get('deletePackageAfterInstall'), bool):
+                    return update['deletePackageAfterInstall']
+            except (OSError, ValueError):
+                pass
+        return bool(self.job.get('deleteArchiveOnExit', False))
+
+    def _save_delete_archive_preference(self, selected):
+        path = self._settings_path()
+        if path is None:
+            return
+        try:
+            data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+            if not isinstance(data, dict):
+                return
+            update = data.get('update')
+            if not isinstance(update, dict):
+                update = {}
+                data['update'] = update
+            if update.get('deletePackageAfterInstall') is selected:
+                return
+            update['deletePackageAfterInstall'] = selected
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            logging.warning('Could not save installer package deletion preference to %s', path)
+
     @Slot(bool)
     def setDeleteArchiveOnExit(self, selected):
+        selected = bool(selected)
         self.delete_archive_on_exit = selected
+        self._save_delete_archive_preference(selected)
+        self.changed.emit()
 
     @Slot(result=bool)
     def prepareClose(self):
@@ -491,6 +542,19 @@ class UpdateInstaller(QObject):
         self._status = dict(state='installing', progress=0.9)
         self.changed.emit()
         if self.process.write(b'retry\n') < 0:
+            self.process.closeWriteChannel()
+
+    @Slot()
+    def stopBlockers(self):
+        if self._status['state'] != 'blocked' or self.process.state() != QProcess.Running:
+            return
+        self._status = dict(
+            state='stopping',
+            message='Stopping programs using the installation folder…' if self.language == 'en' else '正在停止占用安装目录的程序…',
+            progress=-1,
+        )
+        self.changed.emit()
+        if self.process.write(b'stop-blockers\n') < 0:
             self.process.closeWriteChannel()
 
     @Slot()

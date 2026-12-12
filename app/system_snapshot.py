@@ -8,6 +8,7 @@ import uuid
 
 from PySide6.QtCore import QObject, QProcess, QTimer
 
+from . import native_diagnostics
 from .project_info import VERSION
 from .windows_job import manage_qprocess
 
@@ -109,8 +110,20 @@ def collect(executable, payload, parent, reply):
             error = error or "采集程序返回的数据不完整"
         if error:
             result.update(ok=False, error=error)
+            native_diagnostics.record_fallback(
+                "system-snapshot",
+                stage="runtime",
+                path=executable[0] if executable else "",
+                reason=error,
+                detail=f"exit_code={code}",
+            )
         else:
             result["ok"] = True
+            native_diagnostics.record_ok(
+                "system-snapshot",
+                path=executable[0] if executable else "",
+                detail="Snapshot succeeded",
+            )
         process.deleteLater()
         reply(result)
 
@@ -216,6 +229,14 @@ class SnapshotRequest(QObject):
 def request_snapshot(backend, caller, reply, parent):
     executable = collector_executable()
     if not executable.is_file():
+        native_diagnostics.record_fallback(
+            "system-snapshot",
+            stage="missing",
+            path=executable,
+            reason="Native executable not found",
+            detail=f"Expected path: {executable}",
+            increment_failures=False,
+        )
         return {"ok": False, "error": "采集程序缺失"}
     SnapshotRequest(backend, caller, (str(executable), []), reply, parent).start()
     return None
