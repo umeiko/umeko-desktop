@@ -601,10 +601,12 @@ class ChatModel(QAbstractListModel):
         if not self.snapshot or row < 0:
             return {}
         value = self._prepared.get(row)
+        if value is None and synchronous:
+            value = self.snapshot.row(row)
         if value is not None:
+            if row == self.base_count - 1 and self.rows and self.rows[0].get('continuation'):
+                return {**value, 'segmentLast': False}
             return value
-        if synchronous:
-            return self.snapshot.row(row)
         self._request(row // RENDER_ROWS)
         meta = self._metadata.get(row)
         if meta is None:
@@ -661,7 +663,10 @@ class ChatModel(QAbstractListModel):
             # contain actual calls only, including when the history is saved.
             preparing = {'state': 'preparing', 'calls': preparing_tools, 'handoff': bool(actual)}
             visible_source[relative] = {**row, 'tools': [*actual, preparing]}
-        projected, native_starts = self.project(visible_source, with_starts=True, max_group=16)
+        previous = self.snapshot.tail_assistant if self.base_count else None
+        if first:
+            previous = self.rows[first - 1]
+        projected, native_starts = self.project(visible_source, with_starts=True, max_group=16, previous=previous)
         self._preparing_index = preparing_index
         from .transcript_index import display_fragments, estimated_height
         messages, starts = [], []
@@ -669,9 +674,22 @@ class ChatModel(QAbstractListModel):
             pieces = list(display_fragments(row))
             for part, piece in enumerate(pieces):
                 if len(pieces) > 1:
-                    piece = {**piece, '_chunked':True, 'continuation':bool(row.get('continuation')) or part > 0, 'segmentLast':part == len(pieces) - 1}
+                    piece = {**piece, '_chunked': True,
+                             '_chain_tools': bool(row.get('_chain_tools') or row.get('tools')),
+                             'continuation': bool(row.get('continuation')) or part > 0,
+                             'segmentLast': bool(row.get('segmentLast', True)) and part == len(pieces) - 1}
                 messages.append(piece)
                 starts.append(native)
+        continues = bool(messages and messages[0].get('continuation'))
+        changed_boundary = None
+        if first and previous.get('segmentLast', True) == continues:
+            self.rows[first - 1] = {**previous, 'segmentLast': not continues}
+            changed_boundary = self.base_count + first - 1
+        elif not first and self.base_count and continues != bool(self.rows and self.rows[0].get('continuation')):
+            changed_boundary = self.base_count - 1
+        if changed_boundary is not None:
+            self._heights.pop(changed_boundary, None)
+            self._height_keys.pop(changed_boundary, None)
         del self._source_starts[first:]
         self._source_starts.extend(start + value for value in starts)
         self._source, self._source_count = source, len(source)
@@ -709,6 +727,9 @@ class ChatModel(QAbstractListModel):
             self.endRemoveRows()
         if questions_dirty:
             self._refresh_questions()
+        if changed_boundary is not None:
+            index = self.index(changed_boundary)
+            self.dataChanged.emit(index, index, [self.MessageRole])
 
     def _refresh_questions(self):
         questions = []
@@ -785,7 +806,7 @@ class ChatModel(QAbstractListModel):
         return messages
 
     @staticmethod
-    def project(messages, with_starts=False, max_group=None):
+    def project(messages, with_starts=False, max_group=None, *, previous=None):
         """Keep ordered process steps under one assistant, leaving Pi's log intact."""
         rows, starts, compactions = [], [], {}
         for source_index, message in enumerate(messages):
@@ -796,9 +817,9 @@ class ChatModel(QAbstractListModel):
                 details = current.get('compaction', {})
                 if details.get('version') == 2:
                     current['text'] = ''
-                    previous = compactions.get(details.get('eventId'))
-                    if previous is not None:
-                        previous['compaction'] = dict(details)
+                    existing = compactions.get(details.get('eventId'))
+                    if existing is not None:
+                        existing['compaction'] = dict(details)
                         continue
                     compactions[details.get('eventId')] = current
             if current.get("role") == "user" and not current.get('scheduledWake'):
@@ -868,12 +889,16 @@ class ChatModel(QAbstractListModel):
                 if notice:
                     steps.append({"kind": "text", "text": notice, "error": True})
                 current["activity"] = steps
-            continuing = bool(rows and rows[-1].get('stopReason') == 'length' and not current.get('error'))
-            merging = bool(rows and current.get("role") == rows[-1].get("role") == "assistant"
-                    and current.get("customType") != "umeko-compaction" and rows[-1].get("customType") != "umeko-compaction"
-                    and not rows[-1].get("error")
-                    and (continuing or rows[-1].get("tools") or rows[-1].get('_chain_tools') or current.get("tools")))
-            if merging and (max_group is None or source_index - starts[-1] < max_group):
+            prior = rows[-1] if rows else previous
+            continuing = bool(prior and prior.get('stopReason') == 'length')
+            chain_tools = bool((prior and (prior.get('tools') or prior.get('_chain_tools'))) or current.get('tools'))
+            merging = bool(prior and current.get('role') == prior.get('role') == 'assistant'
+                           and current.get('customType') != 'umeko-compaction' and prior.get('customType') != 'umeko-compaction'
+                           and not (prior.get('error') or current.get('error'))
+                           and (continuing or chain_tools))
+            # The preceding display row supplies context across a projection
+            # boundary. It is already rendered and stays a separate row.
+            if merging and rows and (max_group is None or source_index - starts[-1] < max_group):
                 group = rows[-1]
                 group['_entries'] = group.get('_entries', []) + current['_entries']
                 if current.get('diagnosticId'): group['diagnosticId'] = current['diagnosticId']
@@ -906,8 +931,9 @@ class ChatModel(QAbstractListModel):
             else:
                 if merging:
                     current['continuation'] = True
-                    current['_chain_tools'] = bool(rows[-1].get('tools') or rows[-1].get('_chain_tools') or current.get('tools'))
-                    rows[-1]['segmentLast'] = False
+                    current['_chain_tools'] = chain_tools
+                    if rows:
+                        rows[-1]['segmentLast'] = False
                 rows.append(current)
                 starts.append(source_index)
         for row in rows:

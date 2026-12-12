@@ -271,6 +271,7 @@ class Snapshot:
     extends: object = None
     prefix_revision: int = -1
     prefix_rows: int = 0
+    tail_assistant: dict | None = None
 
     def matches_source(self):
         try:
@@ -851,8 +852,20 @@ class TranscriptRepository:
     def _snapshot(self, file, database, meta, parsed):
         with connect(database) as db:
             metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
+            # Use the native range of the last logical reply: the final display
+            # fragment can contain only text even when earlier fragments ran tools.
+            tail = db.execute('''SELECT e.stop, EXISTS (
+                    SELECT 1 FROM native n JOIN entries t ON t.id=n.id
+                    WHERE n.pos BETWEEN (SELECT MIN(first_native) FROM display WHERE logical=d.logical)
+                                    AND d.last_native AND t.tools
+                ) AS tools
+                FROM display d JOIN native n ON n.pos=d.last_native JOIN entries e ON e.id=n.id
+                WHERE d.seq=? AND d.role='assistant' AND e.kind!='custom' AND NOT e.error''',
+                              (len(metadata) - 1,)).fetchone()
+        tail_assistant = {'role': 'assistant', 'stopReason': tail['stop'], '_chain_tools': bool(tail['tools'])} if tail else None
         return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
-                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
+                        prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)),
+                        tail_assistant=tail_assistant)
 
     def _project(self, db, file, cwd, start, cancelled):
         seq = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
