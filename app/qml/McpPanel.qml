@@ -10,13 +10,14 @@ ColumnLayout {
     property string globalSaved: ""
     property string projectSaved: ""
     property string loadedContext: ""
-    readonly property string contextKey: JSON.stringify([backend.config.agent.agentDir, backend.config.workspace])
+    readonly property string agentDirectory: backend.config.agent.agentDir
+    readonly property string contextKey: JSON.stringify([agentDirectory, backend.workspacePath])
     readonly property bool dirty: globalDraft !== globalSaved || projectDraft !== projectSaved || editor.text !== (scope === "global" ? globalSaved : projectSaved)
     readonly property var servers: visible ? (backend.agentResources.mcp || []) : []
     spacing: 14
     function load() {
         globalDraft = backend.readMcp("global")
-        projectDraft = backend.config.workspace ? backend.readMcp("project") : '{\n  "mcpServers": {}\n}'
+        projectDraft = backend.workspacePath ? backend.readMcp("project") : '{\n  "mcpServers": {}\n}'
         globalSaved = globalDraft
         projectSaved = projectDraft
         loadedContext = contextKey
@@ -32,12 +33,12 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         ActionButton { objectName: "mcpGlobalTab"; text: I18n.t("全局"); quiet: root.scope !== "global"; onClicked: root.changeScope("global") }
-        ActionButton { objectName: "mcpProjectTab"; text: I18n.t("当前项目"); quiet: root.scope !== "project"; enabled: backend.config.workspace !== ""; onClicked: root.changeScope("project") }
+        ActionButton { objectName: "mcpProjectTab"; text: I18n.t("当前项目"); quiet: root.scope !== "project"; enabled: backend.workspacePath !== ""; onClicked: root.changeScope("project") }
         HelpButton { help: I18n.t('直接粘贴 Pi 原生 JSON，例如 {"mcpServers":{"tools":{"command":"node","args":["server.mjs"]}}}。支持 stdio 与 Streamable HTTP；同名项目配置优先于全局配置。保存后由 Pi 原生校验并重新连接。环境变量使用 ${NAME}。') }
         Item { Layout.fillWidth: true }
         ActionButton { objectName: "mcpSaveButton"; text: I18n.t("保存并连接"); primary: true; enabled: !backend.busy; onClicked: backend.saveMcp(root.scope, editor.text) }
     }
-    Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
+    Text { objectName: "mcpConfigPathLabel"; font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope, backend.workspacePath); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
     InlineScrollView {
         objectName: "mcpEditorScroll"
         Layout.fillWidth: true; Layout.preferredHeight: 230; clip: true
