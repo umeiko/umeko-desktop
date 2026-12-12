@@ -3309,6 +3309,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.messages, record.tree = preview(record.file)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+        elif record.file and not read_transcript:
+            record.loaded = False
         return record
 
     @Slot(str)

@@ -25,6 +25,9 @@ Rectangle {
     property var pending: ({})
     property var contextMember: null
     property var contextMessage: null
+    property var contextEditor: null
+    property string contextSelectedText: ""
+    property var activeSelectionEditor: null
     property var contextFile: null
     property var quotedMessage: null
     property bool reading: false
@@ -39,7 +42,9 @@ Rectangle {
     property int searchGeneration: 0
     property var searchRows: []
     property string error: ""
-    property string recipient: "all"
+    property int rememberedMessageId: 0
+    property var rememberedRecipients: []
+    property var draftMentionRefs: []
     property int mentionIndex: 0
     property string shownMentionQuery: ""
     ListModel { id: historyModel; dynamicRoles: true }
@@ -53,10 +58,79 @@ Rectangle {
             const duplicate = members.some(other => other.targetId !== member.targetId && agentById(other.targetId).name === name)
             return {id: member.targetId, name: duplicate ? name + " (" + member.name + ")" : name, portrait: agent.portrait || ""}
         }))
-    readonly property var selectedMention: mentionChoices.find(row => row.id === recipient) || null
-    readonly property var mentionQuery: /@([^@\s]*)$/.exec(composer.text.slice(0, composer.cursorPosition))
-    readonly property var suggestions: mentionQuery ? mentionChoices.filter(
-        row => row.name.toLowerCase().includes(mentionQuery[1].toLowerCase())) : []
+    readonly property var explicitMentionTokens: parsedComposerMentions(composer.text)
+    readonly property var explicitMentionIds: {
+        const ids = []
+        for (const token of explicitMentionTokens) {
+            if (token.id === "all") return ["all"]
+            if (!ids.includes(token.id)) ids.push(token.id)
+        }
+        return ids
+    }
+    readonly property var removedDraftMentions: {
+        const text = composer.text
+        const validIds = {}
+        for (const choice of mentionChoices) validIds[choice.id] = true
+        const missing = []
+        const seen = {}
+        for (const ref of draftMentionRefs) {
+            if (!ref || !ref.id || ref.id === "all" || validIds[ref.id] || seen[ref.id]) continue
+            if (containsInlineMention(text, ref.name)) {
+                seen[ref.id] = true
+                missing.push(ref)
+            }
+        }
+        return missing
+    }
+    readonly property var lastUserRecipients: {
+        let raw = []
+        let lastId = 0
+        for (let i = messages.length - 1; i >= 0; --i) {
+            const row = messages[i]
+            if (row && row.author === "user" && !row.poke) {
+                raw = messageRecipients(row)
+                lastId = row.id || 0
+                break
+            }
+        }
+        if (rememberedRecipients.length && (!raw.length || rememberedMessageId > lastId))
+            raw = rememberedRecipients
+        if (!raw.length) return []
+        if (raw.includes("all")) return ["all"]
+        const validIds = {}
+        for (const choice of mentionChoices) validIds[choice.id] = true
+        const kept = []
+        for (const id of raw) {
+            if (validIds[id] && !kept.includes(id)) kept.push(id)
+        }
+        return kept
+    }
+    readonly property var effectiveRecipientIds: {
+        if (!members.length || removedDraftMentions.length) return []
+        if (explicitMentionIds.length) return explicitMentionIds
+        if (lastUserRecipients.length) return lastUserRecipients
+        return ["all"]
+    }
+    readonly property bool usingDefaultRecipients: explicitMentionIds.length === 0 && effectiveRecipientIds.length > 0
+    readonly property string recipient: effectiveRecipientIds.length ? effectiveRecipientIds[0] : ""
+    readonly property var recipients: effectiveRecipientIds
+    readonly property var selectedMentions: effectiveRecipientIds
+        .map(id => mentionChoices.find(row => row.id === id))
+        .filter(row => !!row)
+    readonly property var selectedMention: selectedMentions.length ? selectedMentions[0] : null
+    readonly property var mentionQuery: /(?:^|[^A-Za-z0-9._+-])@([^@\s]*)$/.exec(composer.text.slice(0, composer.cursorPosition))
+    readonly property var suggestions: {
+        if (!mentionQuery) return []
+        const query = mentionQuery[1].toLowerCase()
+        return mentionChoices.filter(row => {
+            if (row.name.toLowerCase().includes(query)) return true
+            if (row.id === "all") {
+                return "全体成员".includes(query) || "所有人".includes(query)
+                    || "everyone".includes(query) || "all".includes(query)
+            }
+            return false
+        })
+    }
     onSuggestionsChanged: Qt.callLater(showSuggestions)
     onSearchQueryChanged: {
         searchGeneration++
@@ -91,6 +165,91 @@ Rectangle {
         if (id === "all") return tr("所有人", "Everyone")
         return agentById(id).name || members.find(row => row.targetId === id)?.name || fallback || tr("智能体", "Agent")
     }
+    function messageRecipients(message) {
+        if (!message) return []
+        const raw = message.recipients
+        if (raw && typeof raw !== "string" && raw.length) {
+            const items = []
+            for (let i = 0; i < raw.length; ++i) {
+                const item = raw[i]
+                if (typeof item === "string" && item.length > 0) items.push(item)
+            }
+            if (items.length) return items
+        }
+        return message.recipient ? [message.recipient] : []
+    }
+    function recipientHeader(message) {
+        const list = messageRecipients(message)
+        if (!list.length) return ""
+        return list.map(id => "@" + displayName(id)).join(" ")
+    }
+    function mentionCandidates() {
+        const items = []
+        const seen = {}
+        const push = (id, label) => {
+            if (!label) return
+            const key = id + "\u0000" + label.toLowerCase()
+            if (seen[key]) return
+            seen[key] = true
+            items.push({id, label})
+        }
+        for (const choice of mentionChoices) push(choice.id, choice.name)
+        push("all", "全体成员")
+        push("all", "所有人")
+        push("all", "Everyone")
+        items.sort((a, b) => b.label.length - a.label.length)
+        return items
+    }
+    function matchMentionAt(text, atIndex, label) {
+        if (atIndex > 0 && /[A-Za-z0-9._+-]/.test(text.charAt(atIndex - 1))) return false
+        const rest = text.slice(atIndex + 1, atIndex + 1 + label.length)
+        if (rest.length !== label.length || rest.toLowerCase() !== label.toLowerCase()) return false
+        const after = text.charAt(atIndex + 1 + label.length)
+        if (after && /[A-Za-z0-9_]/.test(label.charAt(label.length - 1)) && /[A-Za-z0-9_]/.test(after)) return false
+        return true
+    }
+    function containsInlineMention(text, label) {
+        if (!text || !label) return false
+        let pos = 0
+        while (pos < text.length) {
+            const idx = text.indexOf("@", pos)
+            if (idx < 0) return false
+            if (matchMentionAt(text, idx, label)) return true
+            pos = idx + 1
+        }
+        return false
+    }
+    function parsedComposerMentions(text) {
+        if (!text || text.indexOf("@") < 0) return []
+        const candidates = mentionCandidates()
+        const tokens = []
+        let pos = 0
+        while (pos < text.length) {
+            const idx = text.indexOf("@", pos)
+            if (idx < 0) break
+            let matched = null
+            for (const candidate of candidates) {
+                if (matchMentionAt(text, idx, candidate.label)) {
+                    matched = candidate
+                    break
+                }
+            }
+            if (matched) {
+                const end = idx + 1 + matched.label.length
+                tokens.push({id: matched.id, label: matched.label, start: idx, end})
+                pos = end
+            } else {
+                pos = idx + 1
+            }
+        }
+        return tokens
+    }
+    function rememberDraftMention(choice) {
+        if (!choice || !choice.id || choice.id === "all") return
+        const next = draftMentionRefs.filter(row => row.id !== choice.id)
+        next.push({id: choice.id, name: choice.name})
+        draftMentionRefs = next
+    }
     function messageText(message) {
         if (!message) return ""
         return message.text || message.files.map(file => file.name).join("\n")
@@ -105,8 +264,8 @@ Rectangle {
             : Object.assign({}, message, {fileIndex, text: "", files: [message.files[fileIndex]]})
         if (message.author !== "user") {
             const member = mentionChoices.find(row => row.id === message.author)
-            if (member) selectMention(member, true)
-            else clearMention()
+            if (member) selectMention(member, false)
+            else composer.forceActiveFocus()
         } else composer.forceActiveFocus()
     }
     function fileAction(method, messageId, index, extra) {
@@ -134,19 +293,64 @@ Rectangle {
     }
     function selectMention(choice, replaceQuery) {
         if (!choice) return
+        const tag = "@" + choice.name
         if (replaceQuery && mentionQuery) {
             const end = composer.cursorPosition
-            const start = end - mentionQuery[0].length
+            const start = end - (mentionQuery[1].length + 1)
+            const nextChar = composer.text.charAt(end)
+            const insertion = tag + (nextChar === " " ? "" : " ")
             composer.remove(start, end)
-            composer.cursorPosition = start
+            composer.insert(start, insertion)
+            composer.cursorPosition = start + insertion.length
+        } else if (!explicitMentionIds.includes(choice.id)) {
+            const pos = Math.max(0, Math.min(composer.cursorPosition, composer.text.length))
+            const before = pos > 0 ? composer.text.charAt(pos - 1) : ""
+            const after = composer.text.charAt(pos)
+            const prefix = before && /[A-Za-z0-9._+-]/.test(before) ? " " : ""
+            const suffix = after === " " ? "" : " "
+            const insertion = prefix + tag + suffix
+            composer.insert(pos, insertion)
+            composer.cursorPosition = pos + insertion.length
         }
-        recipient = choice.id
+        rememberDraftMention(choice)
         mentionPopup.close()
         composer.forceActiveFocus()
     }
-    function clearMention() {
-        recipient = ""
+    function removeMention(id, removedName) {
+        const text = composer.text
+        const ranges = []
+        if (removedName) {
+            let pos = 0
+            while (pos < text.length) {
+                const idx = text.indexOf("@", pos)
+                if (idx < 0) break
+                if (matchMentionAt(text, idx, removedName)) {
+                    const end = idx + 1 + removedName.length
+                    ranges.push({start: idx, end})
+                    pos = end
+                } else pos = idx + 1
+            }
+        } else {
+            for (const token of explicitMentionTokens) {
+                if (token.id === id) ranges.push({start: token.start, end: token.end})
+            }
+        }
+        let next = text
+        for (let i = ranges.length - 1; i >= 0; --i) {
+            let start = ranges[i].start
+            let end = ranges[i].end
+            if (next.charAt(end) === " ") end += 1
+            else if (start > 0 && next.charAt(start - 1) === " ") start -= 1
+            next = next.slice(0, start) + next.slice(end)
+        }
+        composer.text = next
+        composer.cursorPosition = Math.min(composer.cursorPosition, composer.text.length)
+        draftMentionRefs = draftMentionRefs.filter(row => row.id !== id)
         composer.forceActiveFocus()
+    }
+    function clearMention() {
+        for (const id of explicitMentionIds.slice()) removeMention(id)
+        for (const ref of removedDraftMentions.slice()) removeMention(ref.id, ref.name)
     }
     function showSuggestions() {
         if (active && composer.activeFocus && !composer.inputMethodComposing && mentionQuery && suggestions.length) {
@@ -168,7 +372,8 @@ Rectangle {
         }
         pending = Object.assign({}, pending, {
             [id]: {method, before: args?.before || 0, historyGeneration, searchGeneration,
-                   addedSessionId: method === "groupChatAddMember" ? args.id : ""}
+                   addedSessionId: method === "groupChatAddMember" ? args.id : "",
+                   sentRecipients: method === "groupChatSend" && Array.isArray(args?.recipients) ? args.recipients.slice() : []}
         })
         return true
     }
@@ -221,8 +426,11 @@ Rectangle {
     }
     function send() {
         if (!sendButton.enabled) return
+        const targetIds = effectiveRecipientIds.slice()
         sending = request("groupChatSend", {
-            recipient, text: composer.text.trim(), files: files.map(file => file.url),
+            recipient: targetIds.length ? targetIds[0] : "",
+            recipients: targetIds,
+            text: composer.text.trim(), files: files.map(file => file.url),
             quoteId: quotedMessage?.id ?? null, quoteFileIndex: quotedMessage?.fileIndex ?? null
         })
     }
@@ -281,6 +489,14 @@ Rectangle {
                 root.error = ""
                 root.files = []
                 root.quotedMessage = null
+                root.draftMentionRefs = []
+                const sent = data?.message
+                if (sent && sent.id) {
+                    root.rememberedMessageId = sent.id
+                    root.rememberedRecipients = root.messageRecipients(sent)
+                } else if (entry.sentRecipients && entry.sentRecipients.length) {
+                    root.rememberedRecipients = entry.sentRecipients.slice()
+                }
                 composer.clear()
                 root.refreshSoon()
             } else if (method === "groupChatPoke") {
@@ -306,8 +522,13 @@ Rectangle {
                 root.messages = []
                 historyModel.clear()
                 root.contextMessage = null
+                root.contextEditor = null
+                root.contextSelectedText = ""
+                root.activeSelectionEditor = null
                 root.contextFile = null
                 root.quotedMessage = null
+                root.rememberedMessageId = 0
+                root.rememberedRecipients = []
                 root.searchMode = false
                 searchField.clear()
                 root.refreshSoon()
@@ -612,7 +833,7 @@ Rectangle {
                             Caption {
                                 anchors.right: entry.mine ? parent.right : undefined
                                 visible: !entry.modelData.text && entry.modelData.files.length > 0
-                                text: "@" + root.displayName(entry.modelData.recipient)
+                                text: root.recipientHeader(entry.modelData)
                                 color: root.c.accent
                             }
                             Rectangle {
@@ -632,25 +853,65 @@ Rectangle {
                                     width: parent.width - 20 * root.scale
                                     spacing: 4 * root.scale
                                     Caption {
+                                        objectName: "groupChatMessageRecipients_" + entry.modelData.id
                                         Layout.fillWidth: true
-                                        text: "@" + root.displayName(entry.modelData.recipient)
+                                        text: root.recipientHeader(entry.modelData)
                                         color: entry.mine ? (root.c.dark ? "#C5F5DD" : "#1A654F") : root.c.accent
                                         wrapMode: Text.Wrap
                                         font.weight: Font.DemiBold
                                     }
-                                    Caption {
+                                    TextEdit {
+                                        id: messageTextEdit
+                                        objectName: "groupChatMessageText_" + entry.modelData.id
                                         Layout.fillWidth: true
                                         visible: !!entry.modelData.text
                                         text: entry.modelData.text
-                                        wrapMode: Text.Wrap
+                                        textFormat: TextEdit.PlainText
+                                        wrapMode: TextEdit.Wrap
+                                        readOnly: true
+                                        selectByMouse: true
+                                        selectionColor: Umeko.Theme.selectionBg
+                                        selectedTextColor: Umeko.Theme.selectionText
+                                        persistentSelection: root.contextEditor === messageTextEdit && messageMenu.visible
+                                        font.family: Umeko.Theme.fontFamily
+                                        font.pixelSize: 12 * root.scale
+                                        color: root.c.ink
+                                        onSelectedTextChanged: {
+                                            if (selectedText.length > 0) {
+                                                if (root.activeSelectionEditor && root.activeSelectionEditor !== messageTextEdit)
+                                                    root.activeSelectionEditor.deselect()
+                                                root.activeSelectionEditor = messageTextEdit
+                                            } else if (root.activeSelectionEditor === messageTextEdit) {
+                                                root.activeSelectionEditor = null
+                                            }
+                                        }
+                                        Component.onDestruction: {
+                                            if (root.activeSelectionEditor === messageTextEdit) root.activeSelectionEditor = null
+                                            if (root.contextEditor === messageTextEdit) root.contextEditor = null
+                                        }
+                                        HoverHandler { cursorShape: Qt.IBeamCursor }
+                                        TapHandler {
+                                            acceptedButtons: Qt.LeftButton
+                                            onDoubleTapped: Qt.callLater(() => {
+                                                messageTextEdit.forceActiveFocus()
+                                                messageTextEdit.selectAll()
+                                            })
+                                        }
                                     }
                                 }
                                 MouseArea {
                                     id: bubbleMouse
                                     anchors.fill: parent
                                     acceptedButtons: Qt.RightButton
+                                    onPressed: {
+                                        root.contextMessage = entry.modelData
+                                        root.contextEditor = messageTextEdit
+                                        root.contextSelectedText = messageTextEdit.selectedText
+                                    }
                                     onClicked: mouse => {
                                         root.contextMessage = entry.modelData
+                                        root.contextEditor = messageTextEdit
+                                        root.contextSelectedText = messageTextEdit.selectedText
                                         messageMenu.openAt(bubbleMouse.mapToItem(messageMenu.parent, mouse.x, mouse.y))
                                     }
                                 }
@@ -697,33 +958,96 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 8 * root.scale
                 spacing: 5 * root.scale
-                Rectangle {
-                    objectName: "groupChatMentionChip"
-                    visible: !!root.selectedMention
-                    Layout.maximumWidth: controls.width
-                    implicitWidth: mentionChip.implicitWidth + 8 * root.scale
-                    implicitHeight: mentionChip.implicitHeight
-                    radius: 6 * root.scale
-                    color: root.c.accentBg
-                    RowLayout {
-                        id: mentionChip
-                        anchors.fill: parent
-                        anchors.leftMargin: 8 * root.scale
-                        spacing: 2 * root.scale
-                        Caption {
-                            Layout.fillWidth: true
-                            text: root.selectedMention ? "@" + root.selectedMention.name : ""
-                            color: root.c.accent
-                            elide: Text.ElideRight
+                Flow {
+                    id: mentionBar
+                    objectName: "groupChatMentionBar"
+                    Layout.fillWidth: true
+                    visible: root.explicitMentionIds.length > 0 || root.removedDraftMentions.length > 0 || root.usingDefaultRecipients
+                    spacing: 5 * root.scale
+                    Repeater {
+                        model: root.explicitMentionIds.map(id => root.mentionChoices.find(row => row.id === id)).filter(row => !!row)
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            objectName: index === 0 ? "groupChatMentionChip" : "groupChatMentionChip_" + modelData.id
+                            width: Math.min(mentionBar.width, chipRow.implicitWidth + 8 * root.scale)
+                            height: chipRow.implicitHeight
+                            radius: 6 * root.scale
+                            color: root.c.accentBg
+                            RowLayout {
+                                id: chipRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 8 * root.scale
+                                spacing: 2 * root.scale
+                                Caption {
+                                    Layout.fillWidth: true
+                                    text: "@" + modelData.name
+                                    color: root.c.accent
+                                    elide: Text.ElideRight
+                                }
+                                ToolButton {
+                                    objectName: index === 0 ? "groupChatClearMention" : "groupChatClearMention_" + modelData.id
+                                    Layout.preferredWidth: 23 * root.scale
+                                    Layout.preferredHeight: 23 * root.scale
+                                    Accessible.name: root.tr("移除点名", "Remove mention")
+                                    contentItem: Umeko.Glyph { name: "x"; color: root.c.accent }
+                                    background: Rectangle { radius: 6 * root.scale; color: parent.hovered ? root.c.hover : "transparent" }
+                                    onClicked: root.removeMention(modelData.id)
+                                }
+                            }
                         }
-                        ToolButton {
-                            objectName: "groupChatClearMention"
-                            Layout.preferredWidth: 23 * root.scale
-                            Layout.preferredHeight: 23 * root.scale
-                            Accessible.name: root.tr("移除点名", "Remove mention")
-                            contentItem: Umeko.Glyph { name: "x"; color: root.c.accent }
-                            background: Rectangle { radius: 6 * root.scale; color: parent.hovered ? root.c.hover : "transparent" }
-                            onClicked: root.clearMention()
+                    }
+                    Repeater {
+                        model: root.removedDraftMentions
+                        delegate: Rectangle {
+                            required property var modelData
+                            objectName: "groupChatRemovedMentionChip_" + modelData.id
+                            width: Math.min(mentionBar.width, removedChipRow.implicitWidth + 8 * root.scale)
+                            height: removedChipRow.implicitHeight
+                            radius: 6 * root.scale
+                            color: Qt.alpha(root.c.danger, 0.14)
+                            RowLayout {
+                                id: removedChipRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 8 * root.scale
+                                spacing: 2 * root.scale
+                                Caption {
+                                    Layout.fillWidth: true
+                                    text: "@" + modelData.name + root.tr("（已移出）", " (removed)")
+                                    color: root.c.danger
+                                    elide: Text.ElideRight
+                                }
+                                ToolButton {
+                                    Layout.preferredWidth: 23 * root.scale
+                                    Layout.preferredHeight: 23 * root.scale
+                                    Accessible.name: root.tr("移除点名", "Remove mention")
+                                    contentItem: Umeko.Glyph { name: "x"; color: root.c.danger }
+                                    background: Rectangle { radius: 6 * root.scale; color: parent.hovered ? root.c.hover : "transparent" }
+                                    onClicked: root.removeMention(modelData.id, modelData.name)
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "groupChatDefaultMentionHint"
+                        visible: root.usingDefaultRecipients
+                        width: Math.min(mentionBar.width, defaultRow.implicitWidth + 14 * root.scale)
+                        height: defaultRow.implicitHeight + 6 * root.scale
+                        radius: 6 * root.scale
+                        color: root.c.hover
+                        RowLayout {
+                            id: defaultRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 7 * root.scale
+                            anchors.rightMargin: 7 * root.scale
+                            spacing: 4 * root.scale
+                            Caption {
+                                Layout.fillWidth: true
+                                text: root.tr("默认发送给：", "Default: ") + root.selectedMentions.map(row => "@" + row.name).join(" ")
+                                color: root.c.muted
+                                font.pixelSize: 11 * root.scale
+                                elide: Text.ElideRight
+                            }
                         }
                     }
                 }
@@ -741,8 +1065,9 @@ Rectangle {
                     Umeko.ChatInput {
                         id: composer
                         objectName: "groupChatComposer"
-                        placeholderText: root.selectedMention ? root.tr("输入消息…", "Write a message…")
-                            : root.tr("输入 @ 点名群聊成员", "Type @ to mention a member")
+                        placeholderText: root.members.length > 0
+                            ? root.tr("输入消息，可在任意位置 @ 点名多位成员…", "Write a message, or type @ anywhere to mention members…")
+                            : root.tr("邀请智能体加入群聊后开始对话", "Invite agents to start the group chat")
                         placeholderTextColor: root.c.muted
                         wrapMode: TextEdit.Wrap
                         color: root.c.ink
@@ -754,7 +1079,7 @@ Rectangle {
                         onInputMethodComposingChanged: Qt.callLater(root.showSuggestions)
                         Keys.onShortcutOverride: event => {
                             if (mentionPopup.opened && !composer.inputMethodComposing
-                                    && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Escape].includes(event.key))
+                                    && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Escape, Qt.Key_Tab].includes(event.key))
                                 event.accepted = true
                         }
                         onSubmitted: {
@@ -766,13 +1091,12 @@ Rectangle {
                             if (composer.inputMethodComposing) return
                             if (event.matches(StandardKey.Paste) && root.addFiles(root.sdk.groupChatAttachments())) {
                                 event.accepted = true
-                            } else if (event.key === Qt.Key_Backspace && !event.modifiers && composer.cursorPosition === 0
-                                    && composer.selectionStart === composer.selectionEnd && root.selectedMention) {
-                                root.clearMention()
-                                event.accepted = true
                             } else if (mentionPopup.opened && root.suggestions.length) {
                                 if (event.key === Qt.Key_Escape) { mentionPopup.close(); event.accepted = true }
-                                else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                                else if (event.key === Qt.Key_Tab) {
+                                    root.selectMention(root.suggestions[root.mentionIndex], true)
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
                                     const count = root.suggestions.length
                                     root.mentionIndex = (root.mentionIndex + count + (event.key === Qt.Key_Down ? 1 : -1)) % count
                                     mentionList.positionViewAtIndex(root.mentionIndex, ListView.Contain)
@@ -1210,10 +1534,31 @@ Rectangle {
         objectName: "groupChatMessageMenu"
         parent: root
         Umeko.ContextAction {
+            objectName: "groupChatCopySelection"
+            visible: root.contextSelectedText.length > 0
+            text: root.tr("复制选中内容", "Copy selection")
+            glyph: "copy"
+            onTriggered: root.sdk.copyText(root.contextSelectedText)
+        }
+        Umeko.ContextAction {
             objectName: "groupChatCopyMessage"
-            text: root.tr("复制", "Copy")
+            text: root.contextSelectedText.length > 0
+                ? root.tr("复制整条消息", "Copy message")
+                : root.tr("复制", "Copy")
             glyph: "copy"
             onTriggered: root.sdk.copyText(root.messageText(root.contextMessage))
+        }
+        Umeko.ContextAction {
+            objectName: "groupChatSelectAllMessage"
+            visible: !!root.contextEditor && root.contextEditor.length > 0
+            text: root.tr("全选", "Select all")
+            onTriggered: {
+                const editor = root.contextEditor
+                if (editor) {
+                    editor.forceActiveFocus()
+                    editor.selectAll()
+                }
+            }
         }
         Umeko.ContextAction {
             objectName: "groupChatQuoteMessage"

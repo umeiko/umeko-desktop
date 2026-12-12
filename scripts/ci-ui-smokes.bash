@@ -146,6 +146,7 @@ smokes=(
   tests/appearance_ui_smoke.py
   tests/viewport_cache_ui_smoke.py
   tests/workspace_group_chat_ui_smoke.py
+  tests/workspace_group_selection_ui_smoke.py
   tests/subagent_pane_ui_smoke.py
   tests/skill_manager_host_ui_smoke.py
   tests/sidebar_animation_ui_smoke.py
