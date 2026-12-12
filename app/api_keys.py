@@ -44,9 +44,21 @@ class KeyCatalog:
 
     def update(self, rows):
         # An immutable snapshot prevents HTTP threads observing a half-edited key.
-        self._active = tuple((row["id"], bytes.fromhex(row["digest"])) for row in rows if row["enabled"])
+        active = []
+        valid_rows = []
+        for row in (rows if isinstance(rows, (list, tuple)) else ()):
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("digest"), str):
+                continue
+            try:
+                digest = bytes.fromhex(row["digest"])
+            except ValueError:
+                continue
+            valid_rows.append(row)
+            if row.get("enabled", True):
+                active.append((row["id"], digest))
+        self._active = tuple(active)
         with self._lock:
-            self._used = {row["id"]: self._used.get(row["id"], row.get("lastUsedAt", "")) for row in rows}
+            self._used = {row["id"]: self._used.get(row["id"], row.get("lastUsedAt", "")) for row in valid_rows}
 
     def usage(self):
         with self._lock:

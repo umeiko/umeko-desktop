@@ -14,17 +14,42 @@ import subprocess
 import sys
 import threading
 
+from . import native_diagnostics
+
 EXECUTABLE = 'umeko-transcript-worker.exe' if sys.platform == 'win32' else 'umeko-transcript-worker'
 CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+MAX_CONSECUTIVE_FAILURES = 3
 
 
 def find_executable() -> Path | None:
     if os.environ.get('UMEKO_DISABLE_TRANSCRIPT_WORKER') == '1':
+        native_diagnostics.record_fallback(
+            'transcript-worker',
+            stage='disabled',
+            reason='Disabled by environment variable UMEKO_DISABLE_TRANSCRIPT_WORKER=1',
+            increment_failures=False,
+        )
         return None
     override = os.environ.get('UMEKO_TRANSCRIPT_WORKER_BIN')
     if override:
         path = Path(override)
-        return path if path.is_file() else None
+        if path.is_file():
+            native_diagnostics.record_ok(
+                'transcript-worker',
+                path=path,
+                detail='Executable found via UMEKO_TRANSCRIPT_WORKER_BIN',
+                preserve_fallback=True,
+            )
+            return path
+        native_diagnostics.record_fallback(
+            'transcript-worker',
+            stage='missing',
+            path=path,
+            reason='Native executable not found (UMEKO_TRANSCRIPT_WORKER_BIN)',
+            detail=f'Expected path: {path}',
+            increment_failures=False,
+        )
+        return None
     bundle = getattr(sys, '_MEIPASS', None)
     candidates = []
     if bundle:
@@ -36,7 +61,21 @@ def find_executable() -> Path | None:
     ])
     for candidate in candidates:
         if candidate.is_file():
+            native_diagnostics.record_ok(
+                'transcript-worker',
+                path=candidate,
+                detail='Executable present',
+                preserve_fallback=True,
+            )
             return candidate
+    native_diagnostics.record_fallback(
+        'transcript-worker',
+        stage='missing',
+        path=candidates[0],
+        reason='Native executable not found',
+        detail='Searched: ' + '; '.join(str(p) for p in candidates),
+        increment_failures=False,
+    )
     return None
 
 
@@ -52,10 +91,11 @@ class TranscriptWorker:
         self._pending: dict[int, tuple[threading.Event, list]] = {}
         self._next_id = 1
         self._closed = False
+        self._consecutive_failures = 0
 
     def _ensure_started(self) -> bool:
         with self._lock:
-            if self._closed:
+            if self._closed or self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                 return False
             if self._process is not None and self._process.poll() is None:
                 return True
@@ -68,14 +108,27 @@ class TranscriptWorker:
                     bufsize=65536,
                     creationflags=CREATE_NO_WINDOW,
                 )
-            except OSError:
+            except OSError as exc:
                 self._process = None
+                self._consecutive_failures += 1
+                native_diagnostics.record_fallback(
+                    'transcript-worker',
+                    stage='spawn',
+                    path=self.executable,
+                    reason=f'{type(exc).__name__}: {exc}',
+                    detail=f'consecutive_failures={self._consecutive_failures}',
+                )
                 return False
             proc = self._process
             self._reader = threading.Thread(
                 target=self._read_loop, args=(proc,), daemon=True, name='umeko-transcript-worker-io'
             )
             self._reader.start()
+            native_diagnostics.record_ok(
+                'transcript-worker',
+                path=self.executable,
+                detail=f'Running (pid={proc.pid})',
+            )
             return True
 
     def _read_loop(self, proc: subprocess.Popen):
@@ -108,8 +161,24 @@ class TranscriptWorker:
             with self._lock:
                 pending = list(self._pending.values())
                 self._pending.clear()
+                closed = self._closed
                 if self._process is proc:
                     self._process = None
+                if not closed:
+                    self._consecutive_failures += 1
+                    failures = self._consecutive_failures
+                else:
+                    failures = 0
+            if not closed:
+                code = proc.poll()
+                if code not in (None, 0) or pending:
+                    native_diagnostics.record_fallback(
+                        'transcript-worker',
+                        stage='runtime',
+                        path=self.executable,
+                        reason=f'Worker exited unexpectedly (code={code})',
+                        detail=f'pending_requests={len(pending)}, consecutive_failures={failures}',
+                    )
             for event, _ in pending:
                 event.set()
 
@@ -155,7 +224,16 @@ class TranscriptWorker:
             if waited >= timeout:
                 with self._lock:
                     self._pending.pop(req_id, None)
+                    self._consecutive_failures += 1
+                    failures = self._consecutive_failures
                 self._send({'id': 0, 'op': 'cancel', 'target': req_id})
+                native_diagnostics.record_fallback(
+                    'transcript-worker',
+                    stage='runtime',
+                    path=self.executable,
+                    reason=f'{op}: worker timed out after {timeout:.0f}s',
+                    detail=f'consecutive_failures={failures}',
+                )
                 return None
         if not box:
             return None
@@ -164,6 +242,8 @@ class TranscriptWorker:
             raise Cancelled()
         if not reply.get('ok'):
             return None
+        with self._lock:
+            self._consecutive_failures = 0
         return reply.get('result')
 
     def scan_tail(self, file: str, *, messages: int, chunk: int, write_to: str | None = None, cancelled=lambda: False):
@@ -289,3 +369,14 @@ def shared_worker() -> TranscriptWorker | None:
                 atexit.register(_SHARED_WORKER.close)
             _SHARED_CHECKED = True
         return _SHARED_WORKER
+
+
+def reset_worker() -> None:
+    global _SHARED_WORKER, _SHARED_CHECKED
+    with _SHARED_LOCK:
+        worker = _SHARED_WORKER
+        _SHARED_WORKER = None
+        _SHARED_CHECKED = False
+    if worker is not None:
+        worker.close()
+    native_diagnostics.reset('transcript-worker')

@@ -257,10 +257,27 @@ class PiSessionPool(QObject):
     def start_command_host(self):
         if self.closing:
             return
+        from . import native_diagnostics
+        if os.environ.get("UMEKO_DISABLE_COMMAND_HOST") == "1":
+            native_diagnostics.record_fallback(
+                "command-host",
+                stage="disabled",
+                reason="Disabled by environment variable UMEKO_DISABLE_COMMAND_HOST=1",
+                increment_failures=False,
+            )
+            return
         bundle = getattr(sys, "_MEIPASS", None)
         directory = Path(bundle) / "command-host" if bundle else Path(__file__).resolve().parents[1] / "build/command-host"
         executable = directory / ("umeko-command-host.exe" if os.name == "nt" else "umeko-command-host")
         if not executable.is_file():
+            native_diagnostics.record_fallback(
+                "command-host",
+                stage="missing",
+                path=executable,
+                reason="Native executable not found",
+                detail=f"Expected path: {executable}",
+                increment_failures=False,
+            )
             return
         if self._command_host_directory is None:
             self._command_host_directory = TemporaryDirectory(prefix="umeko-command-host-")
@@ -277,6 +294,17 @@ class PiSessionPool(QObject):
             host.setProcessEnvironment(host_environment)
             host.setStandardOutputFile(QProcess.nullDevice())
             host.setStandardErrorFile(QProcess.nullDevice())
+            host.started.connect(
+                lambda exe=executable: native_diagnostics.record_ok("command-host", path=exe, detail="Running")
+            )
+            host.errorOccurred.connect(
+                lambda err, exe=executable: native_diagnostics.record_fallback(
+                    "command-host",
+                    stage="spawn",
+                    path=exe,
+                    reason=f"QProcess error: {err}",
+                ) if err == QProcess.FailedToStart else None
+            )
             arguments = ["--serve", str(endpoint)]
             if self._command_log_profile is not None:
                 arguments.extend(["--log-profile", str(self._command_log_profile)])
