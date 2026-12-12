@@ -1,6 +1,8 @@
 """Build the pinned Codex sandbox without the Codex CLI or provider client."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -16,6 +18,72 @@ from app.pi_runtime import RELEASE_NAME
 
 TAG = "rust-v0.172.0"
 BINARIES = ("umeko-sandbox", "codex-windows-sandbox-setup", "codex-command-runner")
+OUTPUT_FILES = tuple(f"{name}.exe" for name in BINARIES) + ("CODEX-LICENSE.txt",)
+CACHE_INPUTS = (
+    "scripts/build-windows-sandbox.py",
+    "scripts/umeko-sandbox.rs",
+    "scripts/windows-sandbox-search-access.rs",
+    "scripts/windows-sandbox-loopback.patch",
+    "scripts/windows-sandbox-cwd.patch",
+    "scripts/windows-sandbox-stdin.patch",
+    "scripts/windows-sandbox-git-cache.patch",
+)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def input_fingerprint(root: Path = ROOT) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"tag={TAG}\nbins={','.join(BINARIES)}\n".encode("utf-8"))
+    for relative in CACHE_INPUTS:
+        path = root / relative
+        digest.update(f"file={relative}\n".encode("utf-8"))
+        digest.update(_sha256_file(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def restore_cached(cache_dir: Path, output: Path, fingerprint: str) -> bool:
+    manifest_path = cache_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    files = manifest.get("files")
+    if manifest.get("fingerprint") != fingerprint or not isinstance(files, dict):
+        return False
+    for name in OUTPUT_FILES:
+        cached = cache_dir / name
+        expected_hash = files.get(name)
+        if not cached.is_file() or not isinstance(expected_hash, str) or _sha256_file(cached) != expected_hash:
+            return False
+    output.mkdir(parents=True, exist_ok=True)
+    for name in OUTPUT_FILES:
+        destination = output / name
+        shutil.copyfile(cache_dir / name, destination)
+        print(f"{name}: {destination.stat().st_size:,} bytes (cached)", flush=True)
+    print(f"Reused cached Windows sandbox ({fingerprint[:12]})", flush=True)
+    return True
+
+
+def store_cached(cache_dir: Path, output: Path, fingerprint: str) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for name in OUTPUT_FILES:
+        source = output / name
+        target = cache_dir / name
+        shutil.copyfile(source, target)
+        files[name] = _sha256_file(target)
+    manifest = {"fingerprint": fingerprint, "tag": TAG, "files": files}
+    (cache_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def restrict_workspace(rust):
@@ -106,6 +174,11 @@ def main():
         raise RuntimeError("Build the Windows sandbox on Windows")
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
+    output = ROOT / "runtime/releases" / RELEASE_NAME / "bin/windows-sandbox"
+    cache_dir = build / "windows-sandbox-cache"
+    fingerprint = input_fingerprint()
+    if os.environ.get("UMEKO_SKIP_WINDOWS_SANDBOX_CACHE") != "1" and restore_cached(cache_dir, output, fingerprint):
+        return
     with tempfile.TemporaryDirectory(prefix="windows-sandbox-", dir=build) as staging:
         checkout = Path(staging) / "codex"
         subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "--depth", "1", "--branch", TAG,
@@ -133,13 +206,13 @@ def main():
         # removed workspace members in this temporary checkout.
         subprocess.run(["cargo", "build", "--release", "-p", "codex-windows-sandbox", *bins],
                        cwd=rust, env=env, check=True)
-        output = ROOT / "runtime/releases" / RELEASE_NAME / "bin/windows-sandbox"
         output.mkdir(parents=True, exist_ok=True)
         for name in BINARIES:
             executable = output / (name + ".exe")
             shutil.copyfile(target / "release" / executable.name, executable)
             print(f"{executable.name}: {executable.stat().st_size:,} bytes", flush=True)
         shutil.copyfile(checkout / "LICENSE", output / "CODEX-LICENSE.txt")
+        store_cached(cache_dir, output, fingerprint)
 
 
 if __name__ == "__main__":
