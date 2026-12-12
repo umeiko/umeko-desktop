@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from app import conversation_links, native_core, syntax_highlight, text_links
+from app import conversation_links, native_core, native_diagnostics, syntax_highlight, text_links
 
 
 SAMPLES = {
@@ -65,6 +65,7 @@ class NativeCoreTests(unittest.TestCase):
             '[文档](https://example.com/docs_(1)) 和 [站点](www.example.org/x) 以及 https://例子.中国/路径',
             'http://127.0.0.1:3000/x https://[::1]:3000 file:///tmp/a javascript:alert(1) https://user:pw@a.com',
             '纯文本没有链接 123/456 src/app.py:12 README.md example.com',
+            'HTTP:不通 HTTPS:不通 www不通 中文http://example.com 随后 https://example.com/ok',
         ]
         for text in corpus:
             with self.subTest(text=text[:40]):
@@ -89,6 +90,41 @@ class NativeCoreTests(unittest.TestCase):
             links = conversation_links.recognize_links('see https://example.com')
             self.assertEqual(len(links), 1)
             self.assertEqual(links[0].target, 'https://example.com')
+            fallbacks = {row['id']: row for row in native_diagnostics.fallbacks(probe=False)}
+            self.assertIn('umeko-core', fallbacks)
+            self.assertEqual(fallbacks['umeko-core']['stage'], 'disabled')
+
+    def test_multibyte_http_prefix_and_lone_surrogate_never_crash(self):
+        for text in (
+            'HTTP:不通',
+            'HTTPS:不通',
+            'www不通',
+            'http:a不通',
+            'HTTP:不通 https://example.com/ok',
+            'bad\ud800surrogate https://example.com/ok',
+            '[' * 50000 + ' https://example.com/ok',
+        ):
+            with self.subTest(sample=text[:30]):
+                links = conversation_links.recognize_links(text)
+                if 'https://example.com/ok' in text:
+                    self.assertEqual([item.target for item in links], ['https://example.com/ok'])
+                else:
+                    self.assertEqual(links, [])
+
+    def test_runtime_ffi_failure_trips_fallback_and_records_diagnostics(self):
+        class FailingLib:
+            def umeko_core_scan_links(self, *_args):
+                return False
+
+        with patch.object(native_core, '_library', return_value=FailingLib()):
+            self.assertIsNone(native_core.scan_links('https://example.com'))
+        self.assertFalse(native_core.available())
+        links = conversation_links.recognize_links('see https://example.com')
+        self.assertEqual([item.target for item in links], ['https://example.com'])
+        fallbacks = {row['id']: row for row in native_diagnostics.fallbacks(probe=False)}
+        self.assertIn('umeko-core', fallbacks)
+        self.assertEqual(fallbacks['umeko-core']['stage'], 'runtime')
+        self.assertIn('scan_links', fallbacks['umeko-core']['reason'])
 
 
 if __name__ == '__main__':

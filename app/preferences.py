@@ -190,7 +190,7 @@ class PreferencesMixin:
                 'voices': voices, 'providerDefaultAvailable': provider_default}
 
     @Slot(str, result=bool)
-    def saveMultimodalSettings(self, raw):
+    def saveMultimodalSettings(self, raw, *, background=False):
         from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
         from .generation import capabilities, generation_config
         old = self.store.data['multimodal']
@@ -245,6 +245,8 @@ class PreferencesMixin:
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
             self.store.data['multimodal'] = old
+            if background:
+                raise
             self.toast.emit(str(error))
             return False
         if generation_config(self.store.data) != tools:

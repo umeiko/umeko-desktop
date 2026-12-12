@@ -437,11 +437,18 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
-    # Long 80-grapheme assistant speech must render completely with zero ellipsis
-    # truncation and expand window headroom upward without moving the pet.
+    # Long multi-line assistant speech must render completely with zero ellipsis
+    # truncation and expand window headroom upward without moving the pet, even
+    # on headless runners without wide CJK fonts installed.
     pet.ui('configure', {'size': 192}); QTest.qWait(80)
     base_y, base_h = window.y(), window.height()
-    long_reply = '我已经帮你把所有相关模块、接口参数和历史日志都完整排查了一遍，目前核心功能运行正常，只剩最后一项缓存开关需要你确认，接下来我会按步骤分条把具体改动发给你！'
+    long_reply = (
+        '我已经帮你把所有相关模块、接口参数和历史日志都完整排查了一遍，\n'
+        '目前核心功能运行正常，\n'
+        '只剩最后一项缓存开关需要你确认，\n'
+        '接下来我会按步骤分条说明，\n'
+        '把具体改动依次发给你！'
+    )
     pet.assistantSpeech.emit(long_reply)
     speech_text = window.findChild(QObject, 'desktopPetSpeechText')
     wait(lambda: window.property('revealedCaption') == long_reply, 'Long reply did not finish revealing')

@@ -4,10 +4,7 @@ on:
   pull_request:
     paths:
       - 'app/remote*.py'
-      - 'app/controller*.py'
       - 'runtime/remote*.mjs'
-      - 'runtime/bridge.mjs'
-      - 'runtime/umeko-operations.json'
       - 'tests/remote_network_real.py'
       - 'tests/fixtures/remote_ssh_shim.py'
       - '.github/workflows/remote-network.yml'

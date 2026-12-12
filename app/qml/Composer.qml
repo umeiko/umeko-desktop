@@ -9,6 +9,7 @@ Item {
     readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
+    signal setupVoiceInput()
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
@@ -64,13 +65,6 @@ Item {
     function focusInput() { prompt.forceActiveFocus() }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
-    function draftVoiceSetup() {
-        resetHistory()
-        setText([
-            I18n.t("请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。"),
-            I18n.t("请用 umeko_desktop 的 localCapabilities.installProvider 安装并启用 speech-input。通过 jobs.get 确认安装结果，可用 generation.get 核对语音输入开关。")
-        ].join("\n"))
-    }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
         if (launchMode) {
@@ -284,7 +278,7 @@ Item {
                     id: voiceButton
                     composerEnabled: !root.launchMode
                     editor: prompt
-                    onSetupRequested: root.draftVoiceSetup()
+                    onSetupRequested: root.setupVoiceInput()
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"

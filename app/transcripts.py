@@ -16,15 +16,20 @@ def patch_files(value):
 
 
 def tool_view(tool_id, name, arguments, cwd, result=None):
-    details = result.get('details') if isinstance(result, dict) else None
+    arguments = arguments if isinstance(arguments, dict) else {}
+    result = result if isinstance(result, dict) else None
+    details = result.get('details') if result is not None else None
     if name == 'analyze_image' and isinstance(details, dict) and details.get('model'):
         arguments = {**arguments, 'model':details.get('modelName') or details['model'], 'provider':details.get('providerName') or details.get('providerId')}
     path = arguments.get("path") or arguments.get("file_path") or arguments.get("filePath") or ""
-    if not isinstance(path, str) or "://" in path:
+    if not isinstance(path, str) or "://" in path or "\0" in path:
         path = ""
     if path:
-        value = Path(path).expanduser()
-        path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
+        try:
+            value = Path(path).expanduser()
+            path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
+        except (OSError, ValueError, RuntimeError):
+            path = ""
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
@@ -36,11 +41,29 @@ def tool_view(tool_id, name, arguments, cwd, result=None):
 
 
 def content_text(content):
-    return content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content if block.get("type") == "text")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            value = block.get("text", "")
+            if isinstance(value, str):
+                parts.append(value)
+    return "\n".join(parts)
 
 
 def content_thinking(content):
-    return "\n".join(block.get("thinking", "") for block in content if block.get("type") == "thinking") if isinstance(content, list) else ""
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "thinking":
+            value = block.get("thinking", "")
+            if isinstance(value, str):
+                parts.append(value)
+    return "\n".join(parts)
 
 
 def automatic_vision_view(entry):
@@ -138,15 +161,19 @@ def compaction_status(row, active_compactions=()):
 def preview(file, leaf=None):
     entries = []
     cwd = str(Path(file).parent)
-    with Path(file).open(encoding="utf-8") as handle:
+    with Path(file).open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue  # A concurrently written final line may be incomplete.
+            if not isinstance(entry, dict):
+                continue
             if entry.get("type") == "session":
-                cwd = entry.get("cwd") or cwd
-            elif entry.get("id"):
+                raw_cwd = entry.get("cwd")
+                if isinstance(raw_cwd, str) and raw_cwd:
+                    cwd = raw_cwd
+            elif isinstance(entry.get("id"), str) and entry["id"]:
                 entries.append(entry)
     index = {entry["id"]: entry for entry in entries}
     branch, visited = [], set()
@@ -163,17 +190,31 @@ def present(entries, cwd, active_compactions=()):
     messages, tree = [], []
     call_rows, subagents, compactions = {}, [], {}
     previous_assistant = None
-    omissions = {e['targetId'] for e in entries if e.get('type') == 'context_edit' and e.get('replacement') is None}
-    results = {e["message"].get("toolCallId"): e["message"] for e in entries if e.get("type") == "message" and e.get("message", {}).get("role") == "toolResult"}
-    deliveries = [e["data"] for e in entries if e.get("type") == "custom" and e.get("customType") == "umeko-chatbox" and isinstance(e.get("data"), dict) and e["data"].get("version") == 1 and isinstance(e["data"].get("toolCallId"), str) and isinstance(e["data"].get("items"), list)]
+    valid_entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
+    omissions = {
+        e["targetId"] for e in valid_entries
+        if e.get("type") == "context_edit" and e.get("replacement") is None and isinstance(e.get("targetId"), str)
+    }
+    results = {
+        msg.get("toolCallId"): msg
+        for e in valid_entries
+        if e.get("type") == "message" and isinstance((msg := e.get("message")), dict)
+        and msg.get("role") == "toolResult" and isinstance(msg.get("toolCallId"), str)
+    }
+    deliveries = [
+        e["data"] for e in valid_entries
+        if e.get("type") == "custom" and e.get("customType") == "umeko-chatbox"
+        and isinstance(e.get("data"), dict) and e["data"].get("version") == 1
+        and isinstance(e["data"].get("toolCallId"), str) and isinstance(e["data"].get("items"), list)
+    ]
     continuations = {
         data["toolCallId"]: data["subagentId"].removeprefix("subagent:")
-        for e in entries if e.get("type") == "custom" and e.get("customType") == "umeko-subagent-link"
+        for e in valid_entries if e.get("type") == "custom" and e.get("customType") == "umeko-subagent-link"
         and isinstance(data := e.get("data"), dict) and data.get("version") == 1
         and isinstance(data.get("toolCallId"), str) and isinstance(data.get("subagentId"), str)
         and data["subagentId"].startswith("subagent:")
     }
-    for entry in entries:
+    for entry in valid_entries:
         wake = scheduled_wake_view(entry)
         if wake:
             messages.append(wake)
@@ -201,16 +242,22 @@ def present(entries, cwd, active_compactions=()):
                 if isinstance(tool, dict) and tool.get("name") == "subagent" and isinstance(tool.get("id"), str) and isinstance(tool.get("subagent"), dict):
                     subagents.append((data, previous_assistant))
             continue
-        message = entry.get("message", {})
+        raw_message = entry.get("message")
+        message = raw_message if isinstance(raw_message, dict) else {}
         if entry['id'] in omissions and message.get('role') == 'assistant' and message.get('stopReason') == 'error':
             continue
         content = message.get("content", "")
         text = content_text(content)
         thinking = content_thinking(content)
-        text = text or ("" if message.get("stopReason") == "aborted" else message.get("errorMessage", ""))
-        role = message.get("role", "")
+        raw_error = message.get("errorMessage", "")
+        error_text = raw_error if isinstance(raw_error, str) else ("" if raw_error is None else str(raw_error))
+        text = text or ("" if message.get("stopReason") == "aborted" else error_text)
+        raw_role = message.get("role", "")
+        role = raw_role if isinstance(raw_role, str) else ""
         if role == "bashExecution":
-            command, output = message.get("command", ""), message.get("output", "")
+            raw_cmd, raw_out = message.get("command", ""), message.get("output", "")
+            command = raw_cmd if isinstance(raw_cmd, str) else str(raw_cmd or "")
+            output = raw_out if isinstance(raw_out, str) else str(raw_out or "")
             identifier = entry["id"]
             status = "interrupted" if message.get("cancelled") else "done" if message.get("exitCode") == 0 else "error"
             tree.append({"id": identifier, "role": role, "text": command[:80]})
@@ -220,13 +267,19 @@ def present(entries, cwd, active_compactions=()):
                                         "path": "", "state": status, "result": output[:8192]}]})
             continue
         tree.append({"id": entry["id"], "role": role, "text": text[:80]})
-        calls = [block for block in content if isinstance(block, dict) and block.get("type") == "toolCall"] if isinstance(content, list) else []
+        calls = [
+            block for block in content
+            if isinstance(block, dict) and block.get("type") == "toolCall"
+            and isinstance(block.get("id"), str) and block["id"]
+            and isinstance(block.get("name"), str) and block["name"]
+        ] if isinstance(content, list) else []
         if role in ("user", "assistant") and (text or thinking or calls):
-            row = {"role": role, "text": text, "error": message.get("stopReason") != "aborted" and bool(message.get("errorMessage")), "entryId": entry["id"], "timestamp": message.get("timestamp") or entry.get("timestamp")}
+            row = {"role": role, "text": text, "error": message.get("stopReason") != "aborted" and bool(error_text), "entryId": entry["id"], "timestamp": message.get("timestamp") or entry.get("timestamp")}
             if role == "assistant":
-                row["stopReason"] = message.get("stopReason", "")
+                stop_reason = message.get("stopReason", "")
+                row["stopReason"] = stop_reason if isinstance(stop_reason, str) else ""
                 if row["error"]:
-                    row["errorMessage"] = message["errorMessage"]
+                    row["errorMessage"] = error_text
             if thinking:
                 row["thinking"] = thinking
             if calls:

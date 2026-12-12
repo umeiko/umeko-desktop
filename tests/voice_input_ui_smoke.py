@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from app.integration import Completion
@@ -140,15 +140,20 @@ def main():
             microphone = find(window, "voiceInputArea")
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              microphone.mapToScene(microphone.boundingRect().center()).toPoint())
-            deploy = find(window, "draftVoiceSetup")
+            deploy = find(window, "openVoiceSetup")
             until(deploy.isVisible)
             snap(window, ART_DIR / "umeko_voice_setup_popup.png")
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              deploy.mapToScene(deploy.boundingRect().center()).toPoint())
+            dialog = window.findChild(QObject, "localCapabilitiesDialog")
+            assert dialog is not None
+            until(lambda: dialog.property("opened"))
+            assert dialog.property("packageId") == "speech-input"
             draft = prompt.property("text")
-            assert "原有草稿" not in draft
-            assert "localCapabilities.installProvider" in draft and "speech-input" in draft
-            assert "jobs.get" in draft and "generation.get" in draft
+            assert draft == "原有草稿"
+            snap(window, ART_DIR / "umeko_voice_setup_capabilities.png")
+            assert QMetaObject.invokeMethod(dialog, "close")
+            until(lambda: not dialog.property("visible"))
             assert not deploy.isVisible() and not backend.voiceInput.active and not backend.busy
             backend.sideChat.open()
             side_pane = find(window, "webPane")

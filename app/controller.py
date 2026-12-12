@@ -539,8 +539,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._collapsed_projects = set()
         self._show_archived = False
         for session in self._sessions:
-            if session.get("workspace") and not session.get("cowork"):
-                self._ensure_project(session["workspace"])
+            if not isinstance(session, dict):
+                continue
+            workspace = session.get("workspace")
+            if isinstance(workspace, str) and workspace and not session.get("cowork"):
+                self._ensure_project(workspace)
         self._kernel_busy = False
         self._last_send_error = ""
         self._latest = ""
@@ -1264,19 +1267,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=chatChanged)
     def sessions(self):
-        return [{"id": s["id"], "title": s["title"]} for s in self._sessions]
+        return [{"id": s["id"], "title": s.get("title", "")} for s in self._sessions if isinstance(s, dict) and s.get("id")]
 
     def _ensure_project(self, path, reopen=False):
-        resolved = str(Path(path).expanduser().resolve())
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path or "\0" in path:
+            return None
+        try:
+            resolved = str(Path(path).expanduser().resolve())
+        except (OSError, ValueError, RuntimeError):
+            resolved = path
         key = os.path.normcase(resolved)
         self._project_workspace_keys[path] = key
         self._project_workspace_keys[resolved] = key
-        project_id = hashlib.sha256(key.encode()).hexdigest()[:16]
+        project_id = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16]
         if project_id in self.store.data["removedProjects"]:
             if not reopen:
                 return None
             self.store.data["removedProjects"].remove(project_id)
-        project = next((p for p in self.store.data["projects"] if os.path.normcase(p["path"]) == key), None)
+        project = next(
+            (p for p in self.store.data["projects"]
+             if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.normcase(p["path"]) == key),
+            None,
+        )
         if not project:
             project = {"id": project_id, "name": Path(resolved).name or resolved, "path": resolved}
             self.store.data["projects"].append(project)
@@ -1300,9 +1314,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._project_model
 
     def _project_workspace_key(self, path):
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path:
+            return ''
         key = self._project_workspace_keys.get(path)
         if key is None:
-            key = os.path.normcase(str(Path(path).expanduser().resolve()))
+            try:
+                resolved = str(Path(path).expanduser().resolve())
+            except (OSError, ValueError, RuntimeError):
+                resolved = path
+            key = os.path.normcase(resolved)
             if len(self._project_workspace_keys) >= 1024:
                 self._project_workspace_keys.clear()
             self._project_workspace_keys[path] = key
@@ -1310,21 +1332,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _project_rows(self):
         rows, grouped = [], set()
-        metadata = self.store.data["sessionMeta"]
+        raw_metadata = self.store.data.get("sessionMeta")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         visible_sessions = []
         by_workspace = {}
-        projects_by_key = {os.path.normcase(p['path']): p for p in self.store.data['projects']}
+        valid_projects = [p for p in self.store.data.get("projects", []) if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]]
+        projects_by_key = {os.path.normcase(p['path']): p for p in valid_projects}
         for session in self._sessions:
+            if not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"]:
+                continue
             if session.get("cowork"):
                 continue
             workspace = session.get("workspace", "")
-            if workspace:
+            if isinstance(workspace, str) and workspace:
                 key = self._project_workspace_key(workspace)
             else:
+                workspace = ''
                 key = ''
-            meta = metadata.get(session["id"], {})
+            raw_meta = metadata.get(session["id"])
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
             project = projects_by_key.get(key, {})
-            removed = bool(key and hashlib.sha256(key.encode()).hexdigest()[:16] in self.store.data['removedProjects'])
+            removed = bool(key and hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16] in self.store.data['removedProjects'])
             archived = bool(meta.get('archived') or project.get('archived') or removed)
             if archived == self._show_archived:
                 item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', '')}
@@ -1332,11 +1360,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if workspace:
                     by_workspace.setdefault(key, []).append(item)
         visible_sessions.sort(key=lambda s: not s["pinned"])
+        def _sidebar_order(session_id):
+            entry = metadata.get(session_id)
+            order = entry.get("sidebarOrder", -1) if isinstance(entry, dict) else -1
+            return order if type(order) in (int, float) else -1
         for children in by_workspace.values():
             # Unranked (including newly created) sessions retain catalog order
             # above manually ordered peers within their pin group.
-            children.sort(key=lambda s: (not s["pinned"], metadata.get(s["id"], {}).get("sidebarOrder", -1)))
-        for project in sorted(self.store.data["projects"], key=lambda p: not p.get("pinned", False)):
+            children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
+        for project in sorted(valid_projects, key=lambda p: not p.get("pinned", False)):
             if project.get('archived') and not self._show_archived:
                 continue
             children = by_workspace.get(os.path.normcase(project["path"]), [])

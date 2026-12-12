@@ -723,15 +723,25 @@ class TranscriptRepository:
                                 source.seek(at)
                                 break
                             continue
+                        if not isinstance(entry, dict):
+                            continue
                         parsed += 1
                         if entry.get('type') == 'session':
-                            cwd = entry.get('cwd') or cwd
-                        elif entry.get('id'):
-                            message = entry.get('message') or {}
+                            raw_cwd = entry.get('cwd')
+                            if isinstance(raw_cwd, str) and raw_cwd:
+                                cwd = raw_cwd
+                        elif isinstance(entry.get('id'), str) and entry['id']:
+                            raw_msg = entry.get('message')
+                            message = raw_msg if isinstance(raw_msg, dict) else {}
                             content = message.get('content', '')
-                            role = message.get('role', '')
+                            raw_role = message.get('role', '')
+                            role = raw_role if isinstance(raw_role, str) else ''
                             text, thinking = content_text(content), content_thinking(content)
-                            text = text or ('' if message.get('stopReason') == 'aborted' else message.get('errorMessage', ''))
+                            raw_stop = message.get('stopReason', '')
+                            stop_reason = raw_stop if isinstance(raw_stop, str) else ''
+                            raw_err = message.get('errorMessage', '')
+                            error_message = raw_err if isinstance(raw_err, str) else ('' if raw_err is None else str(raw_err))
+                            text = text or ('' if stop_reason == 'aborted' else error_message)
                             wake = scheduled_wake_view(entry)
                             if wake:
                                 role, text = 'user', wake['text']
@@ -746,16 +756,23 @@ class TranscriptRepository:
                             if role == 'user':
                                 title, attachments = split_attachments(text)
                                 title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
-                            data = entry.get('data') or {}
-                            tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') and isinstance(data, dict) else ''
+                            raw_data = entry.get('data')
+                            data = raw_data if isinstance(raw_data, dict) else {}
+                            raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
+                            tool = raw_tool if isinstance(raw_tool, str) else ''
                             if receipt and data.get('version') == 2:
                                 tool = 'umeko-compaction:' + data['eventId']
                                 compaction_events.add(tool)
-                            if entry.get('customType') == 'umeko-subagent' and isinstance(data, dict) and data.get('ownerEntryId'):
+                            if entry.get('customType') == 'umeko-subagent' and isinstance(data.get('ownerEntryId'), str) and data['ownerEntryId']:
                                 subagent_owners.add(data['ownerEntryId'])
-                            omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
+                            raw_omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
+                            omitted = raw_omitted if isinstance(raw_omitted, str) else ''
+                            raw_parent = entry.get('parentId')
+                            parent_id = raw_parent if isinstance(raw_parent, str) else None
+                            raw_kind = entry.get('type', '')
+                            entry_kind = 'operation' if vision else (raw_kind if isinstance(raw_kind, str) else '')
                             db.execute('INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                       (entry['id'], entry.get('parentId'), at, len(line), 'operation' if vision else entry.get('type', ''), role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), message.get('stopReason', ''), int(bool(message.get('errorMessage'))), title))
+                                       (entry['id'], parent_id, at, len(line), entry_kind, role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), stop_reason, int(bool(error_message)), title))
                             latest = entry['id']
                     offset = source.tell()
                     source.seek(max(0, offset - 4096))
@@ -881,7 +898,10 @@ class TranscriptRepository:
                 dep_slices = []
                 dep_seen = set(prefetched)
                 for entry in compact_native:
-                    content = entry.get('message', {}).get('content', [])
+                    if not isinstance(entry, dict):
+                        continue
+                    msg = entry.get('message')
+                    content = msg.get('content', []) if isinstance(msg, dict) else []
                     if isinstance(content, list):
                         for c in content:
                             if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str):
@@ -922,9 +942,12 @@ class TranscriptRepository:
                     return
                 calls = []
                 for entry in group:
-                    content = entry.get('message', {}).get('content', [])
+                    if not isinstance(entry, dict):
+                        continue
+                    msg = entry.get('message')
+                    content = msg.get('content', []) if isinstance(msg, dict) else []
                     if isinstance(content, list):
-                        calls.extend(c['id'] for c in content if isinstance(c, dict) and c.get('type') == 'toolCall')
+                        calls.extend(c['id'] for c in content if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str))
                 dependencies = []
                 for entry in group:
                     receipt = compaction_view(entry)

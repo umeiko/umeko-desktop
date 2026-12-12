@@ -67,32 +67,34 @@ class PackageChangesTests(unittest.TestCase):
         bash = shutil.which('bash') if os.name != 'nt' else str(Path(shutil.which('git')).parents[1]/'bin/bash.exe') if shutil.which('git') else ''
         if not bash or not Path(bash).is_file():self.skipTest('Bash is unavailable')
         workflow=(ROOT/'.github/workflows/build.yml').read_text(encoding='utf-8')
-        step=workflow.split('      - name: Python unit tests\n',1)[1].split('\n  windows-path-checks:',1)[0]
-        block=textwrap.dedent(step.split('        run: |\n',1)[1])
-        orchestration=block.split('export -f unit_tests',1)[1]
+        self.assertIn('needs: [checks-runtime, checks-unit, checks-ui]', workflow)
+        self.assertIn('bash scripts/ci-with-keyring.bash .venv/bin/python scripts/ci-unit-tests.py --jobs "$(nproc)"', workflow)
+        self.assertIn('bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/4" --jobs 2', workflow)
+        keyring_helper=(ROOT/'scripts/ci-with-keyring.bash').read_text(encoding='utf-8')
         runner=(ROOT/'scripts/ci-ui-smokes.bash').read_text(encoding='utf-8')
-        smoke_names=('fixture_first_ui_smoke.py','fixture_second_ui_smoke.py')
+        smoke_names=('fixture_first_ui_smoke.py','fixture_second_ui_smoke.py','fixture_third_ui_smoke.py')
         before,after=runner.split('smokes=(\n',1)
         _,after=after.split('\n)',1)
         runner=before+'smokes=(\n'+''.join('  tests/'+name+'\n' for name in smoke_names)+')'+after
         fixture='''
 set -e
 export RUNNER_TEMP="$(pwd -P)"
-dbus-run-session() { if [[ "$1" == -- ]]; then shift; fi; export DBUS_SESSION_BUS_ADDRESS="fixture:$BASHPID"; "$@"; }
-gnome-keyring-daemon() { cat >/dev/null; }
+dbus-run-session() { if [[ "$1" == -- ]]; then shift; fi; export DBUS_SESSION_BUS_ADDRESS="fixture:${BASHPID:-$$}"; "$@"; }
+gnome-keyring-daemon() { cat >/dev/null; printf 'GNOME_KEYRING_CONTROL=fixture-ctl\\n'; }
 flock() { :; }
 # Validate every recursive cleanup target against this disposable workspace.
 rm() {
   target="$(realpath -- "${@: -1}")"
   case "$target" in "$RUNNER_TEMP"/umeko-ci.*|"$RUNNER_TEMP"/umeko-ui.*) command rm "$@";; *) return 77;; esac
 }
-unit_tests() { printf '%s\\n%s\\n' "$XDG_DATA_HOME" "$DBUS_SESSION_BUS_ADDRESS" > unit.env; return "$UNIT_STATUS"; }
+unit_tests() { printf '%s\\n%s\\n%s\\n' "$XDG_DATA_HOME" "$DBUS_SESSION_BUS_ADDRESS" "$GNOME_KEYRING_CONTROL" > unit.env; return "$UNIT_STATUS"; }
 export -f unit_tests dbus-run-session gnome-keyring-daemon flock rm
 '''
         for unit,ui in ((0,0),(1,0),(0,1),(1,1)):
             with self.subTest(unit=unit,ui=ui), tempfile.TemporaryDirectory(prefix='umeko-ci-workers-') as temporary:
                 root=Path(temporary).resolve()
                 (root/'scripts').mkdir()
+                (root/'scripts/ci-with-keyring.bash').write_text(keyring_helper,encoding='utf-8',newline='\n')
                 (root/'scripts/ci-ui-smokes.bash').write_text(runner,encoding='utf-8',newline='\n')
                 python=root/'.venv/bin/python';python.parent.mkdir(parents=True)
                 python.write_text('#!/usr/bin/env bash\n'
@@ -102,22 +104,55 @@ export -f unit_tests dbus-run-session gnome-keyring-daemon flock rm
                     '"$UMEKO_DATA_DIR" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" > "${1##*/}.env"\n'
                     'exit "$UI_STATUS"\n',encoding='utf-8',newline='\n')
                 python.chmod(0o755)
-                result=subprocess.run([bash,'-c',fixture+orchestration],cwd=root,
-                    env=dict(os.environ,UNIT_STATUS=str(unit),UI_STATUS=str(ui)),
+                unit_res=subprocess.run([bash,'-c',fixture+'bash scripts/ci-with-keyring.bash bash -ec "unit_tests"'],cwd=root,
+                    env=dict(os.environ,UNIT_STATUS=str(unit)),
                     capture_output=True,text=True,timeout=20,
                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                self.assertEqual(result.returncode,1 if unit or ui else 0,result.stdout+result.stderr)
+                self.assertEqual(unit_res.returncode,unit,unit_res.stdout+unit_res.stderr)
+                ui_statuses=[]
+                for shard in (1,2,3):
+                    res=subprocess.run([bash,'-c',fixture+f'bash scripts/ci-ui-smokes.bash --shard {shard}/3 --jobs 2'],cwd=root,
+                        env=dict(os.environ,UI_STATUS=str(ui)),
+                        capture_output=True,text=True,timeout=20,
+                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    ui_statuses.append(res.returncode)
+                self.assertEqual(ui_statuses,[1 if ui else 0]*3)
                 first=(root/'unit.env').read_text().splitlines()
+                self.assertEqual(first[2],'fixture-ctl')
                 workers=[(root/(name+'.env')).read_text().splitlines() for name in smoke_names]
-                self.assertEqual(len({first[0],*(worker[0] for worker in workers)}),3)
-                self.assertEqual(len({first[1],*(worker[1] for worker in workers)}),3)
-                self.assertNotEqual(workers[0][2],workers[1][2])
+                self.assertEqual(len({first[0],*(worker[0] for worker in workers)}),4)
+                self.assertEqual(len({first[1],*(worker[1] for worker in workers)}),4)
+                self.assertEqual(len({worker[2] for worker in workers}),3)
                 for worker in workers:
                     profile=worker[0].rsplit('/',1)[0]
                     self.assertEqual(worker[2:],[profile+'/agent',profile+'/profile',profile+'/run',profile+'/config',profile+'/cache'])
                 self.assertFalse(list(root.glob('umeko-ci.*')))
                 self.assertFalse(list(root.glob('umeko-ui.*')))
                 results=list((root/'build').glob('ui-smokes.*/*.result'))
-                self.assertEqual(len(results),2)
+                self.assertEqual(len(results),3)
                 for path in results:
                     self.assertEqual(path.read_text().strip().split('\t')[2],str(ui))
+
+    def test_windows_sandbox_cache_validates_fingerprint_and_digests(self):
+        sandbox_spec = importlib.util.spec_from_file_location('build_windows_sandbox', ROOT/'scripts/build-windows-sandbox.py')
+        sandbox_mod = importlib.util.module_from_spec(sandbox_spec)
+        sandbox_spec.loader.exec_module(sandbox_mod)
+        fingerprint = sandbox_mod.input_fingerprint(ROOT)
+        self.assertEqual(len(fingerprint), 64)
+        with tempfile.TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            built = temp / 'built'
+            cache = temp / 'cache'
+            restored = temp / 'restored'
+            built.mkdir()
+            for name in sandbox_mod.OUTPUT_FILES:
+                (built / name).write_bytes(f'fixture-{name}'.encode('utf-8'))
+            self.assertFalse(sandbox_mod.restore_cached(cache, restored, fingerprint))
+            sandbox_mod.store_cached(cache, built, fingerprint)
+            self.assertTrue(sandbox_mod.restore_cached(cache, restored, fingerprint))
+            for name in sandbox_mod.OUTPUT_FILES:
+                self.assertEqual((restored / name).read_bytes(), (built / name).read_bytes())
+            # Reject mismatched fingerprint or corrupted cached file.
+            self.assertFalse(sandbox_mod.restore_cached(cache, temp / 'wrong-fp', '0' * 64))
+            (cache / sandbox_mod.OUTPUT_FILES[0]).write_bytes(b'corrupted')
+            self.assertFalse(sandbox_mod.restore_cached(cache, temp / 'corrupted', fingerprint))

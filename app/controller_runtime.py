@@ -177,19 +177,30 @@ class PiControllerMixin:
         self._desktop_plugins.sessionChanged.emit()
 
     def _merge_native_sessions(self, native):
-        native = [row for row in native if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-        existing = {session["id"]: session for session in self._sessions}
-        known_projects = {os.path.normcase(project['path']) for project in self.store.data['projects']}
+        native = [
+            row for row in (native if isinstance(native, list) else ())
+            if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+            and row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending
+        ]
+        existing = {session["id"]: session for session in self._sessions if isinstance(session, dict) and session.get("id")}
+        known_projects = {
+            os.path.normcase(project['path'])
+            for project in self.store.data.get('projects', [])
+            if isinstance(project, dict) and isinstance(project.get('path'), str) and project['path']
+        }
         for session in native:
             session_id = session['id']
             previous = existing.get(session_id)
             previous_workspace = previous.get('workspace') if previous is not None else None
             workspace = session.get('workspace')
+            if not isinstance(workspace, str) or '\0' in workspace:
+                workspace = ''
+                session = {**session, 'workspace': ''}
             if self._ungrouped_import(session_id, workspace, previous_workspace):
                 session = {**session, 'workspace': ''}
             elif workspace:
                 key = self._project_workspace_key(workspace)
-                if key not in known_projects:
+                if key and key not in known_projects:
                     self._ensure_project(workspace)
                     known_projects.add(key)
             if previous is not None:
