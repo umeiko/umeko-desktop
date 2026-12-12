@@ -437,17 +437,23 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
-    # Long 80-grapheme assistant speech must render completely with zero ellipsis
-    # truncation and expand window headroom upward without moving the pet.
-    pet.ui('configure', {'size': 192}); QTest.qWait(80)
+    # Exercise a tall bubble and soft wrapping without assuming how many
+    # Chinese glyphs fit per line with the runner's fallback font.
+    interval = pet.config['speechIntervalMs']
+    pet.ui('configure', {'size': 192, 'speechIntervalMs': 50}); QTest.qWait(80)
     base_y, base_h = window.y(), window.height()
-    long_reply = '我已经帮你把所有相关模块、接口参数和历史日志都完整排查了一遍，目前核心功能运行正常，只剩最后一项缓存开关需要你确认，接下来我会按步骤分条把具体改动发给你！'
+    reply_lines = [
+        '我已经帮你把所有相关模块、接口参数和历史日志都完整排查了一遍，目前核心功能运行正常，只剩最后一项缓存开关需要你确认。',
+        '一、检查', '二、构建', '三、测试', '四、确认', '五、交付', '六、收尾',
+    ]
+    long_reply = '\n'.join(reply_lines)
     pet.assistantSpeech.emit(long_reply)
     speech_text = window.findChild(QObject, 'desktopPetSpeechText')
-    wait(lambda: window.property('revealedCaption') == long_reply, 'Long reply did not finish revealing')
+    wait(lambda: speech_text.property('text') == long_reply, 'Long reply did not finish rendering')
     QTest.qWait(60)
     assert not speech_text.property('truncated'), 'Speech bubble truncated long text with ellipsis'
-    assert speech_text.property('lineCount') > 4, f'Expected >4 wrapped lines, got {speech_text.property("lineCount")}'
+    assert speech_text.property('lineCount') > len(reply_lines), 'Long first line did not wrap'
+    assert speech_text.y() + speech_text.property('contentHeight') <= bubble.height(), 'Rendered text extends beyond the bubble'
     assert bubble.y() >= 4 and bubble.y() + bubble.height() <= window.height(), 'Long speech bubble clipped'
     picture_top = loader.y() + loader.height() - animation.property('paintedHeight') * (1 - pet.state['contentTop'])
     assert 0 <= picture_top - (bubble.y() + bubble.height()) <= 24, 'Long speech bubble overlapped or detached from pet'
@@ -456,6 +462,7 @@ try:
     pet.assistantSpeech.emit('')
     wait(lambda: not bubble.property('visible') and window.height() == base_h, 'Window did not restore base height')
     assert window.y() == base_y, f'Window Y drifted after clearing long bubble: {window.y()} vs {base_y}'
+    pet.ui('configure', {'speechIntervalMs': interval})
     original=(window.x(),window.y())
     QCursor.setPos(window.mapToGlobal(point))
     QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,point)
