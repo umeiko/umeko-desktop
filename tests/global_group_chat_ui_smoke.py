@@ -124,12 +124,12 @@ def run(directory):
         assert find("groupChatPicker") is None
         composer = find("groupChatComposer")
         assert composer.property("text") == ""
+        # No previous message and no explicit @ -> defaults to @所有人 (all) and Send is enabled.
         assert evaluate("groupChat", "selectedMention.id") == "all"
+        assert evaluate("groupChat", "usingDefaultRecipients") is True
+        assert find("groupChatDefaultMentionHint").isVisible()
         composer.setProperty("text", "hello")
         assert find("groupChatSend").isEnabled()
-        click("groupChatClearMention")
-        assert composer.property("text") == "hello"
-        assert not find("groupChatSend").isEnabled()
         click("groupChatComposer")
         composer.setProperty("text", "@")
         composer.setProperty("cursorPosition", 1)
@@ -141,31 +141,40 @@ def run(directory):
         evaluate("groupChat", "showSuggestions()")
         assert evaluate("groupChat", "mentionIndex") == 1, "Refreshing members reset the highlighted member"
         QTest.keyClick(window, Qt.Key_Return)
-        wait(lambda: evaluate("groupChat", "selectedMention?.id") == direct, "Keyboard selection did not set mention")
+        wait(lambda: evaluate("groupChat", "explicitMentionIds.length") == 1
+             and evaluate("groupChat", "selectedMention?.id") == direct, "Keyboard selection did not insert inline mention")
+        assert composer.property("text") == "@研发甲 "
+        click("groupChatClearMention")
         assert composer.property("text") == ""
-        click("groupChatMentionChip")
-        QTest.keyClick(window, Qt.Key_Home)
-        QTest.keyClick(window, Qt.Key_Left)
-        assert composer.property("cursorPosition") == 0
+        assert evaluate("groupChat", "usingDefaultRecipients") is True
+        assert evaluate("groupChat", "selectedMention.id") == "all"
+        # IME composing must not open the mention popup.
         QCoreApplication.sendEvent(window, QInputMethodEvent("d", []))
         assert composer.property("inputMethodComposing")
-        assert evaluate("groupChat", "selectedMention.id") == direct
         assert not find("groupChatMentionPopup").property("opened")
         commit = QInputMethodEvent()
         commit.setCommitString("的")
         QCoreApplication.sendEvent(window, commit)
         assert composer.property("text") == "的"
-        QTest.keyClick(window, Qt.Key_Home)
-        QTest.keyClick(window, Qt.Key_Backspace)
-        assert not find("groupChatMentionChip").isVisible()
-        assert composer.property("text") == "的"
-        assert not find("groupChatSend").isEnabled()
+        # Inline @ anywhere in the sentence AND mentioning multiple members.
         composer.setProperty("text", "Please @研 review")
         composer.setProperty("cursorPosition", len("Please @研"))
         wait(lambda: find("groupChatMentionPopup").property("opened"), "Filtered suggestions did not open")
         QTest.keyClick(window, Qt.Key_Return)
         assert evaluate("groupChat", "selectedMention.id") == direct
-        assert composer.property("text") == "Please  review"
+        assert composer.property("text") == "Please @研发甲 review"
+        composer.setProperty("text", "Please @研发甲 and @复 review")
+        composer.setProperty("cursorPosition", len("Please @研发甲 and @复"))
+        wait(lambda: find("groupChatMentionPopup").property("opened"), "Second inline mention popup did not open")
+        QTest.keyClick(window, Qt.Key_Return)
+        assert composer.property("text") == "Please @研发甲 and @复核乙 review"
+        assert evaluate("groupChat", "effectiveRecipientIds.length") == 2
+        assert evaluate("groupChat", "effectiveRecipientIds[0]") == direct
+        assert evaluate("groupChat", "effectiveRecipientIds[1]") == relay
+        # Removing the second mention chip leaves only direct.
+        click("groupChatClearMention_" + relay)
+        assert evaluate("groupChat", "effectiveRecipientIds.length") == 1
+        assert evaluate("groupChat", "selectedMention.id") == direct
         source = directory / "notes.txt"
         source.write_text("group-chat attachment", encoding="utf-8")
         mime = QMimeData()
@@ -191,7 +200,7 @@ def run(directory):
         app.clipboard().setText("native text paste")
         QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
         assert composer.property("text") == "native text paste"
-        composer.setProperty("text", "Please review")
+        composer.setProperty("text", "@研发甲 Please review")
         click("groupChatSend")
         wait(lambda: len(service.outbox) == 1, "Direct group send did not queue")
         item = next(iter(service.outbox.values()))
@@ -238,6 +247,16 @@ def run(directory):
         QTest.keyClick(window, Qt.Key_C, Qt.ControlModifier)
         assert app.clipboard().text() == "handoff"
         assert composer.property("text") == "draft"
+        # Right-click while selected copies the selection; double-click selects all.
+        app.clipboard().setText("unchanged-2")
+        click(original_bubble, Qt.RightButton)
+        wait_menu("groupChatMessageMenu")
+        click("groupChatCopySelection")
+        assert app.clipboard().text() == "handoff"
+        body.deselect()
+        QTest.qWait(30)
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, character_point(5))
+        wait(lambda: body.property("selectedText") == "进度 handoff 完成", "Double-click did not select entire group message")
         click(original_bubble, Qt.RightButton)
         wait_menu("groupChatMessageMenu")
         click("groupChatCopyMessage")
@@ -247,15 +266,18 @@ def run(directory):
         click("groupChatQuoteMessage")
         assert evaluate("groupChat", "selectedMention.id") == direct
         assert find("groupChatDraftQuote").isVisible()
-        assert composer.property("text") == "draft"
+        assert "@研发甲" in composer.property("text") and "draft" in composer.property("text")
         assert composer.hasActiveFocus()
         click("groupChatClearQuote")
         assert not find("groupChatDraftQuote").isVisible()
-        assert composer.property("text") == "draft"
+        assert "draft" in composer.property("text")
         click(original_bubble, Qt.RightButton)
         wait_menu("groupChatMessageMenu")
         click("groupChatQuoteMessage")
         composer.setProperty("text", "I saw that")
+        # Sending without explicit @ automatically inherits previous message's @ target (direct).
+        assert evaluate("groupChat", "usingDefaultRecipients") is True
+        assert evaluate("groupChat", "selectedMention.id") == direct
         click("groupChatSend")
         wait(lambda: len(service.outbox) == 1, "Quoted reply did not reach the agent inbox")
         quoted = next(iter(service.outbox.values()))
@@ -292,7 +314,8 @@ def run(directory):
         assert window.contentItem().boundingRect().contains(poke_action.mapRectToScene(poke_action.boundingRect()))
         click("groupChatMentionAgent")
         assert evaluate("groupChat", "selectedMention.id") == direct
-        assert composer.property("text") == "draft"
+        assert "@研发甲" in composer.property("text") and "draft" in composer.property("text")
+        composer.setProperty("text", "")
         click("groupChatAvatar_" + direct, Qt.RightButton)
         QTest.keyClick(window, Qt.Key_Escape)
         wait(lambda: not find("groupChatAvatarMenu").property("opened"), "Escape did not dismiss the shared menu")
@@ -322,8 +345,24 @@ def run(directory):
             assert command["notification"]["data"]["text"] == "user 拍了拍你"
         history = service.handle("groupChatHistory", {})
         assert [row["text"] for row in history["messages"]] == [
-            "Please review", "进度 handoff 完成", "no cascade", "I saw that", "queue while busy", "user 拍了拍你"]
+            "@研发甲 Please review", "进度 handoff 完成", "no cascade", "I saw that", "queue while busy", "user 拍了拍你"]
         assert history["messages"][3]["quote"] == quoted["data"]["quote"]
+        # Multi-mention delivery and follow-up inheriting both recipients.
+        service.outbox.clear()
+        composer.setProperty("text", "请 @研发甲 和 @复核乙 一起处理")
+        click("groupChatSend")
+        wait(lambda: len(service.outbox) == 2, "Multi-mention send did not queue both targets")
+        assert {item["target"] for item in service.outbox.values()} == {direct, relay}
+        service.outbox.clear()
+        wait(lambda: not evaluate("groupChat", "sending") and composer.property("text") == "", "Multi-mention send did not finish")
+        wait(lambda: evaluate("groupChat", "effectiveRecipientIds.length") == 2, "Default fallback did not inherit both previous targets")
+        composer.setProperty("text", "补充一条无@追问")
+        click("groupChatSend")
+        wait(lambda: len(service.outbox) == 2, "Follow-up without @ did not inherit both previous targets")
+        assert {item["target"] for item in service.outbox.values()} == {direct, relay}
+        service.outbox.clear()
+        wait(lambda: not evaluate("groupChat", "sending") and composer.property("text") == "", "Follow-up send did not finish")
+        history = service.handle("groupChatHistory", {})
         record.busy = False
 
         click("groupChatDetailsButton")

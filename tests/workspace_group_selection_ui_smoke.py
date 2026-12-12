@@ -68,19 +68,56 @@ def run(profile):
         assert body.property("selectedText") == word
         assert app.clipboard().text() == word
         assert not visible(f'groupChatMessageText_{neighbor["id"]}').property("selectedText")
-        click(f'groupChatBubble_{message["id"]}', Qt.RightButton)
-        menu = window.findChild(QObject, "groupChatMessageMenu")
-        for _ in range(100):
-            if menu.property("opened") and not menu.property("animating"):
+
+        def open_bubble_menu():
+            click(f'groupChatBubble_{message["id"]}', Qt.RightButton)
+            menu = window.findChild(QObject, "groupChatMessageMenu")
+            for _ in range(100):
+                if menu.property("opened") and not menu.property("animating"):
+                    return menu
+                QTest.qWait(20)
+            raise AssertionError("groupChatMessageMenu did not open")
+
+        # Right-click while partial text is selected -> copy selection copies only the selected span.
+        app.clipboard().setText("untouched-2")
+        open_bubble_menu()
+        assert visible("groupChatCopySelection").isVisible()
+        click("groupChatCopySelection")
+        assert app.clipboard().text() == word
+
+        # Double-click selects the entire message body, and right-click menu can copy it.
+        body.deselect()
+        QTest.qWait(30)
+        assert not body.property("selectedText")
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, point(prefix + word[:2]))
+        for _ in range(50):
+            if body.property("selectedText") == message["text"]:
                 break
             QTest.qWait(20)
+        assert body.property("selectedText") == message["text"], f"Double-click selected: {body.property('selectedText')!r}"
+        app.clipboard().setText("untouched-3")
+        open_bubble_menu()
+        click("groupChatCopySelection")
+        assert app.clipboard().text() == message["text"]
+
+        # Right-click copy full message and select-all menu action also work cleanly.
+        body.deselect()
+        QTest.qWait(30)
+        open_bubble_menu()
+        click("groupChatSelectAllMessage")
+        for _ in range(50):
+            if body.property("selectedText") == message["text"]:
+                break
+            QTest.qWait(20)
+        assert body.property("selectedText") == message["text"]
+        open_bubble_menu()
         click("groupChatCopyMessage")
         assert app.clipboard().text() == message["text"]
         click("groupChatComposer")
         for key in "normal draft":
             QTest.keyClick(window, key)
         assert visible("groupChatComposer").property("text") == "normal draft"
-        print("WORKSPACE_GROUP_SELECTION_OK: partial copy, adjacent message, full copy and composer")
+        print("WORKSPACE_GROUP_SELECTION_OK: partial copy, double-click select all, selection menu, full copy and composer")
     finally:
         app.clipboard().clear()
         backend.close()

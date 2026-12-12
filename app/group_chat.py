@@ -115,9 +115,35 @@ class GroupChat(QObject):
         self.bus.changed(persist=False)
         return {'cleared': True}
 
-    def append(self, store, author, recipient, text, files=(), *, poke=False, quote=None, author_name='', exclusive=False):
+    @staticmethod
+    def message_recipients(message):
+        if not isinstance(message, dict):
+            return []
+        raw = message.get('recipients')
+        if isinstance(raw, list):
+            items = [item for item in raw if isinstance(item, str) and item]
+            if items:
+                return items
+        single = message.get('recipient')
+        return [single] if isinstance(single, str) and single else []
+
+    def last_user_recipients(self, store):
+        with store.connection() as db:
+            row = db.execute(
+                "SELECT message FROM global_chat_messages "
+                "WHERE json_extract(message, '$.author') = 'user' "
+                "AND COALESCE(json_extract(message, '$.poke'), 0) = 0 "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return []
+        return self.message_recipients(json.loads(row['message']))
+
+    def append(self, store, author, recipient, text, files=(), *, poke=False, quote=None, author_name='', exclusive=False, recipients=None):
         message = {'author': author, 'recipient': recipient, 'text': text, 'files': list(files),
                    'poke': poke, 'created': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        if recipients:
+            message['recipients'] = list(recipients)
         if quote is not None:
             message['quote'] = quote
         if author_name:
@@ -267,13 +293,65 @@ class GroupChat(QObject):
                 shutil.rmtree(folder, ignore_errors=True)
             raise
 
-    def send(self, store, args, *, poke):
-        recipient = self.bus.text(args, 'recipient', 80)
-        members = self.members()
-        targets = members if recipient == 'all' and not poke else [
-            member for member in members if member['targetId'] == recipient]
+    def resolve_send_targets(self, store, args, members, *, poke):
+        if poke:
+            recipient = self.bus.text(args, 'recipient', 128)
+            targets = [member for member in members if member['targetId'] == recipient]
+            if not targets:
+                raise ValueError('请点名群聊成员或所有人')
+            return recipient, [recipient], targets
+        by_id = {member['targetId']: member for member in members}
+        explicit = []
+        if 'recipients' in args and args['recipients'] is not None:
+            raw_list = args['recipients']
+            if not isinstance(raw_list, list):
+                raise ValueError('recipients 无效')
+            seen = set()
+            for item in raw_list:
+                if not isinstance(item, str) or not item.strip() or len(item.strip()) > 128:
+                    raise ValueError('recipient 无效或过长')
+                tid = item.strip()
+                if tid not in seen:
+                    seen.add(tid)
+                    explicit.append(tid)
+            if 'all' in seen:
+                explicit = ['all']
+        elif args.get('recipient'):
+            single = self.bus.text(args, 'recipient', 128)
+            explicit = [single]
+
+        if explicit:
+            if explicit == ['all']:
+                resolved, targets = ['all'], members
+            else:
+                if any(tid not in by_id for tid in explicit):
+                    raise ValueError('请点名群聊成员或所有人')
+                resolved = explicit
+                targets = [by_id[tid] for tid in resolved]
+        else:
+            previous = self.last_user_recipients(store)
+            if 'all' in previous:
+                resolved, targets = ['all'], members
+            else:
+                valid_prev = []
+                seen = set()
+                for tid in previous:
+                    if tid in by_id and tid not in seen:
+                        seen.add(tid)
+                        valid_prev.append(tid)
+                if valid_prev:
+                    resolved = valid_prev
+                    targets = [by_id[tid] for tid in resolved]
+                else:
+                    resolved, targets = ['all'], members
         if not targets:
             raise ValueError('请点名群聊成员或所有人')
+        primary = 'all' if resolved == ['all'] else resolved[0]
+        return primary, resolved, targets
+
+    def send(self, store, args, *, poke):
+        members = self.members()
+        recipient, recipients, targets = self.resolve_send_targets(store, args, members, poke=poke)
         if len(self.bus.outbox) + len(targets) > 256:
             raise ValueError('智能体总线投递队列已满')
         text = 'user 拍了拍你' if poke else self.bus.text(args, 'text', 4000, False)
@@ -301,7 +379,10 @@ class GroupChat(QObject):
         files, folder = self.copy_files(selected)
         if not text and not files:
             raise ValueError('请输入消息或添加文件')
-        message = self.append_archived(store, 'user', recipient, text, files, folder, poke=poke, quote=quote)
+        message = self.append_archived(
+            store, 'user', recipient, text, files, folder,
+            poke=poke, quote=quote, recipients=recipients,
+        )
         chain = {'invited': {member['targetId'] for member in targets}, 'forwarded': False}
         for member in targets:
             self.enqueue(member, message, chain)
