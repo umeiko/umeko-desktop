@@ -1,5 +1,13 @@
 .pragma library
 var strings = {
+  "原生模块已回退": "Native modules in fallback",
+  "收起调试信息": "Hide diagnostics",
+  "展开调试信息": "Show diagnostics",
+  "复制调试信息": "Copy diagnostics",
+  "已复制原生模块调试信息": "Native module diagnostics copied",
+  "检测到以下 Rust 原生模块加载失败或不可用，应用已自动回退至兼容实现以保障正常使用。如需协助排查，可复制下方调试信息提供给开发人员。": "The following native Rust modules failed to load or are unavailable. Umeko automatically fell back to compatible implementations so you can keep working. Copy the diagnostics below to help developers investigate.",
+  "原因：": "Reason: ",
+  "路径：": "Path: ",
   "第三方更新通道": "Third-party update channel",
   "更新通道网址": "Update channel URL",
   "清单地址：": "Manifest URL: ",

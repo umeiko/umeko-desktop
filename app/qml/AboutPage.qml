@@ -116,4 +116,149 @@ Column {
             }
         }
     }
+    SectionCard {
+        id: nativeFallbackCard
+        objectName: "aboutNativeFallbackCard"
+        visible: root.about.hasNativeFallbacks
+        width: parent.width
+        background: Rectangle { color: Theme.surface; radius: 12; border.color: Theme.dark ? "#7a5b24" : "#e3b341" }
+        property bool showDiagnostics: true
+        ColumnLayout {
+            width: parent.width; spacing: 12
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Image {
+                    objectName: "aboutNativeFallbackIcon"
+                    source: "../icons/alert-triangle.svg"
+                    Layout.preferredWidth: Theme.icon(18)
+                    Layout.preferredHeight: Theme.icon(18)
+                    sourceSize: Qt.size(36, 36)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+                Text {
+                    objectName: "aboutNativeFallbackTitle"
+                    font.family: Theme.fontFamily
+                    text: I18n.t("原生模块已回退") + " (" + root.about.nativeFallbacks.length + ")"
+                    color: Theme.dark ? "#f0c36d" : "#9a6700"
+                    font.pixelSize: Theme.font(14, visible)
+                    font.weight: Font.DemiBold
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    objectName: "toggleNativeDiagnosticsButton"
+                    text: nativeFallbackCard.showDiagnostics ? I18n.t("收起调试信息") : I18n.t("展开调试信息")
+                    quiet: true
+                    onClicked: nativeFallbackCard.showDiagnostics = !nativeFallbackCard.showDiagnostics
+                }
+                ActionButton {
+                    objectName: "copyNativeDiagnosticsButton"
+                    text: I18n.t("复制调试信息")
+                    glyph: "copy"
+                    quiet: true
+                    onClicked: root.about.copyNativeDiagnostics()
+                }
+            }
+            Text {
+                font.family: Theme.fontFamily
+                Layout.fillWidth: true
+                text: I18n.t("检测到以下 Rust 原生模块加载失败或不可用，应用已自动回退至兼容实现以保障正常使用。如需协助排查，可复制下方调试信息提供给开发人员。")
+                color: Theme.muted
+                font.pixelSize: Theme.font(12, visible)
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: root.about.nativeFallbacks
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: itemCol.implicitHeight + 20
+                    radius: 8
+                    color: Theme.dark ? "#221d14" : "#fffaf0"
+                    border.color: Theme.dark ? "#564320" : "#edd8a5"
+                    ColumnLayout {
+                        id: itemCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Text {
+                                font.family: Theme.fontFamily
+                                text: backend.language === "en" ? (modelData.titleEn || modelData.id) : (modelData.title || modelData.id)
+                                color: Theme.ink
+                                font.pixelSize: Theme.font(12, visible)
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+                            Rectangle {
+                                radius: 4
+                                color: Theme.dark ? "#4a3714" : "#f7e3b0"
+                                implicitWidth: stageText.implicitWidth + 12
+                                implicitHeight: stageText.implicitHeight + 4
+                                Text {
+                                    id: stageText
+                                    anchors.centerIn: parent
+                                    font.family: Theme.monoFont
+                                    font.pixelSize: Theme.font(10, visible)
+                                    color: Theme.dark ? "#f0c36d" : "#7c5200"
+                                    text: modelData.stage || "fallback"
+                                }
+                            }
+                        }
+                        Text {
+                            font.family: Theme.fontFamily
+                            Layout.fillWidth: true
+                            text: backend.language === "en" ? (modelData.fallbackEn || "") : (modelData.fallback || "")
+                            color: Theme.ink
+                            font.pixelSize: Theme.font(11, visible)
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            visible: !!modelData.reason
+                            font.family: Theme.monoFont
+                            Layout.fillWidth: true
+                            text: I18n.t("原因：") + (modelData.reason || "")
+                            color: Theme.muted
+                            font.pixelSize: Theme.font(11, visible)
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                        }
+                        Text {
+                            visible: !!modelData.path
+                            font.family: Theme.monoFont
+                            Layout.fillWidth: true
+                            text: I18n.t("路径：") + (modelData.path || "")
+                            color: Theme.muted
+                            font.pixelSize: Theme.font(10, visible)
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                        }
+                    }
+                }
+            }
+            InlineScrollView {
+                visible: nativeFallbackCard.showDiagnostics
+                Layout.fillWidth: true
+                Layout.preferredHeight: 150
+                clip: true
+                TextArea {
+                    objectName: "aboutNativeDiagnosticsText"
+                    text: root.about.nativeDebugReport
+                    textFormat: TextEdit.PlainText
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    color: Theme.ink
+                    selectionColor: Theme.selectionBg
+                    selectedTextColor: Theme.selectionText
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.font(11, visible)
+                    padding: 10
+                    background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
+                }
+            }
+        }
+    }
 }

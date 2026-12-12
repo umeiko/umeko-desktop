@@ -11,10 +11,11 @@ import urllib.request
 from datetime import datetime
 
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QStandardPaths
+from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QUrl, QTimer, QStandardPaths
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from umeko_provider_sdk.network import system_tls_context
 
+from . import native_diagnostics
 from .project_info import VERSION, PROJECT_URL, AUTHOR_URL, RELEASES_URL, RELEASE_API, project_info
 from .update_channel import normalize_custom_channel_url, resolve_custom_download_url, url_origin
 from .update_download import platform_target, select_asset, download_asset
@@ -203,6 +204,8 @@ def fetch_latest_release():
 class AppAbout(QObject):
     changed = Signal()
     downloadProgress = Signal(object)
+    nativeDiagnosticsChanged = Signal()
+    _nativeDirty = Signal()
 
     def __init__(self, controller):
         super().__init__(controller)
@@ -221,7 +224,47 @@ class AppAbout(QObject):
         self._automatic.setInterval(6*60*60*1000)
         self._automatic.timeout.connect(self.checkUpdates)
         self.downloadProgress.connect(self._progress)
+        self._nativeDirty.connect(self._emit_native_diagnostics, Qt.QueuedConnection)
+        self._native_listener = self._on_native_diagnostics_updated
+        native_diagnostics.subscribe(self._native_listener)
+        self.destroyed.connect(self._unsubscribe_native_diagnostics)
         controller.jobDone.connect(self._finished)
+
+    def _on_native_diagnostics_updated(self):
+        try:
+            self._nativeDirty.emit()
+        except RuntimeError:
+            pass
+
+    def _unsubscribe_native_diagnostics(self):
+        native_diagnostics.unsubscribe(self._native_listener)
+
+    @Slot()
+    def _emit_native_diagnostics(self):
+        if not getattr(self.controller, '_closing', False):
+            self.nativeDiagnosticsChanged.emit()
+
+    @Property("QVariantList", notify=nativeDiagnosticsChanged)
+    def nativeFallbacks(self):
+        return native_diagnostics.fallbacks(self.controller.root, probe=True)
+
+    @Property(bool, notify=nativeDiagnosticsChanged)
+    def hasNativeFallbacks(self):
+        return bool(self.nativeFallbacks)
+
+    @Property(str, notify=nativeDiagnosticsChanged)
+    def nativeDebugReport(self):
+        return native_diagnostics.debug_report(self._info, self.controller.root, probe=True)
+
+    @Slot()
+    def refreshNativeDiagnostics(self):
+        native_diagnostics.probe_all(self.controller.root)
+        self.nativeDiagnosticsChanged.emit()
+
+    @Slot()
+    def copyNativeDiagnostics(self):
+        QGuiApplication.clipboard().setText(self.nativeDebugReport)
+        self.controller.toast.emit("已复制原生模块调试信息")
 
     @Property("QVariantMap", constant=True)
     def info(self): return self._info
@@ -440,9 +483,13 @@ class AppAbout(QObject):
     @Slot()
     def copyInfo(self):
         info = self._info
-        QGuiApplication.clipboard().setText("\n".join([
+        lines = [
             info["name"] + " v" + info["version"], "作者：" + info["author"], info["projectUrl"],
             "构建平台：" + info["buildPlatform"], "构建类型：" + info["buildType"],
             "构建时间：" + info["builtAt"], "提交：" + info["commit"] + ("（含未提交修改）" if info["dirty"] else ""),
-        ]))
+        ]
+        fallbacks = self.nativeFallbacks
+        if fallbacks:
+            lines.append("原生模块回退：" + ", ".join(f"{row['id']}({row.get('stage') or 'fallback'})" for row in fallbacks))
+        QGuiApplication.clipboard().setText("\n".join(lines))
         self.controller.toast.emit("已复制项目信息")

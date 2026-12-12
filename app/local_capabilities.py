@@ -99,12 +99,21 @@ def _read_download(executable, request, timeout, progress):
 
 
 def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, **arguments):
+    from . import native_diagnostics
     executable = 'umeko-local-capabilities.exe' if os.name == 'nt' else 'umeko-local-capabilities'
     if binary is None:
         bundle = getattr(sys, '_MEIPASS', '')
         binary = (Path(bundle) / 'local-capabilities' if bundle else
                   resources / 'build/local-capabilities') / executable
     if not binary.is_file():
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='missing',
+            path=binary,
+            reason='Native executable not found',
+            detail=f'Expected path: {binary}',
+            increment_failures=False,
+        )
         raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
     request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
     if timeout is None:
@@ -115,13 +124,41 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         else:
             response, returncode = _read_download(binary, request, timeout, on_progress)
     except subprocess.TimeoutExpired:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Timed out ({operation}, {timeout}s)',
+        )
         raise ValueError(f'本地能力组件响应超时 / Asset manager timed out ({operation}, {timeout}s)') from None
+    except OSError as exc:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='spawn',
+            path=binary,
+            reason=f'{type(exc).__name__}: {exc}',
+            detail=f'operation={operation}',
+        )
+        raise
     if not isinstance(response, dict) or not isinstance(response.get('ok'), bool):
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Invalid response for {operation} (code={returncode})',
+        )
         raise _invalid_response(operation, returncode)
     if not response['ok']:
         raise ValueError(response.get('error', 'Asset operation failed'))
     if returncode or 'result' not in response:
+        native_diagnostics.record_fallback(
+            'local-capabilities',
+            stage='runtime',
+            path=binary,
+            reason=f'Non-zero exit or missing result for {operation} (code={returncode})',
+        )
         raise _invalid_response(operation, returncode)
+    native_diagnostics.record_ok('local-capabilities', path=binary, detail=f'Last op: {operation}')
     return response['result']
 
 
