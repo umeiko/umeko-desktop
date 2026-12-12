@@ -33,9 +33,14 @@ def run(base):
     finish_name = "finish-build-preview"
     marker = "job-details-fixture"
     seed_input = "release candidate 2"
+    preview_name = "报告 样例.py"
+    preview_content = "# UMK_414_READ_ONLY\nprint(\x27never execute\x27)\n"
+    missing_name = "removed.py"
     code = (
         'let tick=0; const fs=require("node:fs"); console.log("build: preparing workspace"); '
-        'console.error("warning: optional cache unavailable"); '
+        + 'console.log(' + json.dumps('./' + preview_name) + '); '
+        + 'console.error(' + json.dumps(missing_name) + '); '
+        + 'console.error("warning: optional cache unavailable"); '
         'process.stdin.on("data", b=>console.log("build: received "+b.toString().trim())); '
         'for(let i=1;i<=80;++i) console.log("build: loaded input "+i); '
         'setInterval(()=>{ if(fs.existsSync(process.argv[2]) || tick >= 1200){console.log("build: complete"); process.exit(0)} '
@@ -83,6 +88,7 @@ def run(base):
         seed = Store()
         seed.default_workspace.mkdir(exist_ok=True)
         (seed.default_workspace / "build-preview.cjs").write_text(code, encoding="utf-8")
+        (seed.default_workspace / preview_name).write_text(preview_content, encoding="utf-8")
         seed.data["agent"].update(agentDir=os.environ["PI_CODING_AGENT_DIR"], safeMode=True)
         seed.data.update(selectedProvider="local", selectedModel="fixture", providers=[{
             "id": "local", "name": "Local fixture", "api": "openai", "key": "fixture-key",
@@ -136,6 +142,23 @@ def run(base):
             assert text.property("readOnly")
             assert "node" in find("backgroundJobCommand").property("text").lower()
             wait(lambda: "build: received " + seed_input in text.property("text"), "acknowledged stdin echoed to stdout")
+            wait(lambda: find("backgroundJobFile_0"), "file entry")
+            assert window.grabWindow().save(str(output / "file-entry.png"))
+            click("backgroundJobFile_0")
+            preview = wait(lambda: find("documentPreviewText"), "embedded file preview")
+            wait(lambda: preview.property("text") == preview_content, "correct local source")
+            assert preview.property("readOnly")
+            assert backend.backgroundFilePreview.state["path"] == str(seed.default_workspace / preview_name)
+            assert not backend.documentPreview.state, "main side pane was unexpectedly replaced"
+            assert window.grabWindow().save(str(output / "file-preview.png"))
+            QTest.keyClick(window, Qt.Key_Escape)
+            wait(lambda: find("documentPreviewText") is None and find("backgroundJobStreamText"), "Escape returns to task details")
+            click("backgroundJobTab_stderr")
+            click("backgroundJobFile_0")
+            error = wait(lambda: find("backgroundJobPreviewError"), "missing-file error")
+            assert "不存在" in error.property("text")
+            assert find("documentPreviewText") is None
+            click("backgroundJobTab_stdout")
             flick = find("backgroundJobConsole")
             jump = find("backgroundJobJumpToLatest", visible=False)
             wait(lambda: flick.property("atYEnd") and flick.property("contentHeight") > flick.height(), "scrollable stdout at tail")
@@ -171,6 +194,7 @@ def run(base):
             click("backgroundJobTab_stdout")
             QTest.qWait(80)
             assert window.grabWindow().save(str(output / "stdout.png"))
+            assert (seed.default_workspace / preview_name).read_text(encoding="utf-8") == preview_content
             if show:
                 (output / "preview.pid").write_text(str(os.getpid()), encoding="utf-8")
                 return app.exec()

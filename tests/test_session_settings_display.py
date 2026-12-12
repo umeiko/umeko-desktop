@@ -22,6 +22,9 @@ import shiboken6
 from app.controller import Controller
 from app.pi_sessions import SessionState
 from app.storage import Store
+from app.syntax_highlight import register_text_types
+
+register_text_types()
 
 
 class SessionSettingsDisplayTests(unittest.TestCase):
