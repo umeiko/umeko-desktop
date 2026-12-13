@@ -223,7 +223,13 @@ ApplicationWindow {
         c._ensure_project(second.workspace)
         c.openSession(first.id)
         self.assert_display(first, 'auto')
-        self.assertEqual(self.window.property('searchContext'), first.workspace)
+        search = self.find('conversationSearch')
+        scope = self.find('searchScope')
+        self.assertEqual(search.property('scopeId'), 'global')
+        global_context = self.window.property('searchContext')
+        scope.setProperty('currentIndex', 1)
+        self.assertEqual(search.property('scopeId'), 'project')
+        self.assertEqual(self.window.property('searchContext'), 'coding:project:' + first.workspace)
         panel = self.find('testMcpPanel')
         panel.setProperty('scope', 'project')
         label = self.find('mcpConfigPathLabel')
@@ -238,7 +244,9 @@ ApplicationWindow {
         self.assert_display(second, 'auto')
         self.assertEqual(c.workspacePath, second.workspace)
         self.assertEqual(c.config['workspace'], second.workspace)
-        self.assertEqual(self.window.property('searchContext'), second.workspace)
+        self.assertEqual(self.window.property('searchContext'), 'coding:project:' + second.workspace)
+        scope.setProperty('currentIndex', 0)
+        self.assertEqual(self.window.property('searchContext'), global_context)
         self.assertEqual(json.loads(self.find('testMcpPanel').property('contextKey'))[1], second.workspace)
         self.assertEqual(label.property('text'), str(Path(second.workspace) / '.pi/mcp.json'))
 
@@ -246,6 +254,7 @@ ApplicationWindow {
         self.assertEqual(changed.count(), 1)
         self.assertEqual(workspace.count(), 2)
         self.assert_display(new_project, 'auto')
+        self.assertEqual(self.window.property('searchContext'), global_context)
 
     def test_model_switch_between_existing_projects_refreshes_global_settings(self):
         c = self.controller
