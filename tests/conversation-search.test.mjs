@@ -58,6 +58,21 @@ test('source deletion is a visible skipped source; result cap is explicit',async
   const value=await run(f,'hit',{}, {maxResults:2});assert.equal(value.hits.length,2);assert.equal(value.done.limitHit,true);
   await fs.unlink(f.file);const deleted=await run(f,'hit');assert.equal(deleted.hits.length,0);assert.equal(deleted.done.skipped,1);
 });
+test('global and scoped queries share workspace caches without matching stale copies',async t=>{
+  const f=await fixture(t,[message('u',null,'user','shared text')]);
+  const first={...f.session,workspace:'project-a'};
+  const second={...f.session,id:'two',workspace:'project-b'};
+  const sessions=[first,second];
+  const initial=await run(f,'shared',{}, {sessions});
+  assert.deepEqual(initial.hits.map(h=>h.sessionId).sort(),[first.id,second.id]);
+  assert.equal((await fs.readdir(f.cache)).length,2);
+  const local=await run(f,'shared',{}, {workspace:'project-b',sessions:[second]});
+  assert.deepEqual(local.hits.map(h=>h.sessionId),[second.id]);
+  // A move leaves the old copy in another searched project's cache.
+  const moved=await run(f,'shared',{}, {sessions:[{...first,workspace:'project-b'},{...second,workspace:'project-a'}]});
+  assert.deepEqual(moved.hits.map(h=>h.sessionId).sort(),[first.id,second.id]);
+  assert.equal((await fs.readdir(f.cache)).length,2);
+});
 test('a streaming tail is a separate projection and keeps the durable cache unchanged',async t=>{
   const f=await fixture(t,[message('u',null,'user','durable question')]);
   await run(f,'durable');

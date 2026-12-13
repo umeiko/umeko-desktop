@@ -682,7 +682,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
-        if not record.cowork:
+        # The Cowork landing page has no instance or folder. Visiting it
+        # must not clear the active coding project (or persist an empty one).
+        if not self._cowork.active:
             if record.workspace:
                 project = self._ensure_project(record.workspace, reopen=True)
                 self.store.data.update(workspace=project["path"], activeProject=project["id"])
@@ -715,13 +717,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
         projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
         model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
-        cowork_changed = (previous.cowork or record.cowork) and (
-            workspace_changed or (previous.workspace, previous.cowork) != (record.workspace, record.cowork))
-        if (model_changed or projects_changed or cowork_changed
+        cowork_changed = previous.cowork != record.cowork or (
+            record.cowork and previous.workspace != record.workspace)
+        if (model_changed or projects_changed
                 or (workspace_changed and (not record.id or not record.workspace))
                 or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
-        elif workspace_changed:
+        elif workspace_changed or cowork_changed:
             self.workspaceChanged.emit()
         self.chatChanged.emit()
         self.attachmentsChanged.emit()
@@ -743,7 +745,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
-        if self._view.cowork:
+        if self._cowork.active:
             self._cowork.refresh_rows()
             return
         rows = self._project_rows()

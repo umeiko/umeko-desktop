@@ -1,4 +1,4 @@
-"""File-backed Study Buddy workspaces and generation through the main Pi agent."""
+"""File-backed Cowork sidebars and generation through the main Pi agent."""
 
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from .document_preview import DocumentPreview, document_kind
+from .cowork_catalog import WORKSPACE_ROLES
 from .cowork_documents import (DOCUMENT_FORMATS, DOCUMENT_ROLES, FRONTEND_SLIDES_GUIDANCE, FRONTEND_SLIDES_SKILL, TRANSLATOR_NAME,
-                               WORKSPACE_ROLES, document_task_prompt, translation_paths, translation_ready)
+                               document_task_prompt, translation_paths, translation_ready)
 from .message_attachments import attachment_prompt
 from .platform_support import shared_app_directory
 from .static_preview import HTML_LIMIT
@@ -180,6 +181,11 @@ class CoworkStudy(QObject):
     def workspaceType(self):
         return self.cowork.profiles.get(self.instanceId, {}).get('typeId', '')
 
+    @Property('QVariantMap', notify=changed)
+    def workspaceRole(self):
+        role = self.cowork.categories.get(self.workspaceType)
+        return {'title': self.cowork._local(role['name']), 'tone': role['tone']} if role else {}
+
     @Property(bool, notify=changed)
     def translationReady(self):
         return translation_ready(translation_paths(assets=self.b.localCapabilities))
@@ -300,10 +306,14 @@ class CoworkStudy(QObject):
                 pass
         return ''
 
-    def document_workspace(self, record):
-        if self.cowork.profiles.get(record.cowork, {}).get('typeId') in DOCUMENT_ROLES:
+    def file_workspace(self, record):
+        role = self.cowork.profiles.get(record.cowork, {}).get('typeId')
+        if role in WORKSPACE_ROLES and role != 'study':
             try:
-                return self._workspace(record.cowork, record.workspace)
+                workspace = self._workspace(record.cowork, record.workspace)
+                folder(workspace, 'reference')
+                folder(workspace, 'output')
+                return workspace
             except (OSError, ValueError, RuntimeError):
                 pass
         return None
@@ -377,7 +387,7 @@ class CoworkStudy(QObject):
                 stream.write(content)
             temporary.replace(workspace / 'index.json')
         except OSError:
-            self._notify('学习资料索引保存失败', 'Could not save the study index')
+            self._notify('资料索引保存失败', 'Could not save the workspace index')
             return False
         self._remember(workspace, data)
         self.changed.emit()
@@ -389,7 +399,7 @@ class CoworkStudy(QObject):
         try:
             return action(self._workspace(self.instanceId))
         except (OSError, ValueError, RuntimeError):
-            self._notify('学习主题目录不可用', 'The study topic folder is unavailable')
+            self._notify('当前工作目录不可用', 'The workspace folder is unavailable')
             return None
 
     def _rows(self, key):
@@ -546,7 +556,7 @@ class CoworkStudy(QObject):
         else:
             self.changed.emit()
             if identifier == self.instanceId:
-                self._notify('无法导入学习资料，请检查文件和目录权限', 'Could not import study files. Check file and folder access.')
+                self._notify('无法导入参考资料，请检查文件和目录权限', 'Could not import references. Check file and folder access.')
 
     @Slot(str, bool)
     def selectSource(self, key, selected):
@@ -644,7 +654,7 @@ class CoworkStudy(QObject):
         workspace, _, original = scope
         if not result['ok']:
             self.changed.emit()
-            self._notify('无法刷新学习资料目录', 'Could not refresh the study folder')
+            self._notify('无法刷新工作目录', 'Could not refresh the workspace folder')
         else:
             state = self._state(workspace)
             updated = dict(state)
@@ -719,8 +729,8 @@ class CoworkStudy(QObject):
         if (not identifier or identifier in self._pending or identifier in self._document_turns or record.busy
                 or self.importing or self.refreshing or record.history_only):
             return False
-        if self.workspaceType in DOCUMENT_ROLES:
-            if kind not in (*DOCUMENT_ROLES[self.workspaceType], 'note'):
+        if self.workspaceType != 'study':
+            if kind != 'note' and kind not in DOCUMENT_ROLES.get(self.workspaceType, ()):
                 return False
             return bool(self._current(lambda workspace: self._generate_document(workspace, record, kind, options)))
         if kind not in LABELS:

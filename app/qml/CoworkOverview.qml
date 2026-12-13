@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "coworkTone.js" as CoworkTone
 
 Rectangle {
     id: root
@@ -15,27 +16,13 @@ Rectangle {
 
     function tr(zh, en) { return backend.language === "en" ? en : zh }
 
-    function tonePalette(tone) {
-        const dark = Theme.dark
-        const map = {
-            sage:   dark ? { bg: "#1f3328", fg: "#7fd1a2", border: "#355d47" } : { bg: "#e8f4ec", fg: "#256945", border: "#b7dec6" },
-            blue:   dark ? { bg: "#1d2d47", fg: "#7fb0ff", border: "#335182" } : { bg: "#e8f1ff", fg: "#265fd8", border: "#b9d3ff" },
-            violet: dark ? { bg: "#2d2347", fg: "#b49cff", border: "#4d3c7a" } : { bg: "#f1ecff", fg: "#6741d9", border: "#d3c3ff" },
-            amber:  dark ? { bg: "#3b2d17", fg: "#f4be66", border: "#664d24" } : { bg: "#fef3dc", fg: "#b46900", border: "#f5d79b" },
-            teal:   dark ? { bg: "#1a3534", fg: "#6cd4cc", border: "#2f615f" } : { bg: "#e4f5f4", fg: "#0f766e", border: "#aee2de" },
-            rose:   dark ? { bg: "#3d212c", fg: "#f58ead", border: "#6b384c" } : { bg: "#fdebf0", fg: "#c4325e", border: "#f5bfd0" },
-            indigo: dark ? { bg: "#222847", fg: "#93a4ff", border: "#3c477d" } : { bg: "#ebefff", fg: "#3b4cc0", border: "#c3cdfc" }
-        }
-        return map[tone] || map.blue
-    }
-
-    function instanceCount(typeId) {
-        const list = service.instances || []
-        let count = 0
-        for (let i = 0; i < list.length; ++i) {
-            if (list[i].typeId === typeId) count++
-        }
-        return count
+    readonly property var instances: service.instances || []
+    readonly property var catalog: service.catalog || []
+    readonly property var instanceCounts: {
+        const counts = {}
+        for (const instance of instances)
+            counts[instance.typeId] = (counts[instance.typeId] || 0) + 1
+        return counts
     }
 
     // Carry the banner accent into the page background.
@@ -98,7 +85,7 @@ Rectangle {
                         id: heroLayout
                         anchors.fill: parent
                         anchors.margins: 22
-                        columns: heroCard.width >= 640 ? 2 : 1
+                        columns: heroCard.width >= Theme.control(640) ? 2 : 1
                         columnSpacing: 20
                         rowSpacing: 16
 
@@ -113,12 +100,11 @@ Rectangle {
                                 radius: 13
                                 color: Theme.accentBg
                                 border.color: Qt.alpha(Theme.accent, Theme.dark ? 0.35 : 0.18)
-                                Glyph {
+                                Image {
                                     anchors.centerIn: parent
-                                    name: "spark"
-                                    width: Theme.icon(22)
-                                    height: Theme.icon(22)
-                                    color: Theme.accent
+                                    source: "../icons/cowork-mode.svg"
+                                    width: 30; height: width
+                                    sourceSize: Qt.size(width, height)
                                 }
                             }
 
@@ -157,7 +143,7 @@ Rectangle {
 
                         ActionButton {
                             objectName: "coworkHomeNewType"
-                            Layout.alignment: heroCard.width >= 640 ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
+                            Layout.alignment: heroLayout.columns === 2 ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
                             primary: true
                             glyph: "plus"
                             text: root.tr("新建 Coworker", "New coworker")
@@ -169,7 +155,7 @@ Rectangle {
 
                 // Existing Coworker instances (shown when the user already has instances)
                 ColumnLayout {
-                    visible: (root.service.instances || []).length > 0
+                    visible: root.instances.length > 0
                     Layout.fillWidth: true
                     spacing: 12
 
@@ -189,11 +175,11 @@ Rectangle {
                             radius: 9
                             color: Theme.accentBg
                             implicitWidth: instanceCountText.implicitWidth + 14
-                            implicitHeight: 20
+                            implicitHeight: Theme.control(20)
                             Text {
                                 id: instanceCountText
                                 anchors.centerIn: parent
-                                text: String((root.service.instances || []).length)
+                                text: String(root.instances.length)
                                 color: Theme.accent
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.font(10)
@@ -204,7 +190,7 @@ Rectangle {
                         Item { Layout.fillWidth: true }
 
                         Text {
-                            visible: container.width > 460
+                            visible: container.width > Theme.control(460)
                             text: root.tr("点击卡片继续协作", "Click a card to jump back in")
                             color: Theme.muted
                             font.family: Theme.fontFamily
@@ -216,15 +202,15 @@ Rectangle {
                         id: instanceFlow
                         Layout.fillWidth: true
                         spacing: 12
-                        readonly property int columns: width >= 760 ? 3 : width >= 460 ? 2 : 1
+                        readonly property int columns: width >= Theme.control(760) ? 3 : width >= Theme.control(460) ? 2 : 1
                         readonly property real cardWidth: Math.floor((width - spacing * (columns - 1)) / columns)
 
                         Repeater {
-                            model: root.service.instances || []
+                            model: root.instances
                             delegate: Rectangle {
                                 id: instanceCard
                                 required property var modelData
-                                readonly property var tone: root.tonePalette(modelData.tone)
+                                readonly property var tone: CoworkTone.palette(modelData.tone, Theme.dark)
                                 readonly property bool highlighted: instanceAction.hovered || instanceAction.activeFocus
                                 objectName: "coworkInstanceCard_" + modelData.id
                                 width: instanceFlow.cardWidth
@@ -250,18 +236,11 @@ Rectangle {
                                     anchors.margins: 13
                                     spacing: 12
 
-                                    Rectangle {
-                                        Layout.preferredWidth: 38
-                                        Layout.preferredHeight: 38
-                                        radius: 10
-                                        color: instanceCard.tone.bg
-                                        Glyph {
-                                            anchors.centerIn: parent
-                                            name: instanceCard.modelData.icon || "spark"
-                                            width: Theme.icon(18)
-                                            height: Theme.icon(18)
-                                            color: instanceCard.tone.fg
-                                        }
+                                    CoworkIcon {
+                                        objectName: "coworkInstanceIcon_" + instanceCard.modelData.id
+                                        typeId: instanceCard.modelData.typeId
+                                        typeName: instanceCard.modelData.typeName
+                                        tone: instanceCard.modelData.tone
                                     }
 
                                     ColumnLayout {
@@ -340,11 +319,11 @@ Rectangle {
                             color: Theme.surface
                             border.color: Theme.line
                             implicitWidth: catalogCountText.implicitWidth + 14
-                            implicitHeight: 20
+                            implicitHeight: Theme.control(20)
                             Text {
                                 id: catalogCountText
                                 anchors.centerIn: parent
-                                text: String((root.service.catalog || []).length)
+                                text: String(root.catalog.length)
                                 color: Theme.muted
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.font(10)
@@ -355,7 +334,7 @@ Rectangle {
                         Item { Layout.fillWidth: true }
 
                         Text {
-                            visible: container.width > 460
+                            visible: container.width > Theme.control(460)
                             text: root.tr("选择角色卡片即可快速创建实例", "Choose a role card to create an instance")
                             color: Theme.muted
                             font.family: Theme.fontFamily
@@ -363,25 +342,27 @@ Rectangle {
                         }
                     }
 
-                    Flow {
-                        id: catalogFlow
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 14
-                        readonly property int columns: width >= 760 ? 3 : width >= 460 ? 2 : 1
-                        readonly property real cardWidth: Math.floor((width - spacing * (columns - 1)) / columns)
-                        readonly property real cardHeight: Math.max(170, Math.round(170 * Math.max(1, Theme.fontScale)))
+                        Layout.minimumWidth: 0
+                        columns: width >= Theme.control(760) ? 3 : width >= Theme.control(460) ? 2 : 1
+                        columnSpacing: 14
+                        rowSpacing: 14
 
                         Repeater {
-                            model: root.service.catalog || []
+                            model: root.catalog
                             delegate: Rectangle {
                                 id: typeCard
                                 required property var modelData
-                                readonly property var tone: root.tonePalette(modelData.tone)
-                                readonly property int activeInstances: root.instanceCount(modelData.id)
+                                readonly property var tone: CoworkTone.palette(modelData.tone, Theme.dark)
+                                readonly property int activeInstances: root.instanceCounts[modelData.id] || 0
                                 readonly property bool cardHovered: cardAction.hovered || cardAction.activeFocus || editTypeButton.hovered
                                 objectName: "coworkCard_" + modelData.id
-                                width: catalogFlow.cardWidth
-                                height: catalogFlow.cardHeight
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.preferredWidth: 1
+                                Layout.minimumWidth: 0
+                                implicitHeight: Math.max(Theme.control(170), cardContent.implicitHeight + 32)
                                 radius: 14
                                 color: cardHovered ? (Theme.dark ? Qt.lighter(Theme.surface, 1.07) : Theme.surface) : Theme.surface
                                 border.color: cardHovered ? tone.border : Theme.line
@@ -411,26 +392,20 @@ Rectangle {
                                 }
 
                                 ColumnLayout {
+                                    id: cardContent
                                     anchors.fill: parent
                                     anchors.margins: 16
-                                    spacing: 10
+                                    spacing: 8
 
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 11
 
-                                        Rectangle {
-                                            Layout.preferredWidth: 38
-                                            Layout.preferredHeight: 38
-                                            radius: 10
-                                            color: typeCard.tone.bg
-                                            Glyph {
-                                                anchors.centerIn: parent
-                                                name: typeCard.modelData.icon || "spark"
-                                                width: Theme.icon(19)
-                                                height: Theme.icon(19)
-                                                color: typeCard.tone.fg
-                                            }
+                                        CoworkIcon {
+                                            objectName: "coworkTypeIcon_" + typeCard.modelData.id
+                                            typeId: typeCard.modelData.id
+                                            typeName: typeCard.modelData.name
+                                            tone: typeCard.modelData.tone
                                         }
 
                                         ColumnLayout {
@@ -441,7 +416,7 @@ Rectangle {
                                                 Layout.fillWidth: true
                                                 text: typeCard.modelData.name
                                                 textFormat: Text.PlainText
-                                                elide: Text.ElideRight
+                                                wrapMode: Text.Wrap
                                                 color: Theme.ink
                                                 font.family: Theme.fontFamily
                                                 font.pixelSize: Theme.font(14)
@@ -516,7 +491,9 @@ Rectangle {
                                     }
 
                                     Text {
+                                        objectName: "coworkDescription_" + typeCard.modelData.id
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         text: typeCard.modelData.description || root.tr("使用自定义提示词与工具协助完成任务。", "Assists with tasks using custom instructions and tools.")
                                         textFormat: Text.PlainText
                                         color: Theme.muted
@@ -524,8 +501,6 @@ Rectangle {
                                         font.pixelSize: Theme.font(12)
                                         lineHeight: 1.4
                                         wrapMode: Text.Wrap
-                                        maximumLineCount: 2
-                                        elide: Text.ElideRight
                                     }
 
                                     Item { Layout.fillHeight: true }
@@ -534,23 +509,30 @@ Rectangle {
                                         Layout.fillWidth: true
                                         spacing: 6
 
-                                        CapabilityChip {
-                                            visible: !!typeCard.modelData.fullTools || (typeCard.modelData.toolCount || 0) > 0
-                                            label: typeCard.modelData.fullTools ? root.tr("主智能体工具", "Main agent tools")
-                                                : typeCard.modelData.toolCount + " Tools"
+                                        // Let the badges wrap within their own column. Their combined
+                                        // minimum width must never push the entire card off its grid.
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            Layout.preferredWidth: 1
+                                            spacing: 5
+                                            CapabilityChip {
+                                                visible: !!typeCard.modelData.fullTools || (typeCard.modelData.toolCount || 0) > 0
+                                                label: typeCard.modelData.fullTools ? root.tr("主智能体工具", "Main agent tools")
+                                                    : typeCard.modelData.toolCount + " Tools"
+                                            }
+                                            CapabilityChip {
+                                                visible: (typeCard.modelData.skillCount || 0) > 0
+                                                label: typeCard.modelData.skillCount + (typeCard.modelData.skillCount === 1 ? " Skill" : " Skills")
+                                            }
+                                            CapabilityChip {
+                                                visible: (typeCard.modelData.subagentCount || 0) > 0
+                                                label: root.tr(typeCard.modelData.subagentCount + " 子智能体", typeCard.modelData.subagentCount + " Agents")
+                                            }
                                         }
-                                        CapabilityChip {
-                                            visible: (typeCard.modelData.skillCount || 0) > 0
-                                            label: typeCard.modelData.skillCount + (typeCard.modelData.skillCount === 1 ? " Skill" : " Skills")
-                                        }
-                                        CapabilityChip {
-                                            visible: (typeCard.modelData.subagentCount || 0) > 0
-                                            label: root.tr(typeCard.modelData.subagentCount + " 子智能体", typeCard.modelData.subagentCount + " Agents")
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
                                         Row {
+                                            objectName: "coworkUse_" + typeCard.modelData.id
+                                            Layout.alignment: Qt.AlignBottom
                                             spacing: 4
                                             Text {
                                                 text: root.tr("使用", "Use")
@@ -589,7 +571,7 @@ Rectangle {
         radius: 6
         color: Theme.bg
         border.color: Theme.line
-        implicitWidth: chipText.implicitWidth + 12
+        implicitWidth: chipText.implicitWidth + 10
         implicitHeight: chipText.implicitHeight + 6
         Text {
             id: chipText

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readdir, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createGenerationExtension} from '../runtime/generation.mjs';
@@ -189,6 +189,22 @@ for(const mode of ['auto','ask'])test(`${mode}: speech produces an inline audio 
   assert.deepEqual(f.requests[0].body,{kind:'speech',text:'Hello there',voice:'test-voice',format:'mp3',speed:1.2});
   assert.equal(f.confirmations.length,mode==='ask'?1:0);
   if(mode==='ask')assert.match(f.confirmations[0][1],/Voice account \/ voice-model/);
+});
+
+test('Cowork generation saves and delivers the same instance-local artifact',async t=>{
+  const f = await fixture(t);
+  const folder = '海报设计-1234567890';
+  const output = join(f.cwd, folder, 'output');
+  await mkdir(output, {recursive:true});
+  f.config.cowork = {artifactFolder:folder};
+  const reply = await f.run('image_gen', {prompt:'poster', output_filename:'plum.png'});
+  const path = join(output, 'plum.png');
+  assert.deepEqual(JSON.parse(reply.content[0].text).paths, [path]);
+  assert.equal(await readFile(path, 'utf8'), 'fixture image');
+  assert.deepEqual(await readdir(f.cwd), [folder]);
+  f.config.cowork.artifactFolder = '../outside';
+  await assert.rejects(f.run('image_gen', {prompt:'poster'}), /plain filename/);
+  assert.equal(f.requests.length, 1);
 });
 
 test('unsafe filenames and conflicting extensions fail before the gateway request',async t=>{
