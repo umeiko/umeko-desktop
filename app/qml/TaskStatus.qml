@@ -7,6 +7,8 @@ Item {
     property bool iconOnly: false
     property bool boldIcons: false
     property bool unread: false
+    // Cowork rows show unread conversations as text only; other callers keep the icon.
+    property bool hideUnreadIcon: false
     readonly property string state: status.state || ""
     readonly property bool live: state === "running" || state === "stopping"
     readonly property bool finished: state === "finished"
@@ -24,7 +26,7 @@ Item {
     readonly property color tint: finishedDot ? (Theme.dark ? "#60a5fa" : "#2563eb")
                                 : boldIcons && (stopped || failed) ? (Theme.dark ? "#f87171" : "#dc2626")
                                 : failed ? Theme.danger : live || unread ? Theme.accent : Theme.muted
-    readonly property real fullWidth: Theme.icon(finishedDot || boldGlyph ? 14 : 13) + statusRow.spacing + statusLabel.implicitWidth
+    readonly property real fullWidth: (hideUnreadIcon && state === "unread" ? 0 : Theme.icon(finishedDot || boldGlyph ? 14 : 13) + statusRow.spacing) + statusLabel.implicitWidth
     implicitWidth: statusRow.implicitWidth
     implicitHeight: Theme.control(24)
     visible: state.length > 0 && !(boldIcons && finished && !unread)
@@ -47,7 +49,7 @@ Item {
         }
         Glyph {
             objectName: "taskStatusIcon"
-            visible: !root.live && !root.finishedDot
+            visible: !root.live && !root.finishedDot && !(root.hideUnreadIcon && root.state === "unread")
             name: root.finished ? "check" : root.failed ? "x" : root.state === "unread" ? "chat" : "stop"
             sourceName: root.boldGlyph ? name + "-bold" : ""
             width: Theme.icon(root.boldGlyph ? 14 : 13); height: width
@@ -57,7 +59,7 @@ Item {
         }
         Text {
             id: statusLabel; objectName: "taskStatusText"
-            visible: !root.iconOnly
+            visible: !root.iconOnly || root.hideUnreadIcon && root.state === "unread"
             font.family: Theme.fontFamily; text: root.text; color: root.tint
             font.pixelSize: Theme.font(root.compact ? 10 : 12, root.visible)
             font.weight: root.unread ? Font.DemiBold : Font.Normal

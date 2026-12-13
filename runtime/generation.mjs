@@ -51,6 +51,16 @@ function checkFilename(value) {
     throw new Error("output_filename must be a plain filename without a directory or reserved characters");
 }
 
+// The desktop supplies a single instance folder, never a model-supplied path.
+async function generationDirectory(cwd, folder) {
+  if (!folder) return cwd;
+  checkFilename(folder);
+  const output = join(cwd, folder, "output");
+  if (relative(output, await realpath(output)))
+    throw new Error("Cowork output directory is redirected");
+  return output;
+}
+
 function checkResult(item, kind) {
   const extensions = mimeExtensions.get(item?.mimeType);
   const extension = String(item?.extension || "").replace(/^\./, "").toLowerCase();
@@ -242,6 +252,8 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
               throw new Error("size must be WIDTHxHEIGHT with positive integer dimensions");
           }
           const cwd = await realpath(ctx.cwd);
+          const folder = config.cowork?.artifactFolder;
+          const output = await generationDirectory(cwd, folder);
           const {output_filename, ...overrides} = params;
           const suppliedExtension = extname(output_filename || "").slice(1).toLowerCase();
           const filenameFormat = suppliedExtension === "jpg" ? "jpeg" : suppliedExtension;
@@ -274,12 +286,14 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           const stem = output_filename ? basename(output_filename, extname(output_filename)) : `${kind === "image" ? "image" : kind === "video" ? "video" : "voice"}-${Date.now()}`;
           const paths = [], items = [];
           try {
+            // A provider request can run for minutes. Recheck before writing.
+            if (folder) await generationDirectory(cwd, folder);
             for (const item of decoded) {
               signal?.throwIfAborted();
               const extension = suppliedExtension || item.extension;
               let path, handle;
               for (let suffix = 0; suffix < 10000; suffix++) {
-                path = join(cwd, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`);
+                path = join(output, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`);
                 try { handle = await open(path, "wx"); break; }
                 catch (error) { if (error.code !== "EEXIST") throw error; }
               }

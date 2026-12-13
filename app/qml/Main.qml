@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Window
+import "coworkTone.js" as CoworkTone
 
 ApplicationWindow {
     id: window
@@ -208,6 +209,10 @@ ApplicationWindow {
             backend.cowork.toggleType(row.typeId)
             return
         }
+        if (row.kind === "coworkMore") {
+            backend.cowork.toggleGroupExpanded(row.typeId)
+            return
+        }
         if (row.kind === "coworkDraft") {
             cancelSidebarSelection()
             page = "chat"
@@ -367,7 +372,35 @@ ApplicationWindow {
         coworkSessionLoader.active = true
         coworkSessionLoader.item.beginInstance("", "", id, action)
     }
-    property bool coworkRoleGroups: false
+    readonly property bool coworkFeatureView: backend.cowork.sidebarView !== "time"
+    // The plus button of a feature row, the Cowork launcher's capabilities and
+    // the feature menu all start a conversation the same way.
+    function startFeatureSession(typeId, point) {
+        cancelSidebarSelection()
+        const result = backend.cowork.startFeatureSession(typeId)
+        if (result === "choose") {
+            sidebarMenus.chooseInstance(typeId, point || sidebarMenus.mapFromItem(coworkSessions, 24, 0))
+            return
+        }
+        if (result !== "started") return
+        searchVisible = false
+        page = "chat"
+        Qt.callLater(window.focusWorkArea)
+    }
+    function startInstanceSession(instanceId) {
+        cancelSidebarSelection()
+        searchVisible = false
+        page = "chat"
+        backend.cowork.newTask(instanceId, "")
+        Qt.callLater(window.focusWorkArea)
+    }
+    function openCoworkContentSearch(query) {
+        dropFocusTimer.stop()
+        if (coworkLauncher.visible) coworkLauncher.close()
+        cancelSidebarSelection(); page = "chat"
+        searchPane.openFromLauncher(query || "")
+        searchVisible = true; searchFocusPending = true
+    }
     readonly property bool coworkEmpty: backend.cowork.active && !backend.cowork.activeRole
     readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
     property string studySidebarInstance: ""
@@ -381,6 +414,9 @@ ApplicationWindow {
         if (instance && studySidebarExpanded && page === "chat") webPane.showStudyBuddy()
     }
     function focusWorkArea() {
+        // Open search or a sidebar menu keeps the keyboard focus, for example
+        // the instance chooser a launcher capability opens.
+        if (searchVisible || sidebarMenus.menuOpen) return
         if (page !== "chat" || coworkSessionLoader.item?.visible || coworkEditorLoader.item?.visible) return
         if (coworkEmpty) coworkHomeLoader.item?.forceActiveFocus()
         else composer.focusInput()
@@ -538,7 +574,8 @@ ApplicationWindow {
         id: coworkLauncher
         parent: Overlay.overlay
         service: backend.cowork
-        onAbilityChosen: identifier => window.createCoworker(identifier, "")
+        onAbilityChosen: identifier => window.startFeatureSession(identifier, null)
+        onContentSearchRequested: query => window.openCoworkContentSearch(query)
         onSessionChosen: row => window.selectSidebar(row)
         onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
@@ -736,7 +773,7 @@ ApplicationWindow {
                     id: newChatAction
                     objectName: "newChatButton"
                     width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
-                    text: backend.cowork.active ? (backend.language === "en" ? "Cowork home" : "协同办公首页") : I18n.t("新建会话")
+                    text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
                     glyph: backend.cowork.active ? "grid" : "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {
@@ -762,24 +799,84 @@ ApplicationWindow {
                 height: sidebarContent.headerActionSize; spacing: 5
                 Text {
                     objectName: "sidebarSectionLabel"
+                    visible: !coworkViewSwitch.visible
                     Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.leftMargin: 7
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                     color: Theme.muted; font.letterSpacing: 1; elide: Text.ElideRight
-                    text: backend.showArchived ? I18n.t("已归档")
-                          : backend.cowork.active ? window.coworkRoleGroups ? (backend.language === "en" ? "Roles" : "角色")
-                                                   : (backend.language === "en" ? "Recent work" : "最近工作")
-                          : I18n.t("项目")
+                    text: backend.showArchived ? I18n.t("已归档") : I18n.t("项目")
                 }
-                ActionButton {
+                Item {
+                    // Cowork names its layout in the header and switches it from
+                    // a two-item menu; the choice is saved in the settings.
+                    id: coworkViewSwitch
+                    objectName: "coworkSidebarViewButton"
+                    visible: backend.cowork.active && !backend.showArchived
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.fillHeight: true
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.ButtonMenu
+                    Accessible.name: I18n.t("侧栏排列方式") + " · " + coworkViewLabel.text
+                    Keys.onSpacePressed: coworkViewMenu.openBelow()
+                    Keys.onReturnPressed: coworkViewMenu.openBelow()
+                    Rectangle {
+                        x: 0; y: (parent.height - height) / 2
+                        width: Math.min(parent.width, coworkViewRow.implicitWidth + 14); height: parent.height
+                        radius: 6
+                        color: coworkViewMouse.containsMouse || coworkViewMenu.visible ? Theme.hover : "transparent"
+                        border.color: coworkViewSwitch.activeFocus ? Theme.accent : "transparent"
+                    }
+                    Row {
+                        id: coworkViewRow
+                        x: 7; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+                        width: Math.min(implicitWidth, parent.width - 14)
+                        Text {
+                            id: coworkViewLabel; objectName: "coworkSidebarViewLabel"
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                            color: coworkViewMouse.containsMouse ? Theme.ink : Theme.muted; font.letterSpacing: 1
+                            text: window.coworkFeatureView ? I18n.t("按功能") : I18n.t("按时间")
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Glyph {
+                            name: "chevron-down"; color: coworkViewLabel.color
+                            width: Math.min(Theme.icon(11), 16); height: width
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    MouseArea {
+                        id: coworkViewMouse
+                        x: 0; width: Math.min(parent.width, coworkViewRow.implicitWidth + 14); height: parent.height
+                        hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: coworkViewMenu.openBelow()
+                    }
+                    HoverTip { active: coworkViewMouse.containsMouse && !coworkViewMenu.visible; text: I18n.t("侧栏排列方式") }
+                    FloatingMenu {
+                        id: coworkViewMenu; objectName: "coworkSidebarViewMenu"
+                        function openBelow() { openAt(Qt.point(0, coworkViewSwitch.height + 2)) }
+                        ContextAction {
+                            objectName: "coworkSidebarViewFeature"; text: I18n.t("按功能"); glyph: "layers"
+                            checkable: true; checked: window.coworkFeatureView
+                            onTriggered: backend.cowork.setSidebarView("feature")
+                        }
+                        ContextAction {
+                            objectName: "coworkSidebarViewTime"; text: I18n.t("按时间"); glyph: "clock"
+                            checkable: true; checked: !window.coworkFeatureView
+                            onTriggered: backend.cowork.setSidebarView("time")
+                        }
+                    }
+                }
+                component SidebarHeaderButton: ActionButton {
+                    Layout.preferredWidth: sidebarContent.headerActionSize
+                    Layout.preferredHeight: sidebarContent.headerActionSize
+                    quiet: true
+                    glyphColor: "transparent"
+                    Accessible.name: hint
+                }
+                SidebarHeaderButton {
                     id: groupShortcut
                     objectName: "workspaceGroupChatButton"
                     visible: !backend.cowork.active
-                    Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize
-                    glyph: "group-chat"; quiet: true
-                    glyphColor: Theme.accent
+                    glyph: "sidebar-group"
                     hint: window.groupPageOpen ? I18n.t("返回会话")
                                                : backend.language === "en" ? "Group chat" : "群聊"
-                    Accessible.name: hint
                     background: Rectangle {
                         radius: 6
                         color: window.groupPageOpen || projectDrop.groupTarget ? Theme.accentBg : parent.hovered ? Theme.hover : "transparent"
@@ -793,23 +890,52 @@ ApplicationWindow {
                     }
 
                 }
-                ActionButton { objectName: "archivedViewButton"; Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize; glyph: "archive"; quiet: true; hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话"); onClicked: backend.toggleArchived() }
-                ActionButton {
-                    objectName: "coworkGroupRolesButton"; visible: backend.cowork.active && !backend.showArchived
-                    Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize
-                    glyph: "layers"; quiet: true
-                    hint: backend.language === "en" ? "Toggle role grouping" : "切换角色分类"
-                    onClicked: window.coworkRoleGroups = !window.coworkRoleGroups
+                SidebarHeaderButton {
+                    objectName: "archivedViewButton"
+                    glyph: "sidebar-archive"
+                    hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话")
+                    onClicked: backend.toggleArchived()
                 }
-                ActionButton { objectName: "openWorkspacePickerButton"; visible: !backend.cowork.active; Layout.preferredWidth: sidebarContent.headerActionSize; Layout.preferredHeight: sidebarContent.headerActionSize; glyph: "plus"; quiet: true; hint: I18n.t("打开项目文件夹"); onClicked: workspacePicker.openPicker() }
+                SidebarHeaderButton {
+                    objectName: "openWorkspacePickerButton"
+                    visible: !backend.cowork.active
+                    glyph: "sidebar-add"
+                    hint: I18n.t("打开项目文件夹")
+                    onClicked: workspacePicker.openPicker()
+                }
             }
-            ListView {
-                id: sessionList; objectName: "projectList"
+            // Keep each viewport and its scroll position when switching modes.
+            // Only build the Cowork delegates on demand, within the normal ListView buffer.
+            // Keep each list's own viewport and bounded delegate cache. A
+            // session can enter Cowork directly without ever visiting Home.
+            SessionSidebarList {
+                id: sessionList
+                coworkMode: false
+                x: 12; y: sidebarSectionHeader.y + sidebarSectionHeader.height + 9
+                width: parent.width - 24; height: apiStatus.y - y - 16
+            }
+            Loader {
+                id: coworkSessions
+                anchors.fill: sessionList
+                readonly property bool currentMode: backend.cowork.active
+                property bool visited: false
+                onCurrentModeChanged: if (currentMode) visited = true
+                active: currentMode || (backend.desktopSettings.coworkEnabled && (visited || coworkHomeLoader.retained))
+                asynchronous: !currentMode
+                visible: currentMode
+                sourceComponent: SessionSidebarList { coworkMode: true }
+            }
+            component SessionSidebarList: ListView {
+                id: sessionList
+                required property bool coworkMode
+                readonly property bool currentMode: coworkMode === backend.cowork.active
+                visible: currentMode
+                objectName: currentMode ? "projectList" : ""
                 // A full track would crowd the folder controls, so overlay a
                 // slim bar on the list's outer edge and only while it overflows.
                 ScrollBar.vertical: ScrollBar {
                     id: sessionScrollBar
-                    objectName: "sidebarScrollBar"
+                    objectName: sessionList.currentMode ? "sidebarScrollBar" : ""
                     width: 7; padding: 1
                     policy: ScrollBar.AsNeeded
                     visible: size < 1
@@ -824,21 +950,20 @@ ApplicationWindow {
                     }
                     background: null
                 }
-                x: 12; y: sidebarSectionHeader.y + sidebarSectionHeader.height + 9; width: parent.width - 24; height: apiStatus.y - y - 16
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
-                readonly property bool groupedCowork: backend.showArchived || window.coworkRoleGroups
-                readonly property var sidebarRows: backend.cowork.active ? (groupedCowork ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
-                model: backend.cowork.active ? (groupedCowork ? backend.cowork.rowsModel : backend.cowork.recentModel) : backend.projectModel
+                readonly property bool groupedCowork: backend.showArchived || window.coworkFeatureView
+                readonly property var sidebarRows: coworkMode ? (groupedCowork ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
+                model: coworkMode ? (groupedCowork ? backend.cowork.rowsModel : backend.cowork.recentModel) : backend.projectModel
                 // Edge auto-scroll moves the dragged row out of the default
                 // buffer; grow it so the row keeps ownership of the pointer.
                 cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
-                readonly property int selectedRow: sidebarRows.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
+                readonly property int selectedRow: sidebarRows.findIndex(row => currentMode && window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 readonly property string selectedRowId: sidebarRows[selectedRow]?.id || ""
                 function rowHeight(row) {
                     if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
-                    if (row.studyLabel) return Theme.control(45)
+                    if (row.studyLabel || row.instanceLabel) return Theme.control(45)
                     return 34
                 }
                 function syncSelection() {
@@ -853,7 +978,7 @@ ApplicationWindow {
                 Rectangle {
                     id: sidebarHighlight
                     parent: sessionList.contentItem
-                    objectName: "sidebarHighlight"
+                    objectName: sessionList.currentMode ? "sidebarHighlight" : ""
                     property bool positioned: false
                     function updateTarget() {
                         const index = sessionList.selectedRow, rows = sessionList.sidebarRows
@@ -892,10 +1017,52 @@ ApplicationWindow {
                     readonly property var modelData: row
                     readonly property bool coworkType: modelData.kind === "coworkType"
                     readonly property bool project: modelData.kind === "project"
+                    readonly property bool coworkMore: modelData.kind === "coworkMore"
+                    readonly property bool coworkDraft: modelData.kind === "coworkDraft"
+                    // Feature-view conversation rows sit under their feature title
+                    // without an icon; the time view keeps the feature icon.
+                    readonly property bool coworkGrouped: !!modelData.cowork && !coworkType && sessionList.groupedCowork
+                    readonly property var tone: CoworkTone.palette(
+                        letterIcon ? CoworkTone.monogramTone(modelData.featureName || modelData.title)
+                                   : modelData.tone || "blue", Theme.dark)
+                    // The plus and more buttons appear while the pointer or the
+                    // keyboard is on the feature row, replacing count and status.
+                    // rowHover stays true over the row's own buttons, which take
+                    // hover from rowMouse.
+                    readonly property bool featureActive: coworkType && (hoverRevealed || featureActions.activeFocus
+                                                                         || sidebarMenus.menuTypeId === modelData.typeId)
+                    function invokeFeatureAction(button) {
+                        // Windows UI Automation can give a hidden button OtherFocusReason
+                        // immediately before invoking it. That focus alone is not a reveal.
+                        const shown = hoverRevealed || sidebarMenus.menuTypeId === modelData.typeId
+                                      || (button.activeFocus && button.focusReason !== Qt.OtherFocusReason)
+                        if (!shown && button.activeFocus) sidebarItem.forceActiveFocus()
+                        button.activate(shown)
+                    }
+                    // A tap or a press without an earlier hover reports hover in the
+                    // same event as the press, so hover counts only once that event
+                    // has been handled. Keyboard focus and an open menu count at once.
+                    property bool hoverRevealed: false
+                    function syncHoverRevealed() {
+                        if (hoverRevealed || !coworkType || !rowHover.hovered) return
+                        // Let the visible summary keep its row action when the
+                        // pointer enters directly over it. Entering the rest of
+                        // the row reveals actions until the pointer leaves it.
+                        if (modelData.collapsed && featureTrail.visible) {
+                            const point = featureTrail.mapFromItem(sidebarItem, rowHover.point.position)
+                            if (point.x >= 0 && point.x < featureTrail.width) return
+                        }
+                        hoverRevealed = true
+                    }
+                    // Custom features show their first letter instead of the shared default icon.
+                    readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
-                    readonly property int actionCount: coworkType || project ? (backend.showArchived ? 1 : coworkType ? 3 : 2) : 0
+                    readonly property int actionCount: project ? (backend.showArchived ? 1 : 2)
+                        : coworkType ? (featureActive ? (backend.showArchived ? 2 : 3) : 1) : 0
                     readonly property int actionsWidth: actionCount * sidebarContent.rowActionSize
+                        + (coworkType && !featureActive && featureTrail.visible ? featureTrail.width + 6 : 0)
                     readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
+                    readonly property real extraWidth: extraFeatures.active ? extraFeatures.implicitWidth + 6 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
                     Item {
@@ -914,47 +1081,126 @@ ApplicationWindow {
                                  : rowVisual.lifted ? window.sessionDragColor
                                  : backend.cowork.active && modelData.selected ? Theme.accentBg
                                  : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
-                                 : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
+                                 : (rowMouse.containsMouse || rowHover.hovered) && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
                         }
                         Glyph {
                             id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
-                            visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork
+                            visible: !sidebarItem.coworkGrouped && !sidebarItem.coworkMore && !sidebarItem.letterIcon
+                                     && (sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork)
                             name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
+                            sourceName: !visible ? "" : modelData.cowork ? CoworkTone.artwork(modelData.typeId)
+                                        : sidebarItem.project ? "sidebar-folder" : ""
+                            color: sourceName ? "transparent" : modelData.cowork ? sidebarItem.tone.fg : Theme.muted
+                            opacity: sidebarItem.coworkType && modelData.empty ? 0.45 : 1
                             x: 15; anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(Theme.icon(16), 24); height: width
+                            width: Math.min(Theme.icon(sourceName ? 18 : 16), 24); height: width
+                        }
+                        Rectangle {
+                            // Custom features share one default icon, so their first
+                            // character tells them apart, in the feature's colours.
+                            id: featureLetter; objectName: "coworkFeatureLetter_" + (sidebarItem.coworkType ? modelData.typeId : modelData.id)
+                            visible: sidebarItem.letterIcon
+                            x: sidebarRowGlyph.x; anchors.verticalCenter: parent.verticalCenter
+                            width: sidebarRowGlyph.width; height: width; radius: 4
+                            color: sidebarItem.tone.bg
+                            opacity: modelData.empty ? 0.45 : 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.letter || ""; textFormat: Text.PlainText
+                                color: sidebarItem.tone.fg
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); font.weight: Font.DemiBold
+                            }
                         }
                         Text {
                             id: sidebarRowTitle; objectName: "sidebarTitle_" + modelData.id
                             font.family: Theme.fontFamily
                             x: modelData.kind === "label" ? 17
-                               : Math.max(sidebarItem.coworkType ? 40 : modelData.cowork ? 48 : 42,
-                                          sidebarRowGlyph.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
-                            width: Math.max(0, parent.width - x - sidebarItem.pinWidth
+                               : Math.max(sidebarItem.coworkType || sidebarItem.coworkGrouped || sidebarItem.coworkMore ? 40 : modelData.cowork ? 48 : 42,
+                                          sidebarRowGlyph.visible || featureLetter.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
+                            width: Math.max(0, parent.width - x - sidebarItem.pinWidth - sidebarItem.extraWidth
                                 - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
-                                    : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 : 16))
+                                    : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20
+                                    : draftMark.visible ? draftMark.implicitWidth + 20 : 16))
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: modelData.studyLabel ? Theme.control(7) : 0
-                            text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
+                            anchors.verticalCenterOffset: modelData.studyLabel || modelData.instanceLabel ? Theme.control(7) : 0
+                            text: modelData.kind === "label" ? I18n.t(modelData.title)
+                                  : sidebarItem.coworkMore ? (modelData.expanded ? I18n.t("收起") : I18n.t("查看全部（%1）").replace("%1", modelData.count))
+                                  : modelData.displayTitle || modelData.title
                             elide: Text.ElideRight
                             font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
                             font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
-                            color: modelData.kind === "label" ? Theme.muted : Theme.ink
+                            color: modelData.kind === "label" || sidebarItem.coworkType && modelData.empty ? Theme.muted
+                                 : sidebarItem.coworkMore ? Theme.accent : Theme.ink
+                        }
+                        Loader {
+                            id: extraFeatures
+                            active: !!modelData.extraFeatures?.length
+                            anchors.left: sidebarRowTitle.right
+                            anchors.leftMargin: 6
+                            anchors.verticalCenter: sidebarRowTitle.verticalCenter
+                            sourceComponent: Text {
+                                objectName: "sidebarExtraFeatures_" + modelData.id
+                                text: "+" + modelData.extraFeatures.length
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                                color: Theme.accent
+                            }
                         }
                         Text {
-                            visible: !!modelData.studyLabel
+                            objectName: "sidebarLabel_" + modelData.id
+                            visible: !!(modelData.studyLabel || modelData.instanceLabel)
                             anchors.left: sidebarRowTitle.left; anchors.right: sidebarRowTitle.right
                             anchors.bottom: sidebarRowTitle.top; anchors.bottomMargin: 2
-                            text: modelData.studyLabel || ""; elide: Text.ElideRight; textFormat: Text.PlainText
+                            text: modelData.studyLabel || modelData.instanceLabel || ""; elide: Text.ElideRight; textFormat: Text.PlainText
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                             color: Theme.muted
+                        }
+                        Text {
+                            id: draftMark; objectName: "coworkDraftMark_" + modelData.id
+                            visible: sidebarItem.coworkDraft
+                            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: sidebarRowTitle.verticalCenter
+                            text: I18n.t("草稿"); textFormat: Text.PlainText
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                            color: Theme.muted
+                        }
+                        Item {
+                            // A collapsed feature summarises its conversations: running,
+                            // then failed, then unread; otherwise it shows their count.
+                            id: featureTrail; objectName: "coworkFeatureTrail_" + (modelData.typeId || "")
+                            readonly property string summary: modelData.collapsed ? modelData.summary || "" : ""
+                            visible: sidebarItem.coworkType && !sidebarItem.featureActive && (summary !== "" || modelData.count > 0)
+                            anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize + 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: summary === "running" || summary === "failed" ? Theme.icon(14) : featureTrailText.implicitWidth
+                            height: Theme.icon(14)
+                            ActivitySpinner {
+                                objectName: "coworkFeatureRunning_" + (modelData.typeId || "")
+                                visible: featureTrail.summary === "running"; running: visible && featureTrail.visible
+                                anchors.centerIn: parent; width: Theme.icon(13); height: width; color: Theme.accent
+                            }
+                            Glyph {
+                                objectName: "coworkFeatureFailed_" + (modelData.typeId || "")
+                                visible: featureTrail.summary === "failed"
+                                anchors.centerIn: parent; width: Theme.icon(14); height: width
+                                name: "x"; sourceName: "x-bold"; color: Theme.dark ? "#f87171" : "#dc2626"
+                            }
+                            Text {
+                                id: featureTrailText; objectName: "coworkFeatureCount_" + (modelData.typeId || "")
+                                visible: featureTrail.summary === "unread" || featureTrail.summary === ""
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                text: featureTrail.summary === "unread" ? I18n.t("未读") : String(modelData.count || "")
+                                color: featureTrail.summary === "unread" ? Theme.accent : Theme.muted
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                                font.weight: featureTrail.summary === "unread" ? Font.DemiBold : Font.Normal
+                            }
                         }
                         TaskStatus {
                             id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                             compact: true
                             boldIcons: true
+                            hideUnreadIcon: !!modelData.cowork
                             iconOnly: (state === "finished" || state === "stopped" || failed)
-                                      || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
+                                      || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + sidebarItem.extraWidth + fullWidth + 20 > sidebarItem.width
                             status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
                             unread: modelData.unread === true && !modelData.running
                         }
@@ -968,6 +1214,16 @@ ApplicationWindow {
                             opacity: 0.65
                             visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
                         }
+                    }
+                    // Feature rows stay active while the pointer is on their own buttons.
+                    HoverHandler {
+                        id: rowHover; enabled: sidebarItem.coworkType
+                        // A named method: Qt.callLater drops it if the delegate is gone.
+                        onHoveredChanged: {
+                            if (hovered) Qt.callLater(sidebarItem.syncHoverRevealed)
+                            else sidebarItem.hoverRevealed = false
+                        }
+                        onPointChanged: if (hovered && !sidebarItem.hoverRevealed) Qt.callLater(sidebarItem.syncHoverRevealed)
                     }
                     Component.onDestruction: {
                         if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
@@ -986,7 +1242,8 @@ ApplicationWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
+                        // Drafts and the view-all row have no actions of their own.
+                        acceptedButtons: sidebarItem.coworkDraft || sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
                         Connections {
                             target: window
@@ -1104,43 +1361,122 @@ ApplicationWindow {
                         }
                     }
                     Accessible.role: Accessible.Button
-                    Accessible.name: (modelData.studyLabel ? modelData.studyLabel + " · " : "") + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
+                    Accessible.name: sidebarItem.coworkType ? I18n.t("%1，%2 个会话").replace("%1", modelData.title).replace("%2", modelData.count)
+                                     : sidebarItem.coworkMore ? sidebarRowTitle.text
+                                     : ((modelData.studyLabel || modelData.instanceLabel) ? (modelData.studyLabel || modelData.instanceLabel) + " · " : "")
+                                       + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
+                                       + (modelData.extraFeatures ? " · " + modelData.extraFeatures.join(" · ") : "")
+                                       + (sidebarItem.coworkDraft ? " · " + I18n.t("草稿") : "")
                     ActionButton { parent: sidebarItem.reordering ? rowVisual : sidebarItem; objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
-                        active: sidebarItem.coworkType && !backend.showArchived
-                        anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
-                        width: sidebarContent.rowActionSize; height: width
-                        sourceComponent: ActionButton {
-                            objectName: "newCoworkInstance_" + modelData.typeId
-                            quiet: true; glyph: "plus"
-                            hint: backend.language === "en" ? "New instance" : "新建实例"
-                            Accessible.name: hint
-                            onClicked: window.createCoworker(modelData.typeId, "")
-                        }
-                    }
-                    Loader {
-                        active: sidebarItem.coworkType && !backend.showArchived
-                        anchors.right: parent.right; anchors.rightMargin: 2 * sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
-                        width: sidebarContent.rowActionSize; height: width
-                        sourceComponent: ActionButton {
-                            objectName: "editCoworkType_" + modelData.typeId
-                            quiet: true; glyph: "settings"
-                            hint: backend.language === "en" ? "Configure Coworker" : "配置 Coworker"
-                            Accessible.name: hint
-                            onClicked: window.editCoworkType(modelData.typeId, "")
-                        }
-                    }
-                    Loader {
-                        active: modelData.cowork === true && !!modelData.path && rowMouse.containsMouse
+                        id: featureActions
+                        active: sidebarItem.coworkType
                         anchors.fill: parent
-                        sourceComponent: HoverTip { active: true; text: modelData.path || "" }
+                        sourceComponent: Item {
+                            ActionButton {
+                                id: featurePlus
+                                objectName: "coworkFeatureNew_" + (modelData.typeId || "")
+                                visible: sidebarItem.coworkType && !backend.showArchived
+                                // A blind press (on a button that was not shown yet) keeps it hidden.
+                                opacity: sidebarItem.featureActive && !(pressed && pressSeen && !pressShown) ? 1 : 0
+                                // A press must not focus a hidden button, which would show it;
+                                // Tab still reaches it. A press on the hidden button, for
+                                // example a touch tap, acts like a press on the row. A click
+                                // without a press (accessibility Invoke) decides at click time.
+                                property bool pressSeen: false
+                                property bool pressShown: false
+                                onPressed: { pressSeen = true; pressShown = sidebarItem.featureActive }
+                                onCanceled: pressSeen = false
+                                focusPolicy: Qt.TabFocus
+                                anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
+                                width: sidebarContent.rowActionSize; height: width
+                                quiet: true; glyph: "plus"
+                                Rectangle {
+                                    objectName: featurePlus.objectName + "FocusBorder"
+                                    anchors.fill: parent
+                                    radius: 8
+                                    color: "transparent"
+                                    border.color: Theme.accent
+                                    visible: featurePlus.activeFocus
+                                }
+                                hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
+                                Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
+                                Accessible.onPressAction: sidebarItem.invokeFeatureAction(featurePlus)
+                                function activate(shown) {
+                                    if (shown) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                                    else window.selectSidebar(modelData)
+                                }
+                                onClicked: {
+                                    const act = pressSeen ? pressShown : sidebarItem.featureActive
+                                    pressSeen = false
+                                    activate(act)
+                                }
+                            }
+                            ActionButton {
+                                id: featureMore
+                                objectName: "coworkFeatureMore_" + (modelData.typeId || "")
+                                visible: sidebarItem.coworkType
+                                // A blind press (on a button that was not shown yet) keeps it hidden.
+                                opacity: sidebarItem.featureActive && !(pressed && pressSeen && !pressShown) ? 1 : 0
+                                // A press must not focus a hidden button, which would show it;
+                                // Tab still reaches it. A press on the hidden button, for
+                                // example a touch tap, acts like a press on the row. A click
+                                // without a press (accessibility Invoke) decides at click time.
+                                property bool pressSeen: false
+                                property bool pressShown: false
+                                onPressed: { pressSeen = true; pressShown = sidebarItem.featureActive }
+                                onCanceled: pressSeen = false
+                                focusPolicy: Qt.TabFocus
+                                anchors.right: parent.right
+                                anchors.rightMargin: (backend.showArchived ? 1 : 2) * sidebarContent.rowActionSize
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: sidebarContent.rowActionSize; height: width
+                                quiet: true; glyph: "more"
+                                Rectangle {
+                                    objectName: featureMore.objectName + "FocusBorder"
+                                    anchors.fill: parent
+                                    radius: 8
+                                    color: "transparent"
+                                    border.color: Theme.accent
+                                    visible: featureMore.activeFocus
+                                }
+                                hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
+                                Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
+                                Accessible.onPressAction: sidebarItem.invokeFeatureAction(featureMore)
+                                function activate(shown) {
+                                    if (shown) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                                    else window.selectSidebar(modelData)
+                                }
+                                onClicked: {
+                                    const act = pressSeen ? pressShown : sidebarItem.featureActive
+                                    pressSeen = false
+                                    activate(act)
+                                }
+                            }
+                        }
+                    }
+                    Loader {
+                        objectName: "sidebarRowTip_" + modelData.id
+                        active: modelData.cowork === true && !sidebarItem.coworkMore && rowMouse.containsMouse
+                        anchors.fill: parent
+                        // Feature rows name the feature and a collapsed running or failed
+                        // state; conversation rows show the full title, then the folder.
+                        sourceComponent: HoverTip {
+                            active: true
+                            text: sidebarItem.coworkType
+                                  ? (modelData.title || "") + (featureTrail.summary === "running" ? "\n" + I18n.t("运行中")
+                                                               : featureTrail.summary === "failed" ? "\n" + I18n.t("失败") : "")
+                                  : (modelData.displayTitle || modelData.title || "") + (modelData.path ? "\n" + modelData.path : "")
+                                    + (modelData.extraFeatures ? "\n" + modelData.extraFeatures.join(" · ") : "")
+                        }
                     }
                     ActionButton {
                         parent: sidebarItem.reordering ? rowVisual : sidebarItem
                         objectName: sidebarItem.coworkType ? "toggleCoworkType_" + modelData.typeId : "toggleProject_" + modelData.id
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width; quiet: true
-                        glyph: modelData.collapsed ? "chevron-right" : "chevron-down"
+                        // A feature without conversations has nothing to unfold.
+                        glyph: modelData.collapsed || sidebarItem.coworkType && modelData.empty ? "chevron-right" : "chevron-down"
                         visible: sidebarItem.project || sidebarItem.coworkType
                         onClicked: {
                             if (sidebarItem.coworkType) backend.cowork.toggleType(modelData.typeId)
@@ -1155,17 +1491,17 @@ ApplicationWindow {
                     y: projectDrop.insertionY - 1
                     height: 2; radius: 1; color: Theme.accent; z: 2
                 }
-                Rectangle {
-                    id: projectDropIndicator
-                    objectName: "projectDropIndicator"
-                    parent: window.contentItem
-                    readonly property real viewportY: Math.max(0, window.projectDropLine - 1) - sessionList.contentY
-                    visible: !!window.draggingProjectId && window.projectDropLine >= 0
-                             && viewportY >= -1 && viewportY < sessionList.height
-                    readonly property point origin: sessionList.mapToItem(parent, 8, viewportY)
-                    x: origin.x; y: origin.y; width: Math.max(0, sessionList.width - 16)
-                    height: 2; radius: 1; color: Theme.accent; z: sidebarDragPreview.z + 1
-                }
+            }
+            Rectangle {
+                id: projectDropIndicator
+                objectName: "projectDropIndicator"
+                parent: window.contentItem
+                readonly property real viewportY: Math.max(0, window.projectDropLine - 1) - sessionList.contentY
+                visible: !!window.draggingProjectId && window.projectDropLine >= 0
+                         && viewportY >= -1 && viewportY < sessionList.height
+                readonly property point origin: sessionList.mapToItem(parent, 8, viewportY)
+                x: origin.x; y: origin.y; width: Math.max(0, sessionList.width - 16)
+                height: 2; radius: 1; color: Theme.accent; z: sidebarDragPreview.z + 1
             }
             Timer {
                 id: projectDragScroll
@@ -1185,7 +1521,7 @@ ApplicationWindow {
                 }
             }
             SidebarSessionDrop {
-                id: projectDrop; anchors.fill: parent; z: 20; listView: sessionList; groupButton: groupShortcut
+                id: projectDrop; anchors.fill: parent; z: 20; listView: backend.cowork.active ? coworkSessions.item : sessionList; groupButton: groupShortcut
                 onSessionTransferRequested: (row, projectId, title) => sidebarMenus.confirmTransfer(row, projectId, title)
                 onGroupInviteRequested: identifier => window.inviteDraggedSession(identifier)
                 onFolderOpened: if (welcomeOverlay.projectGuide) providerWelcome.item.goTo("chat")
@@ -1215,7 +1551,7 @@ ApplicationWindow {
                 x: settingsButton.x; anchors.bottom: settingsButton.top; anchors.bottomMargin: 4
                 width: settingsButton.width; height: Math.max(Theme.control(40), modeContent.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.coworkEnabled
-                text: backend.cowork.active ? I18n.t("返回Umeko") : I18n.t("协同办公")
+                text: backend.cowork.active ? I18n.t("返回 Umeko") : I18n.t("协同办公")
                 Accessible.name: text
                 hint: backend.cowork.active ? text : text + " · " + I18n.t("实验版")
                 onClicked: window.openCowork()
@@ -1224,12 +1560,15 @@ ApplicationWindow {
                     color: backend.cowork.active ? Theme.accentBg : coworkButton.interactionHovered ? Theme.hover : "transparent"
                 }
                 contentItem: Item {
-                    Glyph {
+                    Image {
                         id: modeGlyph
-                        anchors.left: parent.left; anchors.leftMargin: 16
+                        objectName: "coworkModeIcon"
+                        anchors.left: parent.left; anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        name: "spark"; width: Theme.icon(18); height: width
-                        color: backend.cowork.active ? Theme.accent : Theme.muted
+                        width: Theme.icon(22); height: width
+                        source: backend.cowork.active ? "../icons/umeko-mode.svg" : "../icons/cowork-mode.svg"
+                        sourceSize: Qt.size(width, height)
+                        fillMode: Image.PreserveAspectFit
                     }
                     TextMetrics { id: modeLabelMetrics; font: modeLabel.font; text: modeLabel.text }
                     Flow {
@@ -1259,8 +1598,8 @@ ApplicationWindow {
                 id: settingsButton; objectName: "settingsButton"
                 x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 17; width: parent.width - 24; height: Theme.control(44); quiet: true
                 onClicked: window.page === "settings" ? window.page = "chat" : window.settings(0)
-                contentItem: Item { Row { x: 16; spacing: 12; anchors.verticalCenter: parent.verticalCenter
-                    Glyph { name: "settings"; width: Theme.icon(18); height: Theme.icon(18) }
+                contentItem: Item { Row { x: 14; spacing: 8; anchors.verticalCenter: parent.verticalCenter
+                    Glyph { name: "sidebar-settings"; color: "transparent"; width: Theme.icon(22); height: width; anchors.verticalCenter: parent.verticalCenter }
                     Text { font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
                 } }
                 AppUpdateBadge { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
@@ -1335,8 +1674,20 @@ ApplicationWindow {
         Loader {
             id: coworkHomeLoader
             anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
-            active: window.page === "chat" && window.coworkEmpty
-            visible: active
+            // Prepare on pointer approach, keep just this page for quick
+            // round trips, and release it after two minutes away.
+            readonly property bool showing: window.page === "chat" && window.coworkEmpty
+            readonly property bool wanted: showing || (coworkButton.hovered && !backend.cowork.active)
+            property bool retained: false
+            active: backend.desktopSettings.coworkEnabled && (wanted || retained)
+            asynchronous: !showing
+            visible: showing
+            onWantedChanged: if (wanted) retained = true
+            Timer {
+                interval: 120000
+                running: coworkHomeLoader.retained && !coworkHomeLoader.wanted
+                onTriggered: coworkHomeLoader.retained = false
+            }
             sourceComponent: CoworkOverview {
                 service: backend.cowork
                 onCreateRequested: typeId => window.createCoworker(typeId, "")
@@ -1346,7 +1697,7 @@ ApplicationWindow {
                     Qt.callLater(window.focusWorkArea)
                 }
             }
-            onLoaded: Qt.callLater(window.focusWorkArea)
+            onLoaded: if (showing) Qt.callLater(window.focusWorkArea)
         }
 
         Item {
@@ -1893,6 +2244,10 @@ ApplicationWindow {
     SidebarMenus {
         id: sidebarMenus; objectName: "sidebarMenus"; parent: Overlay.overlay; anchors.fill: parent
         onCoworkInstanceRequested: (id, action) => window.manageCoworker(id, action)
+        onFeatureSessionRequested: (typeId, point) => window.startFeatureSession(typeId, point)
+        onInstanceSessionRequested: id => window.startInstanceSession(id)
+        onFeatureInstanceRequested: typeId => window.createCoworker(typeId, "")
+        onFeatureConfigureRequested: typeId => window.editCoworkType(typeId, "")
         onProjectRebuilt: newSession => window.showOpenedProject(newSession)
     }
     Rectangle {

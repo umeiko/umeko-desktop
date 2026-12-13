@@ -140,6 +140,10 @@ class ChatModel(QAbstractListModel):
 
     @Slot(int, result=int)
     def questionIndexForRow(self, row):
+        # A queued navigator update can run between detaching the old list
+        # and populating the new one, when the last visible row is -1.
+        if row < 0:
+            return -1
         base = self.snapshot.question_count if self.snapshot else 0
         if row < self.base_count:
             return self.snapshot.question_index(row)

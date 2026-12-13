@@ -122,7 +122,8 @@ DEFAULTS = {
               "windowsSandboxEnabled": False, "windowsSandboxAllowNetwork": False},
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
     "update": {"channel": "release", "customUrl": "", "deletePackageAfterInstall": False},
-    "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3},
+    "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3,
+           "coworkSidebarView": "feature", "coworkCollapsed": []},
 }
 
 
@@ -190,6 +191,12 @@ class Store:
                 width = DEFAULTS["ui"]["sidebarWidth"]
             self.data["ui"]["sidebarWidth"] = max(200, min(480, round(width)))
             self.data["ui"]["sidebarCollapsed"] = self.data["ui"]["sidebarCollapsed"] is True
+            if self.data["ui"]["coworkSidebarView"] not in ("feature", "time"):
+                self.data["ui"]["coworkSidebarView"] = "feature"
+            collapsed = self.data["ui"]["coworkCollapsed"]
+            # Copy the list so the module default is never shared or mutated.
+            self.data["ui"]["coworkCollapsed"] = list(dict.fromkeys(
+                value for value in collapsed if isinstance(value, str) and value)) if isinstance(collapsed, list) else []
             raw_password = self.data.get("password", "")
             try:
                 self.data["password"] = protect(raw_password, True) if isinstance(raw_password, str) else ""

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "coworkTone.js" as CoworkTone
 
 Popup {
     id: root
@@ -7,6 +8,7 @@ Popup {
     required property var service
     signal abilityChosen(string id)
     signal sessionChosen(var row)
+    signal contentSearchRequested(string query)
     width: Math.max(0, Math.min(580, parent.width - 48))
     x: Math.round((parent.width - width) / 2)
     y: Math.max(32, Math.round((parent.height - height) * 0.35))
@@ -32,18 +34,24 @@ Popup {
             out.push({key: abilities[i].id, text: abilities[i].name, icon: abilities[i].icon, ability: true,
                       group: i === 0 ? label("能力", "Capabilities") : ""})
         for (let i = 0; i < sessions.length; i++)
-            out.push({key: sessions[i].id, text: sessions[i].title, icon: "chat", ability: false,
+            out.push({key: sessions[i].id, text: sessions[i].title, icon: sessions[i].glyph || "chat", ability: false,
+                      tone: sessions[i].tone || "", detail: sessions[i].featureName || "",
                       row: sessions[i], group: i === 0 ? label("最近工作", "Recent work") : ""})
+        // Titles alone miss most older work, so the last entry searches the
+        // text of every Cowork conversation.
+        out.push({key: "contentSearch", text: I18n.t("在会话内容中搜索…"), icon: "search", contentSearch: true,
+                  group: ""})
         return out
     }
-    readonly property var results: makeRows()
+    readonly property var results: visible ? makeRows() : []
     function choose(index) {
         if (!results.length) return
         if (index < 0) index = 0
         if (index >= results.length) return
         const row = results[index]
         close()
-        if (row.ability) abilityChosen(row.key)
+        if (row.contentSearch) contentSearchRequested(field.text.trim())
+        else if (row.ability) abilityChosen(row.key)
         else sessionChosen(row.row)
     }
     function move(step) {
@@ -105,11 +113,24 @@ Popup {
                     background: Rectangle { radius: 6; color: Math.max(0, list.currentIndex) === cell.index ? Theme.accentBg : parent.interactionHovered ? Theme.hover : "transparent" }
                     contentItem: Item {
                         Glyph { x: 11; anchors.verticalCenter: parent.verticalCenter; name: cell.modelData.icon
-                            width: Theme.icon(15); height: width }
+                            sourceName: CoworkTone.artwork(cell.modelData.ability ? cell.modelData.key : cell.modelData.row?.typeId)
+                            color: sourceName ? "transparent" : cell.modelData.tone ? CoworkTone.palette(cell.modelData.tone, Theme.dark).fg : Theme.muted
+                            width: Theme.icon(17); height: width }
                         Text {
-                            x: 34; width: parent.width - x - 11; anchors.verticalCenter: parent.verticalCenter
+                            id: resultTitle
+                            x: 34; width: Math.min(implicitWidth, parent.width - x - 11 - (resultDetail.visible ? Math.min(resultDetail.implicitWidth, parent.width * 0.4) + 10 : 0))
+                            anchors.verticalCenter: parent.verticalCenter
                             text: cell.modelData.text; elide: Text.ElideRight; textFormat: Text.PlainText
-                            color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                            color: cell.modelData.contentSearch ? Theme.accent : Theme.ink
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                        }
+                        Text {
+                            id: resultDetail; objectName: "coworkLaunchFeature_" + cell.modelData.key
+                            visible: !!cell.modelData.detail
+                            x: resultTitle.x + resultTitle.width + 10; width: Math.max(0, parent.width - x - 11)
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: cell.modelData.detail || ""; elide: Text.ElideRight; textFormat: Text.PlainText
+                            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                         }
                     }
                     onClicked: root.choose(cell.index)

@@ -19,7 +19,7 @@ Popup {
     focus: true
     padding: 0
     closePolicy: Popup.CloseOnPressOutside
-    width: Math.min(parent ? Math.max(460, parent.width - 48) : 680, 680)
+    width: Math.min(parent ? parent.width - 40 : 680, Theme.control(680))
 
     signal browseLocalRequested()
     signal workspaceSelected()
@@ -124,6 +124,7 @@ Popup {
         open()
         Qt.callLater(() => {
             if (activeTab === "remote") pathInput.forceActiveFocus()
+            else localPathInput.forceActiveFocus()
         })
     }
 
@@ -492,7 +493,7 @@ Popup {
     }
 
     function handleEscape() {
-        if (activeTab === "local" && newConversation && pendingLocalProjectPath) {
+        if (activeTab === "local" && pendingLocalProjectPath) {
             cancelLocalCreation()
             return
         }
@@ -606,18 +607,12 @@ Popup {
         }
     }
 
-    Overlay.modal: Rectangle { color: Theme.dark ? "#99000000" : "#55000000" }
-
-    background: Rectangle {
-        radius: 12
-        color: Theme.surface
-        border.color: Theme.line
-        border.width: 1
-    }
+    Overlay.modal: Rectangle { color: Theme.dark ? "#80040810" : "#46142038" }
+    background: FormDialogBackground {}
 
     contentItem: Item {
         implicitWidth: root.width
-        implicitHeight: dialogColumn.implicitHeight + 36
+        implicitHeight: dialogColumn.implicitHeight + 44
         Keys.onEscapePressed: event => { root.handleEscape(); event.accepted = true }
 
         ColumnLayout {
@@ -625,42 +620,19 @@ Popup {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 18
-            spacing: 14
+            anchors.margins: 22
+            spacing: 18
 
-            // Header row: title + close button
-            RowLayout {
+            FormDialogHeader {
                 Layout.fillWidth: true
-                spacing: 8
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("选择工作目录")
-                    color: Theme.ink
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(16)
-                    font.weight: Font.DemiBold
-                }
-                Button {
-                    objectName: "workspacePickerClose"
-                    implicitWidth: Theme.control(28)
-                    implicitHeight: Theme.control(28)
-                    hoverEnabled: true
-                    padding: 0
-                    Accessible.name: I18n.t("关闭")
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    background: Rectangle {
-                        radius: 6
-                        color: parent.hovered ? Theme.hover : "transparent"
-                    }
-                    contentItem: Glyph {
-                        name: "x"
-                        color: Theme.muted
-                        anchors.centerIn: parent
-                        width: Theme.icon(16)
-                        height: Theme.icon(16)
-                    }
-                    onClicked: root.close()
-                }
+                artwork: "sidebar-folder"
+                tint: "#f39a12"
+                title: I18n.t("选择工作目录")
+                subtitle: root.activeTab !== "local" ? "" : root.newConversation
+                    ? I18n.t("在所选文件夹中开始新会话。")
+                    : I18n.t("将本机文件夹作为项目打开。")
+                closeName: "workspacePickerClose"
+                onDismissed: root.close()
             }
 
             // Segmented tabs: 本机 / 远程
@@ -734,18 +706,10 @@ Popup {
                 visible: root.activeTab === "local"
                 spacing: 12
 
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("选择本机文件夹作为当前会话的工作目录。")
-                    color: Theme.muted
-                    wrapMode: Text.Wrap
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13)
-                }
-
                 Picker {
                     id: recentLocalFolders
                     objectName: "workspaceRecentLocal"
+                    plainText: true
                     Layout.fillWidth: true
                     readonly property var folders: root.visible && root.newConversation ?
                         backend.projectRows.filter(row => row.kind === "project" && !row.isRemote) : []
@@ -762,55 +726,69 @@ Popup {
                     }
                 }
 
-                RowLayout {
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 8
-                    TextField {
-                        id: localPathInput
-                        objectName: "localPathInput"
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.control(38)
-                        placeholderText: I18n.t("输入或浏览本机目录路径")
-                        placeholderTextColor: Theme.muted
-                        color: Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13)
-                        selectByMouse: true
-                        leftPadding: 12; rightPadding: 12
-                        background: Rectangle {
-                            radius: 8
-                            color: Theme.bg
-                            border.color: localPathInput.activeFocus ? Theme.accent : Theme.line
-                        }
-                        onTextChanged: {
-                            root.localProjectStatus = ""
-                            root.pendingLocalProjectPath = ""
-                        }
-                        Keys.onReturnPressed: if (text.trim()) root.chooseTypedLocal(false)
-                        Keys.onEnterPressed: if (text.trim()) root.chooseTypedLocal(false)
+                    implicitHeight: Math.max(48, browse.implicitHeight + 10, pathScroll.implicitHeight + 10)
+                    radius: 11
+                    color: Theme.surface
+                    border.color: root.localProjectStatus && root.localProjectStatus !== "missing" ? Theme.danger
+                        : localPathInput.activeFocus ? Theme.accent : Theme.line
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: parent.radius + 3
+                        visible: localPathInput.activeFocus
+                        color: "transparent"
+                        border.width: 3
+                        border.color: Qt.alpha(parent.border.color, .09)
                     }
-                    Button {
-                        objectName: "localBrowseButton"
-                        implicitHeight: Theme.control(38)
-                        leftPadding: 14; rightPadding: 14
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle {
-                            radius: 8
-                            color: parent.hovered ? Theme.hover : Theme.bg
-                            border.color: Theme.line
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 5
+                        spacing: 6
+                        ScrollView {
+                            id: pathScroll
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            implicitHeight: Math.min(localPathInput.implicitHeight, Theme.control(90))
+                            contentWidth: availableWidth
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            TextArea {
+                                id: localPathInput
+                                objectName: "localPathInput"
+                                background: null
+                                leftPadding: 9; rightPadding: 2
+                                topPadding: 7; bottomPadding: 7
+                                color: Theme.ink
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                textFormat: TextEdit.PlainText
+                                placeholderTextColor: Theme.muted
+                                placeholderText: I18n.t("输入或浏览本机目录路径")
+                                Accessible.name: I18n.t("工作目录")
+                                onTextChanged: {
+                                    root.localProjectStatus = ""
+                                    root.pendingLocalProjectPath = ""
+                                }
+                                Keys.onReturnPressed: if (text.trim()) root.chooseTypedLocal(false)
+                                Keys.onEnterPressed: if (text.trim()) root.chooseTypedLocal(false)
+                            }
                         }
-                        contentItem: Text {
+                        ActionButton {
+                            id: browse
+                            objectName: "localBrowseButton"
+                            glyph: "folder"
+                            glyphColor: Theme.accent
+                            textColor: Theme.accent
                             text: I18n.t("浏览…")
-                            color: Theme.ink
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(13)
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            root.close()
-                            root.browseLocalRequested()
+                            background: Rectangle {
+                                radius: 7
+                                color: browse.hovered ? Qt.tint(Theme.accentBg, Qt.alpha(Theme.accent, .08)) : Theme.accentBg
+                            }
+                            onClicked: root.browseLocalRequested()
                         }
                     }
                 }
@@ -828,13 +806,13 @@ Popup {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    spacing: 10
                     Item { Layout.fillWidth: true }
                     ActionButton {
                         objectName: "localCancelCreateButton"
-                        visible: root.newConversation && root.pendingLocalProjectPath.length > 0
                         text: I18n.t("取消")
-                        quiet: true
-                        onClicked: root.cancelLocalCreation()
+                        onClicked: root.handleEscape()
                     }
                     ActionButton {
                         objectName: "localCreateProjectButton"
@@ -845,28 +823,12 @@ Popup {
                         primary: true
                         onClicked: root.chooseTypedLocal(true)
                     }
-                    Button {
+                    ActionButton {
                         objectName: "localChooseButton"
                         visible: root.pendingLocalProjectPath.length === 0
                         enabled: localPathInput.text.trim().length > 0
-                        implicitHeight: Theme.control(36)
-                        leftPadding: 16; rightPadding: 16
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle {
-                            radius: 8
-                            color: parent.enabled ? Theme.button : Theme.hover
-                            opacity: parent.enabled ? (parent.hovered ? 0.9 : 1.0) : 0.5
-                        }
-                        contentItem: Text {
-                            text: I18n.t("选用此路径")
-                            color: parent.enabled ? Theme.buttonText : Theme.muted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(13)
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                        primary: true
+                        text: root.newConversation ? I18n.t("新建会话") : I18n.t("打开项目")
                         onClicked: root.chooseTypedLocal(false)
                     }
                 }
