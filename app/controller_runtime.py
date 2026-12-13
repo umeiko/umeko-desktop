@@ -484,6 +484,10 @@ class PiControllerMixin:
             return False
         if (not text and not attachments) or (record.busy and record.phase != "running"):
             return False
+        if any(item.get("uploading") for item in attachments):
+            self._last_send_error = "附件正在上传到服务器，上传完成后再发送"
+            self.toast.emit(self._last_send_error)
+            return False
         if record.busy and getattr(record, 'stop_token', ''):
             if terminal_record is not None or record.prompt_after_stop is not None:
                 return False

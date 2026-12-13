@@ -11,6 +11,8 @@ Menu {
     property var discardEntry: ({})
     readonly property var c: sdk.colors
     readonly property real s: sdk.scale
+    // Remote files have no local folder to show (VS Code Remote and Zed hide it too).
+    readonly property bool remote: !!(sdk.session && sdk.session.remoteWorkspace)
     signal operation(string method,var arguments)
     width:250*s;padding:4
     background:Rectangle {radius:5;color:root.c.surface;border.color:root.c.line}
@@ -22,7 +24,7 @@ Menu {
     VsMenuItem {visible:!root.readOnly;height:visible?implicitHeight:0;text:root.entry.group==="staged"?Umeko.I18n.t("取消暂存更改"):Umeko.I18n.t("暂存更改");colors:root.c;uiScale:root.s;onTriggered:root.operation(root.entry.group==="staged"?"unstage":"stage",{path:root.entry.path})}
     VsMenuItem {objectName:"gitContextIgnore";visible:!root.readOnly;height:visible?implicitHeight:0;text:Umeko.I18n.t("添加到 .gitignore");colors:root.c;uiScale:root.s;onTriggered:root.operation("ignore",{path:root.entry.path})}
     MenuSeparator {visible:!root.readOnly;height:visible?implicitHeight:0;contentItem:Rectangle {implicitHeight:1;color:root.c.line}}
-    VsMenuItem {objectName:"gitContextReveal";text:Umeko.I18n.t("在文件管理器中打开");colors:root.c;uiScale:root.s;onTriggered:root.operation("reveal",{path:root.entry.path})}
+    VsMenuItem {objectName:"gitContextReveal";visible:!root.remote;height:visible?implicitHeight:0;text:Umeko.I18n.t("在文件管理器中打开");colors:root.c;uiScale:root.s;onTriggered:root.operation("reveal",{path:root.entry.path})}
     VsMenuItem {objectName:"gitContextExplorer";text:Umeko.I18n.t("在资源管理器视图中显示");colors:root.c;uiScale:root.s;onTriggered:root.operation("explorer",{path:root.entry.path})}
     Dialog {
         id:confirmDiscard;objectName:"gitDiscardDialog";parent:root.parent;anchors.centerIn:parent

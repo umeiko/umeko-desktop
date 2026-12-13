@@ -17,7 +17,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import remote_paths
+from . import remote_paths, remote_previews
 from .pi_runtime import CREATE_NO_WINDOW
 
 MAX_PREVIEW_BYTES = 10 * 1024 * 1024
@@ -139,6 +139,8 @@ class WorkspaceExecutor:
         raw = base64.b64decode(res.get('dataBase64', ''))
         local_file = self._cache_path(env_name, target, platform)
         _replace_cache_file(local_file, raw)
+        remote_previews.remember(local_file, remote, target, display=remote_paths.display(remote, target),
+                                 truncated=bool(res.get('truncated')), size=res.get('size', len(raw)))
         return self._described(remote, target, {
             'ok': True, 'localPath': str(local_file), 'name': local_file.name,
             'size': res.get('size', len(raw)), 'truncated': bool(res.get('truncated')),
@@ -315,6 +317,8 @@ class WorkspaceExecutor:
             raw = base64.b64decode(res.get('dataBase64', ''))
             local_file = self._cache_path(env_name, target, platform)
             _replace_cache_file(local_file, raw)
+            remote_previews.remember(local_file, remote, target, display=remote_paths.display(remote, target),
+                                     truncated=bool(res.get('truncated')), size=res.get('size', len(raw)))
             return {'ok': True, 'localPath': str(local_file), 'name': local_file.name, 'size': res.get('size', len(raw)), 'truncated': bool(res.get('truncated'))}
 
         return {'ok': False, 'error': 'Unknown workspace operation: ' + operation}

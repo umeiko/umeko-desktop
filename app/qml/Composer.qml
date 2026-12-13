@@ -13,6 +13,8 @@ Item {
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
+    // Local files attached in a remote project are uploaded first; send waits.
+    readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading)
     height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
     signal openModels()
     property bool modelChooserVisible: false
@@ -283,7 +285,7 @@ Item {
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
                     readonly property bool stopAction: backend.running
-                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
+                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && root.uploadingAttachments) || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
                     Accessible.role: Accessible.Button
                     Accessible.name: backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")
                     Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }

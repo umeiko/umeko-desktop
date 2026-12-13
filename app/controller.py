@@ -1056,12 +1056,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, KeyError, TypeError):
             return
 
-        from .selection_attachment import write_selection
+        from .remote_attachments import service as remote_attachments
         workspace = self._view.workspace or self.store.data['workspace']
         read = self._chat_selection_reader(selection, preserve_loaded=True)
+        write = remote_attachments(self).selection_writer(workspace, self._view)
 
         # Keep attachments in click order even when the selection spans paged history.
-        self._side_selection_jobs.append(lambda: write_selection(workspace, read()))
+        self._side_selection_jobs.append(lambda: write(read()))
         if len(self._side_selection_jobs) == 1:
             self._job(f'attach-side-selection:{self._selection_epoch}', self._side_selection_jobs[0])
 
@@ -1116,11 +1117,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record.busy and record.phase != "running":
             self.toast.emit("Pi 加载完成后可添加附件")
             return False
-        from .selection_attachment import write_selection
+        from .remote_attachments import service as remote_attachments
         self._selection_attachment = (record, self._selection_epoch, current)
         self.attachmentsChanged.emit()
         workspace = record.workspace or self.store.data['workspace'] or self.store.default_workspace
-        self._job('attach-chat-selection', lambda: write_selection(workspace, read()))
+        write = remote_attachments(self).selection_writer(workspace, record)
+        self._job('attach-chat-selection', lambda: write(read()))
         return True
 
     def _selection_attachment_ready(self, result):
@@ -1134,7 +1136,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             item['id'] = uuid.uuid4().hex
             record.attachments.append(item)
         elif item:
-            self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+            from .remote_attachments import service as remote_attachments
+            self._job('discard-selection-attachment', lambda: remote_attachments(self).discard(item))
             if valid:
                 self.toast.emit('一次最多添加 20 个附件' if len(record.attachments) >= 20 else 'Pi 加载完成后可添加附件')
         elif not result['ok'] and valid:
@@ -1674,6 +1677,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
+        if accepted:
+            # Remote project: upload the new local files to the server in the background.
+            from .remote_attachments import service as remote_attachments
+            record = self._view
+            remote_attachments(self).stage(record, lambda: record.attachments,
+                                           lambda: record is self._view and self.attachmentsChanged.emit())
         self.attachmentsChanged.emit()
         return accepted
 
@@ -1698,7 +1707,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             image = reader.read()
             if image.isNull():
                 return None
-        item = {"id": uuid.uuid4().hex, "name": path.name, "path": str(path), "kind": kind}
+        # localFile marks entries read from this computer; remote projects upload them.
+        item = {"id": uuid.uuid4().hex, "name": path.name, "path": str(path), "kind": kind, "localFile": True}
         if image is not None:
             item.update(kind="image", preview=QUrl.fromLocalFile(str(path)).toString())
             if encode_image:
@@ -3465,7 +3475,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if result['ok']:
                 item = result['value']
                 if item and not (current and self._side_chat.stage_selection(item)):
-                    self._job('discard-selection-attachment', lambda: Path(item['path']).unlink(missing_ok=True))
+                    from .remote_attachments import service as remote_attachments
+                    self._job('discard-selection-attachment', lambda: remote_attachments(self).discard(item))
             elif current and self._side_chat.available(self._view):
                 self.toast.emit('无法附加所选内容：' + result['value'])
             if epoch == self._selection_epoch and self._side_selection_jobs:

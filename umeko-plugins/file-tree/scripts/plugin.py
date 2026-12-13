@@ -117,22 +117,33 @@ class Explorer(Plugin):
                 })
             rows.sort(key=lambda row: (not row['directory'], row['name'].casefold()))
             return {'path': args.get('path', '.'), 'entries': rows, 'truncated': truncated, 'root': self._remote_root_label()}
-        if method in ('preview', 'openDefault', 'openWith'):
+        if method == 'preview':
             rel = self._remote_rel(args['path'])
             res = self.context.workspace_preview_file(rel)
             self.context.emit({'event': 'preview.file', 'arguments': {'path': res['localPath'], 'session': self.context.capture_session()}})
             return {'opened': True}
-        if method == 'attach':
+        if method in ('openDefault', 'openWith'):
+            # The host downloads the whole file into a read-only local copy and
+            # opens that copy; a system program never sees a truncated preview.
             rel = self._remote_rel(args['path'])
-            res = self.context.workspace_preview_file(rel)
-            self.context.emit({'event': 'session.attach', 'arguments': {'path': res['localPath'], 'session': self.context.capture_session()}})
+            self.context.emit({'event': 'remote.open', 'arguments': {
+                'relative': rel, 'mode': 'openWith' if method == 'openWith' else 'default',
+                'session': self.context.capture_session()}})
+            return {'opened': True}
+        if method == 'attach':
+            # Server files are attached by their server path, without a download.
+            self.context.require('session.write')
+            rel = self._remote_rel(args['path'])
+            self.context.emit({'event': 'session.attach', 'arguments': {'relative': rel, 'session': self.context.capture_session()}})
             return {'attached': True}
         if method == 'copyPath':
             rel = self._remote_rel(args['path'])
             return {'path': self._remote_full_path(rel)}
         if method == 'reveal':
+            # The page hides this entry for remote items; select the item in
+            # this tree instead of pointing at an empty local folder.
             rel = self._remote_rel(args['path'])
-            self.context.notify('远程路径：' + self._remote_full_path(rel))
+            self.context.publish('file.select', {'path': rel})
             return {'revealed': True}
         if method in ('copy', 'cut'):
             raise PluginError('远程目录暂不支持本机系统剪贴板复制文件，请使用复制路径或下载预览')

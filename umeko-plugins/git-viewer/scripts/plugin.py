@@ -1,5 +1,5 @@
 from pathlib import Path, PurePosixPath
-import base64, json, os, posixpath, re, shutil, uuid
+import base64, json, ntpath, os, posixpath, re, shutil, uuid
 from umeko_plugin_sdk import Plugin, PluginError
 
 def preview(text, truncated=False):
@@ -50,6 +50,11 @@ class GitViewer(Plugin):
         result=self._exec_git(['--no-pager','-c','core.quotepath=false',*args],limit=limit)
         if result['code'] and not result['truncated']:raise PluginError(result['text'].strip()[:800] or 'Git 操作失败')
         return result
+    def remote_full_path(self,rel):
+        remote=self.context.remote_workspace or {}
+        root=str(remote.get('remotePath') or '')
+        if remote.get('platform')=='windows':return ntpath.normpath(ntpath.join(root,rel.replace('/','\\')))
+        return posixpath.normpath(posixpath.join(root,rel))
     def relative(self,value):
         if self.context.is_remote:
             raw=str(value or '').replace('\\','/').strip()
@@ -238,20 +243,23 @@ class GitViewer(Plugin):
             return {'changed':True}
         if method=='attach':
             if self.context.is_remote:
-                res=self.context.workspace_preview_file(self.relative(args['path']))
-                self.context.emit({'event':'session.attach','arguments':{'path':res['localPath'],'session':self.context.capture_session()}})
+                # Attach the server file by its server path, without a download.
+                self.context.require('session.write')
+                self.context.emit({'event':'session.attach','arguments':{'relative':self.relative(args['path']),'session':self.context.capture_session()}})
             else:
                 self.context.attach_file(args['path'])
             return {'attached':True}
         if method=='reveal':
             if self.context.is_remote:
-                self.context.notify('远程文件：'+self.context.remote_workspace['remotePath']+'/'+self.relative(args['path']))
+                self.context.notify('远程文件：'+self.remote_full_path(self.relative(args['path'])))
             else:
                 self.context.reveal_file(args['path'])
             return {'revealed':True}
         if method=='explorer':
             if self.context.is_remote:
-                self.context.publish('file.select',{'path':self.relative(args['path'])})
+                # The host maps the project-relative path to the server path and
+                # selects it in the file-tree page (publish() only reaches this page).
+                self.context.emit({'event':'explorer.reveal','arguments':{'path':self.relative(args['path']),'session':self.context.capture_session()}})
             else:
                 self.context.reveal_in_explorer(args['path'])
             return {'revealed':True}

@@ -368,10 +368,20 @@ class ChangeReview(Plugin):
         if method in ('attach', 'reveal', 'explorer'):
             if not item or not any(row['path'] == path for row in item['entries']):
                 raise PluginError('该文件不在本轮变更中')
-            if method == 'attach':
+            source = self.context.request_session or self.context.session
+            remote = isinstance(source.get('remoteWorkspace'), dict) and source['remoteWorkspace'].get('environment')
+            if method == 'attach' and remote:
+                # The changed file lives on the server; attach its server path.
+                self.context.require('session.write')
+                self.context.emit({'event': 'session.attach', 'arguments': {'relative': path, 'session': self.context.capture_session()}})
+            elif method == 'attach':
                 self.context.attach_file(path)
-            elif method == 'reveal':
+            elif method == 'reveal' and not remote:
                 self.context.reveal_file(path)
+            elif remote:
+                # Remote items are selected in the file tree by their project path,
+                # never shown through the empty local mirror folder.
+                self.context.emit({'event': 'explorer.reveal', 'arguments': {'path': path, 'session': self.context.capture_session()}})
             else:
                 self.context.reveal_in_explorer(path)
             return {'done': True}

@@ -21,6 +21,8 @@ Rectangle {
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
                                                || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
+    // A remote preview is a local copy of a server file: show where it came from.
+    readonly property var documentSource: documentPath ? backend.desktopPlugins.remotePreview(documentPath) : ({})
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
@@ -154,11 +156,18 @@ Rectangle {
     }
     Item {
         id: fileToolbar; x: 12; y: heading.height + viewSwitch.height; width: parent.width - 24; height: pane.mode === "document" ? Theme.control(36) : 0; visible: pane.mode === "document"
-        Text { font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: fileActions.left; anchors.verticalCenter: parent.verticalCenter; text: pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: truncatedNote.left; anchors.rightMargin: truncatedNote.visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text {
+            id: truncatedNote; objectName: "documentPreviewTruncated"
+            anchors.right: fileActions.left; anchors.rightMargin: visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter
+            visible: !!pane.documentSource.truncated; width: visible ? implicitWidth : 0
+            text: I18n.t("预览只显示了文件的前 10 MiB"); textFormat: Text.PlainText; color: Theme.danger
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+        }
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
             ActionButton { objectName: "copyDocumentPreviewButton"; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
-            ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.openChatboxPath(pane.documentPath, false) }
+            ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.desktopPlugins.openPreviewFile(pane.documentPath) }
         }
     }
     Rectangle { x: 1; y: toolbar.y + toolbar.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible }

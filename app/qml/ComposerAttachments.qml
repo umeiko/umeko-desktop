@@ -17,10 +17,12 @@ Flickable {
             delegate: Rectangle {
                 id: chip
                 required property var modelData
+                readonly property bool uploading: !!chip.modelData.uploading
                 width: Math.min(attachmentName.implicitWidth, 165) + Theme.control(63)
                 height: Theme.control(33)
                 radius: 7
                 color: Theme.accentBg
+                opacity: uploading ? 0.65 : 1
                 Glyph {
                     x: 9
                     anchors.verticalCenter: parent.verticalCenter
@@ -34,7 +36,7 @@ Flickable {
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth, 165)
-                    text: chip.modelData.name
+                    text: chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: Theme.ink

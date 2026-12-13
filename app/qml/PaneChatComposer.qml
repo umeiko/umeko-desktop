@@ -36,7 +36,8 @@ Rectangle {
     readonly property real footerGap: 8
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
-    readonly property bool canSubmit: canSend && (input.text.trim().length > 0 || attachments.length > 0)
+    readonly property bool uploadingAttachments: attachments.some(item => !!item.uploading)
+    readonly property bool canSubmit: canSend && !uploadingAttachments && (input.text.trim().length > 0 || attachments.length > 0)
     implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
     height: implicitHeight
     radius: 14

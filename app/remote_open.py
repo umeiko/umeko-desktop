@@ -1,0 +1,67 @@
+"""Open a server file with a program on this computer.
+
+Same approach as dsh-linked-workspace's "open with the system default app" for
+remote files: download the whole file first, then open the local copy. The
+copy is read-only and the user is told, every time, that edits stay local.
+A truncated preview copy is never handed to a system program.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtGui import QDesktopServices
+
+from .remote_requests import RemoteRequests
+
+COPY_NOTICE = '这是服务器文件的副本，在这里的修改不会写回服务器'
+DOWNLOADING_TEXT = '正在从服务器下载完整文件…'
+TOO_LARGE_TEXT = '文件超过 512 MiB，无法完整下载，未打开'
+FAILED_TEXT = '无法下载服务器文件：'
+OPEN_FAILED_TEXT = '无法打开，请检查文件关联'
+
+
+class RemoteOpen(QObject):
+    def __init__(self, controller):
+        super().__init__(controller)
+        self.b = controller
+        self._requests = RemoteRequests(self)
+        self._requests.finished.connect(self._finished)
+        self._jobs: dict[str, str] = {}
+
+    def open(self, remote: dict, server_path: str, mode: str = 'default') -> str:
+        """Download ``server_path`` on a worker thread, then open the copy. Returns the request id."""
+        executor = self.b._workspace_executor
+        snapshot = dict(remote)
+        self.b.toast.emit(DOWNLOADING_TEXT)
+        # One request per server file: a second click on the same file replaces the first.
+        request = self._requests.submit('remote-open:' + snapshot['environment'] + ':' + server_path,
+                                        snapshot['environment'], lambda: executor.download_server_file(snapshot, server_path))
+        self._jobs[request] = 'openWith' if mode == 'openWith' else 'default'
+        return request
+
+    def _finished(self, kind, request_id, session_key, result):
+        mode = self._jobs.pop(request_id, None)
+        if mode is None:
+            return
+        if not result.get('ok'):
+            self.b.toast.emit(TOO_LARGE_TEXT if result.get('tooLarge') else FAILED_TEXT + str(result.get('error') or '')[:240])
+            return
+        path = Path(result['localPath'])
+        self.b.toast.emit(COPY_NOTICE)
+        if mode == 'openWith':
+            from .plugin_file_actions import open_with
+            open_with(path)
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.b.toast.emit(OPEN_FAILED_TEXT)
+
+    def close(self):
+        self._requests.close()
+
+
+def service(controller) -> RemoteOpen:
+    current = getattr(controller, '_remote_open_service', None)
+    if current is None:
+        current = RemoteOpen(controller)
+        controller._remote_open_service = current
+    return current
