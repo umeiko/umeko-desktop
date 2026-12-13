@@ -236,16 +236,23 @@ class RemoteChatFilesTests(unittest.TestCase):
         local = Path(self.tmp.name) / 'work' / 'app' / 'README.md'
         local.parent.mkdir(parents=True)
         local.write_text('LOCAL', encoding='utf-8')
+        # The server path must be a Windows path. On a Windows desktop it is the
+        # very path of the local decoy file; elsewhere a POSIX temp path is not a
+        # Windows server path, so use a drive path the decoy cannot be.
+        server_path = str(local) if os.name == 'nt' else 'C:\\work\\app\\README.md'
         self.remote = dict(WINDOWS)
-        self.server.files[str(local)] = b'SERVER'
-        item = {'kind': 'file', 'path': str(local), 'source': 'remote', 'environment': 'dev-win', 'host': 'win-host',
-                'platform': 'windows', 'serverPath': str(local)}
+        self.server.files[server_path] = b'SERVER'
+        item = {'kind': 'file', 'path': server_path, 'source': 'remote', 'environment': 'dev-win', 'host': 'win-host',
+                'platform': 'windows', 'serverPath': server_path}
         self.files.open(item, 'preview')
         self.settle(lambda: self.opened)
+        self.assertTrue(self.opened, self.toasts.items)
         info = self.opened[0][1]
         self.assertEqual(Path(info['path']).read_bytes(), b'SERVER')
         self.assertNotEqual(Path(info['path']), local)
-        self.assertEqual(info['display'], 'win-host:' + str(local))
+        self.assertEqual(local.read_text(encoding='utf-8'), 'LOCAL')
+        self.assertEqual({call['path'] for call in self.server.calls if call.get('op') in ('stat', 'readFile')}, {server_path})
+        self.assertEqual(info['display'], 'win-host:' + server_path)
 
     def test_attach_and_reveal_use_server_path(self):
         self.assertTrue(self.files.attach(self.tool_item('/home/umeko-dev/app/src/main.py')))
