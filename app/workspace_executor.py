@@ -103,10 +103,13 @@ class WorkspaceExecutor:
         """The remote project of ``session`` or ``None`` for a local one."""
         return self._remote_info(session)
 
-    def _cache_path(self, env_name: str, server_path: str, platform: str) -> Path:
+    def _cache_path(self, env_name: str, server_path: str, platform: str, *, full_copy: bool = False) -> Path:
         name = (ntpath.basename(server_path) if platform == 'windows' else posixpath.basename(server_path)) or 'preview.txt'
         digest = hashlib.sha256(f"{env_name}:{server_path}".encode('utf-8')).hexdigest()[:16]
-        return self._controller.store.directory / 'cache' / 'remote-previews' / digest / _safe_file_name(name)
+        root = self._controller.store.directory / 'cache' / 'remote-previews'
+        # Whole-file copies handed to system programs live apart from previews:
+        # a preview may be truncated, and a program may keep its copy locked.
+        return (root / 'open' / digest if full_copy else root / digest) / _safe_file_name(name)
 
     def _explicit_target(self, remote: dict, server_path: str) -> str:
         platform = remote.get('platform', 'linux')
@@ -183,7 +186,7 @@ class WorkspaceExecutor:
                 return {'ok': False, 'error': 'The server returned no data before the end of the file'}
         if offset != size:
             return {'ok': False, 'error': 'The server file changed during download'}
-        local_file = self._cache_path(env_name, target, platform)
+        local_file = self._cache_path(env_name, target, platform, full_copy=True)
         _replace_cache_file(local_file, b''.join(pieces), read_only=True)
         return self._described(remote, target, {
             'ok': True, 'localPath': str(local_file), 'name': local_file.name, 'size': size, 'truncated': False, 'readOnly': True,

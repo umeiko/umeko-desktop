@@ -118,6 +118,10 @@ class ExplicitPathTests(unittest.TestCase):
             server.files['/srv/report.docx'] = b'v2'
             again = executor.download_server_file(LINUX, '/srv/report.docx')
             self.assertEqual(Path(again['localPath']).read_bytes(), b'v2')
+            # A preview of the same file never overwrites the whole copy.
+            preview = executor.preview_server_file(LINUX, '/srv/report.docx')
+            self.assertNotEqual(Path(preview['localPath']), Path(again['localPath']))
+            self.assertEqual(Path(again['localPath']).parent.parent.name, 'open')
 
     def test_download_refuses_files_over_limit(self):
         server = _Server({'/srv/huge.bin': b'x' * 100})
