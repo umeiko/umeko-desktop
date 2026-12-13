@@ -39,6 +39,8 @@ Column {
     // the inline row because the error text is the useful content there.
     function opensPreview(tool) { return tool.name === "read" && !!tool.path && tool.state !== "error" }
     function action(name) { return ({read:I18n.t("读取"),write:I18n.t("写入"),edit:I18n.t("编辑"),apply_patch:I18n.t("应用补丁"),bash:I18n.t("运行"),powershell:I18n.t("运行"),grep:I18n.t("搜索"),find:I18n.t("查找"),ls:I18n.t("浏览"),codemode:I18n.t("执行代码"),tool_search:I18n.t("查找工具"),submit_to_chatbox:I18n.t("展示附件"),subagent:I18n.t("子代理")})[name] || name }
+    function continuation(tool) { return tool.name === "subagent" && (tool.subagent?.resumeCall || !!tool.arguments?.resume) }
+    function toolAction(tool) { return continuation(tool) ? I18n.t("继续子代理") : action(tool.name) }
     function executionSummary() {
         if (!actualTools.length) return ""
         const label = commandsOnly ? (running ? "正在运行 " : "运行了 ") : (running ? "正在执行 " : "执行了 ")
@@ -49,7 +51,7 @@ Column {
     function batchPreview() {
         const actions = new Map()
         for (const tool of actualTools) {
-            const label = command(tool.name) ? I18n.t("运行命令") : action(tool.name)
+            const label = command(tool.name) ? I18n.t("运行命令") : toolAction(tool)
             if (!label || actions.has(label)) continue
             const filename = (tool.path || "").split(/[\\/]/).pop()
             actions.set(label, filename ? label + " " + filename : label)
@@ -101,6 +103,7 @@ Column {
             const label = args.cached ? I18n.t("复用 {model} 的识图结果") : tool.state === "running" ? I18n.t("正在通过 {model} 识图") : I18n.t("通过 {model} 识图")
             return label.replace("{model}", args.model)
         }
+        if (continuation(tool)) return String(args.prompt || "").replace(/\s+/g, " ").trim()
         if (tool.subagent) {
             const agent = tool.subagent
             return [agentType(agent.type || args.type), agentState(tool.state || agent.status), agentMode(agent), I18n.t("调用工具 %1 次").replace("%1", agent.toolUses || 0), agent.task || args.task || "", agentActivity(agent.activity)].filter(value => value !== "").join(" · ").replace(/\s+/g, " ").trim()
@@ -109,7 +112,7 @@ Column {
         return String(value).replace(/\s+/g, " ").trim()
     }
     function detail(tool) {
-        if (tool.subagent) {
+        if (tool.subagent && !continuation(tool)) {
             const agent = tool.subagent
             const args = tool.arguments || {}
             const lines = [I18n.t("类型：") + agentType(agent.type || args.type),
@@ -190,7 +193,7 @@ Column {
                     }
                     width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter
                 }
-                Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.action(toolRow.tool.name); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
+                Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.toolAction(toolRow.tool); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
                 Text { font.family: Theme.fontFamily;
                     id: pathLabel; objectName: "toolPath_" + toolRow.tool.id
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42))
@@ -229,7 +232,7 @@ Column {
                     HoverHandler { id: stateHover }
                     HoverTip { active: stateHover.hovered; text: root.agentState(toolRow.tool.state) }
                 }
-                Accessible.role: Accessible.Button; Accessible.name: (toolRow.tool.label || root.action(toolRow.tool.name)) + " " + root.preview(toolRow.tool)
+                Accessible.role: Accessible.Button; Accessible.name: verb.text + " " + root.preview(toolRow.tool)
                 Accessible.description: toolRow.opensPreview ? I18n.t("打开文件预览") : toolRow.details ? I18n.t("已展开") : I18n.t("已折叠")
                 Accessible.onPressAction: toolRow.activate()
             }
