@@ -573,7 +573,10 @@ Popup {
             if (root.inflightByKey[meta.key] === reqId) delete root.inflightByKey[meta.key]
 
             // Auto-retry a failed listing once (except when path simply does not exist).
-            if (!result.ok && !result.missing && meta.attempt === 0 && meta.host === root.selectedHost) {
+            // A failed remote component download already used its whole time
+            // limit; retrying would start the same download again.
+            if (!result.ok && !result.missing && result.code !== "REMOTE_ASSET_DOWNLOAD"
+                    && meta.attempt === 0 && meta.host === root.selectedHost) {
                 const retryWaiter = meta.waiters[0] || { purpose: "browse" }
                 root.requestDirListing(meta.dirPath, { fresh: true, purpose: retryWaiter.purpose, attempt: 1 })
                 return

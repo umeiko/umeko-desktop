@@ -202,22 +202,26 @@ printf '%s\\n' "$port" "$(cat "$root/listener.token")"
 `;
 }
 
-async function download(url, target) {
+export async function downloadReleaseAsset(url, target, { signal, onData, request = updateRequest } = {}) {
   // Reuse Umeko's maintained proxy/TLS routing; never touch proxy services.
-  const response = await updateRequest(url);
+  const response = await request(url, { signal });
   if (response.statusCode !== 200) { response.resume(); throw new Error(`Release download failed (${response.statusCode})`); }
   const digest = createHash("sha256"), chunks = [];
-  for await (const chunk of response) { digest.update(chunk); chunks.push(chunk); }
+  for await (const chunk of response) { digest.update(chunk); chunks.push(chunk); onData?.(chunk.length); }
   // Authorized product hash; only download admission checks bytes once.
   if (digest.digest("hex") !== target.sha256) throw Object.assign(new Error("Official exec-server release digest mismatch"), { fatal: true });
   await writeFile(target.temporary, Buffer.concat(chunks), { mode: 0o600 });
 }
 
 // A missing executor download is retried once after the first reconnect
-// delay. Each attempt already has the updater's connect and idle timeouts, so
-// a host that cannot reach the release server ends in a clear error instead
-// of the ten-minute reconnect loop.
+// delay. The whole step (every attempt and the wait between them) ends once
+// no byte of the asset has arrived for ASSET_STALL_TIMEOUT_MS, the updater's
+// own idle limit (update-engine.mjs requestOnRoute, req.setTimeout(60000)).
+// Each received chunk restarts that limit, so a slow download that keeps
+// receiving data finishes, while an unreachable release server ends in a
+// clear error instead of repeated per-hop timeouts.
 export const ASSET_DOWNLOAD_RETRY_DELAYS_MS = retryDelays.slice(0, 1);
+export const ASSET_STALL_TIMEOUT_MS = 60_000;
 const assetDownloads = new Map();
 export async function remoteExecAsset(platform, arch, options = {}) {
   const asset = manifest.assets[`${platform}-${arch}`];
@@ -230,24 +234,48 @@ export async function remoteExecAsset(platform, arch, options = {}) {
   if (!assetDownloads.has(target)) assetDownloads.set(target, (async () => {
     await mkdir(cache, { recursive: true });
     const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
-    const fetchAsset = options.downloadAsset ?? download;
+    const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
     const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
-    for (let attempt = 0; ; attempt++) {
-      const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
-      try {
-        await fetchAsset(url, { ...asset, temporary });
-        await rename(temporary, target);
-        return target;
-      } catch (error) {
-        if (error.fatal || error.name === "AbortError") throw error;
-        if (attempt >= delays.length) {
-          const reason = error.message || String(error);
-          throw Object.assign(new Error(`下载远程组件 ${asset.name} 失败：${reason}。可将该文件放到本机缓存目录 ${cache} 后重新连接。`), {
-            code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, attempts: attempt + 1,
-          });
+    const stallMs = options.assetStallTimeoutMs ?? ASSET_STALL_TIMEOUT_MS;
+    const step = new AbortController();
+    let stalled = false, timer;
+    const restart = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { stalled = true; step.abort(abortError()); }, stallMs);
+    };
+    const cancel = () => step.abort(abortError());
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    const failure = error => {
+      const reason = stalled ? `${Math.round(stallMs / 1000)} 秒内没有收到数据` : error.message || String(error);
+      return Object.assign(new Error(`下载远程组件 ${asset.name} 失败：${reason}。可将该文件放到本机缓存目录 ${cache} 后重新连接。`), {
+        code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, stalled,
+      });
+    };
+    restart();
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
+        try {
+          await fetchAsset(url, { ...asset, temporary }, { signal: step.signal, onData: restart });
+          await rename(temporary, target);
+          return target;
+        } catch (error) {
+          // Never wait on cleanup before reporting: fs calls share libuv's
+          // thread pool with DNS lookups that may still be pending.
+          unlink(temporary).catch(() => {});
+          if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
+          if (error.fatal || error.name === "AbortError" || options.signal?.aborted) throw error;
+          if (attempt >= delays.length) throw Object.assign(failure(error), { attempts: attempt + 1 });
         }
-      } finally { await unlink(temporary).catch(() => {}); }
-      await (options.reconnectSleep ?? sleep)(delays[attempt], options.signal);
+        try { await (options.reconnectSleep ?? sleep)(delays[attempt], step.signal); }
+        catch (error) {
+          if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
+          throw error;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", cancel);
     }
   })().finally(() => assetDownloads.delete(target)));
   return assetDownloads.get(target);

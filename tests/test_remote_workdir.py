@@ -371,6 +371,7 @@ class WorkspacePickerQmlTests(unittest.TestCase):
                 self._envs = [{'name': 'dev-box', 'host': 'dev-box', 'platform': 'linux', 'state': 'connected'}]
                 self._hosts = [{'alias': 'dev-box', 'hostName': '10.0.0.10', 'user': 'dev', 'port': 22}]
                 self._browse_calls = []
+                self._asset_failure = ''
                 self._fail_once = True
                 self._chosen = None
 
@@ -425,7 +426,9 @@ class WorkspacePickerQmlTests(unittest.TestCase):
             def browseRemoteDirectory(self, name, path):
                 rid = f'b-{len(self._browse_calls) + 1}'
                 self._browse_calls.append((name, path, rid))
-                if self._fail_once:
+                if self._asset_failure:
+                    res = {'ok': False, 'error': self._asset_failure, 'code': 'REMOTE_ASSET_DOWNLOAD', 'name': name, 'host': name, 'path': path}
+                elif self._fail_once:
                     self._fail_once = False
                     res = {'ok': False, 'error': 'temporary network blip', 'name': name, 'host': name, 'path': path}
                 else:
@@ -537,6 +540,15 @@ ApplicationWindow {
         self.assertEqual(picker.property('connectionErrorText'), failure)
         status = picker.findChild(QObject, 'remoteBrowserStatusText')
         self.assertEqual(status.property('text'), failure)
+
+        # A failed component download is not retried by the picker: the
+        # transport already spent its whole time limit on it.
+        backend._asset_failure = failure
+        calls = len(backend._browse_calls)
+        picker.requestDirListing('/home/dev/again', {'fresh': True, 'purpose': 'browse'})
+        QTest.qWait(120)
+        self.assertEqual(len(backend._browse_calls), calls + 1)
+        self.assertEqual(picker.property('browserError'), failure)
 
         import shiboken6
         shiboken6.delete(engine)

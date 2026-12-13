@@ -287,6 +287,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         ok: false,
         error: error.message,
         missing: isMissingError(error),
+        ...(error.code === "REMOTE_ASSET_DOWNLOAD" ? { code: error.code } : {}),
         name: args.name,
         host: entry?.host || "",
       };
