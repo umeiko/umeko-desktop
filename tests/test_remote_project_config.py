@@ -256,6 +256,11 @@ ApplicationWindow {
         self.assertTrue(reads)
         self.assertTrue(all(row[2] is False for row in reads), 'server reads run on worker threads')
         self.assertEqual(reads[-1][1]['remotePath'], '/srv/app')
+        # An answer to an older request never replaces what the panel shows.
+        c.remoteProjectConfig.mcpLoaded.emit('older-request', self.record.key,
+                                             {'ok': True, 'text': '{"mcpServers": {"stale": {}}}'})
+        self.application.processEvents()
+        self.assertEqual(panel.property('projectSaved'), SERVER_MCP)
         self.assertEqual(self.warnings, [])
 
     def test_save_writes_the_server_file_and_starts_nothing_here(self):
