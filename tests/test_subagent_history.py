@@ -34,7 +34,7 @@ def snapshot(identifier, call="launch", child="child", state="running", backgrou
 
 
 class SubagentHistoryTests(unittest.TestCase):
-    def test_resume_link_keeps_clickable_call_on_a_later_page(self):
+    def test_resume_link_keeps_ordinary_tool_with_arguments_and_result_on_a_later_page(self):
         call = launch('continued', 'resume-call')
         call['message']['content'][0]['arguments'] = {'resume': 'child', 'prompt': 'Try again'}
         entries = [call, {'id':'link', 'type':'custom',
@@ -47,7 +47,11 @@ class SubagentHistoryTests(unittest.TestCase):
         self.assertEqual(rows[0]['tools'][0]['id'], 'resume-call')
         self.assertEqual(rows[0]['tools'][0]['subagent'],
                          {'id':'child', 'resumeCall':True, 'type':'general-purpose', 'task':'Try again', 'status':'completed'})
-        self.assertEqual([step['kind'] for step in ChatModel.project(rows)[0]['activity']], ['subagents', 'text'])
+        steps = ChatModel.project(rows)[0]['activity']
+        self.assertEqual([step['kind'] for step in steps], ['tools', 'text'])
+        tool, = steps[0]['tools']
+        self.assertEqual(tool['arguments'], {'resume': 'child', 'prompt': 'Try again'})
+        self.assertEqual(tool['result'], 'Answer')
 
     def test_snapshots_update_launch_owner_and_suppress_duplicate_launch(self):
         entries = [launch("a"), snapshot("s1"), message("b", content="Later answer"),
@@ -113,3 +117,21 @@ class SubagentHistoryTests(unittest.TestCase):
         self.assertTrue(tool["subagent"]["continued"])
         self.assertEqual(tool["result"], "Answer")
         self.assertEqual(sum(len(row.get("tools", [])) for row in record.messages), 1)
+
+    def test_repeated_live_followups_share_the_tool_batch_and_keep_one_child_card(self):
+        tool = snapshot("s", state="done")["data"]["tool"]
+        record = SessionState(messages=[{"role": "assistant", "text": "", "tools": [tool]}], workspace=".")
+        host = SimpleNamespace(_closing=False, _view=object())
+        for index in (1, 2):
+            arguments = {"resume": "child", "prompt": f"Follow-up {index}"}
+            event = {"type": "tool", "id": f"resume-{index}", "name": "subagent", "args": arguments,
+                     "subagent": {"id": "child", "resumeCall": True}, "state": "running"}
+            PiControllerMixin._handle_pi_event(host, record, event)
+            steps = ChatModel.project(record.messages)[0]["activity"]
+            self.assertEqual([step["kind"] for step in steps], ["subagents", "tools"])
+            self.assertEqual([agent["id"] for agent in steps[0]["agents"]], ["child"])
+            self.assertEqual(steps[1]["tools"][-1]["state"], "running")
+            PiControllerMixin._handle_pi_event(host, record, {**event, "state": "done", "result": f"Reply {index}"})
+        steps = ChatModel.project(record.messages)[0]["activity"]
+        self.assertEqual([step["kind"] for step in steps], ["subagents", "tools"])
+        self.assertEqual([tool["result"] for tool in steps[1]["tools"]], ["Reply 1", "Reply 2"])

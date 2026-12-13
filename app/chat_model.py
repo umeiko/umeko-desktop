@@ -843,14 +843,15 @@ class ChatModel(QAbstractListModel):
                     current["tools"] = [dict(tool) for tool in current["tools"]]
                     batch = []
                     for tool in current["tools"]:
-                        if tool.get("subagent"):
+                        child = tool.get("subagent")
+                        if child and not child.get("resumeCall"):
                             if batch:
                                 steps.append({"kind": "tools", "tools": batch})
                                 batch = []
                             if steps and steps[-1]["kind"] == "subagents":
-                                steps[-1]["agents"].append(dict(tool["subagent"]))
+                                steps[-1]["agents"].append(dict(child))
                             else:
-                                steps.append({"kind": "subagents", "agents": [dict(tool["subagent"])]})
+                                steps.append({"kind": "subagents", "agents": [dict(child)]})
                             continue
                         if (tool.get("name") in ("image_gen", "voice_gen") and tool.get("state") == "running"
                                 and tool.get("generationPending") is True and not tool.get("media")):
