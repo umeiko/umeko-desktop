@@ -5,6 +5,7 @@ import copy
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
@@ -102,8 +103,15 @@ class SlashCommands(QObject):
                        loadedSkills=copy.deepcopy(list(r.known_skills.values())))
         if key[6] is not None:
             options['selectedSkillPaths'] = list(key[6])
+        from .remote_project_config import remote_project
+        remote = remote_project(self.b, r) if key[6] is None else None
+        def load():
+            # A remote project's Skills are on the server; read them on this worker thread.
+            if remote:
+                options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
+            return skill_command(release, cwd, agent_dir, agent, action='list', **options)
         self._pending = key
-        self.b._job('slash-skills', lambda: skill_command(release, cwd, agent_dir, agent, action='list', **options))
+        self.b._job('slash-skills', load)
 
     def finished(self, name, result):
         if name != 'slash-skills':
@@ -125,7 +133,7 @@ class SlashCommands(QObject):
                         description=_menu_description(row['description']),
                         descriptions={lang: _menu_description(value)
                                       for lang, value in row.get('descriptions', {}).items()},
-                        path=row['path'], scopeKey=row['scope']))
+                        path=row['path'], scopeKey=row['scope'], remote=bool(row.get('remote'))))
         else:
             self.b.toast.emit('无法读取技能列表 / Could not read Skills: ' + str(result.get('value', ''))[:200])
         self._publish()
@@ -137,12 +145,33 @@ class SlashCommands(QObject):
             return False
         if row['group'] == 'Widgets':
             return self.b.desktopPlugins.openPage(row['widgetId'])
+        if row['group'] == '技能' and row.get('remote'):
+            return self._attach_server_skill(row)
         if row['group'] == '技能':
             path = Path(row['path'])
             if path.is_file():
                 target = path.parent if path.name == 'SKILL.md' else path
                 return self.b.addAttachments(json.dumps([QUrl.fromLocalFile(str(target)).toString()]))
         return False
+
+    def _attach_server_skill(self, row):
+        """Attach the server folder of a remote project's Skill by its server path."""
+        from . import remote_paths
+        from .remote_project_config import remote_project
+        record = self.b._view
+        remote = remote_project(self.b, record)
+        if not remote:
+            return False
+        platform = remote.get('platform') or 'linux'
+        target = remote_paths.dirname(row['path'], platform) if remote_paths.base_name(row['path']) == 'SKILL.md' else row['path']
+        if not any(item.get('path') == target for item in record.attachments):
+            if len(record.attachments) >= 20:
+                self.b.toast.emit('一次最多添加 20 个附件')
+                return False
+            record.attachments.append({'id': uuid.uuid4().hex, 'name': remote_paths.base_name(target), 'path': target,
+                                       'kind': 'folder', **remote_paths.source_fields(remote, target)})
+            self.b.attachmentsChanged.emit()
+        return True
 
     @Slot(str, result=bool)
     def execute(self, text):

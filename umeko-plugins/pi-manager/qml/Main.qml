@@ -38,6 +38,7 @@ Rectangle {
         if (state === "needs sign-in" || state === "needs-auth") return t("需要登录", "Sign-in required")
         if (state.startsWith("starting") || state.startsWith("connecting")) return t("连接中", "Connecting")
         if (state === "disabled") return t("已停用", "Disabled")
+        if (state === "remote") return t("服务器项目配置，不在本机启动", "Configured in the server project; not started on this computer")
         if (state.startsWith("failed") || state === "disconnected") return t("失败：%1", "Failed: %1").replace("%1", state.replace(/^failed:\s*/, ""))
         return ""
     }

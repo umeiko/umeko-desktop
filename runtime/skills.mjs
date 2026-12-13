@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareNativeSettings } from "./resources.mjs";
 import { setImmediate as yieldDirectoryScan } from "node:timers/promises";
+import { remoteSkillObjects } from "./remote-project-resources.mjs";
 
 const key = path => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 const strip = entry => entry.replace(/^[!+-]/, "");
@@ -38,6 +39,17 @@ export async function discoverSkills(Pi, input, settings) {
     }
   }
   const rows = [], seen = new Set();
+  // A remote project's Skills are read from the server (remote-project-resources.mjs);
+  // the local mirror folder is not a project (prepareNativeSettings trusts no project).
+  for (const skill of remoteSkillObjects(input.remoteProject)) {
+    const path = skill.filePath, metadata = skill.sourceInfo;
+    const id = idFor(path, metadata);
+    if (id.length > 4096 || seen.has(key(path))) continue;
+    seen.add(key(path));
+    rows.push({ id, name: skill.name, path, description: skill.description, source: "project", scope: "project",
+      enabled: true, attached: false, packageSource: "", removable: false, defaultMutable: false, remote: true,
+      defaultReason: "项目技能仅在所属项目生效；请使用当前聊天开关。", metadata, sourceInfo: metadata });
+  }
   for (const resource of resources) {
     const parsed = Pi.loadSkills({ cwd: input.cwd, agentDir: input.agentDir, skillPaths: [resource.path], includeDefaults: false });
     for (const skill of parsed.skills) {
@@ -164,7 +176,8 @@ export async function manageSkills(Pi, input) {
     return value;
   }
   if (input.action === "browse") {
-    const value = await browseSkillFolders(input);
+    const value = await browseSkillFolders(input.remoteProject ? { ...input, includeProject: false } : input);
+    if (input.remoteProject) value.skills.unshift(...remoteSkillFolders(input.remoteProject));
     try {
       if (!Pi) {
         // Keep browsing independent of the full SDK while using Pi's own
@@ -181,6 +194,13 @@ export async function manageSkills(Pi, input) {
       const resolved = await manager.resolve(async()=>"skip");
       const defaults = new Map(resolved.skills.map(row=>[key(row.path),!!row.enabled]));
       for(const row of value.skills) {
+        if (row.remote) {
+          // Server Skills are always on by default; the chat switch still applies.
+          row.defaultEnabled=true;
+          row.enabled=override(input,row.path) ?? true;
+          row.canToggle=row.valid && !input.agent?.safeMode && !input.globalCoordinator && input.skillsEnabled!==false;
+          continue;
+        }
         const known=defaults.has(key(row.path)), nativeEnabled=defaults.get(key(row.path)) || false;
         row.defaultEnabled=nativeEnabled;
         row.enabled=override(input,row.path) ?? nativeEnabled;
@@ -199,6 +219,7 @@ export async function manageSkills(Pi, input) {
   if (action !== "list") {
     const row = rows.find(row => row.id === input.id);
     if (!row) throw new Error("技能已变化，请刷新列表后重试");
+    if (action === "details" && row.remote) throw new Error("服务器上的 Skill 由桌面端从服务器读取详情");
     if (action === "details") return { ok: true, details: skillDetails(row) };
     if (input.agent?.safeMode) throw new Error("请先关闭恢复模式，再修改技能默认设置");
     if (typeof input.enabled !== "boolean") throw new Error("技能开关必须为布尔值");
@@ -260,6 +281,16 @@ export async function browseSkillFolders(input, roots = { project: input.include
   return { ok: true, roots, skills, truncated };
 }
 
+// Folder rows of the Skill manager for Skills read from a remote project's server.
+export function remoteSkillFolders(resources) {
+  return remoteSkillObjects(resources).map(skill => {
+    const folderName = skill.baseDir.split(/[\\/]/).filter(Boolean).pop() || skill.name;
+    return { id: idFor(skill.filePath, { scope: "project", source: "directory" }), name: folderName, folderName,
+      path: skill.filePath, directory: skill.baseDir, scope: "project", kind: "folder", remote: true,
+      skillName: skill.name, description: skill.description, valid: true };
+  });
+}
+
 export async function validateSkillDocuments(documents) {
   if (!Array.isArray(documents) || documents.length > 2048) throw new Error("技能文档清单无效或过大");
   const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -299,7 +330,8 @@ export async function sessionSkillOptions(Pi, input, nativeSettings) {
   const overrides = input.sessionSkills;
   if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return {};
   const rows = await discoverSkills(Pi, input, nativeSettings);
-  const selected = rows.filter(row => overrides[row.path] === true);
+  // Server Skills are not local paths; they reach Pi through remote-project-resources.mjs.
+  const selected = rows.filter(row => overrides[row.path] === true && !row.remote);
   // Explicit additions make default-disabled skills visible to Pi's own parser.
   // The callback also runs for resources added later by native extension hooks.
   return {

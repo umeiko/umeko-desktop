@@ -124,7 +124,10 @@ export async function prepareNativeSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
   if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
-  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+  // A remote project's cwd is a local mirror folder, not the project: Pi must not
+  // read its .pi folder or treat local folders above it as project folders. The
+  // server project's resources come from remote-project-resources.mjs instead.
+  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: !input.remoteProject });
   checkErrors(settings);
   // Import the desktop's extra paths once. Native pi config then owns their
   // +/- filters, so reopening a session never re-enables a disabled resource.
@@ -207,7 +210,7 @@ export async function sessionResourceSettings(Pi, input, native) {
   if(!selected.length) return native;
   const data = {global:JSON.stringify(native.getGlobalSettings()), project:JSON.stringify(native.getProjectSettings())};
   const storage = {withLock(scope, fn) { const next=fn(data[scope]); if(typeof next === "string") data[scope]=next; }};
-  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:true});
+  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
   await settings.flush(); checkErrors(settings);
   const reload=settings.reload.bind(settings);

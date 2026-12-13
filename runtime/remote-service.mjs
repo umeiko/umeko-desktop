@@ -3,6 +3,7 @@
 // WorkspaceExecutor even when no Pi bridge session is active.
 import { createInterface } from "node:readline";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
+import { connectionFs, readRemoteProjectResources } from "./remote-project-resources.mjs";
 
 const emit = payload => process.stdout.write(JSON.stringify(payload) + "\n");
 
@@ -73,6 +74,18 @@ async function handle(message) {
       result = await remote.mkdir({ name: params.name, path: params.path }, controller.signal);
     } else if (method === "workspaceOp") {
       result = await remote.workspaceOp(params, controller.signal);
+    } else if (method === "projectResources") {
+      // Project instruction files, Skills, prompt templates, settings and MCP
+      // configuration of a remote project, read from the server.
+      if (typeof params.name !== "string" || !params.name || typeof params.remotePath !== "string" || !params.remotePath) {
+        result = { ok: false, error: "Provide name and remotePath." };
+      } else {
+        const entry = await remote.getEntry(params.name, controller.signal);
+        await entry.connection.waitForReady(controller.signal);
+        const platform = entry.platform || params.platform || "linux";
+        result = { ok: true, ...await readRemoteProjectResources({
+          fs: connectionFs(entry, platform, controller.signal), remotePath: params.remotePath, platform }) };
+      }
     } else if (method === "close") {
       remote.close(params.name);
       result = { ok: true };

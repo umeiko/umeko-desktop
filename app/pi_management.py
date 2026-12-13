@@ -448,8 +448,11 @@ class PiManagement(QObject):
         workspace = c._view.workspace
         if local and (not workspace or not Path(workspace).is_dir()):
             raise ValueError(self.mcp_text('workspace'))
+        # A remote project's MCP configuration is the server's .pi/mcp.json.
+        from .remote_project_config import remote_project
+        remote = remote_project(c, c._view) if local else None
         return {'release': release, 'cwd': cwd, 'agentDir': agent_dir, 'agent': agent,
-                'record': c._view, 'workspace': workspace, 'local': local}
+                'record': c._view, 'workspace': workspace, 'local': local, 'remote': remote}
 
     @Slot(object)
     def _progress_mcp(self, rows):
@@ -538,6 +541,9 @@ class PiManagement(QObject):
         if self._busy or self.controller.kernelBusy:
             raise ValueError(self.mcp_text('busy'))
         checking = action == 'mcp-check'
+        if context.get('remote'):
+            # Never test-start or prepare a server project's MCP server on this computer.
+            values = {**values, 'probe': False, 'remoteProject': True}
         testing = checking and values.get('probe', True)
         cancelled = threading.Event() if testing else None
         payload = {'cwd': str(context['cwd']), 'agentDir': str(context['agentDir']),
@@ -547,7 +553,13 @@ class PiManagement(QObject):
         payload['progress'] = progress is not None
         references = re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}|--bearer-token-env-var[ =]["\']?([A-Za-z_][A-Za-z0-9_]*)', values.get('text', ''))
         payload['env'] = {name: os.environ[name] for match in references for name in match if name and name in os.environ}
+        remote = context.get('remote')
         def run():
+            if remote:
+                from .remote_mcp import run_on_server_copy
+                return run_on_server_copy(self.controller, context, remote, action, lambda staged: run_local(staged))
+            return run_local(None)
+        def run_local(staged):
             from .windows_job import run_managed
             flag = {'mcp-check': '--mcp-check-add', 'mcp-add': '--mcp-commit-add', 'mcp-remove': '--mcp-remove'}[action]
             command = [node_executable(), str(context['release'] / 'bridge.mjs'), flag]
@@ -561,7 +573,7 @@ class PiManagement(QObject):
                     cache = context['agentDir'] / 'mcp-uvx'
                     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
                     stage = tempfile.mkdtemp(prefix='batch-', dir=cache)
-                data = json.dumps({**payload, **({'stage': stage} if stage else {})})
+                data = json.dumps({**payload, **({'cwd': str(staged)} if staged else {}), **({'stage': stage} if stage else {})})
                 timeout = 175 if managed else 45 if checking else 25
                 if progress is not None or stage:
                     result = self._read_mcp_progress(command, data, options, timeout, cancelled)
@@ -599,10 +611,11 @@ class PiManagement(QObject):
             preview = public_mcp_check(result, local, english)
             entries = {row['name']: row['config'] for row in result['entries']}
             prepared = {'context': context, 'text': json.dumps({'mcpServers': entries}),
-                        'snapshot': result['snapshot'], 'replace': args.get('replace', False), 'managed': result.get('managed', False),
+                        'snapshot': result['snapshot'], 'replace': args.get('replace', False), 'managed': result.get('managed', False) and not context['remote'],
                         'stage': result.get('stage'), 'uvReady': result.get('uvReady', []),
                         'loading': [{'name': row['name'], 'scope': row['scope'],
-                                     'state': 'disabled' if row['config'].get('enabled') is False else 'starting'}
+                                     **({'state': 'remote', 'remote': True} if context['remote'] and row['scope'] == 'project' else
+                                        {'state': 'disabled' if row['config'].get('enabled') is False else 'starting'})}
                                     for row in result['entries']]}
             callback(prepared, preview)
         def report(rows):
@@ -641,6 +654,10 @@ class PiManagement(QObject):
         if not identifier.startswith('mcp:') or scope not in ('global', 'project') or record.cowork or record.global_agent:
             raise ValueError(self.mcp_text('changed'))
         context = self.mcp_context(scope == 'project')
+        if context['remote']:
+            # Checked against the server file when the removal runs (remote_mcp.run_on_server_copy).
+            path = self.controller.remoteProjectConfig.mcp_display(context['remote'])
+            return {'context': context, 'scope': scope, 'name': name, 'path': path, 'modified': None}
         path = context['cwd'] / '.pi/mcp.json' if scope == 'project' else context['agentDir'] / 'mcp.json'
         try:
             modified = path.stat()
@@ -652,7 +669,7 @@ class PiManagement(QObject):
         context = prepared['context']
         self._check_mcp_context(context)
         try:
-            unchanged = prepared['path'].stat().st_mtime_ns == prepared['modified']
+            unchanged = context['remote'] is not None or prepared['path'].stat().st_mtime_ns == prepared['modified']
         except OSError:
             unchanged = False
         if not unchanged:
