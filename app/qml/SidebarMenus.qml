@@ -187,7 +187,9 @@ Item {
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "contextRevealProject"; text: root.target.ssh ? (backend.language === "en" ? "Copy remote folder path" : "复制远程目录路径") : I18n.t("在资源管理器中打开"); glyph: root.target.ssh ? "copy" : "folder"; onTriggered: backend.revealProject(root.target.id) }
+        // Remote projects never open Windows Explorer: the folder lives on the server.
+        ContextAction { objectName: "contextRevealProject"; text: root.target.isRemote === true ? I18n.t("在文件树中打开") : I18n.t("在资源管理器中打开"); glyph: "folder"; onTriggered: backend.revealProject(root.target.id) }
+        ContextAction { objectName: "contextCopyRemoteProjectPath"; visible: root.target.isRemote === true; text: I18n.t("复制远程目录路径"); glyph: "copy"; onTriggered: backend.copyRemoteProjectPath(root.target.id) }
         ContextAction { objectName: "contextArchiveProject"; text: backend.showArchived ? I18n.t("恢复项目会话") : I18n.t("归档项目会话"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveProject(root.target.id, !backend.showArchived) }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextRemoveProject"; text: I18n.t("删除项目"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: root.confirmDeleteProject() }

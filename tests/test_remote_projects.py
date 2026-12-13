@@ -1,0 +1,211 @@
+"""Remote projects in the sidebar: picker default path, project menu actions and
+the server folder check on open. No SSH, Pi process or window is started; the
+folder check uses a fake workspace executor."""
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PySide6.QtCore import QCoreApplication, QObject, Signal
+
+from app import remote_projects
+from app.controller import Controller
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QCoreApplication.instance() or QCoreApplication([])
+
+
+def wait_until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        APP.processEvents()
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class FakeExecutor:
+    def __init__(self, result, gate=None):
+        self.result, self.gate, self.calls = result, gate, []
+
+    def execute(self, session, operation, args):
+        self.calls.append((session, operation, args, threading.current_thread().name))
+        if self.gate is not None:
+            self.gate.wait(5)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class FakeController(QObject):
+    toast = Signal(str)
+
+    def __init__(self, executor, active='remote1'):
+        super().__init__()
+        self._workspace_executor = executor
+        self.store = SimpleNamespace(data={'activeProject': active})
+        self.toasts = []
+        self.toast.connect(self.toasts.append)
+
+    def _remote_project_for_workspace(self, path):
+        return {'environment': 'devbox', 'host': 'devbox.example', 'platform': 'linux', 'remotePath': '/srv/app'}
+
+
+REMOTE = {'id': 'remote1', 'name': 'devbox:/srv/app', 'path': 'C:/mirror/app-1234',
+          'environment': 'devbox', 'remotePath': '/srv/app', 'remoteHost': 'devbox.example', 'remotePlatform': 'linux'}
+
+
+class FolderCheckTests(unittest.TestCase):
+    def run_check(self, result, active='remote1'):
+        controller = FakeController(FakeExecutor(result), active)
+        serial = remote_projects.check_folder(controller, REMOTE)
+        self.assertEqual(serial, 1)
+        self.assertTrue(wait_until(lambda: not controller._remote_folder_check._latest))
+        call = controller._workspace_executor.calls[0]
+        self.assertEqual(call[1:3], ('workspace.stat', {'path': '.'}))
+        self.assertEqual(call[0]['remoteWorkspace']['remotePath'], '/srv/app')
+        self.assertNotEqual(call[3], threading.main_thread().name, 'the stat call ran on the UI thread')
+        return controller.toasts
+
+    def test_existing_folder_shows_nothing(self):
+        self.assertEqual(self.run_check({'ok': True, 'exists': True, 'isDirectory': True}), [])
+
+    def test_missing_folder_names_host_and_server_path(self):
+        self.assertEqual(self.run_check({'ok': True, 'exists': False, 'path': '/srv/app'}),
+                         ['服务器上的目录不存在：devbox.example:/srv/app'])
+
+    def test_a_file_in_place_of_the_folder_counts_as_missing(self):
+        self.assertEqual(self.run_check({'ok': True, 'exists': True, 'isDirectory': False}),
+                         ['服务器上的目录不存在：devbox.example:/srv/app'])
+
+    def test_waiting_for_the_connection_says_it_reconnects_without_an_action(self):
+        self.assertEqual(self.run_check({'ok': False, 'error': 'Remote request timed out'}),
+                         ['服务器暂未连接，正在自动重连'])
+
+    def test_a_connection_error_is_shown(self):
+        self.assertEqual(self.run_check({'ok': False, 'error': 'Permission denied (publickey)'}),
+                         ['无法连接服务器：Permission denied (publickey)'])
+        self.assertEqual(self.run_check(RuntimeError('Remote service exited')),
+                         ['无法连接服务器：Remote service exited'])
+
+    def test_a_late_answer_for_a_project_no_longer_active_is_dropped(self):
+        self.assertEqual(self.run_check({'ok': True, 'exists': False}, active='local1'), [])
+
+    def test_only_the_latest_check_of_a_project_reports(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': False}, gate))
+        first = remote_projects.check_folder(controller, REMOTE)
+        second = remote_projects.check_folder(controller, REMOTE)
+        self.assertEqual((first, second), (1, 2))
+        gate.set()
+        self.assertTrue(wait_until(lambda: len(controller._workspace_executor.calls) == 2 and not controller._remote_folder_check._latest))
+        for _ in range(20):
+            APP.processEvents()
+        self.assertEqual(controller.toasts, ['服务器上的目录不存在：devbox.example:/srv/app'])
+
+    def test_local_projects_are_not_checked(self):
+        controller = FakeController(FakeExecutor({'ok': True}))
+        self.assertEqual(remote_projects.check_folder(controller, {'id': 'local1', 'path': 'C:/work/app'}), 0)
+        self.assertEqual(controller._workspace_executor.calls, [])
+
+
+class RemoteProjectIdentityTests(unittest.TestCase):
+    def test_remote_flag_and_label_follow_environment_and_server_path(self):
+        self.assertTrue(remote_projects.is_remote_project(REMOTE))
+        self.assertFalse(remote_projects.is_remote_project({'id': 'x', 'path': 'C:/a', 'remote': True}))
+        self.assertFalse(remote_projects.is_remote_project({'id': 'x', 'path': 'C:/a', 'environment': 'devbox'}))
+        self.assertEqual(remote_projects.remote_label(REMOTE), 'devbox.example:/srv/app')
+        self.assertEqual(remote_projects.remote_label({**REMOTE, 'remoteHost': ''}), 'devbox:/srv/app')
+        self.assertEqual(remote_projects.remote_label({**REMOTE, 'remotePath': 'C:\\Users\\dev\\proj%2'}),
+                         'devbox.example:C:\\Users\\dev\\proj%2')
+
+
+class ControllerRemoteProjectTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {'UMEKO_DATA_DIR': self.temp.name})
+        self.env.start()
+        self.controller = Controller(ROOT)
+        base = Path(self.temp.name)
+        self.local = base / 'work' / 'local-app'
+        self.local.mkdir(parents=True)
+        self.mirror = base / 'remote-workspaces' / 'devbox' / 'app-1234abcd'
+        self.mirror.mkdir(parents=True)
+        self.controller.store.data['remoteEnvironments'] = [{'name': 'devbox', 'host': 'devbox.example', 'platform': 'linux'}]
+        self.controller.store.data['projects'] = [
+            {'id': 'local1', 'name': 'local-app', 'path': str(self.local.resolve())},
+            {'id': 'remote1', 'name': 'devbox.example:/srv/app', 'path': str(self.mirror.resolve()),
+             'environment': 'devbox', 'remotePath': '/srv/app', 'remoteHost': 'devbox.example', 'remotePlatform': 'linux'},
+        ]
+
+    def tearDown(self):
+        self.controller.close()
+        self.env.stop()
+        self.temp.cleanup()
+
+    def test_picker_and_new_conversation_never_default_to_the_remote_mirror(self):
+        data = self.controller.store.data
+        data['activeProject'] = 'remote1'
+        default = str(self.controller.store.default_workspace)
+        self.assertEqual(self.controller.projectPickerDefaultPath(), default)
+        self.assertNotIn('remote-workspaces', self.controller.defaultWorkspace())
+        data['activeProject'] = 'local1'
+        self.assertEqual(self.controller.projectPickerDefaultPath(), str(self.local.resolve()))
+        self.assertEqual(self.controller.defaultWorkspace(), str(self.local.resolve()))
+
+    def test_copy_remote_folder_path_copies_host_and_server_path(self):
+        copied = []
+        with patch.object(self.controller, 'copy', copied.append):
+            self.controller.copyRemoteProjectPath('remote1')
+            self.controller.copyRemoteProjectPath('local1')
+        self.assertEqual(copied, ['devbox.example:/srv/app'])
+
+    def test_open_in_file_tree_switches_to_the_project_and_opens_the_plugin(self):
+        pages, checks, opened = [], [], []
+        with patch.object(self.controller._desktop_plugins, 'openPage', lambda page: pages.append(page) or True), \
+             patch.object(remote_projects, 'check_folder', lambda controller, project: checks.append(project['id'])), \
+             patch('app.controller.QDesktopServices.openUrl', opened.append):
+            self.controller.revealProject('remote1')
+        self.assertEqual(pages, ['file-tree'])
+        self.assertEqual(self.controller.store.data['activeProject'], 'remote1')
+        self.assertEqual(checks, ['remote1'])
+        self.assertEqual(opened, [], 'a remote project must not open the system file manager')
+
+    def test_open_in_file_tree_without_the_plugin_says_so(self):
+        toasts = []
+        self.controller.toast.connect(toasts.append)
+        with patch.object(self.controller._desktop_plugins, 'openPage', lambda page: False), \
+             patch.object(remote_projects, 'check_folder', lambda controller, project: 0):
+            self.controller.revealProject('remote1')
+        self.assertIn('请先启用文件树插件', toasts)
+
+    def test_local_project_still_opens_the_system_file_manager(self):
+        opened = []
+        with patch('app.controller.QDesktopServices.openUrl', opened.append):
+            self.controller.revealProject('local1')
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(Path(opened[0].toLocalFile()), self.local.resolve())
+
+    def test_opening_a_remote_project_starts_the_folder_check(self):
+        checks = []
+        with patch.object(remote_projects, 'check_folder', lambda controller, project: checks.append(project['id'])):
+            self.assertTrue(self.controller.openProject('remote1'))
+            self.assertTrue(self.controller.openProject('local1'))
+        self.assertEqual(checks, ['remote1'])
+
+    def test_sidebar_rows_carry_the_remote_fields_the_badge_uses(self):
+        rows = {row['id']: row for row in self.controller.projectRows if row['kind'] == 'project'}
+        remote = next(row for row in rows.values() if row.get('environment'))
+        local = next(row for row in rows.values() if not row.get('environment'))
+        self.assertEqual((remote['isRemote'], remote['remoteHost'], remote['remoteEnvironment'], remote['remotePath']),
+                         (True, 'devbox.example', 'devbox', '/srv/app'))
+        self.assertFalse(local['isRemote'])
+
+
+if __name__ == '__main__':
+    unittest.main()

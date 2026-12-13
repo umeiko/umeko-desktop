@@ -9,6 +9,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "remoteConnectionStatus.js" as RemoteStatus
 
 Popup {
     id: root
@@ -79,11 +80,12 @@ Popup {
         return null
     }
 
-    readonly property bool isReconnecting: {
-        if (ensuringHost) return true
-        const row = selectedEnvRow
-        return !!row && (row.state === "reconnecting" || row.state === "connecting")
-    }
+    readonly property var connectionStatus: RemoteStatus.describe(selectedEnvRow, ensuringHost)
+    // True while the selected machine is being reached: detecting it, connecting
+    // (which prepares the remote component) or reconnecting.
+    readonly property bool isReconnecting: connectionStatus.busy
+    // The failure text: the listing's own error, else the connection error.
+    readonly property string connectionErrorText: connectionStatus.error ? (browserError || connectionStatus.detail) : ""
 
     readonly property string effectiveSelectedPath: {
         if (browserOpen && selectedIndex >= 0 && selectedIndex < browserEntries.length) {
@@ -890,17 +892,18 @@ Popup {
                         }
                     }
                     RowLayout {
-                        visible: root.isReconnecting
+                        visible: root.isReconnecting || root.connectionStatus.error
                         spacing: 6
                         BusyIndicator {
                             running: root.isReconnecting
+                            visible: running
                             Layout.preferredWidth: Theme.icon(16)
                             Layout.preferredHeight: Theme.icon(16)
                         }
                         Text {
                             objectName: "remoteReconnectingLabel"
-                            text: I18n.t("正在重新连接")
-                            color: Theme.muted
+                            text: I18n.t(root.connectionStatus.text)
+                            color: root.connectionStatus.error ? Theme.danger : Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
                         }
@@ -1406,11 +1409,12 @@ Popup {
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: root.isReconnecting ? I18n.t("正在重新连接")
+                                    text: root.isReconnecting ? I18n.t(root.connectionStatus.text)
                                         : root.browserLoading ? I18n.t("正在加载…")
-                                        : root.browserError ? root.browserError
+                                        : root.browserError ? I18n.t(root.browserError)
+                                        : root.connectionErrorText ? I18n.t(root.connectionErrorText)
                                         : I18n.t("此目录下没有子目录")
-                                    color: (!root.isReconnecting && !root.browserLoading && root.browserError) ? Theme.danger : Theme.muted
+                                    color: (!root.isReconnecting && !root.browserLoading && (root.browserError || root.connectionErrorText)) ? Theme.danger : Theme.muted
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.font(13)
                                 }
@@ -1477,15 +1481,15 @@ Popup {
                     spacing: 10
                     Text {
                         Layout.fillWidth: true
-                        visible: !!root.browserError && !root.isReconnecting
-                        text: root.browserError
+                        visible: !!(root.browserError || root.connectionErrorText) && !root.isReconnecting
+                        text: I18n.t(root.browserError || root.connectionErrorText)
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Theme.danger
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12)
                     }
-                    Item { Layout.fillWidth: true; visible: !root.browserError || root.isReconnecting }
+                    Item { Layout.fillWidth: true; visible: !(root.browserError || root.connectionErrorText) || root.isReconnecting }
                     Button {
                         objectName: "remoteDirectChooseButton"
                         implicitHeight: Theme.control(34)

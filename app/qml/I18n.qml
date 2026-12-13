@@ -46,6 +46,11 @@ QtObject {
             [/^发现新版本 (.+)$/, "New version available: $1"],
             [/^当前构建版本高于最新正式版（(.+)）。$/, "This build is newer than the latest stable release ($1)."],
             [/^发现发布版本 (.+)，请前往发布页确认。$/, "Found release $1. Check the release page for details."],
+            [/^服务器上的目录不存在：([\s\S]+)$/, English.strings["服务器上的目录不存在：{path}"].replace("{path}", "$1")],
+            [/^无法连接服务器：([\s\S]+)$/, English.strings["无法连接服务器：{error}"].replace("{error}", "$1")],
+            [/^下载远程组件 (\S+) 失败：([\s\S]*)。可将该文件放到本机缓存目录 ([\s\S]+) 后重新连接。$/,
+             English.strings["下载远程组件 {asset} 失败：{reason}。可将该文件放到本机缓存目录 {cache} 后重新连接。"]
+                 .replace("{asset}", "$1").replace("{reason}", "$2").replace("{cache}", "$3")],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

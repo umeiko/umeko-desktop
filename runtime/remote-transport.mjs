@@ -213,8 +213,13 @@ async function download(url, target) {
   await writeFile(target.temporary, Buffer.concat(chunks), { mode: 0o600 });
 }
 
+// A missing executor download is retried once after the first reconnect
+// delay. Each attempt already has the updater's connect and idle timeouts, so
+// a host that cannot reach the release server ends in a clear error instead
+// of the ten-minute reconnect loop.
+export const ASSET_DOWNLOAD_RETRY_DELAYS_MS = retryDelays.slice(0, 1);
 const assetDownloads = new Map();
-async function assetFile(platform, arch, options) {
+export async function remoteExecAsset(platform, arch, options = {}) {
   const asset = manifest.assets[`${platform}-${arch}`];
   if (!asset) throw new Error("Unsupported remote architecture");
   const packaged = join(options.assetsDir || join(here, "remote-exec-assets"), asset.name);
@@ -224,12 +229,26 @@ async function assetFile(platform, arch, options) {
   if (await exists(target)) return target;
   if (!assetDownloads.has(target)) assetDownloads.set(target, (async () => {
     await mkdir(cache, { recursive: true });
-    const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
-    try {
-      try { await download(`https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`, { ...asset, temporary }); }
-      catch (error) { if (!error.fatal) error.transport = true; throw error; }
-      await rename(temporary, target); return target;
-    } finally { await unlink(temporary).catch(() => {}); }
+    const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
+    const fetchAsset = options.downloadAsset ?? download;
+    const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt++) {
+      const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
+      try {
+        await fetchAsset(url, { ...asset, temporary });
+        await rename(temporary, target);
+        return target;
+      } catch (error) {
+        if (error.fatal || error.name === "AbortError") throw error;
+        if (attempt >= delays.length) {
+          const reason = error.message || String(error);
+          throw Object.assign(new Error(`下载远程组件 ${asset.name} 失败：${reason}。可将该文件放到本机缓存目录 ${cache} 后重新连接。`), {
+            code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, attempts: attempt + 1,
+          });
+        }
+      } finally { await unlink(temporary).catch(() => {}); }
+      await (options.reconnectSleep ?? sleep)(delays[attempt], options.signal);
+    }
   })().finally(() => assetDownloads.delete(target)));
   return assetDownloads.get(target);
 }
@@ -533,7 +552,7 @@ export class RemoteConnection {
       info = { arch, root, binary, present: present === "true", staged: staged === "true" };
     }
     if (!info.present) {
-      const asset = await assetFile(this.config.platform, info.arch, this.options);
+      const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal });
       const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
       // First deployment can take minutes over a jump host. This is a single
       // scoped transfer, not a background retry or a server-wide operation.

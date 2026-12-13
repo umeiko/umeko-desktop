@@ -1056,6 +1056,11 @@ ApplicationWindow {
                     }
                     // Custom features show their first letter instead of the shared default icon.
                     readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
+                    // "host:path" of a remote project, shared by the badge, hover tip and
+                    // screen reader text. Built by concatenation: a "%2" in a server
+                    // path must stay as typed.
+                    readonly property string remoteLabel: project && modelData.isRemote === true
+                        ? (modelData.remoteHost || modelData.remoteEnvironment || "") + ":" + (modelData.remotePath || "") : ""
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
                     readonly property int actionCount: project ? (backend.showArchived ? 1 : 2)
                         : coworkType ? (featureActive ? (backend.showArchived ? 2 : 3) : 1) : 0
@@ -1214,6 +1219,28 @@ ApplicationWindow {
                             opacity: 0.65
                             visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
                         }
+                        // Remote project mark: a link glyph on a disc in the row's current
+                        // colour, inside the folder's icon box so the title keeps its place.
+                        // The disc separates the accent link from the yellow folder.
+                        Item {
+                            id: sidebarRemoteBadge; objectName: "sidebarRemoteBadge_" + modelData.id
+                            visible: sidebarItem.remoteLabel !== "" && sidebarRowGlyph.visible
+                            readonly property int ring: Math.max(1, Math.round(sidebarRowGlyph.width / 18))
+                            // The row's own fill when it has one; otherwise the moving
+                            // selection highlight while it covers this row, else the sidebar.
+                            readonly property color ringColor: rowBackground.color.a > 0 ? rowBackground.color
+                                : sidebarHighlight.visible && Math.abs(sidebarHighlight.y - sidebarItem.y) < sidebarItem.height / 2 ? Theme.surface
+                                : Theme.sidebar
+                            width: Math.round(sidebarRowGlyph.width * 2 / 3); height: width
+                            x: sidebarRowGlyph.x + sidebarRowGlyph.width - width
+                            y: sidebarRowGlyph.y + sidebarRowGlyph.height - height
+                            Rectangle { anchors.fill: parent; radius: width / 2; color: sidebarRemoteBadge.ringColor }
+                            Glyph {
+                                objectName: "sidebarRemoteBadgeLink_" + modelData.id
+                                anchors.fill: parent; anchors.margins: sidebarRemoteBadge.ring
+                                name: "link-bold"; color: Theme.accent; opacity: 1
+                            }
+                        }
                     }
                     // Feature rows stay active while the pointer is on their own buttons.
                     HoverHandler {
@@ -1367,6 +1394,7 @@ ApplicationWindow {
                                        + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
                                        + (modelData.extraFeatures ? " · " + modelData.extraFeatures.join(" · ") : "")
                                        + (sidebarItem.coworkDraft ? " · " + I18n.t("草稿") : "")
+                    Accessible.description: sidebarItem.remoteLabel ? I18n.t("远程项目：") + sidebarItem.remoteLabel : ""
                     ActionButton { parent: sidebarItem.reordering ? rowVisual : sidebarItem; objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
                         id: featureActions
@@ -1457,13 +1485,15 @@ ApplicationWindow {
                     }
                     Loader {
                         objectName: "sidebarRowTip_" + modelData.id
-                        active: modelData.cowork === true && !sidebarItem.coworkMore && rowMouse.containsMouse
+                        active: (modelData.cowork === true && !sidebarItem.coworkMore || sidebarItem.remoteLabel !== "" && !rowVisual.lifted)
+                                && rowMouse.containsMouse
                         anchors.fill: parent
                         // Feature rows name the feature and a collapsed running or failed
                         // state; conversation rows show the full title, then the folder.
                         sourceComponent: HoverTip {
                             active: true
-                            text: sidebarItem.coworkType
+                            text: sidebarItem.remoteLabel ? I18n.t("远程：") + sidebarItem.remoteLabel
+                                  : sidebarItem.coworkType
                                   ? (modelData.title || "") + (featureTrail.summary === "running" ? "\n" + I18n.t("运行中")
                                                                : featureTrail.summary === "failed" ? "\n" + I18n.t("失败") : "")
                                   : (modelData.displayTitle || modelData.title || "") + (modelData.path ? "\n" + modelData.path : "")

@@ -516,6 +516,27 @@ ApplicationWindow {
         backend.remoteEnvironmentsChanged.emit()
         QTest.qWait(30)
         self.assertTrue(picker.property('isReconnecting'))
+        label = picker.findChild(QObject, 'remoteReconnectingLabel')
+        self.assertEqual(label.property('text'), '正在重新连接')
+
+        # A first connection prepares the remote component: its own text.
+        backend._envs[0]['state'] = 'connecting'
+        backend.remoteEnvironmentsChanged.emit()
+        QTest.qWait(30)
+        self.assertTrue(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '正在连接并准备远程组件…')
+
+        # A failure stops the busy state and shows the connection message.
+        failure = '下载远程组件 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 失败：下载连接超时。可将该文件放到本机缓存目录 C:/cache 后重新连接。'
+        backend._envs[0].update(state='error', message=failure)
+        backend.remoteEnvironmentsChanged.emit()
+        picker.setProperty('browserError', '')
+        QTest.qWait(30)
+        self.assertFalse(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '连接失败')
+        self.assertEqual(picker.property('connectionErrorText'), failure)
+        status = picker.findChild(QObject, 'remoteBrowserStatusText')
+        self.assertEqual(status.property('text'), failure)
 
         import shiboken6
         shiboken6.delete(engine)
