@@ -2,9 +2,11 @@
 // Results contain local references only, independently of the chat model's vision.
 import { Type } from "typebox";
 import { createHash } from "node:crypto";
-import { open, realpath, unlink } from "node:fs/promises";
+import { open, readFile, realpath, unlink } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deliverChatboxItems, isInlineAudio } from "./chatbox.mjs";
+import { currentRemoteSessionFs } from "./remote-session-fs.mjs";
+import { joinRemotePath, joinRemoteRel, relPathUnder } from "./remote-paths.mjs";
 
 const optionalString = maxLength => Type.Optional(Type.String({minLength: 1, maxLength}));
 const formats = values => Type.Optional(Type.Union(values.map(value => Type.Literal(value))));
@@ -129,29 +131,50 @@ async function readVideoResult(response, signal, onUpdate, language) {
   }
 }
 
-export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}} = {}) {
+// In a remote session the audio file is read from the server project folder.
+async function readRemoteAudio(remoteFs, raw, ctx, signal) {
+  const {remoteRoot} = await remoteFs.context(signal);
+  const path = await remoteFs.resolve(raw, {mirrorDir: ctx.cwd}, signal);
+  if (!relPathUnder(remoteRoot, path)) throw new Error("The audio file must be inside the current workspace");
+  const extension = extname(path).toLowerCase();
+  if (!audioExtensions.has(extension)) throw new Error("Unsupported audio file format");
+  const info = await remoteFs.stat(path, signal);
+  if (!info) throw Object.assign(new Error(`ENOENT: no such file, ${path}`), {code: "ENOENT"});
+  if (!info.isFile || !info.size || info.size > audioLimit)
+    throw new Error("Audio must be a regular file of at most 16 MiB");
+  const audio = await readFile(await remoteFs.download(path, signal));
+  if (audio.length !== info.size || audio.length > audioLimit) throw new Error("Audio file changed while reading");
+  return {audio, extension};
+}
+
+export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}, getRemoteFs = currentRemoteSessionFs} = {}) {
   return pi => {
     const audioSelection = generationSelection(getConfig(), "transcription");
-    if (audioSelection && !getConfig().remoteWorkspace) {
+    // Server paths written by unfinished calls, so parallel calls never pick the same name.
+    const reserved = new Set();
+    if (audioSelection && (!getConfig().remoteWorkspace || getRemoteFs())) {
       pi.registerTool({
         name: "audio_recognition", label: "识别音频", exposure: "direct",
-        description: `Transcribe an audio file in the current local workspace using ${audioSelection.provider} / ${audioSelection.model}. Haidass ASR accepts WAV. Returns the transcript.`,
+        description: `Transcribe an audio file in the current ${getConfig().remoteWorkspace ? "remote" : "local"} workspace using ${audioSelection.provider} / ${audioSelection.model}. Haidass ASR accepts WAV. Returns the transcript.`,
         annotations: {readOnlyHint: true, destructiveHint: false},
         parameters: Type.Object({path: Type.String({minLength: 1, maxLength: 4096})}),
         async execute(_id, params, signal, _onUpdate, ctx) {
           signal?.throwIfAborted();
           const config = getConfig();
-          if (config.remoteWorkspace || !generationSelection(config, "transcription"))
+          const remoteFs = config.remoteWorkspace ? getRemoteFs() : null;
+          if ((config.remoteWorkspace && !remoteFs) || !generationSelection(config, "transcription"))
             throw new Error("Audio recognition is unavailable");
+          let audio, extension;
+          if (remoteFs) ({audio, extension} = await readRemoteAudio(remoteFs, params.path, ctx, signal));
+          else {
           const cwd = await realpath(ctx.cwd);
           const path = await realpath(resolve(cwd, params.path));
           const scoped = relative(cwd, path);
           if (!scoped || scoped === ".." || scoped.startsWith(".." + sep) || isAbsolute(scoped))
             throw new Error("The audio file must be inside the current workspace");
-          const extension = extname(path).toLowerCase();
+          extension = extname(path).toLowerCase();
           if (!audioExtensions.has(extension)) throw new Error("Unsupported audio file format");
           const input = await open(path, "r");
-          let audio;
           try {
             const stat = await input.stat();
             if (!stat.isFile() || !stat.size || stat.size > audioLimit)
@@ -168,6 +191,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             audio = buffer.subarray(0, offset);
           } finally {
             await input.close();
+          }
           }
           const response = await fetchImpl(new URL("umeko/recognize-audio", config.gateway), {
             method: "POST", headers: {"Authorization": `Bearer ${config.token}`, "Content-Type": "application/json"},
@@ -251,9 +275,20 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             if (params.size !== undefined && (typeof params.size !== "string" || !/^[1-9][0-9]*x[1-9][0-9]*$/.test(params.size)))
               throw new Error("size must be WIDTHxHEIGHT with positive integer dimensions");
           }
-          const cwd = await realpath(ctx.cwd);
           const folder = config.cowork?.artifactFolder;
-          const output = await generationDirectory(cwd, folder);
+          const remoteFs = config.remoteWorkspace ? getRemoteFs() : null;
+          if (config.remoteWorkspace && !remoteFs) throw new Error("The remote workspace is unavailable");
+          let cwd, output, remotePlatform;
+          if (remoteFs) {
+            // Same relative location as a local workspace, on the server project folder.
+            checkFilename(folder || undefined);
+            const {remoteRoot, platform} = await remoteFs.context(signal);
+            remotePlatform = platform;
+            output = folder ? joinRemoteRel(remoteRoot, `${folder}/output`, platform) : remoteRoot;
+          } else {
+            cwd = await realpath(ctx.cwd);
+            output = await generationDirectory(cwd, folder);
+          }
           const {output_filename, ...overrides} = params;
           const suppliedExtension = extname(output_filename || "").slice(1).toLowerCase();
           const filenameFormat = suppliedExtension === "jpg" ? "jpeg" : suppliedExtension;
@@ -285,6 +320,39 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             throw new Error("output_filename extension does not match the generated media format");
           const stem = output_filename ? basename(output_filename, extname(output_filename)) : `${kind === "image" ? "image" : kind === "video" ? "video" : "voice"}-${Date.now()}`;
           const paths = [], items = [];
+          if (remoteFs) {
+            const claimed = [];
+            try {
+              for (const item of decoded) {
+                signal?.throwIfAborted();
+                const extension = suppliedExtension || item.extension;
+                let target;
+                for (let suffix = 0; suffix < 10000 && !target; suffix++) {
+                  const candidate = joinRemotePath(output, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`, remotePlatform);
+                  if (reserved.has(candidate)) continue;
+                  reserved.add(candidate);
+                  if (await remoteFs.stat(candidate, signal)) reserved.delete(candidate);
+                  else { target = candidate; claimed.push(candidate); }
+                }
+                if (!target) throw new Error("No unused output filename is available");
+                await remoteFs.upload(item.data, target, signal);
+                paths.push(target);
+                const cached = await remoteFs.writeCache(target, item.data);
+                items.push({path: cached, name: basename(cached), title: basename(cached), caption: "",
+                  kind: kind === "image" ? "image" : kind === "speech" && isInlineAudio(target) ? "audio" : "file", bytes: item.data.length,
+                  ...remoteFs.sourceFields(target)});
+              }
+              signal?.throwIfAborted();
+              const delivery = deliverChatboxItems(pi, id, items, {paths, provider: result.provider, model: result.model});
+              onDelivery(id, items);
+              return delivery;
+            } catch (error) {
+              await Promise.all(paths.map(path => remoteFs.remove(path).catch(() => {})));
+              throw error;
+            } finally {
+              for (const path of claimed) reserved.delete(path);
+            }
+          }
           try {
             // A provider request can run for minutes. Recheck before writing.
             if (folder) await generationDirectory(cwd, folder);

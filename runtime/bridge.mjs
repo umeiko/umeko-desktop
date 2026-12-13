@@ -27,6 +27,7 @@ import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, 
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
+import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createWidgetMessages, createLoopReview, scheduledWakeView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
@@ -334,6 +335,7 @@ const generationExtension = createGenerationExtension({
   getConfig: () => config,
   requestVoiceConfig: (options, signal) => umekoControl.request("generation.speechVoice", {config: options}, signal),
   onDelivery: (id, items) => taskDelivery("generated", id, items),
+  getRemoteFs: () => remoteSessionFs(),
 });
 const remoteEnvironments = createRemoteEnvironments({
   request: umekoControl.request, emit, getConfig: () => config,
@@ -341,7 +343,19 @@ const remoteEnvironments = createRemoteEnvironments({
   getSshEnvironment: () => shellSnapshots.environment(
     process.platform === "win32" ? "powershell" : "bash", runtime?.session.sessionManager.getSessionId(), process.env),
 });
-const auxiliaryVision = createAuxiliaryVision({getConfig:() => config,
+// Server file access for chatbox, generation and image tools in a remote
+// project session (main session and its sub-agents share the same project).
+let remoteSessionFsCache;
+function remoteSessionFs() {
+  const workspace = config?.remoteWorkspace, dataDir = config?.dataDir || permissionPolicy?.dataDir;
+  if (!workspace?.environment || !workspace?.remotePath || config?.globalCoordinator || !dataDir) return null;
+  const key = JSON.stringify([workspace.environment, workspace.host, workspace.platform, workspace.remotePath, dataDir]);
+  if (remoteSessionFsCache?.key !== key) remoteSessionFsCache = {key, fs: createRemoteSessionFs({
+    remoteWorkspace: workspace, getEntry: remoteEnvironments.getEntry, dataDir})};
+  return remoteSessionFsCache.fs;
+}
+globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
+const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, getRemoteFs: () => remoteSessionFs(),
   configureTarget: (patch, signal) => umekoControl.request('vision.configure', {config:patch}, signal),
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
