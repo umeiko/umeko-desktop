@@ -187,6 +187,26 @@ class WorkspaceExecutor:
             'ok': True, 'localPath': str(local_file), 'name': local_file.name, 'size': size, 'truncated': False, 'readOnly': True,
         })
 
+    def stat_server_path(self, remote: dict, server_path: str) -> dict:
+        """Metadata of an explicit server path (``exists`` is False when missing). Blocking."""
+        try:
+            target = self._explicit_target(remote, server_path)
+        except ValueError as error:
+            return {'ok': False, 'error': str(error)}
+        res = self._service().call('workspaceOp', {
+            'name': remote['environment'], 'op': 'stat', 'cwd': remote['remotePath'], 'path': target, 'followSymlinks': True,
+        }, timeout=30.0)
+        if res.get('ok'):
+            res = self._described(remote, target, dict(res))
+        return res
+
+    def cached_home(self, remote: dict | None) -> str:
+        """The server home if :meth:`remote_home` already fetched it; never blocks on the network."""
+        if not remote:
+            return ''
+        with self._home_lock:
+            return self._home_cache.get((remote.get('environment'), remote.get('host', '')), '')
+
     def remote_home(self, remote: dict, *, refresh: bool = False) -> str:
         """Home folder of the server user, from ``workspace.home``, cached per environment."""
         key = (remote['environment'], remote.get('host', ''))

@@ -84,7 +84,7 @@ class RevealTests(unittest.TestCase):
         fake = self.linux()
         self.assertFalse(reveal(fake, '/etc/hosts'))
         self.assertEqual(fake.opened, [])
-        self.assertEqual(fake.toasts, ['该文件不在当前远程项目中：dev-host:/etc/hosts'])
+        self.assertEqual(fake.toasts, ['该文件不在当前远程项目中'])
 
     def test_windows_remote_path_is_case_insensitive(self):
         fake = _Fake({'workspace': str(self.mirror), 'remoteWorkspace': {

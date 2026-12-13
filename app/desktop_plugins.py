@@ -667,7 +667,7 @@ class DesktopPlugins(QObject):
             except ValueError:return False
             relative=remote_paths.rel_path_under(remote['remotePath'],server)
             if relative is None:
-                self.b.toast.emit('该文件不在当前远程项目中：'+remote_paths.display(remote,server));return False
+                self.b.toast.emit('该文件不在当前远程项目中');return False
         else:
             root=Path(workspace).resolve();path=(root/raw).resolve()
             if not path.is_relative_to(root):return False

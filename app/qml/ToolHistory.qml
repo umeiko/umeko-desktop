@@ -30,9 +30,24 @@ Column {
     visible: tools.length > 0
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
     function command(name) { return name === "bash" || name === "powershell" }
-    function openFile(path) {
+    function openFile(tool) {
         const window = root.Window.window
-        if (window && typeof window.previewChatImage === "function") window.previewChatImage({path:path})
+        if (window && typeof window.previewChatImage === "function") window.previewChatImage(fileItem(tool))
+    }
+    // Chat item for a tool path. Rows of remote sessions carry the server path
+    // and source fields; older indexed rows pass the raw tool argument so the
+    // desktop maps it to the server path instead of checking a local file.
+    function fileItem(tool) {
+        if (tool.source) return {kind:"file", path:tool.path, source:tool.source, environment:tool.environment || "",
+            host:tool.host || "", platform:tool.platform || "", serverPath:tool.serverPath || "", display:tool.display || ""}
+        const raw = tool.arguments ? tool.arguments.path || tool.arguments.file_path || tool.arguments.filePath || "" : ""
+        return {kind:"file", path:tool.path, toolPath:true, rawPath:typeof raw === "string" ? raw : ""}
+    }
+    // Text shown for a tool path: host:server path in remote sessions.
+    function shownPath(tool) {
+        if (!tool.path) return ""
+        if (tool.display) return tool.display
+        return (backend.remoteFiles ? backend.remoteFiles.describe(fileItem(tool)).display : "") || tool.path
     }
     // A successful read shows the file itself, so its row opens the shared
     // chatbox preview instead of folding out the file text. Failed reads keep
@@ -53,7 +68,7 @@ Column {
         for (const tool of actualTools) {
             const label = command(tool.name) ? I18n.t("运行命令") : toolAction(tool)
             if (!label || actions.has(label)) continue
-            const filename = (tool.path || "").split(/[\\/]/).pop()
+            const filename = root.shownPath(tool).split(/[\\/]/).pop()
             actions.set(label, filename ? label + " " + filename : label)
         }
         const names = [...actions.values()]
@@ -170,7 +185,7 @@ Column {
             property bool details: !!root.expansionState.details[tool.id]
             readonly property bool opensPreview: root.opensPreview(tool)
             function activate() {
-                if (opensPreview) { root.openFile(tool.path); return }
+                if (opensPreview) { root.openFile(tool); return }
                 details = !details; root.expansionState.details[tool.id] = details; root.foldChanged()
             }
             Connections { target: root; function onExpansionStateChanged() { toolRow.details = !!root.expansionState.details[toolRow.tool.id] } }
@@ -183,7 +198,7 @@ Column {
                     anchors.fill: parent; selectionController: root.selectionController
                     onClicked: toolRow.activate()
                 }
-                HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: toolRow.tool.path + I18n.t("\n点击预览") }
+                HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: root.shownPath(toolRow.tool) + I18n.t("\n点击预览") }
                 Glyph {
                     name: {
                         const toolName = toolRow.tool.name
@@ -198,7 +213,7 @@ Column {
                     id: pathLabel; objectName: "toolPath_" + toolRow.tool.id
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42))
                     visible: !!toolRow.tool.path
-                    text: toolRow.tool.path ? toolRow.tool.path.split(/[\\/]/).pop() || toolRow.tool.path : ""
+                    text: toolRow.tool.path ? root.shownPath(toolRow.tool).split(/[\\/]/).pop() || root.shownPath(toolRow.tool) : ""
                     elide: Text.ElideMiddle; color: pathMouse.interactionHovered ? Theme.accent : Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); font.underline: true; anchors.verticalCenter: parent.verticalCenter
                     ChatHitArea {
                         id: pathMouse; width: Math.min(parent.width, parent.implicitWidth); height: parent.height
@@ -206,11 +221,11 @@ Column {
                         acceptedButtons:Qt.LeftButton | Qt.RightButton
                         onClicked:mouse=>{
                             if(mouse.button===Qt.RightButton)fileMenu.popup(mouse.x,mouse.y)
-                            else root.openFile(toolRow.tool.path)
+                            else root.openFile(toolRow.tool)
                         }
                     }
-                    HoverTip { active: pathMouse.interactionHovered && !fileMenu.visible; text: (toolRow.tool.path || "") + I18n.t("\n点击预览") }
-                    MediaContextMenu {id:fileMenu;objectName:"toolFileContext_"+toolRow.tool.id;item:({kind:"file",path:toolRow.tool.path});itemKey:"tool_"+toolRow.tool.id;chatWindow:root.Window.window}
+                    HoverTip { active: pathMouse.interactionHovered && !fileMenu.visible; text: root.shownPath(toolRow.tool) + I18n.t("\n点击预览") }
+                    MediaContextMenu {id:fileMenu;objectName:"toolFileContext_"+toolRow.tool.id;item:root.fileItem(toolRow.tool);itemKey:"tool_"+toolRow.tool.id;chatWindow:root.Window.window}
                 }
                 Text { font.family: Theme.fontFamily;
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42)); visible: !pathLabel.visible

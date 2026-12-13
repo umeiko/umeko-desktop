@@ -474,8 +474,13 @@ ApplicationWindow {
         if (subagentMatrix.desiredOpen && subagentMatrix.parent === anchor) { subagentMatrix.close(); return }
         subagentMatrix.agents = agents; subagentMatrix.parent = anchor; subagentMatrix.open()
     }
+    // Request id of the server file being fetched for a remote chat item.
+    property string remoteOpenRequest: ""
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
+        // Remote items never fall back to a local file check: a Windows server
+        // path can name a different file on this PC.
+        if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
@@ -517,6 +522,16 @@ ApplicationWindow {
             else if (window.page === "settings") window.page = "chat"
             else if (modelPopup.visible) modelPopup.close()
             else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
+        }
+    }
+    Connections {
+        target: backend.remoteFiles
+        function onOpened(requestId, info) {
+            if (requestId !== window.remoteOpenRequest) return
+            window.remoteOpenRequest = ""
+            if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
+            else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
+            else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }

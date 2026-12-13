@@ -6,6 +6,7 @@ from PySide6.QtGui import QImageReader
 from .document_preview import document_kind
 
 AUDIO_SUFFIXES = frozenset(('.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac'))
+REMOTE_FIELDS = ("source", "environment", "host", "platform", "serverPath", "display")
 
 
 def result_media(name, result):
@@ -34,7 +35,18 @@ def media_view(items):
         if not isinstance(path, str) or not Path(path).is_absolute() or any(c in path for c in "\0\r\n") or kind not in ("image", "audio", "file", "folder", "markdown", "code", "text"):
             continue
         title, caption = item.get("title"), item.get("caption")
-        out.append(dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")))))
+        row = dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", ""))))
+        if item.get("source") == "remote" and isinstance(item.get("serverPath"), str) and item["serverPath"]:
+            # A copy of a server file: keep where it really lives so menus and
+            # previews use the server path, never the cache path.
+            row.update({key: str(item.get(key) or "") for key in REMOTE_FIELDS})
+            if not row["display"]:
+                row["display"] = (row["host"] or row["environment"]) + ":" + row["serverPath"]
+            if item.get("previewNote") and not row["previewNote"]:
+                row["previewNote"] = str(item["previewNote"])[:300]
+            if isinstance(item.get("bytes"), (int, float)) and not row["bytes"]:
+                row["bytes"] = int(item["bytes"])
+        out.append(row)
     return out
 
 
