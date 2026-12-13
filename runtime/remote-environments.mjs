@@ -424,9 +424,12 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       if (args.op === "readFile") {
         const target = resolveTarget(args.path);
         const maxBytes = Math.max(1, Math.min(Number(args.maxBytes) || 4 * 1024 * 1024, 16 * 1024 * 1024));
+        // Optional start offset lets the desktop fetch a whole file in several
+        // replies, each one under the transport's frame limit.
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
         const meta = await entry.connection.rpc("fs/getMetadata", { path: uriOf(target), followSymlinks: true }, { signal });
         if (!meta.isFile) return { ok: false, error: "Remote path is not a regular file." };
-        if (meta.size <= maxBytes && meta.size <= 4 * 1024 * 1024) {
+        if (offset === 0 && meta.size <= maxBytes && meta.size <= 4 * 1024 * 1024) {
           const data = await entry.connection.rpc("fs/readFile", { path: uriOf(target), followSymlinks: true }, { signal });
           return { ok: true, path: target, dataBase64: data.dataBase64, size: meta.size, truncated: false };
         }
@@ -436,14 +439,14 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
           const pieces = [];
           let total = 0;
           while (total < maxBytes) {
-            const block = await entry.connection.rpc("fs/readBlock", { handleId, offset: total, len: Math.min(256 * 1024, maxBytes - total) }, { signal });
+            const block = await entry.connection.rpc("fs/readBlock", { handleId, offset: offset + total, len: Math.min(256 * 1024, maxBytes - total) }, { signal });
             const buf = Buffer.from(block.chunk, "base64");
             if (!buf.length) break;
             pieces.push(buf);
             total += buf.length;
             if (block.eof) break;
           }
-          return { ok: true, path: target, dataBase64: Buffer.concat(pieces).toString("base64"), size: meta.size, truncated: total < meta.size };
+          return { ok: true, path: target, dataBase64: Buffer.concat(pieces).toString("base64"), size: meta.size, ...(offset ? { offset } : {}), truncated: offset + total < meta.size };
         } finally {
           await entry.connection.rpc("fs/close", { handleId }, { retry: false }).catch(() => {});
         }
