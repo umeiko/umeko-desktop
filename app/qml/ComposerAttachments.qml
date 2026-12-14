@@ -1,21 +1,26 @@
 import QtQuick
 import QtQuick.Controls
 
+// Attachment chips above a composer. Up to three usually fit on the first row, as
+// before; more wrap onto further rows (as in UserMessageBody), and past two rows the
+// chips scroll vertically so the composer never grows without bound.
 Flickable {
     id: root
     required property var items
     signal removeRequested(string id)
-    readonly property bool overflowing: contentWidth > width + 0.5
-    // A scrollbar row appears below the chips only when they do not fit, so three or
-    // fewer attachments keep the original single-row height.
-    implicitHeight: Theme.control(36) + (overflowing ? 8 : 0)
-    contentWidth: attachmentRow.width
-    contentHeight: height
-    flickableDirection: Flickable.HorizontalFlick
+    property int maxRows: 2
+    readonly property real chipHeight: Theme.control(33)
+    readonly property real rowGap: 7
+    readonly property real rowsHeight: Math.min(attachmentFlow.implicitHeight, maxRows * chipHeight + (maxRows - 1) * rowGap)
+    readonly property bool overflowing: attachmentFlow.implicitHeight > rowsHeight + 0.5
+    implicitHeight: rowsHeight + Theme.control(36) - chipHeight
+    contentWidth: width
+    contentHeight: attachmentFlow.implicitHeight
+    flickableDirection: Flickable.VerticalFlick
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
-    // Show the newest attachment after adding one; otherwise it lands past the clipped edge.
+    // Show the newest attachment after adding one; otherwise it lands below the clipped edge.
     property int shownCount: 0
     property bool followNewest: false
     onItemsChanged: {
@@ -24,45 +29,53 @@ Flickable {
         shownCount = count
         Qt.callLater(keepInView)
     }
-    onContentWidthChanged: keepInView()
-    onWidthChanged: keepInView()
+    onContentHeightChanged: keepInView()
+    onHeightChanged: keepInView()
     onMovementStarted: followNewest = false
     function keepInView() {
-        const end = Math.max(0, contentWidth - width)
-        contentX = followNewest ? end : Math.max(0, Math.min(contentX, end))
+        const end = Math.max(0, contentHeight - height)
+        contentY = followNewest ? end : Math.max(0, Math.min(contentY, end))
+    }
+    function reveal(item) {
+        const top = item.mapToItem(attachmentFlow, 0, 0).y
+        if (top < contentY) contentY = top
+        else if (top + item.height > contentY + height) contentY = Math.min(contentHeight - height, top + item.height - height)
     }
 
+    // Step a row per wheel notch rather than Flickable's momentum, which is hard to
+    // stop on a row this short.
     WheelHandler {
         objectName: "composerAttachmentsWheel"
         enabled: root.overflowing
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
-            const delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
             root.followNewest = false
-            root.contentX = Math.max(0, Math.min(root.contentWidth - root.width, root.contentX - delta))
+            const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 120 * (root.chipHeight + root.rowGap)
+            root.contentY = Math.max(0, Math.min(root.contentHeight - root.height, root.contentY - step))
             event.accepted = true
         }
     }
 
-    ScrollBar.horizontal: ScrollBar {
+    ScrollBar.vertical: HoverScrollBar {
         objectName: "composerAttachmentsScrollBar"
-        policy: root.overflowing ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-        height: 6
-        y: root.height - height
+        orientation: Qt.Vertical
+        reveal: root.overflowing
     }
 
-    Row {
-        id: attachmentRow
-        spacing: 7
+    Flow {
+        id: attachmentFlow
+        width: root.width - (root.overflowing ? 12 : 0)
+        spacing: root.rowGap
         Repeater {
             model: root.items
             delegate: Rectangle {
                 id: chip
                 required property var modelData
                 width: Math.min(attachmentName.implicitWidth, 165) + Theme.control(63)
-                height: Theme.control(33)
+                height: root.chipHeight
                 radius: 7
                 color: Theme.accentBg
+                border.color: removeButton.visualFocus ? Theme.accent : "transparent"
                 Glyph {
                     x: 9
                     anchors.verticalCenter: parent.verticalCenter
@@ -84,6 +97,7 @@ Flickable {
                     font.pixelSize: Theme.font(10, visible)
                 }
                 ActionButton {
+                    id: removeButton
                     objectName: "removeComposerAttachment"
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -91,7 +105,9 @@ Flickable {
                     height: Theme.control(27)
                     quiet: true
                     glyph: "x"
-                    Accessible.name: I18n.language === "en" ? "Remove attachment" : "移除附件"
+                    focusPolicy: Qt.TabFocus
+                    Accessible.name: (I18n.language === "en" ? "Remove attachment " : "移除附件 ") + chip.modelData.name
+                    onActiveFocusChanged: if (activeFocus) root.reveal(chip)
                     onClicked: root.removeRequested(chip.modelData.id)
                 }
             }

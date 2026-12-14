@@ -13,7 +13,9 @@ Item {
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
-    height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
+    // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
+    readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
+    height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset
     signal openModels()
     property bool modelChooserVisible: false
     signal chooseFiles()
@@ -108,12 +110,13 @@ Item {
         border.color: prompt.activeFocus && (Theme.yanami || Theme.base === "white") ? Theme.accent : prompt.activeFocus ? (Theme.dark ? "#59735e" : "#b3c3b0") : Theme.line
         Behavior on border.color { ColorAnimation { duration: 180 } }
         ComposerAttachments {
+            id: attachmentBar; objectName: "composerAttachments"
             x: 16; y: 12; width: parent.width - 32; height: implicitHeight; visible: items.length > 0
             items: root.attachmentItems
             onRemoveRequested: id => backend.removeAttachment(id)
         }
         ScrollView {
-            x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
+            x: 20; y: root.attachmentOffset + 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 pasteClipboardAttachments: true

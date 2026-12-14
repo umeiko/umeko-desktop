@@ -1,4 +1,10 @@
-"""Native QML check that every composer attachment stays reachable when they overflow the row."""
+"""Native QML check that composer attachments wrap and stay reachable in all three composers.
+
+Main composer, side chat (PaneChatComposer) and group chat (global-agents plugin, limit 8):
+up to three attachments keep the single-row height, more wrap onto a second row, and past
+two rows the chips scroll vertically. Every remove button stays inside the row, is reachable
+with the mouse wheel and the keyboard, and the text input is never covered.
+"""
 import json
 import os
 from pathlib import Path
@@ -10,20 +16,28 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
-os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-composer-attachments-ui-")
-from PySide6.QtCore import QPoint, QPointF, Qt, QUrl
+profile = Path(tempfile.mkdtemp(prefix="umeko-composer-attachments-ui-"))
+os.environ["UMEKO_DATA_DIR"] = str(profile)
+os.environ["PI_CODING_AGENT_DIR"] = str(profile / "pi")
+settings = profile / "desktop-plugins/settings.json"
+settings.parent.mkdir(parents=True, exist_ok=True)
+settings.write_text(json.dumps({"config": {"desktop-pet": {"visible": False}}}), encoding="utf-8")
+from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QImage, QWheelEvent
+from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from main import create_application
 
 app, engine, backend = create_application()
+# The first-run provider welcome would cover the composer that grows with wrapped rows.
+backend.dismissProviderWelcome()
 window = engine.rootObjects()[0]
 warnings = []
 engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
 
 
-def items(name):
-    found, pending = [], [window.contentItem()]
+def descendants(root, name):
+    found, pending = [], [root]
     while pending:
         item = pending.pop()
         if item.objectName() == name and item.isVisible():
@@ -32,30 +46,42 @@ def items(name):
     return found
 
 
+def find(name):
+    found = descendants(window.contentItem(), name)
+    return found[0] if found else None
+
+
 def wait(predicate, label):
-    for _ in range(300):
+    for _ in range(500):
         QTest.qWait(10)
         if predicate():
             return
-    raise AssertionError(label + "\n" + "\n".join(warnings))
+    raise AssertionError(label + "\n" + "\n".join(warnings[-20:]))
 
 
-def remove_buttons():
-    # Chips of the main composer, ordered left to right in the row.
-    return sorted(items("removeComposerAttachment"), key=lambda button: button.mapToScene(QPointF(0, 0)).x())
+def evaluate(item, code):
+    expression = QQmlExpression(QQmlEngine.contextForObject(item), item, code)
+    value, _ = expression.evaluate()
+    assert not expression.hasError(), expression.error().toString()
+    return value
 
 
-def row_of(button):
-    item = button.parentItem()
-    while item is not None and not item.inherits("QQuickFlickable"):
-        item = item.parentItem()
-    assert item is not None, "attachment row"
-    return item
+def buttons(row):
+    # Remove buttons in reading order: top to bottom, then left to right.
+    found = descendants(row, "removeComposerAttachment")
+    return sorted(found, key=lambda b: (round(b.mapToItem(row, QPointF(0, 0)).y() + row.property("contentY")),
+                                        b.mapToItem(row, QPointF(0, 0)).x()))
 
 
 def inside(button, row):
-    left = button.mapToItem(row, QPointF(0, 0)).x()
-    return left >= -0.5 and left + button.width() <= row.width() + 0.5
+    point = button.mapToItem(row, QPointF(0, 0))
+    return (point.x() >= -0.5 and point.x() + button.width() <= row.width() + 0.5
+            and point.y() >= -0.5 and point.y() + button.height() <= row.height() + 0.5)
+
+
+def horizontally_inside(button, row):
+    point = button.mapToItem(row, QPointF(0, 0))
+    return point.x() >= -0.5 and point.x() + button.width() <= row.width() + 0.5
 
 
 def wheel(row, delta):
@@ -66,10 +92,6 @@ def wheel(row, delta):
     QTest.qWait(30)
 
 
-def add(paths):
-    assert backend.addAttachments(json.dumps([QUrl.fromLocalFile(str(path)).toString() for path in paths]))
-
-
 folder = Path(tempfile.mkdtemp(prefix="umeko-attachment-images-"))
 images = []
 for index in range(8):
@@ -78,59 +100,133 @@ for index in range(8):
     image.fill(0x3a7bd5 + index * 1000)
     assert image.save(str(path))
     images.append(path)
+urls = [QUrl.fromLocalFile(str(path)).toString() for path in images]
 
+
+def check_surface(label, row_name, input_name, add, count, single_row):
+    """Add up to `count` attachments, then check the row layout. Returns the row height."""
+    row = None
+
+    def ready():
+        nonlocal row
+        row = find(row_name)
+        return row is not None and len(buttons(row)) == count
+    wait(ready, f"{label}: {count} attachments")
+    QTest.qWait(120)
+    row = find(row_name)
+    chips = buttons(row)
+    assert all(horizontally_inside(b, row) for b in chips), f"{label} {count}: a chip runs past the right edge"
+    tops = sorted({round(b.mapToItem(row, QPointF(0, 0)).y() + row.property("contentY")) for b in chips})
+    scrollbar = descendants(row, "composerAttachmentsScrollBar")
+    if single_row is not None and count <= 3 and len(tops) == 1:
+        assert abs(row.height() - single_row) < 0.5, f"{label} {count}: single-row height changed"
+    if len(tops) <= 2:
+        assert not scrollbar, f"{label} {count}: scrollbar shown although every chip is visible"
+        assert all(inside(b, row) for b in chips), f"{label} {count}: a chip is clipped"
+    else:
+        assert scrollbar and float(scrollbar[0].property("opacity")) > 0, f"{label} {count}: no visible scrollbar for hidden rows"
+        assert row.height() < (tops[2] - tops[0]) + 1, f"{label} {count}: more than two rows shown"
+        assert inside(chips[-1], row), f"{label} {count}: the newest attachment is not scrolled into view"
+        for _ in range(10):
+            wheel(row, 120)
+        assert inside(buttons(row)[0], row), f"{label} {count}: the wheel does not reach the first attachment"
+        for _ in range(10):
+            wheel(row, -120)
+        assert inside(buttons(row)[-1], row), f"{label} {count}: the wheel does not reach the last attachment"
+    if os.environ.get("UMEKO_SMOKE_SHOTS"):
+        window.grabWindow().save(str(Path(os.environ["UMEKO_SMOKE_SHOTS"]) / f"{label}-{round(window.width())}-{count}.png"))
+    text_input = find(input_name)
+    input_top = text_input.mapToScene(QPointF(0, 0)).y()
+    row_bottom = row.mapToScene(QPointF(0, row.height())).y()
+    assert input_top >= row_bottom - 0.5, f"{label} {count}: the attachments cover the text input"
+    return row.height(), len(tops)
+
+
+def check_keyboard_and_removal(label, row_name, count_now):
+    row = find(row_name)
+    first = buttons(row)[-1]
+    assert first.property("activeFocusOnTab"), f"{label}: remove buttons are not in the Tab order"
+    first.forceActiveFocus(Qt.TabFocusReason)
+    QTest.qWait(30)
+    assert inside(first, row) and first.property("visualFocus"), f"{label}: focused remove button not shown"
+    QTest.keyClick(window, Qt.Key_Space)
+    wait(lambda: len(buttons(find(row_name))) == count_now - 1 if find(row_name) else count_now == 1,
+         f"{label}: Space on a focused remove button did not remove it")
+    for _ in range(count_now - 1):
+        row = find(row_name)
+        visible = [b for b in buttons(row) if inside(b, row)]
+        assert visible, f"{label}: no visible remove button"
+        point = visible[0].mapToScene(QPointF(visible[0].width() / 2, visible[0].height() / 2))
+        before = len(buttons(row))
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
+        wait(lambda: not find(row_name) or len(buttons(find(row_name))) == before - 1, f"{label}: click did not remove")
+    wait(lambda: find(row_name) is None, f"{label}: all attachments removed")
+
+
+results = []
 try:
     QTest.qWait(300)
-    window.setWidth(1320)
-    window.setHeight(860)
-    QTest.qWait(200)
-    add(images[:3])
-    wait(lambda: len(remove_buttons()) == 3, "three attachments")
-    row = row_of(remove_buttons()[0])
-    assert all(inside(button, row) for button in remove_buttons()), "three attachments fit as before"
-    assert not items("composerAttachmentsScrollBar"), "no scrollbar for attachments that fit"
-    single_row = row.height()
+    for width in (1320, 1060):
+        window.setWidth(width)
+        window.setHeight(860)
+        QTest.qWait(200)
 
-    add(images[3:5])
-    wait(lambda: len(remove_buttons()) == 5, "five attachments")
-    QTest.qWait(100)
-    row = row_of(remove_buttons()[0])
-    buttons = remove_buttons()
-    assert inside(buttons[-1], row), "the newest attachment is scrolled into view"
-    assert items("composerAttachmentsScrollBar"), "a visible scrollbar shows that more attachments exist"
-    assert row.height() > single_row, "the scrollbar sits below the chips"
+        # Main composer.
+        heights = {}
+        assert backend.addAttachments(json.dumps(urls[:3]))
+        heights[3] = check_surface("main", "composerAttachments", "promptInput", None, 3, None)
+        single = heights[3][0]
+        for count, chunk in ((4, urls[3:4]), (5, urls[4:5]), (8, urls[5:8])):
+            assert backend.addAttachments(json.dumps(chunk))
+            heights[count] = check_surface("main", "composerAttachments", "promptInput", None, count, single)
+        results.append(("main", width, heights))
+        check_keyboard_and_removal("main", "composerAttachments", 8)
 
-    for _ in range(12):
-        wheel(row, 120)
-    assert inside(remove_buttons()[0], row), "the mouse wheel reaches the first attachment"
-    for _ in range(12):
-        wheel(row, -120)
-    assert inside(remove_buttons()[-1], row), "the mouse wheel reaches the last attachment"
+        # Side chat.
+        backend.desktopPlugins.openPage("side-chat")
+        wait(lambda: find("sidePromptInput") is not None and not find("webPane").property("moving"), "side chat open")
+        heights = {}
+        assert backend.sideChat.addAttachments(json.dumps(urls[:3]))
+        heights[3] = check_surface("side", "sideComposerAttachments", "sidePromptInput", None, 3, None)
+        single = heights[3][0]
+        for count, chunk in ((4, urls[3:4]), (5, urls[4:5]), (8, urls[5:8])):
+            assert backend.sideChat.addAttachments(json.dumps(chunk))
+            heights[count] = check_surface("side", "sideComposerAttachments", "sidePromptInput", None, count, single)
+        results.append(("side", width, heights))
+        check_keyboard_and_removal("side", "sideComposerAttachments", 8)
+        evaluate(window, "toggleSideChat()")
+        wait(lambda: find("sidePromptInput") is None, "side chat closed")
+        QTest.qWait(300)
 
-    add(images[5:8])
-    wait(lambda: len(remove_buttons()) == 8, "eight attachments")
-    QTest.qWait(100)
-    assert inside(remove_buttons()[-1], row_of(remove_buttons()[0])), "eight attachments: the newest is visible"
+    # Group chat (global-agents plugin), which accepts at most 8 files per message.
+    backend.desktopPlugins.global_agents.timer.stop()
+    for width in (1320, 1060):
+        window.setWidth(width)
+        QTest.qWait(200)
+        assert backend.desktopPlugins.openPage("global-agents")
+        wait(lambda: find("webPane") and find("webPane").property("live"), "global agents page")
+        tab = None
+        wait(lambda: (find("groupChatTabButton") or None) is not None, "group chat tab")
+        tab = find("groupChatTabButton")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, tab.mapToScene(tab.boundingRect().center()).toPoint())
+        wait(lambda: (group := find("groupChat")) is not None and group.property("active"), "group chat active")
+        group = find("groupChat")
+        heights = {}
+        evaluate(group, f"acceptChatFiles({json.dumps(urls[:3])})")
+        heights[3] = check_surface("group", "groupChatAttachments", "groupChatComposer", None, 3, None)
+        single = heights[3][0]
+        for count, chunk in ((4, urls[3:4]), (5, urls[4:5]), (8, urls[5:8])):
+            evaluate(group, f"acceptChatFiles({json.dumps(chunk)})")
+            heights[count] = check_surface("group", "groupChatAttachments", "groupChatComposer", None, count, single)
+        results.append(("group", width, heights))
+        check_keyboard_and_removal("group", "groupChatAttachments", 8)
+        backend.desktopPlugins.closePage()
+        QTest.qWait(300)
 
-    window.setWidth(1060)
-    QTest.qWait(200)
-    row = row_of(remove_buttons()[0])
-    for _ in range(20):
-        wheel(row, 120)
-    assert inside(remove_buttons()[0], row), "minimum width: first attachment reachable"
-    for _ in range(20):
-        wheel(row, -120)
-    assert inside(remove_buttons()[-1], row), "minimum width: last attachment reachable"
-
-    for _ in range(8):
-        buttons = [button for button in remove_buttons() if inside(button, row_of(button))]
-        assert buttons, "a visible remove button"
-        point = buttons[0].mapToScene(QPointF(buttons[0].width() / 2, buttons[0].height() / 2))
-        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
-        QTest.qWait(60)
-    wait(lambda: not remove_buttons(), "all attachments removed through visible buttons")
     errors = [warning for warning in warnings if "ComposerAttachments" in warning]
     assert not errors, errors
+    for surface, width, heights in results:
+        print(surface, width, {count: (round(h), rows) for count, (h, rows) in heights.items()})
     print("COMPOSER_ATTACHMENTS_UI_OK")
 finally:
     app.quit()
