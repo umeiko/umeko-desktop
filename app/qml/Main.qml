@@ -330,6 +330,7 @@ ApplicationWindow {
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
     function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
         capabilitiesDialog.packageId = packageId
         if (capabilitiesDialog.item) {
@@ -528,7 +529,16 @@ ApplicationWindow {
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
         function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
         function onDocumentRequested(path, title, kind) { window.previewChatDocument({path:path, title:title, kind:kind}) }
-        function onWidgetDocumentRequested(path, title, kind, widget) { window.previewChatDocument({path:path, title:title, kind:kind}, widget) } }
+        function onWidgetDocumentRequested(path, title, kind, widget) {
+            const info = backend.chatboxFileInfo(path)
+            if (info.kind === "image") {
+                if (info.preview) window.previewChatImage(info)
+                else backend.toast(info.previewNote)
+                return
+            }
+            window.previewChatDocument({path, title, kind}, widget)
+        }
+    }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
     Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
     RequestDetails { id: requestInspector }
@@ -774,12 +784,18 @@ ApplicationWindow {
                     objectName: "newChatButton"
                     width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
                     text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
-                    glyph: backend.cowork.active ? "grid" : "plus"; hint: text
+                    glyph: backend.cowork.active ? "cowork-workspace" : "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {
                         Row {
                             x: 10; width: parent.width - 20; spacing: 6; anchors.verticalCenter: parent.verticalCenter
-                            Glyph { id: newChatGlyph; name: newChatAction.glyph; width: Math.min(Theme.icon(18), 22); height: width; anchors.verticalCenter: parent.verticalCenter }
+                            Glyph {
+                                id: newChatGlyph
+                                name: newChatAction.glyph
+                                color: backend.cowork.active ? "transparent" : Theme.muted
+                                width: Math.min(Theme.icon(18), 22); height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                             Text { font.family: Theme.fontFamily; width: Math.max(0, parent.width - newChatGlyph.width - parent.spacing); elide: Text.ElideRight; text: newChatAction.text; font.pixelSize: Theme.font(12, visible); color: Theme.ink; anchors.verticalCenter: parent.verticalCenter }
                         }
                     }

@@ -470,12 +470,12 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
-       if(name==='umeko_desktop'||name==='pi'||name==='pi_commands')return undefined;
+       if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;
        const input=event.input||{};
        const voiceConfig=name==='voice_gen'&&input.config!==undefined;
        if(voiceConfig&&input.config?.voice===undefined)return undefined;
-       // Empty image calls can only read the saved prompt instructions.
-       if(name==='image_gen'&&input.prompt===undefined&&Object.keys(input).length===0)return undefined;
+       // Reading the guide or setting a session seed does not contact a provider.
+       if(name==='image_gen'&&Object.keys(input).every(key=>key==='seed'))return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};
@@ -548,7 +548,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          ? `将提示词或文本发送到 ${destination} 生成${name==='image_gen'?'图片':name==='video_gen'?'视频':'语音'}，可能产生费用。文件保存在当前工作目录，已有文件不会被覆盖。`
          : `Send the prompt or text to ${destination} to generate ${name==='image_gen'?'images':name==='video_gen'?'video':'speech'}; this may incur charges. Save files in the current workspace without overwriting existing files.`)
          : extraReason||REASONS[hit.ruleId]?.[language==='zh'?1:0]||hit.reason;
-       const approvalInput=name==='remote_files'||name==='remote_command'?JSON.stringify(input):original;
+       const approvalInput=name==='image_gen'&&input.seed==='random'?JSON.stringify({...input,seed:undefined}):
+         name==='remote_files'||name==='remote_command'?JSON.stringify(input):original;
        if(!ctx.hasUI||!ctx.ui?.confirm){
          const message=language==='zh'?`未执行：无法显示审批对话框。${reason}`:`Not executed: approval UI is unavailable. ${reason}`;
          notify(message);return {block:true,reason:message};

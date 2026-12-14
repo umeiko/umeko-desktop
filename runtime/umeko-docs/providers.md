@@ -61,7 +61,7 @@ Umeko 使用自己的供应商网关，桌面供应商通过下面的 `providers
 
 图片默认生成 `1` 张，可选默认尺寸、质量和格式。语音音色使用供应商支持的 voice ID，插件可提供默认音色。通用语音生成默认格式为 `mp3`、速度为 `1`。具体参数由上游服务决定。
 
-`image_gen` 生成图片时必填 `prompt`，可选 `size`、`count`、`format` 和 `output_filename`。`voice_gen` 合成语音时必填 `text`，可选 `voice`、`format`、`speed` 和 `output_filename`。还可单独传 `config` 查询和切换默认音色。[语音生成工具配置](generation-providers.md#用-voice_gen-查询和切换音色)
+`image_gen` 生成图片时必填 `prompt`，可选 `size`、`count`、`format`、`output_filename` 和会话级 `seed`。参见[生图变化与延续](generation-providers.md#生图变化与延续)。`voice_gen` 合成语音时必填 `text`，可选 `voice`、`format`、`speed` 和 `output_filename`。还可单独传 `config` 查询和切换默认音色。[语音生成工具配置](generation-providers.md#用-voice_gen-查询和切换音色)
 
 自动模式下直接生成，询问模式下发送提示词或文本前会请求确认。文件写入当前聊天工作目录，只接受安全文件名，始终创建新文件，重名时追加后缀。聊天展示图片缩略图或音频文件卡片，用户点击后打开或播放。Agent 收到文件路径和文本。如需查看图片可另行读取，受最近图片数量限制（默认 `3`）。
 

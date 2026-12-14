@@ -197,6 +197,8 @@ class ProviderPlugins(QObject):
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.clients, self.leases, self.busy, self.status = {}, {}, set(), {}
+        self._paused_local = set()
+        self._stopping_local = set()
         self._metadata_lock = threading.Lock()
         self._manifest_cache, self._secret_stores = {}, {}
         self._client_locks = {}
@@ -303,7 +305,68 @@ class ProviderPlugins(QObject):
         return self._import_error
 
     def _account_in_use(self, provider_id):
-        return provider_id in self.busy or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id)
+        return (provider_id in self.busy or provider_id in self._paused_local or provider_id in self._stopping_local
+                or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id))
+
+    def local_activity(self, identifier):
+        if identifier in self._stopping_local or identifier in self._paused_local:
+            return 'stopping'
+        if identifier in self.busy:
+            return 'managing'
+        if self.leases.get(identifier):
+            return 'running'
+        return 'loaded' if identifier in self.clients else ''
+
+    def interrupt_local(self, identifiers):
+        with self.lock:
+            for identifier in identifiers:
+                state = self.local_activity(identifier)
+                if state not in ('running', 'loaded'):
+                    continue
+                self._stopping_local.add(identifier)
+                if state == 'loaded':
+                    try:
+                        threading.Thread(target=self._finish_stop, args=(identifier,), daemon=True).start()
+                    except RuntimeError:
+                        self._stopping_local.discard(identifier)
+                        self.c.toast.emit("释放本地能力失败，请稍后重试")
+                elif client := self.clients.get(identifier):
+                    client.context.cancelled.set()
+        self.packageActivityChanged.emit()
+
+    def _finish_stop(self, identifier):
+        with self.lock:
+            client = self._detach_client(identifier)
+        try:
+            if client is not None:
+                client.close()
+        except Exception:
+            self.c.toast.emit("释放本地能力失败，请稍后重试")
+        finally:
+            with self.lock:
+                self._stopping_local.discard(identifier)
+            self._leaseActivityChanged.emit()
+
+    def pause_local(self, identifiers):
+        with self.lock:
+            if any(self._account_in_use(key) for key in identifiers):
+                raise ProviderError("本地能力正在使用，请等待当前调用结束")
+            self._paused_local.update(identifiers)
+        self.packageActivityChanged.emit()
+
+    def close_paused_clients(self, identifiers):
+        for identifier in identifiers:
+            with self.lock:
+                if identifier not in self._paused_local:
+                    raise ProviderError("本地能力未停用")
+                client = self._detach_client(identifier)
+            if client is not None:
+                client.close()
+
+    def resume_local(self, identifiers):
+        with self.lock:
+            self._paused_local.difference_update(identifiers)
+        self.packageActivityChanged.emit()
 
     @Property('QStringList', notify=packageActivityChanged)
     def busyPackages(self):
@@ -485,6 +548,8 @@ class ProviderPlugins(QObject):
     def _lease(self, provider_id, management=False):
         with self.lock:
             if self.closed: raise ProviderError("应用正在关闭")
+            if provider_id in self._paused_local or provider_id in self._stopping_local:
+                raise ProviderError("本地能力正在停用，请稍后重试")
             if provider_id in self.busy and not management: raise ProviderError("供应商正在登录或刷新，请稍后重试")
             count = self.leases.get(provider_id, 0) + 1
             self.leases[provider_id] = count
@@ -492,14 +557,20 @@ class ProviderPlugins(QObject):
             self._leaseActivityChanged.emit()
         try:
             with network_scope(self._record(provider_id).get('proxy')):
-                yield self._client(provider_id)
+                client = self._client(provider_id)
+                if provider_id in self._stopping_local:
+                    raise ProviderError("本地能力正在停用，请稍后重试")
+                yield client
         finally:
             with self.lock:
                 count = self.leases[provider_id] - 1
                 self.leases[provider_id] = count
+                stopping = not count and provider_id in self._stopping_local
+            if stopping:
+                self._finish_stop(provider_id)
             if not self.closed:
                 self.refreshReady.emit(provider_id)
-                if not count:
+                if not count and not stopping:
                     self._leaseActivityChanged.emit()
 
     def events(self, provider_id, model, messages, tools, max_tokens, parameters):
@@ -586,10 +657,13 @@ class ProviderPlugins(QObject):
         if self._account_in_use(provider_id):
             raise ProviderError("该供应商仍有任务运行，结束后可修改")
 
-    def _invalidate(self, provider_id):
+    def _detach_client(self, provider_id):
         self._client_tokens.pop(provider_id, None)
         self._pending_refresh.pop(provider_id, None)
-        client = self.clients.pop(provider_id, None)
+        return self.clients.pop(provider_id, None)
+
+    def _invalidate(self, provider_id):
+        client = self._detach_client(provider_id)
         if client: client.close()
 
     def _notify(self, save=True, restart=True):

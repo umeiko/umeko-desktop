@@ -4,7 +4,7 @@ from .pi_capabilities import CORE
 
 # Shared Coding tools enabled by default. Optional and managed Coding tools
 # (auxiliary vision, subagents, etc.) have their own enablement rules.
-PUBLIC_TOOLS = (*CORE, 'background_job', 'submit_to_chatbox', 'umeko_desktop',
+PUBLIC_TOOLS = (*CORE, 'background_job', 'submit_to_chatbox', 'umeko_desktop', 'super_agent',
                 'scheduled_task', 'codemode', 'tool_search', 'apply_patch',
                 'web_tools_config', 'image_gen', 'voice_gen', 'video_gen')
 DELEGATION_TOOLS = ('subagent', 'get_subagent_result', 'steer_subagent')
@@ -24,7 +24,7 @@ TOOL_OWNERS = {
     **dict.fromkeys(COWORK_TOOLS, 'builtin:cowork-tools'),
     **dict.fromkeys(DELEGATION_TOOLS, 'builtin:subagents'),
     **dict.fromkeys(('image_gen', 'voice_gen', 'video_gen', 'audio_recognition'), 'builtin:generation'),
-    **dict.fromkeys(('umeko_desktop', 'web_tools_config', 'analyze_image'), 'builtin:umeko-control'),
+    **dict.fromkeys(('umeko_desktop', 'super_agent', 'web_tools_config', 'analyze_image'), 'builtin:umeko-control'),
     'submit_to_chatbox': 'builtin:chatbox',
     'background_job': 'builtin:background-jobs',
     'scheduled_task': 'builtin:widget-tools',
@@ -57,6 +57,7 @@ TOOL_LABELS = {
     'image_gen': ('图像生成', 'Image generation'),
     'voice_gen': ('语音合成', 'Speech generation'),
     'audio_recognition': ('音频识别', 'Audio recognition'),
+    'super_agent': ('全局智能体', 'Super Agent'),
     'umeko_desktop': ('管理 Umeko', 'Manage Umeko'),
     'video_gen': ('视频生成', 'Video generation'),
     'submit_to_chatbox': ('提交成品', 'Deliver files'),

@@ -75,10 +75,10 @@ test('image prompt instructions precede generation and are scoped to the provide
   recordGuide(guide);
 
   const prompt = 'Subject: plum, composition: close-up, light: daylight';
-  await f.run('image_gen', {prompt}, {context, id: 'generate'});
+  const generated = await f.run('image_gen', {prompt}, {context, id: 'generate'});
   assert.equal(f.confirmations.length, 1);
   assert.equal(f.requests.length, 1);
-  assert.deepEqual(f.requests[0].body, {kind: 'image', prompt});
+  assert.deepEqual(f.requests[0].body, {kind: 'image', prompt, seed: JSON.parse(generated.content[0].text).seed, automaticSeed: true});
 
   const fresh = {...f.ctx, sessionManager: {getBranch: () => []}};
   assert.ok((await f.run('image_gen', {prompt}, {context: fresh})).content[0].text.startsWith(note));
@@ -135,8 +135,9 @@ for(const mode of ['auto','ask'])test(`${mode}: image generation follows the sel
   assert.equal(f.requests.length,1);
   assert.equal(f.requests[0].url,'http://127.0.0.1:12345/umeko/generate');
   assert.equal(f.requests[0].options.headers.Authorization,'Bearer fixture-private-token');
-  assert.deepEqual(f.requests[0].body,{kind:'image',prompt:'Draw a small plum',size:'1024x1024',count:1,format:'png'});
   const summary=JSON.parse(result.content[0].text);
+  assert.ok(Number.isInteger(summary.seed) && summary.seed >= 0 && summary.seed < 2 ** 31);
+  assert.deepEqual(f.requests[0].body,{kind:'image',prompt:'Draw a small plum',size:'1024x1024',count:1,format:'png',seed:summary.seed,automaticSeed:true});
   assert.deepEqual(summary.paths,[join(f.cwd,'plum.png')]);
   assert.equal(summary.provider,'Actual account');
   assert.equal(summary.model,'actual-model');
@@ -145,6 +146,91 @@ for(const mode of ['auto','ask'])test(`${mode}: image generation follows the sel
   assert.deepEqual(f.entries,[['umeko-chatbox',{version:1,toolCallId:'parent/nested-call',items:result.details.umekoChatbox.items}]]);
   assert.deepEqual(result.content.map(block=>block.type),['text']);
   assert.ok(!JSON.stringify(result).includes(image.data),'no base64 bytes in text or details');
+});
+
+test('session image defaults survive reload, change on a fresh take and stay out of approval text', async t => {
+  const branch = [];
+  let session = 'main';
+  async function connect() {
+    const f = await fixture(t, {mode:'ask'});
+    f.ctx.sessionManager = {getSessionId: () => session,
+      getBranch: () => [...branch, ...f.entries.map(([customType, data]) => ({type:'custom',customType,data}))]};
+    return f;
+  }
+  const f = await connect();
+  const tool = f.tools.find(tool => tool.name === 'image_gen');
+  assert.match(tool.parameters.properties.seed.description, /重新生成一张/);
+  assert.match(tool.promptGuidelines.join(' '), /silently/);
+  const generate = async (client, options = {}) =>
+    JSON.parse((await client.run('image_gen', {prompt:'plum',...options})).content[0].text).seed;
+  const [first, parallel] = await Promise.all([generate(f),generate(f)]);
+  assert.equal(first,parallel);
+  const second = await generate(f,{seed:'random'});
+  assert.notEqual(second,first);
+  assert.equal(f.requests.at(-1).body.automaticSeed,true);
+  assert.equal(await generate(f),second);
+  assert.ok(f.confirmations.every(row => !row[1].includes('seed')));
+  assert.equal(await generate(f,{seed:0}),0);
+  branch.push(...f.ctx.sessionManager.getBranch());
+  const resumed = await connect();
+  assert.equal(await generate(resumed),0);
+  assert.equal(resumed.requests[0].body.automaticSeed,false);
+  session = 'fork';
+  await generate(resumed);
+  assert.equal(resumed.requests.at(-1).body.automaticSeed,true);
+  assert.equal(resumed.entries.find(([type])=>type==='umeko-image-seed')[1].sessionId,'fork');
+  session = 'main';
+  assert.equal(await generate(resumed),0);
+});
+
+test('setting a seed by itself is local, validates numbers and never bypasses generation approval', async t => {
+  const f = await fixture(t,{mode:'ask',approved:false});
+  f.ctx.sessionManager = {getSessionId: () => 'one',
+    getBranch: () => f.entries.map(([customType, data]) => ({customType,data}))};
+  for (const seed of [-1, 2 ** 31, 1.5, null, '42', true])
+    await assert.rejects(f.run('image_gen',{seed}),/seed must/);
+  const updated = await f.run('image_gen',{seed:2147483647});
+  assert.deepEqual(JSON.parse(updated.content[0].text),{seed:2147483647,generated:false});
+  assert.equal(f.confirmations.length,0);
+  await assert.rejects(f.run('image_gen',{prompt:'plum',seed:2}),/denied/);
+  assert.equal(f.confirmations.length,1);
+  assert.equal(f.requests.length,0);
+  assert.equal(f.entries.length,1);
+  assert.equal(f.entries[0][1].seed,2147483647);
+});
+
+test('standalone redraws reroll even with a repeated tool prompt, but edits and explicit choices win', async t => {
+  const f = await fixture(t);
+  const branch = [];
+  f.ctx.sessionManager = {getSessionId: () => 'one', getBranch: () => branch};
+  async function ask(text, options = {}) {
+    branch.push({type:'message', message:{role:'user',content:[{type:'text', text}]}});
+    const result = await f.run('image_gen',{prompt:'plum',...options});
+    for (const [customType,data] of f.entries.splice(0)) branch.push({type:'custom',customType,data});
+    return JSON.parse(result.content[0].text).seed;
+  }
+  const first = await ask('画一张梅花');
+  const another = await ask('重新生成一张');
+  assert.notEqual(another,first);
+  assert.equal(await ask('保持构图，只改颜色'),another);
+  assert.equal(await ask('把标题改为“再来一张”'),another);
+  assert.equal(await ask('再来一张',{seed:1234}),1234);
+  assert.equal(await ask('不要重新生成一张，保留上一张的风格'),1234);
+  assert.notEqual(await ask('再来一张！'),1234);
+});
+
+test('a failed override leaves the previous seed intact and a dropped default is not claimed', async t => {
+  const f = await fixture(t,{fetchImpl:async (url,options) => {
+    if (!JSON.parse(options.body).automaticSeed) throw new Error('rejected');
+    return new Response(JSON.stringify({items:[image],seedOmitted:true}));
+  }});
+  f.ctx.sessionManager = {getSessionId: () => 'one',
+    getBranch: () => f.entries.map(([customType, data]) => ({customType,data}))};
+  const result = await f.run('image_gen',{prompt:'plum'});
+  assert.equal(JSON.parse(result.content[0].text).seed,null);
+  await assert.rejects(f.run('image_gen',{prompt:'plum',seed:71}),/rejected/);
+  await f.run('image_gen',{prompt:'plum'});
+  assert.equal(f.requests.at(-1).body.seed,f.requests[0].body.seed);
 });
 
 test('denial prevents both the provider call and filesystem output',async t=>{

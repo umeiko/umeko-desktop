@@ -361,8 +361,8 @@ class PiControllerMixin:
             if record.im_channel:
                 directory = Path(record.workspace).parent / "sessions"
                 payload["docsDir"] = str(directory.parent / "agent-docs")
-            elif record.bus_task:
-                directory = directory / record.bus_task
+            elif record.agent_task_id:
+                directory = directory / record.agent_task_id
                 # The bridge generates its handbook at startup. Concurrent
                 # members on Windows must not replace the same output files.
                 payload["docsDir"] = str(directory / "agent-docs")
@@ -515,7 +515,8 @@ class PiControllerMixin:
             if not (vision['model'] and vision['toolEnabled']):
                 self.toast.emit("未启用视觉，降级为普通文件路径")
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
-        text = attachment_prompt(text, attachments)
+        user_text = text
+        text = attachment_prompt(user_text, attachments)
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -541,7 +542,8 @@ class PiControllerMixin:
         if not record.id:
             record.id = "pending-" + record.key
         if not record.messages and not record.transcript and not record.initial_title:
-            record.title = " ".join(text.split())[:28]
+            title = user_text or "、".join(item.get("name", "") for item in attachments)
+            record.title = " ".join((title or text).split())[:28]
         record.messages.extend([{"role": "user", "text": text, "error": False}, {"role": "assistant", "text": "", "error": False}])
         record.body_dirty = True
         record.optimistic_user = True
@@ -758,6 +760,17 @@ class PiControllerMixin:
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
+            elif request['operation'] == 'super_agent':
+                try:
+                    if record.cowork and not self._cowork.allows_desktop_control(record, 'super_agent'):
+                        raise ValueError('This Cowork role has not enabled super_agent')
+                    args = dict(request['arguments'])
+                    action = args.pop('action', None)
+                    if action == 'group_chat.reply':
+                        raise ValueError('请使用 reply_to_groupchat 回复群聊')
+                    result = {'ok': True, **self._desktop_plugins.global_agents.execute(action, args, record)}
+                except (ValueError, TypeError, RuntimeError, OSError) as error:
+                    result = {'ok': False, 'error': str(error)}
             elif (record.cowork and not self._cowork.allows_desktop_control(record)
                   and not self._umeko_control.allows_ocr_asset_request(record, request)
                   and request != {'operation': 'generation.speechVoice', 'arguments': {'config': {}}}):

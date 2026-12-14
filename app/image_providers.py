@@ -127,18 +127,22 @@ def request(provider, model, prompt, options):
     values = parameters(provider, model, options)
     if provider['imageProtocol'] == 'openai':
         payload = {'model': model, 'prompt': prompt, 'n': values['count']}
-        payload.update({k: options[k] for k in ('size', 'quality') if options.get(k)})
+        payload.update({k: options[k] for k in ('size', 'quality', 'seed') if k in options})
         if values['format']:
             payload['output_format'] = values['format']
         return '/images/generations', payload
     if provider['imageProtocol'] == 'dashscope':
         settings = {'n': values['count']}
+        if 'seed' in options:
+            settings['seed'] = options['seed']
         if values['size']:
             settings['size'] = values['size']
         return '/services/aigc/multimodal-generation/generation', {
             'model': model, 'input': {'messages': [{'role': 'user', 'content': [{'text': prompt}]}]},
             'parameters': settings}
     payload = {'model': model, 'prompt': prompt, 'response_format': 'url'}
+    if 'seed' in options:
+        payload['seed'] = options['seed']
     if values['count'] > 1:
         payload.update(sequential_image_generation='auto', sequential_image_generation_options={'max_images': values['count']})
     if values['size']:

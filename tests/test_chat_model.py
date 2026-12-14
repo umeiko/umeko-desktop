@@ -93,6 +93,23 @@ class ChatModelTests(unittest.TestCase):
         self.assertEqual(ChatModel.project([{"role":"user", "text":malformed}])[0]["text"], malformed)
         self.assertEqual(ChatModel.project([{"role":"assistant", "text":raw}])[0]["text"], raw)
 
+    def test_terminal_attachment_round_trip_with_regular_files_and_invalid_references(self):
+        from app.message_attachments import attachment_prompt, split_attachments, terminal_attachment
+        ref = terminal_attachment({"terminalId": "terminal-ID-abcdef123456", "name": 'build "x"\nline',
+                                   "initialFolder": "阅读页"})
+        self.assertEqual(ref["name"], 'build "x" line')
+        doc = {"kind": "file", "name": "notes.md", "path": "/tmp/notes.md"}
+        for question, items in [("", [ref]), ("Please read", [ref, doc]), ("Check", [doc, ref])]:
+            prompt = attachment_prompt(question, items)
+            self.assertIn('"terminalId": "terminal-ID-abcdef123456"', prompt)
+            self.assertEqual(split_attachments(prompt), (question, items))
+            row = ChatModel.project([{"role": "user", "text": prompt}])[0]
+            self.assertEqual((row["text"], row["attachments"]), (question, items))
+            malformed = prompt.replace(ref["path"], "../notes")
+            self.assertEqual(split_attachments(malformed), (malformed, []))
+            malformed = prompt + "\nMore text"
+            self.assertEqual(split_attachments(malformed), (malformed, []))
+
     def test_tool_sequence_is_one_display_row_without_changing_native_messages(self):
         messages = [
             {"role": "user", "text": "task"},
