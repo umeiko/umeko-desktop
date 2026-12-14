@@ -201,6 +201,20 @@ class LocalFileUploadTests(Base):
         self.assertEqual((record.attachments, other.attachments, controller.toasts), ([], [], []))
         self.assertEqual(controller.changes, changes)
 
+    def test_upload_limit_is_20_mib(self):
+        controller = self.controller()
+        record = controller._view
+        limit = 20 * 1024 * 1024
+        self.assertEqual(remote_attachments.UPLOAD_LIMIT_BYTES, limit)
+        self.add(controller, record, self.local_file('over.log', b'x' * (limit + 1)))
+        self.assertEqual(record.attachments, [])
+        self.assertEqual(controller.toasts, ['附件超过 20 MiB，无法上传到服务器'])
+        self.add(controller, record, self.local_file('exact.log', b'y' * limit))
+        self.assertTrue(wait_until(self.app, lambda: not remote_attachments.uploading(record.attachments), 30.0))
+        self.assertEqual(len(record.attachments), 1)
+        self.assertEqual(len(controller._remote_service.files[record.attachments[0]['path']]), limit)
+        self.assertEqual(controller.toasts, ['附件超过 20 MiB，无法上传到服务器'])
+
     def test_over_the_limit_folders_and_duplicates_are_refused_with_a_message(self):
         controller = self.controller()
         record = controller._view
@@ -215,8 +229,7 @@ class LocalFileUploadTests(Base):
             remote_attachments.UPLOAD_LIMIT_BYTES = old_limit
         self.add(controller, record, folder, kind='folder')
         self.assertEqual(record.attachments, [])
-        self.assertEqual(controller.toasts, ['附件超过 100 MiB，无法上传到服务器', '远程项目暂不能附加本机文件夹'])
-        self.assertEqual(remote_attachments.UPLOAD_LIMIT_BYTES, 100 * 1024 * 1024)
+        self.assertEqual(controller.toasts, [remote_attachments.UPLOAD_LIMIT_TEXT, '远程项目暂不能附加本机文件夹'])
         local = self.local_file('a.txt')
         self.add(controller, record, local)
         record.attachments.append({'id': 'again', 'name': 'a.txt', 'path': str(local), 'kind': 'file', 'localFile': True})

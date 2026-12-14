@@ -48,6 +48,7 @@ QtObject {
             [/^发现发布版本 (.+)，请前往发布页确认。$/, "Found release $1. Check the release page for details."],
             [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
             [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
+            [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

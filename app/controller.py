@@ -1178,6 +1178,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, bool)
     def openChatboxPath(self, raw, reveal):
+        from .remote_open import act_on_copy
+        if act_on_copy(self, raw, "reveal" if reveal else "open"):
+            return
         path = Path(raw)
         if not path.is_absolute() or not path.exists():
             self.toast.emit("文件已移动或不存在")
@@ -1200,10 +1203,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return {}
         kind = "folder" if path.is_dir() else "image" if QImageReader(str(path)).canRead() else "file"
         items = media_view([{"path": str(path), "kind": kind}])
-        return items[0] if items else {}
+        from .remote_previews import chatbox_fields
+        return {**items[0], **chatbox_fields(path, kind)} if items else {}
 
     @Slot(str)
     def attachChatboxFile(self, raw):
+        from .remote_open import act_on_copy
+        if act_on_copy(self, raw, "attach"):
+            return
         path = Path(raw)
         if not path.is_absolute() or not path.exists():
             self.toast.emit("文件已移动或不存在")

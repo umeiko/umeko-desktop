@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
+from . import remote_previews
 from .remote_requests import RemoteRequests
 
 COPY_NOTICE = '这是服务器文件的副本，在这里的修改不会写回服务器'
@@ -55,7 +56,7 @@ class RemoteOpen(QObject):
         snapshot = dict(remote)
         self.b.toast.emit(READING_TEXT)
         request = self._requests.submit('remote-preview', session_token,
-                                        lambda: executor.preview_server_file(snapshot, server_path))
+                                        lambda: _preview_or_whole_image(executor, snapshot, server_path))
         self._jobs[request] = ('preview', plugin)
         return request
 
@@ -67,12 +68,11 @@ class RemoteOpen(QObject):
             plugins = getattr(self.b, '_desktop_plugins', None)
             if plugins is None or plugins._session.get('token', '') != session_key:
                 return  # the user moved to another session
-            if not result.get('ok'):
-                self.b.toast.emit(FAILED_TEXT + str(result.get('error') or '')[:240])
+            if result.get('ok') and result.get('action') != 'external':
+                path = Path(result['localPath'])
+                self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', mode[1])
                 return
-            path = Path(result['localPath'])
-            self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', mode[1])
-            return
+            # A large image was downloaded whole: open it like "open", below.
         if not result.get('ok'):
             self.b.toast.emit(TOO_LARGE_TEXT if result.get('tooLarge') else FAILED_TEXT + str(result.get('error') or '')[:240])
             return
@@ -86,6 +86,61 @@ class RemoteOpen(QObject):
 
     def close(self):
         self._requests.close()
+
+
+def _preview_or_whole_image(executor, remote: dict, server_path: str) -> dict:
+    """Preview read; an image over the preview limit is downloaded whole instead (worker thread).
+
+    The image viewer cannot show a cut image. Chat images of server files do
+    the same: up to the preview limit they open in the viewer, larger ones are
+    downloaded whole and opened with the system program.
+    """
+    from .workspace_executor import MAX_PREVIEW_BYTES
+    image = remote_previews.is_image_name(server_path)
+    if image:
+        stat = executor.execute({'remoteWorkspace': remote}, 'workspace.stat', {'path': server_path})
+        if stat.get('ok') and int(stat.get('size') or 0) > MAX_PREVIEW_BYTES:
+            return _whole_file(executor, remote, server_path)
+    result = executor.preview_server_file(remote, server_path)
+    if image and result.get('ok') and result.get('truncated'):
+        return _whole_file(executor, remote, server_path)  # grew after the size check, or no size known
+    return result
+
+
+def _whole_file(executor, remote: dict, server_path: str) -> dict:
+    result = executor.download_server_file(remote, server_path)
+    if result.get('ok'):
+        result['action'] = 'external'
+    return result
+
+
+def act_on_copy(controller, local_path, action: str) -> bool:
+    """Run a chat file action on the server file behind a preview copy.
+
+    ``action`` is ``open`` (download the whole file, open it with the system
+    program), ``reveal`` (select it in the file tree) or ``attach`` (attach
+    it by server path). Returns False when ``local_path`` is not a preview
+    copy, so the caller handles the local file as before.
+    """
+    info = remote_previews.lookup(local_path)
+    if not info:
+        return False
+    server = info['serverPath']
+    if action == 'reveal':
+        controller._desktop_plugins.revealServerPath(server)
+    elif action == 'attach':
+        from . import remote_paths
+        from .remote_attachments import service as attachments
+        record = controller._view
+        current = attachments(controller).remote_for(getattr(record, 'workspace', ''))
+        relative = None
+        if current and current.get('environment') == info['remote'].get('environment'):
+            relative = remote_paths.rel_path_under(current['remotePath'], server)
+        if not relative or not attachments(controller).attach_server_file(record, relative):
+            controller.toast.emit('无法附加该服务器文件')
+    else:
+        service(controller).open(info['remote'], server, 'default')
+    return True
 
 
 def service(controller) -> RemoteOpen:

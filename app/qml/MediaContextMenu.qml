@@ -19,6 +19,6 @@ FloatingMenu {
     ContextAction { id: attachWebAction; visible: root.web; objectName: "attachChatboxWeb_" + root.itemKey; text: I18n.t("附加到聊天"); glyph: "plus"; onTriggered: root.attachItem() }
     ContextAction { id: attachAction; visible: !root.web; objectName: "attachChatbox_" + root.itemKey; text: I18n.t("附加到聊天"); glyph: "plus"; onTriggered: root.attachItem() }
     ContextAction { id: copyAction; visible: !root.web; objectName: "copyChatboxFile_" + root.itemKey; text: I18n.t("复制"); glyph: "copy"; onTriggered: backend.copyChatboxFile(root.item.path) }
-    ContextAction { id: pathAction; visible: !root.web; objectName: "copyChatbox_" + root.itemKey; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(root.item.path) }
+    ContextAction { id: pathAction; visible: !root.web; objectName: "copyChatbox_" + root.itemKey; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(root.item.copyPath || root.item.path) }
     ContextAction { id: revealAction; visible: !root.web; objectName: "revealChatbox_" + root.itemKey; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.openChatboxPath(root.item.path, true) }
 }

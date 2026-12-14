@@ -24,8 +24,13 @@ from PySide6.QtCore import QObject
 from . import remote_paths
 from .remote_requests import RemoteRequests
 
-UPLOAD_LIMIT_BYTES = 100 * 1024 * 1024
-UPLOAD_LIMIT_TEXT = '附件超过 100 MiB，无法上传到服务器'
+# The model's remote ``read`` tool fetches a whole file with one fs/readFile
+# reply (runtime/remote-workspace-tools.mjs); its base64 must fit the 32 MiB
+# WebSocket frame (runtime/remote-transport.mjs maxPayload), which fails from
+# about 24 MiB and is then replayed. 20 MiB stays below that. Raise this limit
+# once the read tool reads large files in bounded blocks.
+UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
+UPLOAD_LIMIT_TEXT = '附件超过 20 MiB，无法上传到服务器'
 UPLOADING_TEXT = '附件正在上传到服务器，上传完成后再发送'
 FOLDER_TEXT = '远程项目暂不能附加本机文件夹'
 UPLOAD_FAILED_TEXT = '附件上传到服务器失败：'

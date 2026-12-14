@@ -202,6 +202,27 @@ try:
     click('fileTreeRow_'+image_path.name,Qt.RightButton)
     click('fileManagerPreview')
     check_image_preview()
+    # A server image read into the preview cache: the viewer names the server
+    # file, its menu copies the server path, and a cut copy never opens.
+    from app import remote_previews
+    from PySide6.QtGui import QGuiApplication
+    server_image='/home/umeko-dev/proj/plot.png';server_display='dev-linux:'+server_image
+    server_remote={'environment':'dev-linux','host':'dev-linux','platform':'linux','remotePath':'/home/umeko-dev/proj'}
+    cache_copy=base/'profile'/'cache'/'remote-previews'/'0123456789abcdef'/'plot.png'
+    cache_copy.parent.mkdir(parents=True,exist_ok=True);cache_copy.write_bytes(image_path.read_bytes())
+    remote_previews.remember(cache_copy,server_remote,server_image,display=server_display,truncated=False,size=cache_copy.stat().st_size)
+    backend.widgetDocumentRequested.emit(str(cache_copy),'plot.png','file','file-tree')
+    wait(lambda:find('imagePreview').property('opened') and find('imagePreviewPicture').property('implicitWidth')>0,'Remote image preview did not load')
+    wait(lambda:any(str(o.property('text') or '').startswith(server_display+'  ·  ') for o in window.findChildren(QObject)),'Remote image preview does not name the server file')
+    click('imagePreviewPan',Qt.RightButton)
+    click('copyChatbox_imagePreview')
+    wait(lambda:QGuiApplication.clipboard().text()==server_image,'Copy path did not copy the server path')
+    click('closeImagePreview')
+    wait(lambda:not find('imagePreview').property('visible'),'Could not close remote image preview')
+    remote_previews.remember(cache_copy,server_remote,server_image,display=server_display,truncated=True,size=11*1024*1024)
+    backend.widgetDocumentRequested.emit(str(cache_copy),'plot.png','file','file-tree')
+    wait(lambda:window.property('notification')==remote_previews.TRUNCATED_IMAGE_TEXT,'Cut remote image gave no message')
+    assert not find('imagePreview').property('visible'),'A cut remote image reached the image viewer'
     file_row=find('fileTreeRow_hello.md')
     QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,file_row.mapToScene(file_row.boundingRect().center()).toPoint())
     wait(lambda:find('webPane').property('mode')=='document' and not find('webPane').property('moving'),'Double-click preview did not open')
