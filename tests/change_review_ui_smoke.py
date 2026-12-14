@@ -1,4 +1,4 @@
-"""Render and use the opt-in review Widget against real temporary snapshots."""
+"""Render and use the default review Widget against real temporary snapshots."""
 import json
 import os
 import sys
@@ -53,18 +53,67 @@ def click(name,button=Qt.LeftButton):
 try:
     assert backend.dismissProviderWelcome()
     window.resize(1440,960);backend.setWorkspace(QUrl.fromLocalFile(str(workspace)).toString());QTest.qWait(100)
-    assert not manager.enabled('change-review')
-    manager.setEnabled('change-review',True)
+    assert manager.enabled('change-review')
     assert call('begin',{'loopId':'fixture'})['captured']
     file.write_text('after = 2\n',encoding='utf-8');(workspace/'added.txt').write_text('new file\n',encoding='utf-8')
-    result=call('finish',{'loopId':'fixture','reason':'cancelled'})
+    backend._view.messages.extend([
+        {'role': 'user', 'text': '修改示例'},
+        {'role': 'assistant', 'text': '已修改示例。', 'timestamp': 1701234567000}])
+    backend._update_chat_model()
+    backend.chatChanged.emit()
+    result=call('finish',{'loopId':'fixture','reason':'cancelled','messageTime':1701234567000})
     assert result['files']==2 and not result['error']
-    wait(lambda:manager.page.get('id')=='change-review' and find('changeReviewWidget') is not None,'Finishing did not open the review page')
-    wait(lambda:find('changeReviewTimelineRow_') is not None,'Review timeline did not populate')
+    assert not manager.page
+    wait(lambda:find('turnChanges_fixture') is not None,'Turn card did not appear')
+    def review_geometry():
+        card=find('turnChanges_fixture')
+        actions=find('messageActions_1')
+        return card.width(),card.height(),actions.y()-card.parentItem().y(),find('chatMessage_1').height()
+    wait(lambda:find('messageActions_1').y()>0,'Message actions did not settle')
+    assert not find('turnChanges_fixture').property('expanded')
+    initial=review_geometry()
+    click('expandChanges_fixture')
+    wait(lambda:find('reviewFile_src/example.py') is not None,'Inline file list is missing')
+    assert find('reviewFileIcon_src/example.py').property('artwork')=='file-python'
+    assert find('reviewFileIcon_added.txt').property('artwork')=='file-text'
+    review_icon=find('reviewIcon_fixture')
+    assert review_icon.property('source').path().endswith('/change-review/assets/review.svg')
+    assert review_icon.property('progress') == 1 and review_icon.implicitWidth() > 0
+    window.grabWindow().save(str(out/'inline.png'))
+    expanded=review_geometry()
+    assert expanded[1]>initial[1]
+    for _ in range(3):
+        click('expandChanges_fixture')
+        assert not find('turnChanges_fixture').property('expanded')
+        wait(lambda: review_geometry()==initial, 'Collapsed card left a gap above the message actions')
+        assert find('reviewFile_src/example.py') is None
+        click('expandChanges_fixture')
+        wait(lambda: review_geometry()==expanded, 'Reopening the file list changed its size')
+    click('reviewFile_src/example.py')
+    wait(lambda:find('changeReviewWidget') is not None and '+after = 2' in find('changeReviewWidget').property('diff'),'File did not open directly')
+    wait(lambda:not find('webPane').property('moving'),'Direct review pane did not settle')
+    click('reviewChanges_fixture')
+    wait(lambda:find('changeReviewFiles').isVisible(),'Review did not open the file tree')
+    click('changeReviewHistory')
+    row='changeReviewTimelineRow_'+result['checkpointId']
+    assert result['checkpointId'], 'Review not saved automatically'
+    wait(lambda:find(row) is not None,'Review timeline did not populate')
     wait(lambda:not find('webPane').property('moving'),'Review pane did not settle')
     window.grabWindow().save(str(out/'timeline.png'))
-    click('changeReviewTimelineRow_')
+    origin=next(item for item in call('timeline',{})['entries'] if item['kind']=='origin')
+    click('changeReviewTimelineRow_'+origin['checkpointId'])
+    empty=find('changeReviewFilesEmpty')
+    files=find('changeReviewFiles')
+    wait(empty.isVisible,'Initial state did not show its placeholder')
+    assert not files.isVisible()
+    empty_flashes=[]
+    def record_empty():
+        if empty.isVisible():
+            empty_flashes.append(True)
+    empty.visibleChanged.connect(record_empty)
+    click(row)
     wait(lambda:find('changeReviewRow_src') is not None,'Review tree did not populate')
+    assert files.isVisible() and not empty.isVisible() and not empty_flashes
     window.grabWindow().save(str(out/'tree.png'))
     before=find('changeReviewTimeline').property('height')
     handle=find('changeReviewSplitHandle');assert handle is not None
@@ -73,6 +122,31 @@ try:
     QTest.qWait(100)
     assert find('changeReviewTimeline').property('height')>before+30,(before,find('changeReviewTimeline').property('height'))
     click('changeReviewRow_src')
+    wait(lambda:find('changeReviewRow_src/example.py') is not None,'Folder did not expand')
+    assert find('changeReviewFileIcon_src/example.py').property('artwork')=='file-python'
+    assert find('changeReviewFileIcon_src').property('artwork')=='sidebar-folder'
+    version=find('changeReviewWidget').property('epoch')
+    target=find(row)
+    point=target.mapToScene(target.boundingRect().center()).toPoint()
+    QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,point)
+    QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,point)
+    QTest.qWait(200)
+    assert find('changeReviewWidget').property('epoch')==version,'Repeated clicks reloaded the same turn'
+    assert not empty_flashes and not empty.isVisible(),'Empty state flashed over a populated tree'
+    assert files.isVisible() and files.property('count')==3 and find('changeReviewRow_src/example.py') is not None
+    empty.visibleChanged.disconnect(record_empty)
+    pane=find('webPane')
+    previous=pane.property('preferredWidth')
+    backend.setTheme('dark')
+    backend.setFontScale(1.25)
+    pane.setProperty('preferredWidth',340)
+    QTest.qWait(450)
+    window.grabWindow().save(str(out/'dark-narrow.png'))
+    assert files.isVisible() and not empty.isVisible()
+    pane.setProperty('preferredWidth',previous)
+    backend.setTheme('white')
+    backend.setFontScale(1.0)
+    QTest.qWait(450)
     click('changeReviewRow_src/example.py')
     wait(lambda:'+after = 2' in find('changeReviewWidget').property('diff'),'Diff did not show updated content')
     assert '-before = 1' in find('changeReviewWidget').property('diff')
@@ -87,51 +161,36 @@ try:
     assert menu.property('readOnly') and not find('gitContextDiscard').isVisible() and not find('gitContextIgnore').isVisible()
     menu.close()
     worker=manager.workers['change-review']
-    click('changeReviewMore');click('changeReviewPageAutoOpen')
-    wait(lambda:manager.settings.get('config',{}).get('change-review',{}).get('autoOpen') is False and not manager.busy,'Page checkbox did not save')
-    assert manager.workers['change-review'] is worker,'Page checkbox restarted the snapshot service'
-    assert call('status',{})['total']==2,'Page checkbox discarded the review'
-    click('changeReviewMore');click('changeReviewPageAutoOpen')
-    wait(lambda:manager.settings['config']['change-review']['autoOpen'] is True and not manager.busy,'Page checkbox did not re-enable auto-open')
+    assert find('changeReviewMore') is None and find('changeReviewPageAutoOpen') is None
+    assert find('changeReviewPageCheckpoints') is None
     manager.closePage()
     assert 'change-review' in manager.workers,'Closing the page stopped the application service'
     window.setProperty('settingsTab',3);window.setProperty('page','settings');QTest.qWait(100)
     page=find('desktopPluginsPage');page.setProperty('selectedId','change-review')
     page.parentItem().parentItem().setProperty('pluginsOpen',True)
-    wait(lambda:find('changeReviewAutoOpenSwitch') is not None,'Review setting did not load')
-    toggle=find('changeReviewAutoOpenSwitch');assert toggle.property('checked')
-    worker=manager.workers['change-review']
-    click('changeReviewAutoOpenSwitch')
-    wait(lambda:manager.settings.get('config',{}).get('change-review',{}).get('autoOpen') is False and not manager.busy,'Setting did not save')
-    assert manager.workers['change-review'] is worker,'Setting restarted snapshot service'
-    assert call('status',{})['total']==2,'Setting discarded the completed review'
+    wait(lambda:find('changeReviewSettings') is not None,'Review details did not load')
+    assert not find('changeReviewSettings').property('temporary')
+    assert find('changeReviewAutoOpenSwitch') is None and find('changeReviewCheckpointsSwitch') is None
+    assert manager.workers['change-review'] is worker
     window.grabWindow().save(str(out/'settings.png'))
-    for selected in ('desktop-pet','change-review'):
-        page.setProperty('selectedId',selected);QTest.qWait(60)
-    wait(lambda:find('changeReviewAutoOpenSwitch') is not None,'Review setting did not reload')
-    assert not find('changeReviewAutoOpenSwitch').property('checked'),'Setting was not restored'
     window.setProperty('page','chat');QTest.qWait(150)
-    call('begin',{'loopId':'manual-open'});file.write_text('manual = 3\n',encoding='utf-8')
-    call('finish',{'loopId':'manual-open'})
-    assert not manager.page,'Disabled auto-open still opened a pane'
+    call('begin',{'loopId':'manual-open'});file.write_text('manual = 4\n',encoding='utf-8')
+    latest=call('finish',{'loopId':'manual-open'})
+    assert not manager.page,'Review took over the sidebar'
     assert manager.openPage('change-review')
-    wait(lambda:find('changeReviewTimelineRow_') is not None,'Manual review timeline did not populate')
+    latest_row='changeReviewTimelineRow_'+latest['checkpointId']
+    wait(lambda:find(latest_row) is not None and find(row) is not None,'History lost an earlier review')
     wait(lambda:not find('webPane').property('moving'),'Manual pane did not settle')
-    click('changeReviewTimelineRow_')
+    click(latest_row)
     wait(lambda:find('changeReviewRow_src') is not None,'Manual review did not populate')
-    assert not find('changeReviewPageAutoOpen').property('checked'),'Page did not reflect the setting from plugin management'
-    click('changeReviewMore');click('changeReviewPageAutoOpen')
-    wait(lambda:manager.settings['config']['change-review']['autoOpen'] is True and not manager.busy,'Page checkbox did not persist after reopening')
     manager.closePage()
-    call('begin',{'loopId':'page-reenabled'});file.write_text('manual = 4\n',encoding='utf-8')
-    call('finish',{'loopId':'page-reenabled'})
-    wait(lambda:manager.page.get('id')=='change-review' and find('changeReviewWidget') is not None,'Page checkbox did not restore automatic opening')
     manager.setEnabled('change-review',False)
+    wait(lambda:find('turnChanges_fixture') is None,'Disabling reviews left a stale chat card')
     wait(lambda:not any((manager.root/'state'/'change-review').rglob('review-*')),'Stopping retained temporary snapshots')
     assert file.read_text(encoding='utf-8')=='manual = 4\n'
     assert not (workspace/'.git').exists(),'Review created a repository in the project'
     assert not warnings,'\n'.join(warnings)
-    print('CHANGE_REVIEW_UI_OK: automatic/manual pane, live persistent setting, retained snapshot, tree/diff/back/copy, read-only menu and cleanup')
+    print('CHANGE_REVIEW_UI_OK: expand/collapse, double click, empty state, narrow dark pane, automatic checkpoints, retained snapshot, tree/diff/back/copy, read-only menu and cleanup')
 finally:
     app.clipboard().clear();backend.close()
     import shiboken6

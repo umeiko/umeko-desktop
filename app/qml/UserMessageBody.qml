@@ -7,6 +7,10 @@ Item {
     property string text: ""
     property bool scheduledWake: false
     property var attachments: []
+    function attachmentLabel(item) {
+        if (item.kind !== "terminal") return item.name
+        return item.name + (item.initialFolder ? " · " + item.initialFolder : "")
+    }
     property var selectionController: null
     property int messageIndex: -1
     implicitWidth: Math.max(wakeLabel.visible ? wakeLabel.implicitWidth : 0,
@@ -32,7 +36,7 @@ Item {
             Item {
                 required property var modelData
                 width: Math.ceil(measure.advanceWidth) + Theme.control(34); height: 1
-                TextMetrics { id: measure; font.pixelSize: Theme.font(12, root.visible, root.selectionController); text: modelData.name }
+                TextMetrics { id: measure; font.pixelSize: Theme.font(12, root.visible, root.selectionController); text: root.attachmentLabel(modelData) }
             }
         }
     }
@@ -52,21 +56,30 @@ Item {
                 id: attachment
                 required property var modelData
                 required property int index
+                readonly property bool terminal: modelData.kind === "terminal"
                 objectName: "userAttachment_" + root.messageIndex + "_" + index
                 width: Math.min(root.width, Math.ceil(nameMeasure.advanceWidth) + Theme.control(34))
                 height: Math.max(26, filename.contentHeight + 8)
-                radius: 5; color: attachmentHit.interactionHovered ? Theme.hover : Theme.accentBg; border.color: Theme.line
-                TextMetrics { id: nameMeasure; font: filename.font; text: modelData.name }
-                Glyph { x: 7; anchors.verticalCenter: parent.verticalCenter; width: Theme.icon(14); height: Theme.icon(14); name: modelData.kind === "web" ? "globe" : modelData.kind === "folder" ? "folder" : modelData.kind === "image" ? "image" : "file" }
+                radius: terminal ? 8 : 5
+                color: terminal ? Theme.surface : attachmentHit.interactionHovered ? Theme.hover : Theme.accentBg
+                border.color: Theme.line
+                TextMetrics { id: nameMeasure; font: filename.font; text: root.attachmentLabel(modelData) }
+                FileArtwork {
+                    x: 5; anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.icon(16); height: width
+                    fileName: attachment.modelData.path || attachment.modelData.name || ""
+                    kind: attachment.modelData.kind || ""
+                }
                 SelectableText {
                     id: filename; objectName: "userAttachmentName_" + root.messageIndex + "_" + index
-                    x: 11 + Theme.icon(14); y: 4; width: parent.width - x - 7
-                    text: modelData.name; textFormat: TextEdit.PlainText; font.pixelSize: Theme.font(12, visible, root.selectionController)
+                    x: 9 + Theme.icon(16); y: 4; width: parent.width - x - 7
+                    text: root.attachmentLabel(modelData); textFormat: TextEdit.PlainText; font.pixelSize: Theme.font(12, visible, root.selectionController)
                     color: Theme.ink; wrapMode: TextEdit.WrapAnywhere
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: 10000 + index
-                    Accessible.description: modelData.path
+                    Accessible.description: attachment.terminal ? I18n.t("终端") : modelData.path
                 }
                 ChatHitArea {
+                    enabled: !attachment.terminal
                     id: attachmentHit; objectName: "openUserAttachment_" + root.messageIndex + "_" + attachment.index
                     anchors.fill: parent; selectionController: root.selectionController; acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => { if (mouse.button === Qt.RightButton) fileMenu.popup(mouse.x, mouse.y); else if (root.Window.window) root.Window.window.previewChatImage(attachment.modelData) }

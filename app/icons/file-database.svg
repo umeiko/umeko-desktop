@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="drum" x1=".08" x2=".93" y2=".32">
+      <stop stop-color="#13b9d5"/><stop offset="1" stop-color="#1662cb"/>
+    </linearGradient>
+  </defs>
+  <path d="M4 7h24v18c0 6.8-24 6.8-24 0Z" fill="url(#drum)"/>
+  <path d="M4 12.5c0 7 24 7 24 0M4 19c0 7 24 7 24 0" fill="none" stroke="#bcf6ff" stroke-width="1.9"/>
+  <ellipse cx="16" cy="7" rx="12" ry="5" fill="#63d7f8"/>
+</svg>
