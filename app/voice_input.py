@@ -381,6 +381,7 @@ class VoiceInputController(QObject):
         self._level = 0.0
         self._capture = None
         self._session_id = ""
+        self._session_provider = ""
         self._audio_queue: queue.Queue[bytes | None] | None = None
         self._cancel_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
@@ -436,6 +437,10 @@ class VoiceInputController(QObject):
     @Property(bool, notify=stateChanged)
     def active(self):
         return self._listening or self._processing
+
+    @property
+    def active_provider(self):
+        return self._session_provider if self.active else ""
 
     @Property(str, notify=stateChanged)
     def mode(self):
@@ -753,6 +758,7 @@ class VoiceInputController(QObject):
 
         self._capture = capture
         self._session_id = session_id
+        self._session_provider = provider["id"]
         self._audio_queue = audio_queue
         self._cancel_event = cancel_event
         self._listening = True
@@ -1081,7 +1087,7 @@ class VoiceHotkeyFilter(QObject):
             return False
         if self._window is not None:
             try:
-                if self._window.property("page") != "chat":
+                if self._window.property("page") != "chat" or self._window.property("localCapabilitiesVisible"):
                     return False
             except RuntimeError:
                 return False
@@ -1124,6 +1130,8 @@ class VoiceHotkeyFilter(QObject):
 
         if not is_right_alt:
             if etype == QEvent.Type.KeyPress and key == int(Qt.Key.Key_Escape) and self._voice.active:
+                if self._window is not None and self._window.property("localCapabilitiesVisible"):
+                    return False
                 self._holding = False
                 self._watchdog.stop()
                 self._voice.cancel()
