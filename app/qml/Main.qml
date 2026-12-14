@@ -550,7 +550,15 @@ ApplicationWindow {
         function onDocumentRequested(path, title, kind) { window.previewChatDocument({path:path, title:title, kind:kind}) }
         function onWidgetDocumentRequested(path, title, kind, widget) { window.previewChatDocument({path:path, title:title, kind:kind}, widget) } }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
-    Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
+    Timer {
+        id: toastTimer; interval: 4200
+        // A server read can outlast the toast interval (the first read after a
+        // restart waits for the connection); keep its notice until it ends.
+        onTriggered: {
+            if (window.notification === "正在读取服务器文件…" && backend.remoteFiles && backend.remoteFiles.loading) restart()
+            else window.notification = ""
+        }
+    }
     RequestDetails { id: requestInspector }
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {
