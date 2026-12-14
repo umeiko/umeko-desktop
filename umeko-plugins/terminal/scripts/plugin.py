@@ -160,11 +160,15 @@ class Terminals(Plugin):
             if method=='clear':terminal.clear();return {'frame':terminal.frame(reset=True)}
             if method=='attach':
                 target=self.context.capture_session()
+                self.context.require('session.write')
                 if not self.allowed(terminal,target):terminal.grants.append(target)
-                language=self.context.request_session.get('language','zh')
-                text=('The user attached a terminal from widget: '+terminal.id+'.') if language=='en' else '用户附带了来自widget：'+terminal.id+'的终端'
-                self.context.append_to_chat(text,session=target);self.publish_list()
-                return {'terminalId':terminal.id,'attached':True,'text':text}
+                # The terminal knows its starting folder, not the shell's current directory.
+                # Do not copy absolute paths, shell output or environment into the prompt.
+                folder=terminal.cwd.replace('\\','/').rstrip('/').rsplit('/',1)[-1] or '/'
+                self.context.emit({'event':'session.attach','arguments':{
+                    'kind':'terminal','session':target,'terminalId':terminal.id,
+                    'name':terminal.name,'initialFolder':folder}})
+                return {'terminalId':terminal.id,'attached':True}
             if method=='kill':
                 self.terminals.pop(terminal.id);terminal.close();self.views.discard(terminal.id)
                 if self.active==terminal.id:self.active=next(iter(self.terminals),'')

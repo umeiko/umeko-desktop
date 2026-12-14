@@ -60,9 +60,14 @@ Item {
                             required property var modelData
                             width:list.width;height:78;radius:8
                             color:root.selectedId===modelData.id?Theme.accentBg:rowMouse.containsMouse?Theme.hover:"transparent"
-                            WidgetIcon {x:12;y:12;plugin:modelData;width:Theme.icon(18);height:Theme.icon(18)}
+                            WidgetIcon {
+                                id: listIcon
+                                objectName: "widgetListIcon_" + modelData.id
+                                x: 12; y: 11
+                                plugin: modelData
+                            }
                             Column {
-                                anchors.fill:parent;anchors.margins:12;anchors.leftMargin:22+Theme.icon(18);spacing:7
+                                anchors.fill:parent;anchors.margins:12;anchors.leftMargin:22+listIcon.width;spacing:7
                                 Text { font.family: Theme.fontFamily;width:parent.width;text:I18n.widgetText(modelData,modelData.name);textFormat:Text.PlainText;color:Theme.ink;font.pixelSize: Theme.font(12, visible);font.weight:Font.DemiBold;elide:Text.ElideRight}
                                 Text { font.family: Theme.fontFamily;text:(modelData.builtin?I18n.t("官方内置"):"v"+modelData.version)+" · "+(modelData.enabled?I18n.t("已启用"):I18n.t("已停用"));color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                             }

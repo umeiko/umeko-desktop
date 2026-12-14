@@ -1,4 +1,4 @@
-"""Git worktrees owned by Agent Bus requests.
+"""Git worktrees owned by super_agent requests.
 
 Directory isolation follows @wjj865-code/dsh-orchestrator 0.33.1
 (src/write-guard.js, src/worktree.js). Sync and merge follow
