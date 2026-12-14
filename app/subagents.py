@@ -539,7 +539,11 @@ class Subagents(QObject):
     @Slot(str, result=bool)
     def send(self, text):
         delivery = getattr(self.controller, "runningInputDelivery", "afterTask")
-        return self._send(text, interrupt=delivery == "sendNow", steering=delivery == "afterTools")
+        if delivery == "sendNow":
+            return self._send(text, interrupt=True)
+        if delivery == "afterTools":
+            return self._send(text, steering=True)
+        return self._send(text)
 
     @Slot(str, result=bool)
     def steer(self, text):

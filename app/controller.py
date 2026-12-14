@@ -3391,7 +3391,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, result=bool)
     def send(self, text):
         delivery = self.runningInputDelivery
-        return self._send(text, steering=delivery == "sendNow", native_steer=delivery == "afterTools")
+        if delivery == "sendNow":
+            return self._send(text, steering=True)
+        if delivery == "afterTools":
+            return self._send(text, native_steer=True)
+        return self._send(text)
 
     @Slot(str, result=bool)
     def steer(self, text):
