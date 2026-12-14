@@ -102,8 +102,9 @@ try:
     from unittest.mock import patch
     with patch.object(backend, "_public_provider_settings", wraps=backend._public_provider_settings) as copies:
         click("modelOption_" + providers[0] + "_careful")
+        QTest.qWait(150)
     full_reads = copies.call_count / len(backend.store.data["providers"])
-    assert full_reads <= 8, f"model switch re-read the whole configuration {full_reads:g} times"
+    assert full_reads == 0, f"model switch re-read the whole configuration {full_reads:g} times"
     assert (backend.config["selectedProvider"], backend.config["selectedModel"]) == (providers[0], "careful")
     wait(lambda: not popup.property("visible"), "Second selection did not close popup")
     members = [{"provider": providers[0], "model": "swift", "effort": "high"},

@@ -176,6 +176,88 @@ class ModelSelectionTests(unittest.TestCase):
         saved = Store()
         self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
 
+    def count_refreshes(self):
+        """Count full refreshes, selection notifications and settings writes."""
+        counts = {"changed": 0, "selection": 0, "saves": 0}
+        self.controller.changed.connect(lambda: counts.__setitem__("changed", counts["changed"] + 1))
+        self.controller.modelSelectionChanged.connect(
+            lambda: counts.__setitem__("selection", counts["selection"] + 1))
+        save = self.controller.store.save
+
+        def counted_save():
+            counts["saves"] += 1
+            save()
+        replacement = patch.object(self.controller.store, "save", side_effect=counted_save)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        self.controller._viewport_save.timeout.disconnect()
+        self.controller._viewport_save.timeout.connect(self.controller.store.save)
+        return counts
+
+    def test_switch_during_reply_commits_at_turn_end_without_full_refresh(self):
+        """The turn end must not move the stall: no full refresh, no extra synchronous write."""
+        counts = self.count_refreshes()
+        record = self.start()
+        self.complete(record)
+        baseline_saves = counts["saves"]
+        self.assertEqual(counts["changed"], 0)
+        record = self.start()
+        self.select("choice-b")
+        counts.update(changed=0, selection=0, saves=0)
+        self.complete(record)
+        self.assertEqual((record.provider, record.model), ("selection-fixture", "choice-b"))
+        self.assertEqual(counts["changed"], 0)
+        self.assertGreaterEqual(counts["selection"], 1)
+        self.assertEqual(counts["saves"], baseline_saves)
+        self.assertTrue(self.controller._viewport_save.isActive())
+        deadline = time.monotonic() + 5
+        while self.controller._viewport_save.isActive() and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
+        self.assert_next_send("choice-b")
+
+    def test_quit_right_after_switch_keeps_last_choice(self):
+        """Quitting before the 800 ms write still stores the last selection."""
+        self.select("choice-b")
+        self.select("choice-c")
+        self.assertTrue(self.controller._viewport_save.isActive())
+        self.controller.close()
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-c"))
+
+    def attached_terminal_host(self):
+        from app.terminal_host import TerminalHost
+        host = TerminalHost(self.controller)
+        self.addCleanup(host.close)
+        record = self.controller._view
+        record.terminal_clients = 1
+        self.addCleanup(setattr, record, "terminal_clients", 0)
+        host.flush.stop()
+        host.dirty.clear()
+        return host, record
+
+    def test_attached_terminal_sees_idle_switch_with_same_effort(self):
+        host, record = self.attached_terminal_host()
+        effort = record.reasoning_effort
+        self.select("choice-b")
+        self.assertEqual(record.reasoning_effort, effort)
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["model"], "choice-b")
+
+    def test_attached_terminal_sees_switch_during_reply(self):
+        record = self.start()
+        host, attached = self.attached_terminal_host()
+        self.assertIs(attached, record)
+        self.select("choice-b")
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["pendingModel"], "choice-b")
+        host.dirty.clear()
+        self.complete(record)
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["model"], "choice-b")
+
     def test_background_done_preserves_both_session_selections(self):
         self.session_switch(return_before_done=False)
 
