@@ -272,7 +272,7 @@ class Subagents(QObject):
         gateway = getattr(self.controller, "gateway", None)
         if alias and gateway is not None:
             try:
-                route = select_route(gateway, alias)
+                route = select_route(gateway, alias, include_hidden=True)
             except ValueError:
                 pass
         self._publish_model_selection(composer_selection(route, alias, row.get("modelEffort", "off")))

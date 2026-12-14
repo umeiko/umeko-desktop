@@ -85,6 +85,68 @@ class CalendarTests(TestCase):
         self.assertEqual(due, stamp('2026-11-01T05:30:00+00:00'))
         self.assertEqual(schedule.next_after(due), stamp('2026-11-02T06:30:00+00:00'))
 
+    def test_daily_weekly_monthly_calendar_schedules_and_short_month_clamping(self):
+        now = stamp('2026-12-10T16:00:00+08:00')  # Thursday
+        daily = Schedule.from_dict({'frequency': 'daily', 'local_time': '8:00'},
+                                   now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(daily.zone, 'Asia/Shanghai')
+        self.assertEqual(daily.next_after(now), stamp('2026-12-11T08:00:00+08:00'))
+        self.assertEqual(daily.next_after(stamp('2026-12-10T07:59:59+08:00')),
+                         stamp('2026-12-10T08:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(daily.serialize()), daily)
+
+        weekly = Schedule.from_dict({'frequency': 'weekly', 'weekdays': ['fri', 'mon', 'mon'], 'local_time': '09:00'},
+                                    now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(weekly.weekdays, ('mon', 'fri'))
+        first_weekly = weekly.next_after(now)
+        self.assertEqual(first_weekly, stamp('2026-12-11T09:00:00+08:00'))
+        self.assertEqual(weekly.next_after(first_weekly), stamp('2026-12-14T09:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(weekly.serialize()), weekly)
+
+        monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 1, 'local_time': '08:00'},
+                                     now=now, system_zone='Asia/Shanghai')
+        jan_first = monthly.next_after(now)
+        self.assertEqual(jan_first, stamp('2027-01-01T08:00:00+08:00'))
+        self.assertEqual(monthly.next_after(jan_first), stamp('2027-02-01T08:00:00+08:00'))
+        self.assertEqual(monthly.next_after(stamp('2026-12-01T07:59:59+08:00')),
+                         stamp('2026-12-01T08:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(monthly.serialize()), monthly)
+
+        month_end = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 31, 'local_time': '08:00'},
+                                       now=now, system_zone='Asia/Shanghai')
+        feb_2026 = month_end.next_after(stamp('2026-01-31T08:00:00+08:00'))
+        self.assertEqual(feb_2026, stamp('2026-02-28T08:00:00+08:00'))
+        mar_2026 = month_end.next_after(feb_2026)
+        self.assertEqual(mar_2026, stamp('2026-03-31T08:00:00+08:00'))
+        self.assertEqual(month_end.next_after(mar_2026), stamp('2026-04-30T08:00:00+08:00'))
+        self.assertEqual(month_end.next_after(stamp('2028-01-31T08:00:00+08:00')),
+                         stamp('2028-02-29T08:00:00+08:00'))
+
+        delayed_monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 1,
+                                              'first_date': '2027-03-15', 'local_time': '08:00'},
+                                             now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(delayed_monthly.next_after(now), stamp('2027-04-01T08:00:00+08:00'))
+
+        dst_monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 8, 'local_time': '02:30',
+                                          'zone': 'America/New_York'}, now=stamp('2026-03-01T00:00:00+00:00'))
+        self.assertEqual(dst_monthly.next_after(stamp('2026-03-08T00:00:00+00:00')),
+                         stamp('2026-03-08T07:30:00+00:00'))
+
+        for bad in (
+            {'frequency': 'weekly', 'weekdays': [], 'local_time': '08:00'},
+            {'frequency': 'weekly', 'weekdays': ['funday'], 'local_time': '08:00'},
+            {'frequency': 'weekly', 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 0, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 32, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': True, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'local_time': '08:00'},
+            {'frequency': 'daily', 'day': 'tomorrow', 'local_time': '08:00'},
+            {'frequency': 'daily', 'day_of_month': 1, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 1, 'weekdays': ['mon'], 'local_time': '08:00'},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Schedule.from_dict(bad, now=now, system_zone='Asia/Shanghai')
+
 
 class ScheduledTasksTests(TestCase):
     due = stamp('2026-11-13T09:00:00+00:00')

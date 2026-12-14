@@ -1,6 +1,12 @@
 """Real PTY sharing, Unicode/VT output, chat grants and process cleanup."""
 import importlib.util, json, os, signal, subprocess, sys, tempfile, time, types, unittest
 from pathlib import Path
+
+if __package__:
+    from .process_fixture import ProcessDirectory
+else:
+    from process_fixture import ProcessDirectory
+
 ROOT=Path(__file__).resolve().parents[1];PACKAGE=ROOT/'umeko-plugins/terminal'
 sys.path.insert(0,str(ROOT/'plugin-runtime'));sys.path.insert(0,str(PACKAGE/'vendor'))
 from umeko_plugin_sdk import Context, PluginError
@@ -11,7 +17,7 @@ spec=importlib.util.spec_from_file_location(namespace.__name__+'.plugin',PACKAGE
 
 class TerminalTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.path=Path(self.temp.name);workspace=self.path/'中文工作区';workspace.mkdir()
+        self.temp=ProcessDirectory();self.addCleanup(self.temp.cleanup);self.path=Path(self.temp.name);workspace=self.path/'中文工作区';workspace.mkdir()
         self.a={'token':'chat-a','id':'session-a','workspace':str(workspace),'language':'zh'}
         self.b={'token':'chat-b','id':'session-b','workspace':str(workspace),'language':'en'}
         self.events=[];manifest,config,_=validate(PACKAGE);config['useShellProfile']=False

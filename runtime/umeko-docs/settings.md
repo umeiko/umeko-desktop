@@ -9,7 +9,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 - 可以用 `appearance.fonts` 查询字体，再用 `appearance.fontFamily` 的 `family` 切换。先用 `operations.list` 判断当前版本是否提供此项。
 - `appearance.sidebar`：`width` 为 200–480，`collapsed` 为布尔值。
 - `appearance.lineSpacing`：`spacing` 为 `compact`、`standard` 或 `relaxed`，立即调整聊天正文、列表和思考内容的行距。
-- `themes.select`：选择内置或自定义主题，见 themes.md。
+- `themes.select` 选择内置或自定义主题。用 `wallpaper.get`、`wallpaper.set` 和 `wallpaper.reset` 管理聊天背景。[主题与背景指引](themes.md)
 - `sessions.reasoning`：`value` 为 `off` 或目标模型实际支持的思考强度；`sessionId` 可指定会话，省略时使用当前调用会话。
 - `agent.defaultReasoning`：`value` 设置新桌面会话的默认思考强度，已有会话继续使用各自设置。模型映射中的自动思考能力设置仍通过 `models.mappings` 配置。
 
@@ -19,7 +19,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `coworkEnabled` | `false` | 在侧栏显示 Cowork，按角色管理不同目录的任务。 |
+| `coworkEnabled` | `true` | 在侧栏显示 Cowork，按角色管理不同目录的任务。已有的关闭设置会保留。 |
 | `remoteWorkspaceEnabled` | `false` | 显示远程工作区设置并启用远程工作区工具。连接和网络配置见 [远程环境](remote-environments.md)。 |
 | `subagentConcurrency` | `null` | 限制本机同时运行的子智能体数量。传正整数或 `null`（不限）。超额的新任务排队。 |
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
@@ -33,7 +33,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 输入框的 ↑ / ↓ 可回填当前聊天已发送的消息，并回到开始浏览前的草稿。
 
-Windows 图形兼容模式对应 `config.desktop.disableDxgiVblankThread`，默认关闭。请在设置中修改并从托盘退出后重开应用。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
+Windows 上 Umeko 在界面线程渲染 Qt Quick 窗口（`QSG_RENDER_LOOP=basic`）。排查图形问题时，可在启动 Umeko 前设置环境变量 `QSG_RENDER_LOOP=threaded` 换回 Qt 的渲染线程。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
 
 “设置 → Agent → Umeko Desktop”还提供“开机启动 Umeko”和“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
 
@@ -44,6 +44,46 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 ```json
 {"operation":"desktop.configure","arguments":{"config":{"composerSuggestions":false,"subagentConcurrency":3}}}
 ```
+
+### 本地能力管理
+
+在同一设置页选择资产目录，按能力包下载和校验 Cowork 及本地供应商所需的引擎、权重。Agent 可用 `localCapabilities.*` 操作。详见 [本地能力管理](local-capabilities.md)。
+
+### 任务完成提示音
+
+“设置 → Agent → Umeko Desktop”中的提示音是全局偏好。用 `umeko_desktop` 的 `settings.get` 读取 `config.desktop`，再用 `desktop.configure` 更新需要改动的字段。
+
+| 字段 | 默认值 | 可用值 |
+| --- | --- | --- |
+| `taskCompletionSoundEnabled` | `false` | `true` 开启，`false` 关闭。 |
+| `taskCompletionSound` | `"beep"` | `beep` 滴滴、`chime` 叮咚、`bell` 叮～、`smile` 笑容、`custom` 自定义。 |
+
+```json
+{"operation":"desktop.configure","arguments":{"config":{"taskCompletionSoundEnabled":true,"taskCompletionSound":"bell"}}}
+```
+
+更换自定义提示音时，将 Umeko 所在设备上的 WAV 或 MP3 绝对路径传给 `desktop.importCompletionSound`。音频需要可播放且时长不超过 10 秒。调用返回 `jobId`，用 `jobs.get` 的 `arguments.id` 查询。作业 `done` 后，Umeko 已保存本机副本并选中 `custom`。原有的启用开关保持原值，要开启时单独设置 `taskCompletionSoundEnabled`。作业 `failed` 时返回原因并保留原来的音频。若要在内置音效和已导入的自定义音效之间切换，用 `desktop.configure` 修改 `taskCompletionSound`。
+
+```json
+{"operation":"desktop.importCompletionSound","arguments":{"path":"C:/Users/me/Sounds/task-complete.wav"}}
+```
+
+### 桌面小宠物说话
+
+对应“设置 → Agent → 插件管理 → 桌面小宠物”。用 `widgets.call` 调用 `desktop-pet` 的 `status` 查看当前 `config`，调用 `configure` 局部更新。用返回的 `requestId` 通过 `widgets.result` 确认完成。
+
+| 字段 | 默认值 | 可用值 |
+| --- | --- | --- |
+| `speechSoundEnabled` | `false` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
+| `speechVoice` | `"fish"` | `fish` 轻快、`lumo` 正常。 |
+| `speechPitch` | `0` | 音高，整数 −12 到 +12，单位为半音。 |
+| `speechIntervalMs` | `95` | 说话间隔，整数 50 到 140 毫秒。数值越大越慢。 |
+
+```json
+{"operation":"widgets.call","arguments":{"id":"desktop-pet","method":"configure","arguments":{"speechSoundEnabled":true,"speechVoice":"fish","speechPitch":0,"speechIntervalMs":95}}}
+```
+
+完整 Widget 接口可通过 `widgets.docs` 查询，传入 `{"id":"desktop-pet"}`。
 
 ## Agent 内核运行设置
 

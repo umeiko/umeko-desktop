@@ -150,7 +150,7 @@ Rectangle {
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
             }
             ActionButton {
-                objectName: control.destination === "main" ? "draftVoiceSetup" : control.name("VoiceSettings")
+                objectName: control.destination === "main" ? "openVoiceSetup" : control.name("VoiceSettings")
                 text: control.setupLabel
                 primary: true
                 onClicked: {

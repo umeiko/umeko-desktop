@@ -7,6 +7,25 @@ def release(tag, identifier=1, **changes):
 
 
 class ReleaseRetentionTests(unittest.TestCase):
+    def test_retention_uses_the_verified_inventory_with_optional_assets(self):
+        current = release("v0.8.2", 2)
+        current["assets"] = [{"name": f"asset-{index}", "state": "uploaded", "digest": f"sha256:{index:064x}"}
+                             for index in range(18)]
+        verified = {asset["name"]: asset["digest"] for asset in current["assets"]}
+        rows = [release("v0.8.1", 1), current]
+        calls = []
+
+        self.assertEqual(prune_releases("umeiko/umeko-desktop", "v0.8.2", lambda _: rows,
+                                       lambda *args: calls.append(args), verified_assets=verified), ["v0.8.1"])
+        self.assertEqual(len(calls), 1)
+
+        calls.clear()
+        current["assets"][0]["digest"] = "sha256:changed"
+        with self.assertRaises(AssertionError):
+            prune_releases("umeiko/umeko-desktop", "v0.8.2", lambda _: rows, lambda *args: calls.append(args),
+                           verified_assets=verified)
+        self.assertEqual(calls, [])
+
     def test_milestone_with_optional_components_keeps_older_releases(self):
         current = {**release("v0.8.0", 2), "assets": [{}] * 23}
         rows = [release("v0.7.20"), current]

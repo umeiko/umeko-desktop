@@ -19,6 +19,7 @@ import { selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { networkProbeUrl, networkTestScript, outboundLabels, remoteForwardStatus, remoteOutbound, serverNetwork } from "./remote-network.mjs";
 import { prepareRemoteShellProcess } from "./remote-network-command.mjs";
+import { windowsSessionScript } from "./remote-windows-session.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(await readFile(join(here, "remote-exec-assets.json"), "utf8"));
@@ -289,20 +290,7 @@ function watchLocalForward(localPort, remotePort) {
 }
 
 function sshSessionScript(platform, port, marker) {
-  if (platform === "windows") return [
-    "$ErrorActionPreference = 'Stop'",
-    "$client = [Net.Sockets.TcpClient]::new('127.0.0.1', " + port + ")",
-    "try {",
-    "  $stream = $client.GetStream()",
-    "  $stdout = [Console]::OpenStandardOutput()",
-    "  $ready = [Text.Encoding]::ASCII.GetBytes('" + marker + "' + [char]10)",
-    "  $stdout.Write($ready, 0, $ready.Length)",
-    "  $stdout.Flush()",
-    "  $send = [Console]::OpenStandardInput().CopyToAsync($stream)",
-    "  $receive = $stream.CopyToAsync($stdout)",
-    "  [void][Threading.Tasks.Task]::WaitAny($send, $receive)",
-    "} finally { $client.Dispose() }",
-  ].join("\n");
+  if (platform === "windows") return windowsSessionScript(port, marker);
   const script = [
     'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit',
     'reader= writer= stopped=',

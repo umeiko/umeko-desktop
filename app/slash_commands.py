@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import time
 from pathlib import Path
 
@@ -10,6 +11,19 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 from pypinyin import lazy_pinyin
 
 from .skill_management import skill_command
+
+
+_DESCRIPTION_SPACING = re.compile(r'[\s\x00-\x1f\x7f-\x9f]+')
+_DESCRIPTION_LIMIT = 240
+
+
+def _menu_description(value):
+    if not isinstance(value, str):
+        return ''
+    text = _DESCRIPTION_SPACING.sub(' ', value).strip()
+    if len(text) <= _DESCRIPTION_LIMIT:
+        return text
+    return text[:_DESCRIPTION_LIMIT - 1].rstrip() + '…'
 
 
 class SlashCommands(QObject):
@@ -108,7 +122,10 @@ class SlashCommands(QObject):
                     path = Path(row['path'])
                     title = path.parent.name if path.name == 'SKILL.md' else row['name']
                     self._skills.append(dict(id=row['id'], group='技能', title=title, icon='skill',
-                        description=row['description'], descriptions=row.get('descriptions', {}), path=row['path'], scopeKey=row['scope']))
+                        description=_menu_description(row['description']),
+                        descriptions={lang: _menu_description(value)
+                                      for lang, value in row.get('descriptions', {}).items()},
+                        path=row['path'], scopeKey=row['scope']))
         else:
             self.b.toast.emit('无法读取技能列表 / Could not read Skills: ' + str(result.get('value', ''))[:200])
         self._publish()

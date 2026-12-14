@@ -60,7 +60,7 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
           res.writeHead(406,{'Content-Type':'application/json'});
           res.end(JSON.stringify({error:{message:'The multimodal content of text is incorrect'}}));return;
         }
-        if(!text.includes('manual followup') && !text.includes('late payload image') &&
+        if(!text.includes('manual followup') && !text.includes('late payload image') && !text.includes('Cowork text probe') &&
            !text.includes('read image through native tool') && !text.includes('blue square'))errors.push('Automatic observation missing');
         if(text.includes('late payload image'))assert.equal(body.fixture_marker,'extension preserved');
         if(body.messages.at(-1).role==='user' && text.includes('manual followup')) {
@@ -157,4 +157,29 @@ test('real Pi uses automatic observations, calls the desktop tool and bypasses i
   const failed=await command({type:'prompt',text:'force failure',images:[{type:'image',data:png,mimeType:'image/png'}]},true);
   assert.ok(failed.some(event=>event.type==='error' && event.message.includes('Fixture vision rejected')));
   assert.equal(requests.filter(body=>body.model==='text').length,primaryBefore,'A failed analysis must not silently continue without the image');
+
+  // A Coworker uses the same vision settings and model switch as ordinary chat.
+  await stop();start();
+  const cowork={allowedTools:['read','analyze_image'],skillPaths:[],subagents:[]};
+  const requestHasVisionTool=()=>requests.at(-1).tools?.some(tool=>tool.function.name==='analyze_image') ?? false;
+  await command({...initial,cowork});
+  const beforeCowork=calls;
+  await command({type:'prompt',text:'Describe the Cowork image',images:[{type:'image',data:png,mimeType:'image/png'}]});
+  assert.equal(calls,beforeCowork+1);
+  assert.equal(requestHasVisionTool(),true,'A text model receives the configured auxiliary tool');
+  await command({type:'new',model:'native'});
+  await command({type:'prompt',text:'Use native vision in Cowork',images:[{type:'image',data:png,mimeType:'image/png'}]});
+  assert.equal(calls,beforeCowork+1,'A native vision model does not use the helper');
+  assert.equal(requestHasVisionTool(),false);
+  await command({type:'new',model:'text'});
+  await command({type:'prompt',text:'Cowork text probe after switching back'});
+  assert.equal(requestHasVisionTool(),true,'The tool returns when switching to a text-only model');
+
+  for(const settings of [{...initial.auxiliaryVision,toolEnabled:false},{model:'',providerId:''}]) {
+    await stop();start();
+    await command({...initial,cowork,auxiliaryVision:settings});
+    await command({type:'prompt',text:'Cowork text probe with auxiliary tool unavailable'});
+    assert.equal(requestHasVisionTool(),false);
+  }
+  assert.deepEqual(errors,[]);
 });

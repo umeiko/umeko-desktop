@@ -2,6 +2,13 @@ import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { resolve } from 'node:path';
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
+const resourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
+
+export const restoredMcpToolsKey = Symbol.for('umeko:restored-mcp-tools');
+
+export function isMcpTool(name) {
+  return typeof name === 'string' && (name.startsWith('mcp__') || resourceTools.has(name));
+}
 
 export function mcpEntriesForTools(loaded, tools, registeredServers = new Map()) {
   const entries = loaded?.servers || [];

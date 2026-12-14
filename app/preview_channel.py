@@ -31,6 +31,9 @@ class PreviewChannel(QObject):
         self._cancel = threading.Event()
         self._plan = None
         self._manager = None
+        self._operation = None
+        # A release switch waiting for the update check to stop; holds remove_checkout.
+        self._release_requested = None
         self.progress.connect(self._progress)
         controller.jobDone.connect(self._finished)
         if getattr(sys, 'frozen', False) and self.cleanupPending:
@@ -48,6 +51,11 @@ class PreviewChannel(QObject):
     def busy(self): return self._busy
 
     @Property(bool, notify=changed)
+    def canSelectChannel(self):
+        return not self._busy or (self.channel == 'preview' and self._operation == 'check'
+                                  and self._release_requested is None)
+
+    @Property(bool, notify=changed)
     def cleanupPending(self): return bool(self._state.get('removeCheckoutPending'))
 
     @Property('QVariantMap', notify=changed)
@@ -55,8 +63,12 @@ class PreviewChannel(QObject):
 
     def _environment(self):
         qt = update_environment()
-        environment = {key: qt.value(key) for key in qt.keys()}
-        environment.update({key: value for key, value in npm_environment(self.controller.store.data.get('agent', {})).items()
+        # Windows variable names ignore case and Qt keeps the stored spelling, such
+        # as Explorer's "Path". Use one spelling per name, as os.environ does there,
+        # so lookups and updates below reach the inherited value.
+        name = str.upper if os.name == 'nt' else str
+        environment = {name(key): qt.value(key) for key in qt.keys()}
+        environment.update({name(key): value for key, value in npm_environment(self.controller.store.data.get('agent', {})).items()
                             if key.lower().startswith('npm_config_')})
         # Provider network settings are deliberately not global update settings.
         proxy = system_proxy('https://github.com/umeiko/umeko-desktop.git')
@@ -66,9 +78,10 @@ class PreviewChannel(QObject):
             environment['PATH'] = str(Path(node_executable()).parent) + os.pathsep + environment.get('PATH', '')
         return environment
 
-    def _start(self, operation):
+    def _start(self, operation, kind=None):
         if self._busy: return
         self._busy = True
+        self._operation = kind
         self._cancel.clear()
         self._status = {'state': 'working', 'message': '正在准备预览版操作…'}
         self.changed.emit()
@@ -95,19 +108,26 @@ class PreviewChannel(QObject):
 
     @Slot(object)
     def _progress(self, value):
-        if not self.controller._closing:
+        if not self.controller._closing and not (self._operation == 'check' and self._cancel.is_set()):
             self._status = dict(value)
             self.changed.emit()
 
     def _finished(self, name, result):
         if name != 'preview-channel': return
+        cancelled_check = self._operation == 'check' and self._cancel.is_set()
         self._busy = False
+        self._operation = None
+        requested, self._release_requested = self._release_requested, None
         if self.controller._closing: return
         self._status = result['value'] if result['ok'] else {'state': 'error', 'message': str(result['value'])}
+        if cancelled_check and self._status.get('state') != 'cancelled':
+            self._status = {'state': 'cancelled', 'message': '操作已取消'}
         self._state = channel_state(self.directory)
         if self._status.get('state') in ('available', 'current'):
             self._plan = dict(self._status)
         self.changed.emit()
+        if requested is not None and self.channel == 'preview':
+            self.switchToRelease(requested)
 
     @Slot()
     def preflight(self):
@@ -124,7 +144,7 @@ class PreviewChannel(QObject):
 
     @Slot()
     def checkUpdates(self):
-        if self.channel == 'preview': self._start(lambda manager: manager.check_update())
+        if self.channel == 'preview': self._start(lambda manager: manager.check_update(), 'check')
 
     @Slot()
     def applyUpdate(self):
@@ -134,6 +154,14 @@ class PreviewChannel(QObject):
 
     @Slot(bool)
     def switchToRelease(self, remove_checkout=False):
+        if not self.canSelectChannel: return
+        if self._busy:
+            # Only an update check can hand off to a waiting channel switch.
+            self._release_requested = bool(remove_checkout)
+            self._cancel.set()
+            self._status = {'state': 'working', 'message': '正在结束当前操作，随后切回正式版…'}
+            self.changed.emit()
+            return
         def operation(manager):
             try:
                 return manager.switch_to_release(remove_checkout=remove_checkout)
@@ -152,7 +180,12 @@ class PreviewChannel(QObject):
         self._start(operation)
 
     @Slot()
-    def cancel(self): self._cancel.set()
+    def cancel(self):
+        self._cancel.set()
+        if self._release_requested is not None:
+            self._release_requested = None
+            self._status = {'state': 'cancelled', 'message': '操作已取消'}
+            self.changed.emit()
 
     @Slot()
     def restart(self):
@@ -160,7 +193,7 @@ class PreviewChannel(QObject):
         try:
             self.controller.store.save()
             from .windows_job import detach_subprocess
-            detach_subprocess(start_channel(self.directory, self._state))
+            detach_subprocess(start_channel(self.directory, self._state, restart_parent_pid=os.getpid()))
         except OSError as error:
             self._status = {'state': 'error', 'message': '无法启动所选通道，当前应用保持运行。', 'detail': str(error)}
             self.changed.emit()

@@ -140,6 +140,10 @@ class ChatModel(QAbstractListModel):
 
     @Slot(int, result=int)
     def questionIndexForRow(self, row):
+        # A queued navigator update can run between detaching the old list
+        # and populating the new one, when the last visible row is -1.
+        if row < 0:
+            return -1
         base = self.snapshot.question_count if self.snapshot else 0
         if row < self.base_count:
             return self.snapshot.question_index(row)
@@ -843,14 +847,15 @@ class ChatModel(QAbstractListModel):
                     current["tools"] = [dict(tool) for tool in current["tools"]]
                     batch = []
                     for tool in current["tools"]:
-                        if tool.get("subagent"):
+                        child = tool.get("subagent")
+                        if child and not child.get("resumeCall"):
                             if batch:
                                 steps.append({"kind": "tools", "tools": batch})
                                 batch = []
                             if steps and steps[-1]["kind"] == "subagents":
-                                steps[-1]["agents"].append(dict(tool["subagent"]))
+                                steps[-1]["agents"].append(dict(child))
                             else:
-                                steps.append({"kind": "subagents", "agents": [dict(tool["subagent"])]})
+                                steps.append({"kind": "subagents", "agents": [dict(child)]})
                             continue
                         if (tool.get("name") in ("image_gen", "voice_gen") and tool.get("state") == "running"
                                 and tool.get("generationPending") is True and not tool.get("media")):

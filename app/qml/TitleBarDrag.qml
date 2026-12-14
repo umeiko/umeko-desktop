@@ -28,5 +28,5 @@ MouseArea {
         }
         targetWindow.startSystemMove()
     }
-    onDoubleClicked: targetWindow.visibility === Window.Maximized ? targetWindow.showNormal() : targetWindow.showMaximized()
+    onDoubleClicked: targetWindow.visibility === Window.Maximized || targetWindow.visibility === Window.FullScreen ? targetWindow.showNormal() : targetWindow.showMaximized()
 }

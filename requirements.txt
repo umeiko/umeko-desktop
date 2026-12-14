@@ -6,3 +6,5 @@ keyring==25.7.0; sys_platform != 'win32'
 dbus-next==0.2.3; sys_platform == 'linux'
 tzdata==2026.6
 prompt-toolkit==3.0.52
+pypdf==7.2.0
+Pillow==13.0.0

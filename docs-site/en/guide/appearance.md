@@ -12,6 +12,8 @@ Themes control colors. The main character supplies welcome art, avatars, reply i
 
 Sea-salt blue is a color theme that works with any main character. Open **Appearance → Themes → Main character** to select a built-in or import a character ZIP. Complete built-in main characters include Yanami, Komari, Kaju Nukumizu, Tiara Basori and Whale Girl. They are always kept, so you can switch back at any time.
 
+Lemon Yellow pairs a yellow palette and green accents with its own chat wallpaper. A custom wallpaper takes precedence. To restore the theme artwork, go to **Appearance → Chat wallpaper → Configure wallpaper**, choose **Restore defaults**, and apply.
+
 You can assign the four ordinary subagent appearance slots separately. Global agents choose a character during creation or editing; Kazuhiko Nukumizu is available as a subagent character. Desktop pets have independent appearance settings.
 
 [![Theme cards and the Main character entry](/images/themes-en.png)](/images/themes-en.png)
@@ -28,7 +30,7 @@ Copy the creation prompt in Appearance, or ask the agent:
 
 > Create and apply a pure-white theme with a muted green accent and readable text. Keep my current character.
 
-Themes are color-only JSON files. Importing applies a theme; the same ID updates it. Deleting the selected custom theme restores its base colors.
+Import a theme JSON to apply its colors. Importing the same ID updates the theme. A ZIP with the theme JSON and a wallpaper applies both together. You can also ask the agent to read the `themes` guide in `umeko_desktop` and change your chat wallpaper.
 
 ## Create character packs {#create-character-packs}
 

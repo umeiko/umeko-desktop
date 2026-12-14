@@ -59,7 +59,8 @@ def session_policy(backend, record):
     if record.file and Path(record.workspace).resolve() != Path(workspace):
         raise ValueError('The profile workspace changed; acquire a new external key')
     model = profile.get('model')
-    if not isinstance(model, str) or not model or not any(row.get('id') == model for row in backend.gateway.models()):
+    if not isinstance(model, str) or not model or not any(
+            row.get('id') == model for row in backend.gateway.models(include_hidden=True)):
         raise ValueError('The profile must name an existing desktop model')
     provider = profile.get('provider') or ''
     if not isinstance(provider, str):
@@ -117,7 +118,7 @@ def set_profile_model(backend, plugin, profile, model='', provider='', reasoning
     if not isinstance(model, str):
         raise ValueError('请选择已配置的桌面模型别名')
     alias = model or target.get('model')
-    if not alias or not any(row.get('id') == alias for row in backend.gateway.models()):
+    if not alias or not any(row.get('id') == alias for row in backend.gateway.models(include_hidden=alias == target.get('model'))):
         raise ValueError('请选择已配置的桌面模型别名')
     if not isinstance(provider, str) or provider and backend.gateway.provider(provider) is None:
         raise ValueError('供应商 ID 不存在')

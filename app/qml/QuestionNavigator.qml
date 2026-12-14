@@ -6,6 +6,7 @@ Item {
     objectName: "questionNavigator"
     property var view
     property var messageModel: backend.messageModel
+    property string side: "left"
     property int questionCount: root.messageModel.questionCount
     property int questionRevision: 0
     property int selectedQuestion: -1
@@ -68,10 +69,14 @@ Item {
         reveal(y, index)
         jump(index)
     }
-    onViewChanged: { selectedQuestion = -1; dismiss() }
+    onViewChanged: { selectedQuestion = -1; dismiss(); Qt.callLater(updateActive) }
     onEnabledChanged: if (!enabled) dismiss()
-    onVisibleChanged: if (!visible) { selectedQuestion = -1; dismiss() }
-    Connections { target: root.messageModel; function onQuestionsChanged() { root.questionRevision++; if (!root.questionCount) root.dismiss(); else if (root.expanded) root.updateActive() } }
+    onVisibleChanged: {
+        if (!visible) { selectedQuestion = -1; dismiss() }
+        else Qt.callLater(updateActive)
+    }
+    onQuestionCountChanged: if (visible) Qt.callLater(updateActive)
+    Connections { target: root.messageModel; function onQuestionsChanged() { root.questionRevision++; if (!root.questionCount) root.dismiss(); else if (root.visible) root.updateActive() } }
 
     TapHandler { onTapped: root.navigateAt(point.position.y) }
     HoverHandler {
@@ -89,7 +94,7 @@ Item {
         target: root.view && root.view.visible ? root.view : null
         function onBrowsingStarted() { root.selectedQuestion = -1 }
         function onRestoringChanged() { if (!root.view.restoring) root.updateActive() }
-        function onContentYChanged() { if (root.expanded && !activeTimer.running) activeTimer.start() }
+        function onContentYChanged() { if (root.visible && !activeTimer.running) activeTimer.start() }
     }
     Connections { target: backend; function onViewChanged() { root.selectedQuestion = -1; root.dismiss() } }
 
@@ -98,29 +103,31 @@ Item {
         objectName: "questionNavigatorRail"
         anchors.centerIn: parent
         width: 12; height: Math.min(root.height - 16, Math.max(30, Math.min(32, root.questionCount) * 7))
-        opacity: root.expanded || edgeHover.hovered ? 1 : 0
+        opacity: root.expanded || edgeHover.hovered ? 1 : 0.85
         Behavior on opacity { NumberAnimation { duration: 100 } }
         Repeater {
-            model: rail.opacity > 0 ? Math.min(32, root.questionCount) : 0
+            model: root.visible ? Math.min(32, root.questionCount) : 0
             Rectangle {
                 required property int index
-                width: 5; height: 2; radius: 1; color: Theme.line
+                width: 6; height: 2; radius: 1
+                color: Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, root.expanded || edgeHover.hovered ? 0.30 : 0.22)
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: index * (rail.height - height) / Math.max(1, Math.min(32, root.questionCount) - 1)
             }
         }
         Rectangle {
             objectName: "questionNavigatorIndicator"
-            width: 11; height: 3; radius: 1.5; color: Theme.accent
+            width: 12; height: 3; radius: 1.5; color: Theme.accent
+            anchors.horizontalCenter: parent.horizontalCenter
             y: Math.max(0, root.activeQuestion) * (rail.height - height) / Math.max(1, root.questionCount - 1)
         }
     }
     Popup {
         id: panel
         objectName: "questionNavigatorPanel"
-        x: -width - 2
+        x: root.side === "left" ? root.width + 2 : -width - 2
         y: Math.max(6, Math.min(root.height - height - 6, root.openY - height / 2))
-        width: Math.min(360, root.parent.width - 52)
+        width: Math.min(360, Math.max(160, root.parent.width - 52))
         readonly property int visibleRows: Math.max(1, Math.floor((Math.min(360, root.height - 12) - 16) / root.rowHeight))
         height: Math.min(root.questionCount, visibleRows) * root.rowHeight + 16
         padding: 8; margins: 8; focus: false

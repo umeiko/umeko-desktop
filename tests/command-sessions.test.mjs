@@ -86,3 +86,25 @@ test("a completed long command supplies its beginning and end without a session"
     await rm(jobs.directory, { recursive: true, force: true });
   }
 });
+
+test("stopping a session turn kills foreground commands but keeps background jobs running", async () => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("keep-bg");
+  try {
+    const bg = await jobs.start({ command: "sleep 30", cwd: process.cwd(), background: true });
+    const fg = await jobs.start({ command: "sleep 30", cwd: process.cwd(), background: false });
+    assert.equal(jobs.status(bg.id).status, "running");
+    assert.equal(jobs.status(fg.id).status, "running");
+
+    await adapter.stop("keep-bg", { includeBackground: false });
+
+    assert.equal(jobs.status(fg.id).status, "killed");
+    assert.equal(jobs.status(bg.id).status, "running");
+
+    await jobs.stopBackground(bg.id);
+    assert.equal(jobs.status(bg.id).status, "killed");
+  } finally {
+    await adapter.disposeAll();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});

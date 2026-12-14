@@ -77,7 +77,7 @@ class ProviderCardActionTests(unittest.TestCase):
         self.secrets = self.manager._secrets(self.provider_id)
         self.secrets.set("session", {"access_token": SECRET})
         self.manager._package = lambda _record: (self.path, ({
-            "entrypoint": "fixture.py:create_provider", "auth": {"fields": []},
+            "id": "fixture", "entrypoint": "fixture.py:create_provider", "auth": {"fields": []},
         }, {}, {"type": "object"}))
         self.manager._config_path = lambda _id: self.path / "config.json"
         self.notices = []

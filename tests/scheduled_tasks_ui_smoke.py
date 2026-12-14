@@ -348,11 +348,15 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         click('scheduledTaskRunNow')
         retained_runs = complete_runs(1)
         manager.closePage()
+        until(lambda: find('scheduledTasksWidget') is None, 'Timer page did not close')
         bus.handle('delete', {'id':removed})
         database = manager.root / 'state/scheduled-tasks/application/schedules.sqlite3'
         def orphan_paused():
-            with sqlite3.connect(database) as db:
+            db = sqlite3.connect(database)
+            try:
                 return db.execute('SELECT enabled,next_at FROM schedules WHERE id=?', (shared_id,)).fetchone() == (0,None)
+            finally:
+                db.close()
         until(orphan_paused, 'Deleting target with the page closed did not pause its timer')
         backend.newSession()
         assert manager.openPage('scheduled-tasks')
@@ -384,6 +388,60 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
               and find('scheduledTasksWidget').property('tasks') is not None, 'Original timer page missing')
         panel = find('scheduledTasksWidget')
         until(lambda: not panel.property('pending') and values('tasks') is not None and len(values('tasks'))==3, 'Original private timers missing')
+        # Calendar recurrence UI & direct tool checks (monthly 1st 08:00, weekly Mon/Fri, daily).
+        click('scheduledNewOrBack')
+        until(lambda: not panel.property('hostRequest'), 'Monthly editor metadata missing')
+        find('scheduledTaskName').setProperty('text', '【演示】每月1号早报' if language == 'zh' else '[Demo] Monthly 1st digest')
+        find('scheduledTaskPrompt').setProperty('text', '【演示】汇总月度进展。' if language == 'zh' else '[Demo] Summarize monthly progress.')
+        find('scheduledTaskFrequency').setProperty('currentIndex', 4)
+        find('scheduledTaskMonthDay').setProperty('currentIndex', 0)
+        find('scheduledTaskTime').setProperty('text', '25:99')
+        assert not find('scheduledTaskSave').property('enabled')
+        find('scheduledTaskTime').setProperty('text', '08:00')
+        find('scheduledTaskEnabled').setProperty('checked', True)
+        assert find('scheduledTaskSave').property('enabled')
+        screenshot('monthly-editor')
+        click('scheduledTaskSave')
+        until(lambda: panel.property('page') == 'list' and not panel.property('pending'), 'Monthly save failed')
+        monthly_task = next(t for t in values('tasks') if t['schedule'].get('frequency') == 'monthly')
+        assert monthly_task['schedule']['day_of_month'] == 1
+        assert monthly_task['schedule']['zone'] == system_zone
+        assert ('每月 1 号 08:00' if language == 'zh' else 'Monthly day 1 at 08:00') in find('scheduledTaskNext_' + monthly_task['id']).property('text')
+
+        click('scheduledNewOrBack')
+        until(lambda: not panel.property('hostRequest'), 'Weekly editor metadata missing')
+        find('scheduledTaskName').setProperty('text', '【演示】每周一五例会' if language == 'zh' else '[Demo] Mon/Fri sync')
+        find('scheduledTaskPrompt').setProperty('text', '【演示】准备例会要点。' if language == 'zh' else '[Demo] Prepare sync notes.')
+        find('scheduledTaskFrequency').setProperty('currentIndex', 3)
+        for day_key in list(values('selectedWeekdays')):
+            click('scheduledTaskWeekday_' + day_key)
+        assert not find('scheduledTaskSave').property('enabled')
+        click('scheduledTaskWeekday_mon')
+        click('scheduledTaskWeekday_fri')
+        find('scheduledTaskTime').setProperty('text', '09:00')
+        find('scheduledTaskEnabled').setProperty('checked', True)
+        assert find('scheduledTaskSave').property('enabled')
+        screenshot('weekly-editor')
+        click('scheduledTaskSave')
+        until(lambda: panel.property('page') == 'list' and not panel.property('pending'), 'Weekly save failed')
+        weekly_task = next(t for t in values('tasks') if t['schedule'].get('frequency') == 'weekly')
+        assert weekly_task['schedule']['weekdays'] == ['mon', 'fri']
+        assert weekly_task['schedule']['zone'] == system_zone
+        weekly_next = find('scheduledTaskNext_' + weekly_task['id']).property('text')
+        assert ('每周一、五 09:00' if language == 'zh' else 'Weekly Mon, Fri at 09:00') in weekly_next, weekly_next
+        screenshot('calendar-list')
+
+        assert agent('delete', {'task_id': weekly_task['id']})['ok']
+        daily_reply = agent('create', {'name': '【演示】每日早8点' if language == 'zh' else '[Demo] Daily 08:00',
+            'message': 'Daily check', 'enabled': True, 'schedule': {'frequency': 'daily', 'local_time': '08:00'}})
+        assert daily_reply['ok'] and daily_reply['result']['time_zone'] == system_zone, daily_reply
+        daily_id = daily_reply['result']['task_id']
+        until(lambda: any(t['id'] == daily_id for t in values('tasks')), 'Daily timer did not appear')
+        assert ('每天 08:00' if language == 'zh' else 'Daily at 08:00') in find('scheduledTaskNext_' + daily_id).property('text')
+        assert agent('delete', {'task_id': daily_id})['ok']
+        assert agent('delete', {'task_id': monthly_task['id']})['ok']
+        until(lambda: len(values('tasks')) == 3, 'Calendar test timers were not cleaned up')
+
         click('scheduledTaskEdit_' + inactive['id'])
         backend.setFontScale(2.0)
         window.setWidth(window.minimumWidth())

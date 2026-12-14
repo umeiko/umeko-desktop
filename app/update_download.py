@@ -10,6 +10,10 @@ import urllib.parse
 import urllib.request
 
 
+from .project_info import VERSION
+from .update_channel import normalize_custom_channel_url, resolve_custom_download_url, url_origin
+
+
 def platform_target(system=None, architecture=None):
     system = system or platform.system()
     architecture = (architecture or platform.machine()).lower()
@@ -18,10 +22,41 @@ def platform_target(system=None, architecture=None):
     return family+'-'+arch if family and arch else ''
 
 
-def select_asset(data, project_url, target, native=False, minimal=False):
-    tag = str(data.get('tag_name', ''))
+def select_asset(data, project_url, target, native=False, minimal=False, custom_channel_url=''):
+    tag = str(data.get('tag_name') or data.get('version') or '')
     version = tag.removeprefix('v').removesuffix('-minimal')
-    if not target or not re.fullmatch(r'\d+\.\d+\.\d+', version): return {}
+    if not target: return {}
+    if custom_channel_url:
+        extension = '.tar.gz' if target.startswith('linux-') else '.zip'
+        matches = []
+        for asset in data.get('assets') or []:
+            if not isinstance(asset, dict): continue
+            name = str(asset.get('name', ''))
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', name): continue
+            asset_platform = str(asset.get('platform', ''))
+            asset_version = str(asset.get('version') or version).removeprefix('v').removesuffix('-minimal')
+            if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', asset_version): continue
+            platform_ok = (asset_platform == target)
+            if not platform_ok:
+                pattern = (re.escape('Umeko-' + asset_version + '-' + target) +
+                           r'(?:-[a-f0-9]{7,40})?' + re.escape(extension))
+                platform_ok = bool(re.fullmatch(pattern, name))
+            if not platform_ok: continue
+            raw_url = str(asset.get('browser_download_url') or asset.get('url') or '')
+            resolved_url = resolve_custom_download_url(raw_url, custom_channel_url)
+            digest = str(asset.get('digest') or '')
+            if not digest and re.fullmatch(r'[a-fA-F0-9]{64}', str(asset.get('sha256') or '')):
+                digest = 'sha256:' + str(asset['sha256']).lower()
+            size = asset.get('size', 0)
+            if (resolved_url and re.fullmatch(r'sha256:[a-fA-F0-9]{64}', digest)
+                    and type(size) is int and 0 < size <= 2*1024**3):
+                matches.append({
+                    'name': name, 'url': resolved_url, 'sha256': digest[7:].lower(),
+                    'size': size, 'version': 'v' + asset_version,
+                    'customChannelUrl': custom_channel_url,
+                })
+        return matches[0] if len(matches) == 1 else {}
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version): return {}
     extension = '.tar.gz' if target.startswith('linux-') else '.zip'
     pattern = (re.escape('UmekoCpp-v'+version+('-minimal' if minimal else '')+'-'+target+extension)
                if native else re.escape('Umeko-'+version+'-'+target+'-')+r'[a-f0-9]{7,40}'+re.escape(extension))
@@ -38,7 +73,7 @@ def select_asset(data, project_url, target, native=False, minimal=False):
     return matches[0] if len(matches) == 1 else {}
 
 
-def download_asset(asset, directory, progress, cancelled):
+def download_asset(asset, directory, progress, cancelled, *, custom_channel_url=''):
     # Same engine / resume format as C++; this function runs in controller._job.
     import json
     import subprocess
@@ -51,10 +86,26 @@ def download_asset(asset, directory, progress, cancelled):
     name = asset['name']
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', name):
         raise ValueError('更新包文件名无效')
-    url = urllib.parse.urlsplit(asset['url'])
-    match = re.fullmatch(r'/umeiko/(umeko-desktop(?:-cpp)?)/releases/download/([^/]+)/[^/]+', url.path)
-    if url.scheme != 'https' or url.netloc != 'github.com' or not match:
-        raise ValueError('更新包下载地址无效')
+    custom_url = custom_channel_url or str(asset.get('customChannelUrl') or '')
+    if custom_url:
+        _, _, allowed_origin = normalize_custom_channel_url(custom_url)
+        resolved = resolve_custom_download_url(asset['url'], custom_url)
+        if not resolved or url_origin(resolved) != allowed_origin:
+            raise ValueError('第三方更新包下载地址无效')
+        repo_name = 'umeko-desktop'
+        version_tag = str(asset.get('version') or 'custom')
+        job_extra = {
+            'allowedOrigin': allowed_origin,
+            'headers': {'X-Umeko-Version': VERSION, 'X-Umeko-Platform': platform_target()},
+        }
+    else:
+        url = urllib.parse.urlsplit(asset['url'])
+        match = re.fullmatch(r'/umeiko/(umeko-desktop(?:-cpp)?)/releases/download/([^/]+)/[^/]+', url.path)
+        if url.scheme != 'https' or url.netloc != 'github.com' or not match:
+            raise ValueError('更新包下载地址无效')
+        repo_name = match[1]
+        version_tag = urllib.parse.unquote(match[2])
+        job_extra = {}
     if cancelled(): raise InterruptedError('下载已暂停，进度已保存')
     proxy = system_proxy(asset['url'])
     from .update import update_environment
@@ -62,8 +113,9 @@ def download_asset(asset, directory, progress, cancelled):
     environment = {key:qt_environment.value(key) for key in qt_environment.keys()}
     environment['UMEKO_UPDATE_PROXY'] = proxy
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
-    job = dict(repo=match[1], version=urllib.parse.unquote(match[2]), cache=str(directory),
-               asset=dict(name=name, url=asset['url'], bytes=asset['size'], sha256=asset['sha256']))
+    job = dict(repo=repo_name, version=version_tag, cache=str(directory),
+               asset=dict(name=name, url=asset['url'], bytes=asset['size'], sha256=asset['sha256']),
+               **job_extra)
     with tempfile.TemporaryDirectory(prefix='umeko-download-job-') as temp:
         job_file = Path(temp)/'job.json'
         job_file.write_text(json.dumps(job), encoding='utf-8'); job_file.chmod(0o600)

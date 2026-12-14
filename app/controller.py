@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import urllib.request
 import uuid
 from collections import deque
@@ -34,6 +35,7 @@ from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
+from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
@@ -49,6 +51,7 @@ from .pi_management import PiManagement
 from .message_attachments import split_attachments
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
+from .theme_packages import prepare_theme_package
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .document_preview import DocumentPreview
@@ -80,10 +83,12 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    workspaceChanged = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
     desktopSettingsChanged = Signal()
+    taskCompletionSoundChanged = Signal()
     dataDirectoryPicked = Signal(str)
     remoteEnvironmentsChanged = Signal()
     remoteHostsChanged = Signal()
@@ -124,12 +129,110 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property(QObject, constant=True)
+    def localCapabilities(self):
+        return self._local_capabilities
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @Property('QVariantMap', notify=taskCompletionSoundChanged)
+    def taskCompletionSoundState(self):
+        value = self.store.data['desktop']['taskCompletionSoundFile']
+        sound = self._task_completion_sound
+        return {'name': Path(value).name, 'selecting': sound.selecting or self._completion_sound_importing,
+                'error': sound.error}
+
+    @Slot(QUrl)
+    def selectTaskCompletionSound(self, url):
+        if url.isLocalFile() and not self.taskCompletionSoundState['selecting']:
+            self.start_completion_sound_import(url)
+
+    def start_completion_sound_import(self, url, completed=None):
+        if self.taskCompletionSoundState['selecting']:
+            raise ValueError('已有提示音正在导入。')
+        self._completion_sound_import_callback = completed
+        self._task_completion_sound.select(url.toString())
+
+    def _completion_sound_changed(self):
+        if self._task_completion_sound.error and self._completion_sound_import_callback is not None:
+            self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _complete_completion_sound_import(self):
+        completed = self._completion_sound_import_callback
+        self._completion_sound_import_callback = None
+        if completed is not None:
+            completed(self.taskCompletionSoundState)
+
+    def _import_completion_sound(self, source):
+        source = Path(source)
+        folder = self.store.directory / 'task-completion-sound'
+        self._completion_sound_importing = True
+        self.taskCompletionSoundChanged.emit()
+
+        def copy_clip():
+            folder.mkdir(parents=True, exist_ok=True)
+            staging = TemporaryDirectory(prefix='import-', dir=folder, ignore_cleanup_errors=True)
+            shutil.copyfile(source, Path(staging.name) / source.name)
+            return staging, source.name
+
+        self._job('import-completion-sound', copy_clip)
+
+    def _finish_completion_sound_import(self, result):
+        self._completion_sound_importing = False
+        sound = self._task_completion_sound
+        if not result['ok']:
+            sound.error = '无法保存提示音。'
+            self._complete_completion_sound_import()
+            self.taskCompletionSoundChanged.emit()
+            return
+        staging, name = result['value']
+        folder = Path(staging.name).parent
+        relative = f'{uuid.uuid4().hex}/{name}'
+        target = folder / relative
+        old = self.store.data['desktop']['taskCompletionSoundFile']
+        try:
+            Path(staging.name).rename(target.parent)
+            if not self._save_desktop_settings({'taskCompletionSound': 'custom', 'taskCompletionSoundFile': relative}):
+                target.unlink(missing_ok=True)
+                target.parent.rmdir()
+                sound.error = '无法保存提示音。'
+            elif old:
+                previous = folder / old
+                try:
+                    previous.unlink(missing_ok=True)
+                    previous.parent.rmdir()
+                except OSError:
+                    pass  # The new clip is already saved.
+        except OSError:
+            sound.error = '无法保存提示音。'
+        finally:
+            staging.cleanup()
+        self._complete_completion_sound_import()
+        self.taskCompletionSoundChanged.emit()
+
+    def _play_desktop_completion_sound(self, *, preview=False):
+        settings = self.store.data['desktop']
+        if not (preview or settings['taskCompletionSoundEnabled']):
+            return
+        preset = settings['taskCompletionSound']
+        if preset == 'custom':
+            relative = settings['taskCompletionSoundFile']
+            if not relative:
+                return
+            path = self.store.directory / 'task-completion-sound' / relative
+        else:
+            path = self.root / 'app/qml/sounds' / (preset + '.wav')
+        self._task_completion_sound.play(str(path), restart=preview)
+
+    @Slot()
+    def previewTaskCompletionSound(self):
+        self._play_desktop_completion_sound(preview=True)
 
     @Property(bool, constant=True)
     def packagedCliAvailable(self):
@@ -319,6 +422,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # small views. A local switch only emits its own section's notification.
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
+        self.changed.connect(self.workspaceChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -341,7 +445,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._viewport_save.setInterval(800)
         self._viewport_save.timeout.connect(self.store.save)
         self.adapter = load_adapter(self.store.directory)
+        from .local_capabilities import LocalCapabilities
+        self._local_capabilities = LocalCapabilities(self)
         self._provider_plugins = ProviderPlugins(self)
+        self._local_capabilities.connect_providers(self._provider_plugins)
+        self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
+        self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
         self.private_token = secrets.token_urlsafe(40)
@@ -362,6 +471,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
+        from .completion_sound import CompletionSound
+        self._task_completion_sound = CompletionSound(self)
+        self._completion_sound_importing = False
+        self._completion_sound_import_callback = None
+        self._task_completion_sound.changed.connect(self._completion_sound_changed)
+        self._task_completion_sound.selected.connect(self._import_completion_sound)
+        self.desktopSettingsChanged.connect(self.taskCompletionSoundChanged)
         from .controller_tasks import TaskRecords
         self._task_records = TaskRecords(self)
         self._pool.touch(self._view, current=True)
@@ -381,6 +497,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pi_warmup.setInterval(350)
         self._pi_warmup.timeout.connect(self._warm_active_pi)
         self._last_sidebar_rows = None
+        self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
@@ -422,8 +539,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._collapsed_projects = set()
         self._show_archived = False
         for session in self._sessions:
-            if session.get("workspace") and not session.get("cowork"):
-                self._ensure_project(session["workspace"])
+            if not isinstance(session, dict):
+                continue
+            workspace = session.get("workspace")
+            if isinstance(workspace, str) and workspace and not session.get("cowork"):
+                self._ensure_project(workspace)
         self._kernel_busy = False
         self._last_send_error = ""
         self._latest = ""
@@ -548,7 +668,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             voice.cancel()
         self.viewAboutToChange.emit()
         previous_approval = self._dangerous_allowed(self._view)
-        previous_configuration = {key: self.store.data.get(key) for key in ("workspace", "activeProject", "selectedProvider", "selectedModel", "selectedModelGroup")}
+        settings = self.store.data
+        model_keys = ("selectedProvider", "selectedModel", "selectedModelGroup")
+        previous_model = tuple(settings.get(key) for key in model_keys)
+        previous_workspace = (settings["workspace"], settings["activeProject"])
+        previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
         record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
@@ -558,7 +682,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
-        if not record.cowork:
+        # The Cowork landing page has no instance or folder. Visiting it
+        # must not clear the active coding project (or persist an empty one).
+        if not self._cowork.active:
             if record.workspace:
                 project = self._ensure_project(record.workspace, reopen=True)
                 self.store.data.update(workspace=project["path"], activeProject=project["id"])
@@ -568,7 +694,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Keep a valid historical selection; otherwise use the current selection.
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
                      if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                     for m in p["models"]]
+                     for m in p["models"] if m.get("hidden") is not True]
         if self.modelGroupReady:
             available.append(GROUP_SELECTION)
         historical = record.pending_selection or (record.provider, record.model)
@@ -586,13 +712,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery.sync_active()
         self._mark_read(record)
         self._viewport_save.start()
-        # Rebinding every hidden settings page is expensive. Session-specific
-        # signals below update the chat; refresh settings only when they changed.
-        if (previous.cowork or record.cowork) and (previous.workspace, previous.cowork) != (record.workspace, record.cowork):
-            previous_configuration["workspace"] = None
         self._cowork.view_changed(previous)
-        if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
+        # Switching between existing projects only changes the active workspace.
+        workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
+        projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
+        model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
+        cowork_changed = previous.cowork != record.cowork or (
+            record.cowork and previous.workspace != record.workspace)
+        if (model_changed or projects_changed
+                or (workspace_changed and (not record.id or not record.workspace))
+                or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
+        elif workspace_changed or cowork_changed:
+            self.workspaceChanged.emit()
         self.chatChanged.emit()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
@@ -613,12 +745,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
-        if self._view.cowork:
+        if self._cowork.active:
             self._cowork.refresh_rows()
             return
         rows = self._project_rows()
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
+            self._project_model.update(rows)
             self.sidebarChanged.emit()
 
     @Property(QObject, notify=messageModelChanged)
@@ -1033,6 +1166,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    @Slot(str, bool, int, result=str)
+    def renderMarkdownHtml(self, text, dark, base_px):
+        from . import native_core
+        html = native_core.render_markdown_html(text, bool(dark), int(base_px))
+        return html or ""
+
     @Slot(str, bool)
     def openChatboxPath(self, raw, reveal):
         path = Path(raw)
@@ -1040,14 +1179,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("文件已移动或不存在")
             return
         try:
-            if reveal and path.is_file() and sys.platform == "win32":
-                subprocess.Popen(["explorer.exe", "/select,", str(path)], creationflags=CREATE_NO_WINDOW)
-            elif reveal and path.is_file() and sys.platform == "darwin":
-                subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+            if reveal and path.is_file():
+                from .plugin_file_actions import reveal_file
+                opened = reveal_file(path)
             else:
-                target = path.parent if reveal and path.is_file() else path
-                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
-                    self.toast.emit("无法打开，请检查文件关联")
+                opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            if not opened:
+                self.toast.emit("无法打开，请检查文件关联")
         except OSError:
             self.toast.emit("无法打开文件或文件夹")
 
@@ -1131,19 +1269,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=chatChanged)
     def sessions(self):
-        return [{"id": s["id"], "title": s["title"]} for s in self._sessions]
+        return [{"id": s["id"], "title": s.get("title", "")} for s in self._sessions if isinstance(s, dict) and s.get("id")]
 
     def _ensure_project(self, path, reopen=False):
-        resolved = str(Path(path).expanduser().resolve())
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path or "\0" in path:
+            return None
+        try:
+            resolved = str(Path(path).expanduser().resolve())
+        except (OSError, ValueError, RuntimeError):
+            resolved = path
         key = os.path.normcase(resolved)
         self._project_workspace_keys[path] = key
         self._project_workspace_keys[resolved] = key
-        project_id = hashlib.sha256(key.encode()).hexdigest()[:16]
+        project_id = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16]
         if project_id in self.store.data["removedProjects"]:
             if not reopen:
                 return None
             self.store.data["removedProjects"].remove(project_id)
-        project = next((p for p in self.store.data["projects"] if os.path.normcase(p["path"]) == key), None)
+        project = next(
+            (p for p in self.store.data["projects"]
+             if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.normcase(p["path"]) == key),
+            None,
+        )
         if not project:
             project = {"id": project_id, "name": Path(resolved).name or resolved, "path": resolved}
             self.store.data["projects"].append(project)
@@ -1151,16 +1300,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=sidebarChanged)
     def projectRows(self):
-        # QML reads this from the list model and highlight bindings. A read
+        # QML reads this from the selection and drag bindings. A read
         # must not repeat filesystem canonicalization or rebuild the catalog.
-        if self._last_sidebar_rows is None:
-            self._last_sidebar_rows = self._project_rows()
+        self._ensure_project_rows()
         return self._last_sidebar_rows
 
+    def _ensure_project_rows(self):
+        if self._last_sidebar_rows is None:
+            self._last_sidebar_rows = self._project_rows()
+            self._project_model.update(self._last_sidebar_rows)
+
+    @Property(QObject, constant=True)
+    def projectModel(self):
+        self._ensure_project_rows()
+        return self._project_model
+
     def _project_workspace_key(self, path):
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path:
+            return ''
         key = self._project_workspace_keys.get(path)
         if key is None:
-            key = os.path.normcase(str(Path(path).expanduser().resolve()))
+            try:
+                resolved = str(Path(path).expanduser().resolve())
+            except (OSError, ValueError, RuntimeError):
+                resolved = path
+            key = os.path.normcase(resolved)
             if len(self._project_workspace_keys) >= 1024:
                 self._project_workspace_keys.clear()
             self._project_workspace_keys[path] = key
@@ -1168,21 +1334,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _project_rows(self):
         rows, grouped = [], set()
-        metadata = self.store.data["sessionMeta"]
+        raw_metadata = self.store.data.get("sessionMeta")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         visible_sessions = []
         by_workspace = {}
-        projects_by_key = {os.path.normcase(p['path']): p for p in self.store.data['projects']}
+        valid_projects = [p for p in self.store.data.get("projects", []) if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]]
+        projects_by_key = {os.path.normcase(p['path']): p for p in valid_projects}
         for session in self._sessions:
+            if not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"]:
+                continue
             if session.get("cowork"):
                 continue
             workspace = session.get("workspace", "")
-            if workspace:
+            if isinstance(workspace, str) and workspace:
                 key = self._project_workspace_key(workspace)
             else:
+                workspace = ''
                 key = ''
-            meta = metadata.get(session["id"], {})
+            raw_meta = metadata.get(session["id"])
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
             project = projects_by_key.get(key, {})
-            removed = bool(key and hashlib.sha256(key.encode()).hexdigest()[:16] in self.store.data['removedProjects'])
+            removed = bool(key and hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16] in self.store.data['removedProjects'])
             archived = bool(meta.get('archived') or project.get('archived') or removed)
             if archived == self._show_archived:
                 item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', '')}
@@ -1190,9 +1362,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if workspace:
                     by_workspace.setdefault(key, []).append(item)
         visible_sessions.sort(key=lambda s: not s["pinned"])
+        def _sidebar_order(session_id):
+            entry = metadata.get(session_id)
+            order = entry.get("sidebarOrder", -1) if isinstance(entry, dict) else -1
+            return order if type(order) in (int, float) else -1
         for children in by_workspace.values():
-            children.sort(key=lambda s: not s["pinned"])
-        for project in sorted(self.store.data["projects"], key=lambda p: not p.get("pinned", False)):
+            # Unranked (including newly created) sessions retain catalog order
+            # above manually ordered peers within their pin group.
+            children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
+        for project in sorted(valid_projects, key=lambda p: not p.get("pinned", False)):
             if project.get('archived') and not self._show_archived:
                 continue
             children = by_workspace.get(os.path.normcase(project["path"]), [])
@@ -1372,6 +1550,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def attachments(self):
         return [{k: v for k, v in item.items() if k not in ("data",)} for item in self._view.attachments]
 
+    @Slot(str, str, str, bool, result=bool)
+    def reorderProjectSession(self, project_id, session_id, target_id, after):
+        if not project_id or self._show_archived or session_id == target_id:
+            return False
+        siblings = [row for row in self.projectRows
+                    if row["kind"] == "session" and row["projectId"] == project_id]
+        target = next((row for row in siblings if row["id"] == target_id), None)
+        if target is None:
+            return False
+        order = [row["id"] for row in siblings if row["pinned"] == target["pinned"]]
+        if session_id not in order:
+            return False
+        reordered = order.copy()
+        reordered.remove(session_id)
+        reordered.insert(reordered.index(target_id) + int(after), session_id)
+        if reordered == order:
+            return False
+        for rank, identifier in enumerate(reordered):
+            self.store.data["sessionMeta"].setdefault(identifier, {})["sidebarOrder"] = rank
+        self.store.save()
+        self.chatChanged.emit()
+        return True
+
     @Slot(str, str, result=bool)
     def moveProject(self, project_id, before_id=""):
         """Reorder the sidebar project folders, keeping pinned ones grouped on top."""
@@ -1399,13 +1600,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.add(project_id)
         self.chatChanged.emit()
 
-    @Slot(str)
-    def openProject(self, project_id):
-        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
-        if project:
-            if project.get("environment") and project.get("remotePath"):
-                Path(project["path"]).mkdir(parents=True, exist_ok=True)
-            self.setWorkspace(QUrl.fromLocalFile(project["path"]).toString())
+    @Slot(str, result=bool)
+    @Slot(str, bool, result=bool)
+    def openProject(self, project_id, fresh=False, *, rebuild=False):
+        project = next((p for p in self.store.data['projects'] if p['id'] == project_id), None)
+        if not project or self._cowork.active or self._view.cowork:
+            return False
+        path = Path(project['path'])
+        is_remote = bool(project.get('environment') and project.get('remotePath'))
+        try:
+            if not path.is_absolute():
+                return False
+            if is_remote or rebuild:
+                path.mkdir(parents=True, exist_ok=True)
+            resolved = path.resolve(strict=True)
+            if not resolved.is_dir():
+                return False
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+            return True
+        project = self._ensure_project(str(resolved), reopen=True)
+        self._use_project(project, fresh=fresh)
+        return True
+
+    @Slot(str, bool, result=bool)
+    def rebuildProject(self, project_id, fresh):
+        return self.openProject(project_id, fresh, rebuild=True)
 
     @Slot(str, result=bool)
     @Slot(str, str, result=bool)
@@ -1840,7 +2061,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def latestVersion(self):
         return self._latest
 
-    @Property(str, notify=changed)
+    @Property(str, notify=workspaceChanged)
+    def workspacePath(self):
+        return self._view.workspace if self._view.cowork else self.store.data["workspace"]
+
+    @Property(str, notify=workspaceChanged)
     def workspaceName(self):
         if self._view.cowork:
             return Path(self._view.workspace).name or self._view.workspace
@@ -1854,7 +2079,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _dangerous_allowed(self, record):
         if record.history_only: return False
         meta = self.store.data["sessionMeta"].get(record.id, {})
-        if not record.id or record.global_agent or record.cowork or meta.get("archived") or meta.get('pluginSession'):
+        if (not record.id or record.global_agent or record.cowork and not self._cowork.uses_main_tools(record)
+                or meta.get("archived") or meta.get('pluginSession')):
             return False
         return meta.get("dangerousAllowed") is True
 
@@ -1878,6 +2104,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         category = self._view.approval.get("dangerCategory")
         meta = self.store.data["sessionMeta"].get(self._view.id, {})
         return bool(self._view.id and not self._view.global_agent and not meta.get("archived") and not meta.get('pluginSession')
+                    and (not self._view.cowork or self._cowork.uses_main_tools(self._view))
                     and self._view.approval.get("method") == "confirm"
                     and type(category) is int and 1 <= category <= 7)
 
@@ -2105,9 +2332,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return '{\n  "mcpServers": {}\n}'
 
     @Slot(str, result=str)
-    def mcpConfigPath(self, scope):
+    @Slot(str, str, result=str)
+    def mcpConfigPath(self, scope, workspace=None):
         try:
-            return str(self._mcp_path(scope))
+            return str(self._mcp_path(scope, workspace))
         except ValueError:
             return "请先打开项目"
 
@@ -2313,14 +2541,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        project = self._ensure_project(str(path), reopen=True)
+        self._use_project(self._ensure_project(str(path), reopen=True))
+        return True
+
+    def _use_project(self, project, *, fresh=False):
         self._collapsed_projects.discard(project["id"])
         record = self._project_drafts.get(project["path"])
-        if record is None or record.messages or record.busy:
+        if fresh or record is None or record.messages or record.busy:
             record = self._new_view(project["path"])
             self._project_drafts[project["path"]] = record
         self._activate(record)
-        return True
 
     @staticmethod
     def _normalize_remote_workspace_path(remote_path: str, platform: str) -> str:
@@ -2602,15 +2832,36 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def themeStyle(self):
         return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
 
+    def _theme_config(self, item):
+        rows = theme_library(self.store.data.get('themes'))
+        if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
+            raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
+        return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
+                'theme': 'custom:' + item['id'], 'dark': item['base'] == 'dark'}
+
+    def import_theme_package(self, path, completed):
+        def finish(error):
+            if error:
+                self.toast.emit('主题导入失败：' + error)
+            else:
+                self.changed.emit()
+                self.toast.emit('主题和聊天背景已导入')
+            completed(error)
+
+        def prepare(directory):
+            return prepare_theme_package(path, directory)
+
+        self.chatWallpaper.prepare_replacement(prepare, finish, self._theme_config)
+
     @Slot(str, result=bool)
     def importTheme(self, url):
         previous = dict(self.store.data)
         try:
-            item = read_theme(QUrl(url).toLocalFile() or url)
-            rows = theme_library(self.store.data.get('themes'))
-            if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
-                raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
-            self.store.data.update(themes=[row for row in rows if row['id'] != item['id']] + [item], theme='custom:' + item['id'], dark=item['base'] == 'dark')
+            path = Path(QUrl(url).toLocalFile() or url)
+            if path.suffix.lower() == '.zip':
+                self.import_theme_package(path, lambda error: None)
+                return True
+            self.store.data.update(self._theme_config(read_theme(path)))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous
@@ -2694,7 +2945,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if routing not in GROUP_ROUTING:
                 return False
             allowed = {member_key(row): {"off", *row["levels"]} for row in settings["choices"]}
-            allowed.update((member_key(row), {row["effort"]}) for row in settings["members"] if not row["available"])
+            allowed.update((member_key(row), {"off", *row["levels"]} if row["available"] else {row["effort"]})
+                           for row in settings["members"])
             seen, members = set(), []
             for row in requested:
                 if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ("provider", "model", "effort")):
@@ -3076,6 +3328,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.messages, record.tree = preview(record.file)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+        elif record.file and not read_transcript:
+            record.loaded = False
         return record
 
     @Slot(str)
@@ -3182,7 +3436,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _on_job_done(self, name, result):
         if self._closing:
             return
-        if name.startswith(('composer-history:', 'composer-suggestion:')):
+        if name == 'import-completion-sound':
+            return self._finish_completion_sound_import(result)
+        if name.startswith(('composer-history:', 'composer-suggestion:', 'local-capabilities:')):
             return
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
@@ -3375,6 +3631,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._closing = True
         self._voice_input.close()
+        self._task_completion_sound.stop()
         self._chat_wallpaper.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
@@ -3406,3 +3663,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._provider_plugins.close()
         if hasattr(self.adapter, "close"):
             self.adapter.close()
+        try:
+            from .math_render import close_shared
+            close_shared()
+        except Exception:
+            pass

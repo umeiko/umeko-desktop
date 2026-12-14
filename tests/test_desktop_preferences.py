@@ -2,11 +2,12 @@ import json
 import os
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication
-from PySide6.QtTest import QSignalSpy
-from app.desktop_preferences import DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
+from PySide6.QtTest import QSignalSpy, QTest
+from app.desktop_preferences import COMPLETION_SOUND_PRESETS, DEFAULTS, configure_graphics, normalize, startup_settings, validate_patch
 from app.storage import Store
 from app.controller import Controller
 
@@ -15,11 +16,73 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class DesktopPreferencesTests(unittest.TestCase):
+    def test_completion_sound_settings_and_bundled_audio(self):
+        self.assertFalse(normalize({})['taskCompletionSoundEnabled'])
+        self.assertEqual(normalize({'taskCompletionSound': []})['taskCompletionSound'], 'beep')
+        for preset in COMPLETION_SOUND_PRESETS:
+            with self.subTest(preset=preset):
+                patch = validate_patch({'taskCompletionSoundEnabled': True, 'taskCompletionSound': preset})
+                self.assertEqual(normalize(patch)['taskCompletionSound'], preset)
+                with wave.open(str(ROOT / 'app/qml/sounds' / (preset + '.wav')), 'rb') as clip:
+                    self.assertGreater(clip.getnframes(), 0)
+                    self.assertLessEqual(clip.getnframes() / clip.getframerate(), 10)
+        for patch in ({'taskCompletionSoundEnabled': 1}, {'taskCompletionSound': '../test.wav'}):
+            with self.assertRaises(ValueError):
+                validate_patch(patch)
+
+    def test_custom_completion_sound_persists_a_local_copy(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+            profile = Path(temp)
+            source = profile / '我自己的提示音.wav'
+            with wave.open(str(source), 'wb') as clip:
+                clip.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                clip.writeframes(bytes(1600))
+            controller = Controller(ROOT)
+            try:
+                def execute(operation, **arguments):
+                    return controller._umeko_control.execute({'operation': operation, 'arguments': arguments})
+
+                self.assertTrue(execute('desktop.configure', config={
+                    'taskCompletionSoundEnabled': True, 'taskCompletionSound': 'bell',
+                })['ok'])
+                pending = execute('desktop.importCompletionSound', path=str(source))
+                self.assertEqual(pending['status'], 'accepted', pending)
+                self.assertFalse(execute('desktop.importCompletionSound', path=str(source))['ok'])
+                for _ in range(500):
+                    job = execute('jobs.get', id=pending['jobId'])['jobs'][0]
+                    if job['status'] != 'running':
+                        break
+                    QTest.qWait(10)
+                self.assertEqual(job['status'], 'done', job)
+                self.assertEqual(job['result']['name'], source.name)
+                self.assertEqual(controller.taskCompletionSoundState['name'], source.name)
+                settings = execute('settings.get')['config']['desktop']
+                self.assertEqual(settings['taskCompletionSound'], 'custom')
+                self.assertTrue(settings['taskCompletionSoundEnabled'])
+                name = Store(profile).data['desktop']['taskCompletionSoundFile']
+                imported = profile / 'task-completion-sound' / name
+                self.assertEqual(imported.read_bytes(), source.read_bytes())
+                source.unlink()
+                self.assertTrue(imported.is_file())
+                rejected = execute('desktop.importCompletionSound', path=str(source))
+                failed = execute('jobs.get', id=rejected['jobId'])['jobs'][0]
+                self.assertEqual(failed['status'], 'failed', failed)
+                self.assertTrue(failed['result']['error'])
+                self.assertFalse(controller.saveDesktopSettings('{"taskCompletionSoundFile":"evil.wav"}'))
+                self.assertEqual(controller.desktopSettings['taskCompletionSoundFile'], name)
+            finally:
+                controller.close()
+
     def test_power_shell_remains_enabled_for_existing_profiles(self):
         self.assertTrue(normalize({})['powerShellEnabled'])
         self.assertFalse(normalize(validate_patch({'powerShellEnabled': False}))['powerShellEnabled'])
         with self.assertRaises(ValueError):
             validate_patch({'powerShellEnabled': 'false'})
+
+    def test_cowork_defaults_on_and_preserves_explicit_off(self):
+        self.assertTrue(normalize(None)['coworkEnabled'])
+        self.assertTrue(normalize({'coworkEnabled': None})['coworkEnabled'])
+        self.assertFalse(normalize(validate_patch({'coworkEnabled': False}))['coworkEnabled'])
 
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
@@ -99,34 +162,42 @@ class DesktopPreferencesTests(unittest.TestCase):
                       {'composerSuggestions': 'false'}, {'showVoiceInputButton': 'false'}):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_patch(value)
 
-    def test_graphics_compatibility_applies_from_saved_settings_on_windows_startup(self):
-        variable = 'QT_D3D_NO_VBLANK_THREAD'
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
-            os.environ.pop(variable, None)
-            controller = Controller(ROOT)
-            try:
-                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
-                result = controller._umeko_control.execute(
-                    {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': True}}})
-                self.assertFalse(result['ok'])
-                self.assertFalse(controller.desktopSettings['disableDxgiVblankThread'])
-                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":true}'))
-                self.assertNotIn(variable, os.environ)
-                with patch('app.desktop_preferences.sys.platform', 'linux'):
-                    configure_graphics(startup_settings())
-                    self.assertNotIn(variable, os.environ)
-                with patch('app.desktop_preferences.sys.platform', 'win32'):
-                    configure_graphics(startup_settings())
-                    self.assertEqual(os.environ.pop(variable), '1')
-                self.assertTrue(controller.saveDesktopSettings('{"disableDxgiVblankThread":false}'))
-                with patch('app.desktop_preferences.sys.platform', 'win32'):
-                    configure_graphics(startup_settings())
-                    self.assertNotIn(variable, os.environ)
-                    os.environ[variable] = '1'
-                    configure_graphics(startup_settings())
-                    self.assertEqual(os.environ[variable], '1')
-            finally:
-                controller.close()
+    def test_windows_renders_qt_quick_on_the_gui_thread_unless_the_environment_chooses(self):
+        cases = [('win32', None, 'basic'), ('win32', '', 'basic'), ('win32', 'threaded', 'threaded'),
+                 ('win32', 'basic', 'basic'), ('linux', None, None), ('darwin', None, None), ('linux', '', '')]
+        for platform, initial, expected in cases:
+            with self.subTest(platform=platform, initial=initial), patch.dict(os.environ, {}),                     patch('app.desktop_preferences.sys.platform', platform):
+                os.environ.pop('QSG_RENDER_LOOP', None)
+                os.environ.pop('QT_D3D_NO_VBLANK_THREAD', None)
+                if initial is not None:
+                    os.environ['QSG_RENDER_LOOP'] = initial
+                self.assertEqual(configure_graphics(dict(DEFAULTS)), expected or '')
+                self.assertEqual(os.environ.get('QSG_RENDER_LOOP'), expected)
+                self.assertNotIn('QT_D3D_NO_VBLANK_THREAD', os.environ)
+
+    def test_saved_graphics_compatibility_key_from_older_versions_loads_and_is_dropped(self):
+        for saved in (True, False):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as temp,                     patch.dict(os.environ, {'UMEKO_DATA_DIR': temp}):
+                path = Path(temp) / 'settings.json'
+                path.write_text(json.dumps({'desktop': {'disableDxgiVblankThread': saved, 'chatWidthHints': False}}))
+                self.assertEqual(startup_settings(), {**DEFAULTS, 'chatWidthHints': False})
+                controller = Controller(ROOT)
+                try:
+                    toasts = QSignalSpy(controller.toast)
+                    self.assertEqual(controller.desktopSettings, {**DEFAULTS, 'chatWidthHints': False})
+                    self.assertTrue(controller.saveDesktopSettings('{"composerSuggestions":false}'))
+                    self.assertNotIn('disableDxgiVblankThread', json.loads(path.read_text())['desktop'])
+                    result = controller._umeko_control.execute(
+                        {'operation': 'desktop.configure', 'arguments': {'config': {'disableDxgiVblankThread': saved}}})
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(toasts.count(), 0)
+                finally:
+                    controller.close()
+
+    def test_settings_page_has_no_graphics_compatibility_toggle(self):
+        qml = (ROOT / 'app/qml/DesktopSettings.qml').read_text(encoding='utf-8')
+        self.assertNotIn('desktopGraphicsCompatibility', qml)
+        self.assertNotIn('disableDxgiVblankThread', qml)
 
     def test_partial_settings_hot_update_without_retiring_running_session(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):

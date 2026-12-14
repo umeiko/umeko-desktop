@@ -11,9 +11,6 @@ SectionCard {
     readonly property string providerId: saved.providerId || ""
     readonly property string modelId: saved.model || ""
     readonly property string voiceValue: saved.voice || ""
-    readonly property var correctionChoices: kind === "transcription"
-        ? [{providerId: "", model: "", label: I18n.t("不纠错")}].concat(backend.transcriptionCorrectionModels)
-        : []
     readonly property string modelLabel: kind === "transcription" ? I18n.t("语音转文字") : I18n.t("默认模型")
     readonly property string toolName: ({image: "image_gen", speech: "voice_gen", video: "video_gen",
                                          transcription: "audio_recognition"})[kind] || ""
@@ -35,6 +32,8 @@ SectionCard {
     property var accounts: backend.multimodalProviders.filter(p => p.kinds.includes(root.kind))
     readonly property var imagePresets: backend.imageProviderPresets
     readonly property var account: accounts.find(p => p.id === providerId) || null
+    readonly property string savedImagePromptInstructions: account?.imagePromptInstructions || ""
+    readonly property string imagePromptSource: JSON.stringify([providerId, savedImagePromptInstructions])
     readonly property bool toolReady: !!account && !!modelId && (kind !== "speech" || account.api === "plugin" || !!voiceValue)
     readonly property var imagePreset: account && account.api === "image" ? imagePresets.find(p => p.id === account.presetId && !p.custom) || null : null
     readonly property var imageLimits: imagePreset ? imagePreset.modelDetails.find(m => m.id === modelId) || null : null
@@ -53,14 +52,12 @@ SectionCard {
         return rows
     }
     onSavedSignatureChanged: if (loaded && saved) load()
+    onImagePromptSourceChanged: if (loaded) toolPromptInstructions.text = savedImagePromptInstructions
     function syncPickers() {
         if (!choices || !modelPicker || !format || !voicePicker) return
         modelPicker.currentIndex = Math.max(0, choices.findIndex(row => row.providerId === providerId && row.model === modelId))
         format.currentIndex = Math.max(0, formats.indexOf(saved.format))
         voicePicker.currentIndex = Math.max(0, voiceChoices.findIndex(row => row.id === voiceValue))
-        if (kind === "transcription")
-            correctionPicker.currentIndex = Math.max(0, correctionChoices.findIndex(
-                row => row.providerId === (saved.correctionProviderId || "") && row.model === (saved.correctionModel || "")))
     }
 
     function load() {
@@ -92,7 +89,7 @@ SectionCard {
         ? (imageLimits ? [""].concat(imageLimits.formats) : ["", "png", "jpeg", "webp"])
         : account?.speechFormats || ["mp3", "opus", "aac", "flac", "wav", "pcm"]
     readonly property var speechSpeedRange: account?.speechSpeedRange || [0.25, 4]
-    Component.onCompleted: { load(); loaded = true }
+    Component.onCompleted: { load(); toolPromptInstructions.text = savedImagePromptInstructions; loaded = true }
 
     ColumnLayout {
         width: parent.width; spacing: 12
@@ -142,36 +139,6 @@ SectionCard {
             }
             Accessible.name: root.modelLabel
         }
-        ColumnLayout {
-            visible: root.kind === "transcription"
-            Layout.fillWidth: true
-            Layout.topMargin: 6
-            spacing: 8
-            Text {
-                text: I18n.t("文本纠错"); color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
-            }
-            Picker {
-                id: correctionPicker
-                objectName: "transcriptionCorrectionModel"
-                Layout.fillWidth: true
-                plainText: true
-                model: root.correctionChoices.map(row => row.label)
-                onModelChanged: Qt.callLater(root.syncPickers)
-                onActivated: index => {
-                    const choice = root.correctionChoices[index]
-                    if (!choice) return
-                    root.save({correctionProviderId: choice.providerId, correctionModel: choice.model})
-                }
-                Accessible.name: I18n.t("文本纠错")
-            }
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t("使用已配置的聊天模型处理转写文字。")
-                color: Theme.muted; wrapMode: Text.Wrap
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-            }
-        }
         RowLayout {
             visible: root.kind === "image" && !!root.account; Layout.fillWidth: true; spacing: 12
             ColumnLayout {
@@ -189,6 +156,33 @@ SectionCard {
                 Layout.fillWidth: false; Layout.preferredWidth: 90; Layout.maximumWidth: 90; spacing: 6
                 Text { text: I18n.t("数量"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
                 InputField { id: count; objectName: root.kind === "image" ? "imageGenerationCount" : ""; Layout.fillWidth: true; readOnly: !!root.imageLimits && root.imageLimits.maxCount === 1; validator: IntValidator { bottom: 1; top: root.imageLimits ? root.imageLimits.maxCount : 10 } Accessible.name: I18n.t("数量"); onEditingFinished: root.saveField("count", count, true) }
+            }
+        }
+        ColumnLayout {
+            visible: root.kind === "image" && !!root.account
+            Layout.fillWidth: true; spacing: 8
+            ImagePromptInstructionsField {
+                id: toolPromptInstructions
+                inputName: "imageToolPromptInstructions"
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("模型首次调用 image_gen 时会先读取说明。")
+                    color: Theme.muted; wrapMode: Text.Wrap
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                }
+                ActionButton {
+                    objectName: "saveImageToolPromptInstructions"
+                    text: I18n.t("保存")
+                    enabled: toolPromptInstructions.text.trim() !== root.savedImagePromptInstructions
+                    onClicked: {
+                        if (backend.saveImagePromptInstructions(root.providerId, toolPromptInstructions.text))
+                            toolPromptInstructions.text = root.savedImagePromptInstructions
+                    }
+                }
             }
         }
         RowLayout {

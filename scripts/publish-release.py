@@ -146,7 +146,7 @@ assert api('git/ref/tags/'+TAG)['object']['sha']==commit
 refresh_readmes(REPO, TAG, published['assets'], api, gh, platforms=platforms)
 from release_retention import prune_releases
 if platforms == select_platforms('all', version):
-    prune_releases(REPO, TAG, api, gh)
+    prune_releases(REPO, TAG, api, gh, verified_assets={row['name']: row['digest'] for row in actual['assets']})
 else:
     print('Retaining older platform releases while publishing Windows first',flush=True)
 print('Published:',published['html_url'],flush=True)

@@ -17,17 +17,18 @@ def routing(data):
     return value if value in GROUP_ROUTING else GROUP_ROUTING[0]
 
 
-def model_choices(gateway):
-    rows = [dict(row, label=row["id"], group=False) for row in gateway.models()]
+def model_choices(gateway, *, include_hidden=False):
+    models = gateway.models(include_hidden=True) if include_hidden else gateway.models()
+    rows = [dict(row, label=row["id"], group=False) for row in models]
     group = getattr(gateway, "model_group_descriptor", lambda: None)()
     if group is not None:
         rows.append(dict(group, providerID=GROUP_PROVIDER, owned_by="", label="Model group", group=True))
     return rows
 
 
-def select_route(gateway, alias):
+def select_route(gateway, alias, *, include_hidden=False):
     # Match the exact routes offered by the host, including the virtual group.
-    route = next((row for row in model_choices(gateway) if row["id"] == alias), None)
+    route = next((row for row in model_choices(gateway, include_hidden=include_hidden) if row["id"] == alias), None)
     if route is None:
         raise ValueError("请选择已配置的模型或已启用的模型组")
     return route
@@ -86,6 +87,6 @@ def settings(data, *, internal_ready=True):
                for provider in data["providers"]
                if provider["api"] not in MULTIMODAL_APIS and not is_generation_plugin(provider)
                and (provider["api"] != "internal" or internal_ready)
-               for model in provider["models"]]
+               for model in provider["models"] if model.get("hidden") is not True]
     return {"enabled": enabled, "ready": enabled and any(row["available"] for row in members),
             "members": members, "choices": choices, "limit": MAX_MEMBERS, "routing": routing(data)}

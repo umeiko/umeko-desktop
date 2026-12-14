@@ -384,17 +384,17 @@ ApplicationWindow {
             self.assertEqual(h.backend.calls[-1][1].strip(), "main.py")
 
         def test_background_scan_discards_obsolete_text(self):
-            from app.text_links import recognize_links
+            from app.text_links import resolve_spans
             h = self.h
             entered, release = threading.Event(), threading.Event()
             threads, gui_progress = [], []
             main_thread = threading.get_ident()
-            def slow(text, **kwargs):
+            def slow(text, *args, **kwargs):
                 threads.append(threading.get_ident())
                 if 'https://example.com/obsolete' in text:
                     entered.set();release.wait(5)
-                return recognize_links(text, **kwargs)
-            with patch('app.text_links.recognize_links',side_effect=slow):
+                return resolve_spans(text, *args, **kwargs)
+            with patch('app.text_links.resolve_spans',side_effect=slow):
                 try:
                     h.backend.update(messageText='https://example.com/obsolete')
                     wait_until(entered.is_set)
@@ -412,7 +412,7 @@ ApplicationWindow {
             h=self.h
             h.backend.update(messageText='https://example.com/obsolete')
             self.assertEqual(h.anchors(h.prose())[0]['info']['kind'],'url')
-            with patch('app.text_links.recognize_links',side_effect=AssertionError('No scan during generation')):
+            with patch('app.text_links.resolve_spans',side_effect=AssertionError('No scan during generation')):
                 h.backend.update(busy=True)
                 self.assertEqual(h.anchors(h.prose())[0]['info']['kind'],'url')
                 h.backend.update(messageText='https://example.com/streamed')

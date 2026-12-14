@@ -59,7 +59,7 @@ def click(name):
     profile.enable()
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
     profile.disable()
-    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints','desktopShowVoiceInputButton'):
+    if name in ('desktopAutoOpenSubmissions','desktopChatWidthHints','desktopShowVoiceInputButton','desktopQuickWake'):
         config_reads=sum(value[1] for (file,line,function),value in pstats.Stats(profile).stats.items()
                          if Path(file).name=='controller.py' and Path(file).parent.name=='app' and function=='config')
         assert config_reads==0,('A desktop switch refreshed the whole QML configuration',name,config_reads)
@@ -116,8 +116,8 @@ try:
         assert desktop['preferGitBash'] and desktop['gitBashPath'] == git_path
         assert backend.saveDesktopSettings(json.dumps({'preferGitBash': False, 'gitBashPath': ''}))
     assert not find('desktopAutoOpenSubmissions').property('checked')
-    assert not find('desktopCoworkEnabled').property('checked')
-    assert not find('openCoworkButton').isVisible()
+    assert find('desktopCoworkEnabled').property('checked')
+    assert find('openCoworkButton').isVisible()
     assert find('teamCollaborationSettings') is None
     assert not find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
@@ -134,24 +134,24 @@ try:
     assert retention.property('displayText') == '24 小时'
     assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 24
     click('desktopCoworkEnabled')
-    assert find('coworkSidebarExperimentalBadge').isVisible()
-    click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
+    assert Store(store.directory).data['desktop']['coworkEnabled'] is False
+    click('desktopCoworkEnabled')
+    assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput').isVisible()
     assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
     assert find('desktopChatWidthHints').property('checked')
+    assert find('desktopQuickWake').property('checked')
+    click('desktopQuickWake')
+    assert not find('desktopQuickWake').property('checked')
+    assert Store(store.directory).data['desktop']['quickWakeEnabled'] is False
+    click('desktopQuickWake')
+    assert Store(store.directory).data['desktop']['quickWakeEnabled'] is True
     assert find('desktopWebDisplay').property('currentIndex')==1
-    graphics = find('desktopGraphicsCompatibility')
-    assert graphics.isVisible() == (sys.platform == 'win32')
-    if sys.platform == 'win32':
-        assert not graphics.property('checked')
-        click('desktopGraphicsCompatibility')
-        assert graphics.property('checked') and Store(store.directory).data['desktop']['disableDxgiVblankThread']
-        click('desktopGraphicsCompatibility')
-        assert not graphics.property('checked') and not Store(store.directory).data['desktop']['disableDxgiVblankThread']
+    assert find('desktopGraphicsCompatibility') is None
     for language,scale in [('zh',1.0),('en',2.0)]:
         backend.setLanguage(language);backend.setFontScale(scale);QTest.qWait(150)
         combo=find('desktopWebDisplay');settings=find('umekoDesktopSettings')

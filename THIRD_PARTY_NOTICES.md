@@ -143,6 +143,10 @@ Public OpenAI Skills (Apache-2.0), Hermes Skills (MIT), and Archify (Apache-2.0 
 Composer pinyin matching uses pypinyin 0.55.0 (MIT); see `licenses/pypinyin-MIT.txt`.
 Scheduled Tasks bundles tzdata 2026.6 (Apache-2.0) for IANA time zones when system data is unavailable. See `licenses/tzdata-NOTICE.txt` and `licenses/tzdata-APACHE.txt`.
 
+Study Buddy uses pypdf 7.2.0 (BSD-3-Clause) and Pillow 13.0.0 (MIT-CMU) to extract embedded raster figures from local PDF references. See `licenses/pypdf-BSD-3-Clause.txt` and `licenses/Pillow-MIT-CMU.txt`.
+
+Study Buddy includes visual design references from [Frontend Slides](https://github.com/zarazhangrui/frontend-slides) and [Beautiful HTML Templates](https://github.com/zarazhangrui/beautiful-html-templates), and uses the offline PowerPoint extractor from the Umeko Frontend Slides 1.0.0 bundle. The MIT notices are included with the resources under `cowork-skills/frontend-slides`.
+
 ## CLI activity animation
 
 The CLI uses the Braille and moon activity frames and frame scheduling from [Kimi Code at 1c684ee](https://github.com/MoonshotAI/kimi-code/tree/1c684ee2b34c316cc6f67080ceca46d804da934c/apps/kimi-code/src/tui), copyright 2026 Moonshot AI (MIT). See `licenses/kimi-code-MIT.txt`.

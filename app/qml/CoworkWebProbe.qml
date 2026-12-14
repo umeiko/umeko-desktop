@@ -11,7 +11,8 @@ ColumnLayout {
 
     function reset() { requested = false; url.text = "" }
     function stageLabel(stage) {
-        return ({settings:I18n.t("设置"), policy:I18n.t("访问范围"), dns:"DNS", proxy:I18n.t("代理"), tls:"TLS", http:"HTTP"})[stage] || ""
+        return ({settings:I18n.t("设置"), policy:I18n.t("访问范围"), dns:"DNS", proxy:I18n.t("代理"), tls:"TLS", http:"HTTP",
+                 notice:I18n.t("网络访问提醒")})[stage] || ""
     }
 
     Text {
@@ -54,7 +55,8 @@ ColumnLayout {
                     (modelData.status === "ok" ? I18n.t("通过") : I18n.t("失败")) +
                     (modelData.viaProxy ? " · " + I18n.t("由代理解析") : "") +
                     (modelData.route ? " · " + ({system:I18n.t("系统代理"), custom:I18n.t("手动代理"), direct:I18n.t("直连")})[modelData.route] : "") +
-                    (modelData.httpStatus ? " · " + modelData.httpStatus : "")
+                    (modelData.httpStatus ? " · " + modelData.httpStatus : "") +
+                    (modelData.authSchemes && modelData.authSchemes.length ? " · " + modelData.authSchemes.join(", ") : "")
                 color: modelData.status === "ok" ? Theme.muted : Theme.danger
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }

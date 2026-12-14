@@ -232,3 +232,45 @@ class ScheduledTaskPluginTests(unittest.TestCase):
             args = self.countdown();args['schedule']['delay_value']=delay
             with self.subTest(delay=delay), self.assertRaises(PluginError):self.call('create', args)
         self.assertEqual(len(self.call('list', {})['tasks']), 2)
+
+    def test_calendar_recurrences_via_manage_tool_default_to_computer_time_zone(self):
+        from datetime import datetime
+        self.stop_scheduler()
+        manifest = validate(ROOT/'umeko-plugins/scheduled-tasks')[0]
+        self.assertIn('monthly', manifest['agent']['methods']['manage']['parameters']['properties']['schedule']['properties']['frequency']['enum'])
+        self.context.request_session = {**self.context.request_session, 'timerTimeZone': 'Asia/Shanghai'}
+        now = int(datetime.fromisoformat('2026-12-10T16:00:00+08:00').timestamp())
+        with patch.object(self.plugin, 'now', return_value=now):
+            daily = self.call('manage', {
+                'action': 'create', 'name': '每日晨报', 'message': '整理每日待办',
+                'schedule': {'frequency': 'daily', 'local_time': '08:00'},
+            })
+            weekly = self.call('manage', {
+                'action': 'create', 'name': '周报提醒', 'message': '整理本周进度',
+                'schedule': {'frequency': 'weekly', 'weekdays': ['mon', 'fri'], 'local_time': '09:30'},
+            })
+            monthly = self.call('manage', {
+                'action': 'create', 'name': '月度账单', 'message': '核对本月账单',
+                'schedule': {'frequency': 'monthly', 'day_of_month': 1, 'local_time': '08:00'},
+            })
+        self.assertEqual(daily['next_at'], int(datetime.fromisoformat('2026-12-11T08:00:00+08:00').timestamp()))
+        self.assertEqual(weekly['next_at'], int(datetime.fromisoformat('2026-12-11T09:30:00+08:00').timestamp()))
+        self.assertEqual(monthly['next_at'], int(datetime.fromisoformat('2027-01-01T08:00:00+08:00').timestamp()))
+        self.assertEqual(monthly['time_zone'], 'Asia/Shanghai')
+        rows = {row['id']: row for row in self.call('list', {})['tasks']}
+        self.assertEqual(rows[monthly['task_id']]['schedule'],
+                         {'frequency': 'monthly', 'local_time': '08:00:00', 'zone': 'Asia/Shanghai', 'day_of_month': 1})
+        self.assertEqual(rows[weekly['task_id']]['schedule']['weekdays'], ['mon', 'fri'])
+        self.assertTrue(all(not row['model_oneshot'] for row in rows.values()))
+        with patch.object(self.plugin, 'now', return_value=now):
+            self.call('manage', {'action': 'disable', 'task_id': monthly['task_id']})
+            self.call('manage', {'action': 'enable', 'task_id': monthly['task_id']})
+        re_enabled = next(row for row in self.call('list', {})['tasks'] if row['id'] == monthly['task_id'])
+        self.assertEqual(re_enabled['next_at'], monthly['next_at'])
+        for bad in (
+            {'frequency': 'monthly', 'local_time': '08:00'},
+            {'frequency': 'weekly', 'weekdays': [], 'local_time': '08:00'},
+            {'frequency': 'daily', 'day': 'tomorrow', 'local_time': '08:00'},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(PluginError):
+                self.call('manage', {'action': 'create', 'name': 'Bad', 'message': 'Bad', 'schedule': bad})

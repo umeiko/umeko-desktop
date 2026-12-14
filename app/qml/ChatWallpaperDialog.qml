@@ -22,8 +22,10 @@ PidPopup {
     property var options: service.defaults
     readonly property string previewSource: draft.source || (clearSavedImage ? "" : saved.source)
     readonly property string previewName: draft.name || (clearSavedImage ? "" : saved.name)
+    readonly property string activeSource: previewSource || Theme.defaultWallpaper
+    readonly property string renderedSource: alternateTheme ? previewSource : activeSource
     readonly property bool hasCharacterImage: String(Character.wallpaper) !== ""
-    readonly property bool hasImage: hasCharacterImage || previewSource !== ""
+    readonly property bool hasImage: hasCharacterImage || activeSource !== ""
     readonly property real strength: Theme.wallpaperOpacity(options.opacity, previewSource !== "")
     readonly property bool canApply: !draft.busy && (draft.source !== "" ||
         (clearSavedImage && saved.source !== "") || optionsDiffer(options, saved))
@@ -57,7 +59,7 @@ PidPopup {
         active: false
         sourceComponent: ChatWallpaperPlacementDialog {
             z: root.z + 1
-            source: root.previewSource; mode: root.options.mode
+            source: root.activeSource; mode: root.options.mode
             chatAspect: root.hostWindow ? root.hostWindow.chatWallpaperAspect : 1
             onPlacementAccepted: adjustment => root.options = Object.assign({}, root.options, adjustment)
         }
@@ -180,8 +182,8 @@ PidPopup {
                                 ChatWallpaperLayer {
                                     objectName: "wallpaperPreviewLayer"
                                     anchors.fill: parent
-                                    source: root.visible ? root.previewSource : ""
-                                    useCharacter: root.visible && root.previewSource === "" && root.strength > 0
+                                    source: root.visible ? root.renderedSource : ""
+                                    useCharacter: root.visible && root.activeSource === "" && root.strength > 0
                                     seaSaltDecorations: Theme.yanami && !root.alternateTheme && root.previewSource === ""
                                     mode: root.options.mode; strength: root.strength; zoom: root.options.zoom
                                     offsetX: root.options.offsetX; offsetY: root.options.offsetY; angle: root.options.angle
@@ -250,7 +252,7 @@ PidPopup {
                             Text {
                                 Layout.fillWidth: true
                                 text: root.previewSource !== "" ? root.previewName || I18n.t("自定义背景")
-                                    : root.hasCharacterImage ? I18n.t("默认图片 · %1").arg(I18n.t(Character.style.name))
+                                    : root.hasCharacterImage && root.activeSource === "" ? I18n.t("默认图片 · %1").arg(I18n.t(Character.style.name))
                                     : I18n.t("默认背景")
                                 textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.ink
                                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)

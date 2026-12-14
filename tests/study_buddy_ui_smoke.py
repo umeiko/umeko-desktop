@@ -7,6 +7,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 import time
+from urllib.request import ProxyHandler, build_opener
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,7 +29,8 @@ from main import create_application
 class StudyModel:
     ready = True
 
-    def __init__(self):
+    def __init__(self, complete_slides=False):
+        self.complete_slides = complete_slides
         self.requirements = ''
         self.explanations = []
         self.skill_reads = 0
@@ -37,6 +39,14 @@ class StudyModel:
         self.scan = None
         self.ocr_requests = []
         self.ocr_receipt = ''
+        self.slide_writes = []
+        self.slide_validation_request = None
+        self.slide_validated = False
+
+    def _write_slide_file(self):
+        path, content = self.slide_writes.pop(0)
+        return Completion(tool_calls=[{'id': 'study-slide-' + str(len(self.slide_writes)), 'name': 'write',
+                                       'arguments': {'path': path, 'content': content}}])
 
     def complete(self, model, messages, tools, max_tokens):
         last = messages[-1]
@@ -46,6 +56,16 @@ class StudyModel:
             return Completion('OCR-FIXTURE-TRANSCRIPTION')
         if isinstance(content, list):
             content = '\n'.join(part.get('text', '') for part in content)
+        if last['role'] == 'tool' and self.slide_writes:
+            return self._write_slide_file()
+        if last['role'] == 'tool' and self.slide_validation_request:
+            request, self.slide_validation_request = self.slide_validation_request, None
+            return Completion(tool_calls=[{'id': 'study-validate-slides',
+                                           'name': 'mcp__study_frontend_slides__validate_slide_html',
+                                           'arguments': request}])
+        if last['role'] == 'tool' and re.search(r'"ok"\s*:\s*true,\s*"pages"', content):
+            self.slide_validated = True
+            return Completion('演示文稿已通过检查。')
         _, attachments = split_attachments(content)
         if last['role'] == 'user':
             if self.scan and '验收扫描件' in content:
@@ -82,13 +102,76 @@ class StudyModel:
         elif last['role'] == 'tool' and '# Deep research' in content:
             self.research_tools = {tool.get('function', tool)['name'] for tool in tools}
             self.skill_reads += 1
-        elif last['role'] != 'tool' or 'Study Buddy artifacts' not in content:
+        elif last['role'] != 'tool' or not any(name in content for name in ('Study Buddy artifacts', 'Frontend Slides for Study Buddy')):
             return Completion('产物已保存。')
-        else:
+        elif 'Frontend Slides for Study Buddy' not in content:
             self.skill_reads += 1
         assert any(tool.get('function', tool)['name'] == 'write' for tool in tools)
+        frontend_read = 'Frontend Slides for Study Buddy' in content
         content = self.requirements
         path = json.loads(re.search(r'^Output path: (.+)$', content, re.MULTILINE)[1])
+        if path.endswith('/presentation/index.html'):
+            directory = json.loads(re.search(r'^Presentation source directory: (.+)$', content, re.MULTILINE)[1])
+            settings = json.loads(re.search(r'^Settings: (.+)$', content, re.MULTILINE)[1])
+            if not frontend_read:
+                frontend = re.search(r'Read the Frontend Slides skill at (".+?") for', content)[1]
+                return Completion(tool_calls=[{'id': 'study-frontend-slides', 'name': 'read',
+                                               'arguments': {'path': json.loads(frontend)}}])
+            names = {tool.get('function', tool)['name'] for tool in tools}
+            assert {'mcp__study_frontend_slides__validate_slide_html',
+                    'mcp__study_frontend_slides__extract_pptx_offline'} <= names
+            self.slide_validation_request = {
+                'projectPath': json.loads(re.search(r'^Presentation MCP project directory: (.+)$', content, re.MULTILINE)[1]),
+                'pages': settings['pages'],
+            }
+            title = '记得住的学习'
+            self.slide_writes.extend([
+                (directory + '/theme.css', '''
+:root { --canvas:#eae4d6; --paper:#fbf6e9; --ink:#1f382e; --accent:#287258; --muted:#5f7169; }
+.slide { border:1px solid #1f382e32; border-radius:22px; }
+.slide .cover { display:grid; min-height: min(54vh, 470px); align-content:space-between; gap:22px; }
+.slide .cover h1 { max-width:8em; font-weight:800; letter-spacing:-.055em; }
+.slide .rule { background:#287258; width:45px; height:4px; border-radius:4px; }
+.slide .legend { color:#287258; font-weight:700; font-size:.82rem; }
+.slide .summary { max-width:30em; color:var(--muted); }
+.slide .pattern { display:block; width: min(85%, 340px); margin-block:10px; }
+'''),
+                (directory + '/assets/recall.svg',
+                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 75">'
+                 '<path d="M14 60h312M14 40h312M14 20h312" fill="none" stroke="#b7c2a9"/>'
+                 '<path d="M14 30q62 22 91 30l10-43q65 29 97 33l10-42q56 21 104 25" fill="none" stroke="#287258" stroke-width="4"/>'
+                 '<circle cx="115" cy="17" r="5" fill="#ce9243"/><circle cx="222" cy="8" r="5" fill="#ce9243"/></svg>')
+            ])
+            topics = ('先回想，再重读', '让复习有间隔', '把错题变成提示', '用问题检查理解',
+                      '一天后的复盘', '记录成功的线索', '下次复习，从一个问题开始')
+            page_one = ('<div class="cover"><div class="rule"></div><div><p class="legend">主动回忆与间隔复习</p>'
+                        f'<h1>{title}</h1><p class="summary">记忆可以练习。先试着想起来，再看哪里需要补课。</p></div>'
+                        '<img class="pattern" src="assets/recall.svg" alt="间隔后的主动回忆让记忆逐步变稳"></div>')
+            pages = [page_one] + [f'<h2>{topics[i % len(topics)]}</h2><p>先合上笔记写下一句话，然后核对线索。</p>'
+                                  for i in range(settings['pages'] - 1)]
+            if self.complete_slides:
+                resources = Path(__file__).resolve().parents[1] / 'cowork-skills/study-buddy-artifacts/references'
+                for name in ('player.css', 'player.js'):
+                    self.slide_writes.append((f'{directory}/{name}', (resources / name).read_text(encoding='utf-8')))
+                sections = '\n'.join(f'<section class="slide" id="slide-{i}">{markup}</section>'
+                                     for i, markup in enumerate(pages, 1))
+                document = (resources / 'player.html').read_text(encoding='utf-8').format(
+                    lang='zh', title=title, slides=sections, pages=len(pages), previous='上一页', following='下一页', fullscreen='全屏')
+                self.slide_writes.append((path, document))
+            else:
+                self.slide_writes.append((directory + '/deck.json', json.dumps({'title': title, 'lang': 'zh'}, ensure_ascii=False)))
+                self.slide_writes.extend((f'{directory}/slides/{i:02}.html', markup) for i, markup in enumerate(pages, 1))
+            return self._write_slide_file()
+        if path.endswith('/research/index.html'):
+            directory = Path(path).parent.as_posix()
+            self.slide_writes = [
+                (directory + '/theme.css', 'body { font: 18px system-ui; color: #24394b; }'),
+                (directory + '/sections/evidence.md', '# 证据\n\n描述原始研究的测量条件。'),
+                (path, '<!doctype html><html lang="zh"><meta charset="utf-8"><title>间隔复习的证据</title>'
+                       '<link rel="stylesheet" href="theme.css"><main><h1>间隔复习的证据</h1>'
+                       '<p>测量条件影响结论可推广的范围。</p></main></html>'),
+            ]
+            return self._write_slide_file()
         if path.endswith('.json'):
             artifact = json.dumps({'version': 1, 'title': '间隔复习小测验', 'questions': [
                 {'type': 'single', 'question': '哪种方法更适合检验自己能否独立回忆知识？',
@@ -130,7 +213,7 @@ def wait(condition, message, timeout=20):
     raise AssertionError(message() if callable(message) else message)
 
 
-def exercise(base, *, preview=None):
+def exercise(base, *, preview=None, complete_slides=False):
     workspace = base / '学习工作区'
     workspace.mkdir(exist_ok=True)
     reference = base / '主动回忆与间隔复习.md'
@@ -146,7 +229,7 @@ def exercise(base, *, preview=None):
                       auxiliaryVision={'providerId': 'internal', 'model': 'umeko-vision',
                                        'autoAnalyze': False, 'toolEnabled': True})
     store.save()
-    model = StudyModel()
+    model = StudyModel(complete_slides)
     with patch('app.controller.load_adapter', return_value=model):
         app, engine, backend = create_application()
     window = engine.rootObjects()[0]
@@ -240,6 +323,7 @@ def exercise(base, *, preview=None):
         wait(lambda: len(study.sources) == 1, 'Copied reference')
         imported = Path(study.sources[0]['path'])
         assert imported.parent == topic_root / 'reference' and imported.read_bytes() == reference.read_bytes()
+
         click('studyCreateNote')
         topic = find('studySetupTopic')
         topic.forceActiveFocus()
@@ -280,12 +364,24 @@ def exercise(base, *, preview=None):
                 if preview:
                     capture('学习助手测验配置')
             click('studyConfirmGeneration')
-            wait(lambda: len(study.artifacts) == index and not backend.busy,
+            wait(lambda: len(study.artifacts) == index and not backend.busy and not study.refreshing,
                  lambda: (kind, toasts, backend._view.busy, backend._view.failed, warnings))
             assert backend._view.draft == '待发送草稿'
             assert study.artifacts[0]['kind'] == kind
             assert len(study.artifacts[0]['sources']) == 2
-            assert Path(study.artifacts[0]['path']).parent == topic_root / 'output'
+            path = Path(study.artifacts[0]['path'])
+            if kind == 'slides':
+                assert model.slide_validated, 'The real MCP validator must run before publishing slides'
+                assert path.name == 'index.html' and path.parent.parent == topic_root / 'output'
+                assert path.parent.suffix == '.umeko-slides'
+                assert (path.parent / 'theme.css').is_file() and (path.parent / 'assets' / 'recall.svg').is_file()
+                if complete_slides:
+                    assert '<section class="slide" id="slide-2">' in path.read_text(encoding='utf-8')
+                    assert not (path.parent / 'deck.json').exists()
+                else:
+                    assert len(list((path.parent / 'slides').glob('*.html'))) in (5, 8, 12, 16)
+            else:
+                assert path.parent == topic_root / 'output'
         assert model.skill_reads == 5
         catalog = json.loads((topic_root / 'index.json').read_text())
         assert all(row['path'].startswith('reference/') for row in catalog['sources'])
@@ -331,6 +427,40 @@ def exercise(base, *, preview=None):
         assert '3 / 4' in find('studyQuizScore').property('text')
         click('studyBackHome')
 
+        finished_view = backend._view
+        assert finished_view.id
+        artifact_count, source_count = len(study.artifacts), len(study.sources)
+        auto_report = topic_root / 'output' / 'auto-report.html'
+        auto_reference = topic_root / 'reference' / 'auto-source.txt'
+        chat_deck = topic_root / 'output' / 'chat-deck.umeko-slides'
+        chat_deck.mkdir()
+        chat_entry = chat_deck / 'index.html'
+        chat_theme = chat_deck / 'deck.css'
+        chat_entry.write_text('<!doctype html><html><title>Chat deck</title><link rel="stylesheet" href="deck.css"></html>',
+                              encoding='utf-8')
+        chat_theme.write_text('body { color: #24394b; }', encoding='utf-8')
+        auto_report.write_text('<!doctype html><html><title>Auto refresh</title></html>', encoding='utf-8')
+        auto_reference.write_text('New reference', encoding='utf-8')
+        cowork.toggle()
+        assert not cowork.active
+        study._on_agent_event(finished_view, {'type': 'done', 'action': 'prompt'})
+        wait(lambda: not study._refreshes, 'Finish background refresh')
+        cowork.toggle()
+        wait(lambda: cowork.active and backend._view.id == finished_view.id, 'Restore previous Study conversation')
+        assert any(row['name'] == auto_report.name for row in study.artifacts), study.artifacts
+        assert [(row['kind'], row['title']) for row in study.artifacts if row['projectPath'] == str(chat_deck)] == [
+            ('slides', 'Chat deck')]
+        assert not any(row['path'] == str(chat_theme) for row in study.artifacts)
+        assert any(row['name'] == auto_reference.name for row in study.sources), study.sources
+        auto_report.unlink()
+        auto_reference.unlink()
+        chat_entry.unlink()
+        chat_theme.unlink()
+        chat_deck.rmdir()
+        study._on_agent_event(backend._view, {'type': 'done', 'action': 'prompt'})
+        wait(lambda: not study.refreshing and len(study.artifacts) == artifact_count
+             and len(study.sources) == source_count, 'Refresh both lists after an ordinary turn')
+
         if not preview:
             # Native child windows require the native acceptance run.
             find('studyBuddyWidget').setProperty('browserAllowed', False)
@@ -340,6 +470,14 @@ def exercise(base, *, preview=None):
             assert study.preview.state['fileType'] == 'html'
             assert study.preview.state['path'] == row['path']
             assert find('studyBackHome').property('text') == '学习助手'
+            if row['kind'] == 'slides':
+                assert find('studyOpenPresentation').isVisible()
+                opener = build_opener(ProxyHandler({}))
+                url = study.preview.state['previewUrl'].rsplit('/', 1)[0]
+                for relative, needle in (('index.html', b'id="slide-2"'), ('player.js', b'ArrowRight'),
+                                         ('theme.css', b'--canvas'), ('assets/recall.svg', b'<svg')):
+                    with opener.open(url + '/' + relative, timeout=3) as response:
+                        assert needle in response.read()
             if study.webviewAvailable and preview:
                 def loaded():
                     loader = find('htmlPreviewBrowser')
@@ -347,7 +485,7 @@ def exercise(base, *, preview=None):
                     return (view and view.property('loadProgress') == 100 and not view.property('errorMessage')
                             and view.property('title') == row['title'])
                 wait(loaded, lambda: ('Embedded WebView', row, warnings))
-                if row['kind'] == 'map':
+                if row['kind'] in ('slides', 'map'):
                     probe_component = QQmlComponent(engine)
                     probe_component.setData(b'''
                         import QtQuick
@@ -363,6 +501,29 @@ def exercise(base, *, preview=None):
                     probe = probe_component.create()
                     assert probe, probe_component.errorString()
                     probe.setProperty('browser', find('htmlPreviewBrowser').property('item'))
+                if row['kind'] == 'slides':
+                    probe.setProperty('script', """(() => {
+                      const pages = Array.from(document.querySelectorAll('.slide'));
+                      const picture = document.querySelector('.slide img');
+                      if (!picture || !picture.naturalWidth || !document.body.classList.contains('playing')) return 'not ready';
+                      if (getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() !== '#287258')
+                          return 'theme missing';
+                      const current = () => pages.findIndex(page => !page.hidden);
+                      document.querySelector('#next').click();
+                      if (current() !== 1) return 'click failed';
+                      document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
+                      if (current() !== 2) return 'key failed';
+                      document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'End', bubbles:true}));
+                      if (current() !== pages.length - 1 || !document.querySelector('#next').disabled) return 'end failed';
+                      document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'Home', bubbles:true}));
+                      return current() === 0 ? 'ready' : 'home failed';
+                    })()""")
+                    probe.inspect()
+                    wait(lambda: probe.property('outcome') == 'ready',
+                         lambda: ('Presentation navigation', probe.property('outcome')))
+                    capture('学习助手翻页演示')
+                    probe.deleteLater()
+                if row['kind'] == 'map':
                     probe.setProperty('script', """(() => {
                       const branch = document.querySelector('details');
                       if (!branch) return 'missing branch';
@@ -431,7 +592,7 @@ def exercise(base, *, preview=None):
             QTest.mouseMove(window, item.mapToScene(item.boundingRect().center()).toPoint(), 30)
         assert highlight.property('color') == color and not changes, 'Selected row flickered while entering the menu'
         click('studyArtifactCopy')
-        assert QGuiApplication.clipboard().mimeData().urls()[0].toLocalFile() == quiz['path']
+        assert Path(QGuiApplication.clipboard().mimeData().urls()[0].toLocalFile()) == Path(quiz['path'])
         click(first, Qt.RightButton)
         click('studyArtifactAttach')
         assert backend._view.attachments[0]['path'] == quiz['path']
@@ -440,7 +601,7 @@ def exercise(base, *, preview=None):
         assert menu.property('folder') == 'reference'
         assert not find('studyAddArtifactReference').property('visible')
         click('studyArtifactCopy')
-        assert QGuiApplication.clipboard().mimeData().urls()[0].toLocalFile() == str(imported)
+        assert Path(QGuiApplication.clipboard().mimeData().urls()[0].toLocalFile()) == imported
         click(first, Qt.RightButton)
         click('studyAddArtifactReference')
         wait(lambda: len(study.sources) == 3 and not study.importing, 'Add artifact to references')
@@ -484,8 +645,14 @@ def exercise(base, *, preview=None):
             click('studyConfirmGeneration')
             wait(lambda: len(study.artifacts) == 1 and not backend.busy, 'Research without local references')
             research = study.artifacts[0]
-            assert research['kind'] == 'research' and research['name'].endswith('.html')
-            assert {'web_search', 'web_fetch', 'web_download_pdf', 'ocr_pdf'} <= model.research_tools
+            assert research['kind'] == 'research' and Path(research['path']).name == 'index.html'
+            assert Path(research['projectPath']).suffix == '.umeko-research'
+            assert (Path(research['projectPath']) / 'theme.css').is_file()
+            assert (Path(research['projectPath']) / 'sections/evidence.md').is_file()
+            assert {'web_search', 'web_fetch', 'web_download_pdf', 'ocr_pdf', 'bash', 'grep', 'write',
+                    'web_tools_config', 'edit', 'find', 'ls', 'study_images', 'study_install_skill',
+                    'umeko_desktop', 'background_job', 'powershell', 'submit_to_chatbox'
+                    } <= model.research_tools, model.research_tools
             paper = second_root / 'reference' / '研究论文.pdf'
             writer = QPdfWriter(str(paper))
             writer.setResolution(72)
@@ -500,9 +667,9 @@ def exercise(base, *, preview=None):
             del writer
             study._on_agent_event(backend._view, {
                 'type': 'tool', 'name': 'web_download_pdf', 'state': 'done',
-                'result': json.dumps({'path': str(paper), 'url': 'https://papers.example/study.pdf'}),
+                'result': json.dumps({'path': str(paper), 'title': '间隔复习实证研究', 'url': 'https://papers.example/study.pdf'}),
             })
-            assert any(row['path'] == str(paper) for row in study.sources)
+            assert any(row['path'] == str(paper) and row['title'] == '间隔复习实证研究' for row in study.sources)
             model.scan = str(paper)
             assert backend._send('验收扫描件的第 1 页。', use_composer=False)
             wait(lambda: not backend.busy and model.ocr_receipt and len(study.sources) == 2,
@@ -566,4 +733,4 @@ def exercise(base, *, preview=None):
 
 if __name__ == '__main__':
     with TemporaryDirectory(prefix='umeko-study-smoke-') as temporary:
-        exercise(Path(temporary).resolve())
+        exercise(Path(temporary).resolve(), complete_slides='--complete-slides' in sys.argv)

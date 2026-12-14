@@ -1,6 +1,7 @@
 // Generation uses Umeko's private gateway; provider credentials stay in Python.
 // Results contain local references only, independently of the chat model's vision.
 import { Type } from "typebox";
+import { createHash } from "node:crypto";
 import { open, realpath, unlink } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deliverChatboxItems, isInlineAudio } from "./chatbox.mjs";
@@ -25,12 +26,39 @@ export function generationSelection(config, kind) {
     typeof selected.model === "string" && selected.model.trim() ? selected : null;
 }
 
+function imagePromptGuide(selection, id, params, ctx, language) {
+  if (!selection.promptInstructions) return;
+  const key = createHash("sha256").update(JSON.stringify([selection.providerId, selection.promptInstructions])).digest("hex");
+  const branch = ctx.sessionManager?.getBranch() || [];
+  const assistant = branch.findLastIndex(({message}) => message?.role === "assistant" &&
+    Array.isArray(message.content) && message.content.some(block => block.type === "toolCall" && block.id === id));
+  // Earlier tools from the same assistant message have not been read by the model yet.
+  const history = assistant < 0 ? branch : branch.slice(0, assistant);
+  if (Object.keys(params).length && history.some(({message}) => message?.role === "toolResult" &&
+      message.toolName === "image_gen" && !message.isError && message.details?.imagePromptInstructionsKey === key)) return;
+  const next = language === "zh"
+    ? "参考上面的说明整理本次请求，再带 prompt 调用 image_gen 生成图片。"
+    : "Apply the instructions to the user's request, then call image_gen with a prompt to generate the image.";
+  return {content: [{type: "text", text: `${selection.promptInstructions}\n\n${next}`}],
+    details: {imagePromptInstructionsKey: key}};
+}
+
 function checkFilename(value) {
   if (value === undefined) return;
   if (typeof value !== "string" || !value || value.length > 180 ||
       /[<>:"/\\|?*\x00-\x1f]/.test(value) || /[. ]$/.test(value) || value.startsWith(".") ||
       /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value))
     throw new Error("output_filename must be a plain filename without a directory or reserved characters");
+}
+
+// The desktop supplies a single instance folder, never a model-supplied path.
+async function generationDirectory(cwd, folder) {
+  if (!folder) return cwd;
+  checkFilename(folder);
+  const output = join(cwd, folder, "output");
+  if (relative(output, await realpath(output)))
+    throw new Error("Cowork output directory is redirected");
+  return output;
 }
 
 function checkResult(item, kind) {
@@ -101,7 +129,7 @@ async function readVideoResult(response, signal, onUpdate, language) {
   }
 }
 
-export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, onDelivery = () => {}} = {}) {
+export function createGenerationExtension({getConfig, fetchImpl = globalThis.fetch, requestVoiceConfig, onDelivery = () => {}} = {}) {
   return pi => {
     const audioSelection = generationSelection(getConfig(), "transcription");
     if (audioSelection && !getConfig().remoteWorkspace) {
@@ -157,9 +185,13 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       ["image", "image_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
         size: optionalString(64), count: Type.Optional(Type.Integer({minimum: 1, maximum: 10})),
         format: formats(["png", "jpeg", "webp"]), output_filename: filename})],
-      ["speech", "voice_gen", Type.Object({text: Type.String({minLength: 1, maxLength: 32000}),
+      ["speech", "voice_gen", Type.Object({text: Type.Optional(Type.String({minLength: 1, maxLength: 32000, description: "Required for synthesis. Omit for config."})),
         voice: optionalString(120), format: formats(["mp3", "opus", "aac", "flac", "wav", "pcm"]),
-        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})), output_filename: filename})],
+        speed: Type.Optional(Type.Number({minimum: 0.25, maximum: 4})), output_filename: filename,
+        config: Type.Optional(Type.Object({voice: Type.Optional(Type.String({maxLength: 200}))}, {
+          additionalProperties: false,
+          description: "Use {} to list the current model's voices and default. Use {voice: voiceId} to save a default voice. An empty voice selects the provider default when supported. Send config by itself.",
+        }))})],
       ["video", "video_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
         seconds: Type.Optional(Type.String({pattern: "^[1-9][0-9]*$"})),
         size: Type.Optional(Type.String({pattern: "^[1-9][0-9]*x[1-9][0-9]*$"})), output_filename: filename})],
@@ -168,10 +200,12 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       if (!selection) continue;
       const hasImageLimits = kind === "image" && Number.isInteger(selection.maxCount) && selection.maxCount >= 1 && selection.maxCount <= 10 &&
         Array.isArray(selection.formats) && selection.formats.length > 0 && selection.formats.every(value => ["png", "jpeg", "webp"].includes(value));
-      const toolParameters = hasImageLimits ? Type.Object({
+      const hasImageGuide = kind === "image" && !!selection.promptInstructions;
+      const toolParameters = hasImageLimits || hasImageGuide ? Type.Object({
         ...parameters.properties,
-        count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
-        format: formats(selection.formats),
+        ...(hasImageLimits ? {count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
+          format: formats(selection.formats)} : {}),
+        ...(hasImageGuide ? {prompt: optionalString(32000)} : {}),
       }) : parameters;
       pi.registerTool({name, label: kind === "image" ? "生成图片" : kind === "video" ? "生成视频" : "生成语音", exposure: "direct",
         description: `Generate ${kind === "image" ? "images" : kind === "video" ? "video" : "speech"} with the configured ${selection.provider} / ${selection.model}. Sends the prompt or text to that provider under the active tool permission policy. Saves new files in the current workspace without overwriting existing files, and displays them in chat. Optional output_filename must be a plain filename.${kind === "video" ? " Video output is MP4; seconds is a positive integer string and size is WIDTHxHEIGHT. Progress is reported while generation runs." : ""} Omitted options use Umeko's generation settings. Returns paths, never media bytes to the chat model.`,
@@ -179,12 +213,35 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           promptSnippet: "Synthesize speech or read text aloud with the configured voice provider and deliver playable audio in chat.",
           promptGuidelines: [
             "Use voice_gen when the user asks to synthesize speech or read text aloud, including follow-up requests to synthesize another clip after an earlier command-line generation. Use the configured defaults unless the user requests overrides.",
+            "Use voice_gen with config: {} to list voices and the current default. Save a default with config: {voice: voiceId} when asked to switch. To use a voice for only one clip, pass it alongside text.",
             "For speech synthesis in chat, call voice_gen directly so Umeko can apply the user's permission mode, show progress and deliver the audio. If generation fails, report the tool error instead of silently calling the provider engine with a shell command.",
+          ],
+        } : hasImageGuide ? {
+          promptGuidelines: [
+            "On the first use of this provider in the conversation, call image_gen with {} to read its prompt instructions. If image_gen returns instructions, apply them to the user's request and call it again with a prompt.",
           ],
         } : {}),
         annotations: {readOnlyHint: false, destructiveHint: false}, parameters: toolParameters,
         async execute(id, params, signal, onUpdate, ctx) {
           signal?.throwIfAborted();
+          if (kind === "speech" && params.config !== undefined) {
+            if (Object.keys(params).length !== 1) throw new Error("Use config without synthesis arguments");
+            if (!requestVoiceConfig) throw new Error("Speech voice configuration requires Umeko Desktop");
+            const result = await requestVoiceConfig(params.config, signal);
+            if (!result.ok) throw new Error(result.error || "Speech voice configuration failed");
+            return {content: [{type: "text", text: JSON.stringify(result)}]};
+          }
+          if (kind === "speech" && (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32000))
+            throw new Error("text must be a nonempty string of at most 32000 characters");
+          const config = getConfig();
+          const current = generationSelection(config, kind);
+          if (!current) throw new Error("Generation provider is no longer configured");
+          if (kind === "image") {
+            const guide = imagePromptGuide(current, id, params, ctx, config.language);
+            if (guide) return guide;
+            if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)
+              throw new Error("prompt must be a nonempty string of at most 32000 characters");
+          }
           checkFilename(params.output_filename);
           if (kind === "video") {
             if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)
@@ -194,9 +251,9 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             if (params.size !== undefined && (typeof params.size !== "string" || !/^[1-9][0-9]*x[1-9][0-9]*$/.test(params.size)))
               throw new Error("size must be WIDTHxHEIGHT with positive integer dimensions");
           }
-          const config = getConfig();
-          if (!generationSelection(config, kind)) throw new Error("Generation provider is no longer configured");
           const cwd = await realpath(ctx.cwd);
+          const folder = config.cowork?.artifactFolder;
+          const output = await generationDirectory(cwd, folder);
           const {output_filename, ...overrides} = params;
           const suppliedExtension = extname(output_filename || "").slice(1).toLowerCase();
           const filenameFormat = suppliedExtension === "jpg" ? "jpeg" : suppliedExtension;
@@ -229,12 +286,14 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           const stem = output_filename ? basename(output_filename, extname(output_filename)) : `${kind === "image" ? "image" : kind === "video" ? "video" : "voice"}-${Date.now()}`;
           const paths = [], items = [];
           try {
+            // A provider request can run for minutes. Recheck before writing.
+            if (folder) await generationDirectory(cwd, folder);
             for (const item of decoded) {
               signal?.throwIfAborted();
               const extension = suppliedExtension || item.extension;
               let path, handle;
               for (let suffix = 0; suffix < 10000; suffix++) {
-                path = join(cwd, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`);
+                path = join(output, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`);
                 try { handle = await open(path, "wx"); break; }
                 catch (error) { if (error.code !== "EEXIST") throw error; }
               }

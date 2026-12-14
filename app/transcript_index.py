@@ -23,7 +23,7 @@ from .chat_model import ChatModel
 from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, scheduled_wake_view
 
-SCHEMA = 9
+SCHEMA = 10
 LARGE_FILE = 256 * 1024
 PAGE_ROWS = 24
 GROUP_MESSAGES = 16
@@ -500,6 +500,35 @@ class TranscriptRepository:
         file = Path(file).resolve()
         key = hashlib.sha256(str(file).encode()).hexdigest()
         stat = file.stat()
+        recent = self.directory / (key + '-recent.jsonl')
+        database = self.directory / (key + '-recent.sqlite')
+        with self._lock:
+            lock = self._locks.setdefault(key + '-recent', threading.Lock())
+        from .transcript_worker import shared_worker
+        worker = shared_worker()
+        if worker is not None:
+            with lock:
+                tail_info = worker.scan_tail(
+                    str(file), messages=messages, chunk=chunk, write_to=str(recent), cancelled=cancelled
+                )
+                if tail_info is not None:
+                    if tail_info.get('full'):
+                        return None
+                    for suffix in ('', '-wal', '-shm'):
+                        Path(str(database) + suffix).unlink(missing_ok=True)
+                    snapshot = self._build(
+                        recent, database, None, cancelled, pre_scan=tail_info.get('recent_scan')
+                    )
+                    from dataclasses import replace
+                    snapshot = replace(
+                        snapshot, partial=True, origin=str(file),
+                        size=int(tail_info.get('size', stat.st_size)),
+                        mtime_ns=int(tail_info.get('mtime_ns', stat.st_mtime_ns)),
+                    )
+                    if snapshot.count:
+                        snapshot.page((snapshot.count - 1) // PAGE_ROWS)
+                        snapshot = replace(snapshot, focus_row=snapshot.count - 1)
+                    return snapshot
         with file.open('rb') as source:
             header = source.readline()
             start, size = None, stat.st_size
@@ -535,10 +564,6 @@ class TranscriptRepository:
                             break
                     current = entry.get('parentId')
                 chunk = min(size, chunk * 4)
-            recent = self.directory / (key + '-recent.jsonl')
-            database = self.directory / (key + '-recent.sqlite')
-            with self._lock:
-                lock = self._locks.setdefault(key + '-recent', threading.Lock())
             with lock:
                 source.seek(start)
                 with recent.open('wb') as target:
@@ -585,7 +610,7 @@ class TranscriptRepository:
             for suffix in ('', '-wal', '-shm', '-recent.jsonl', '-recent.sqlite', '-recent.sqlite-wal', '-recent.sqlite-shm'):
                 Path(str(database).removesuffix('.sqlite') + suffix if suffix.startswith('-recent') else str(database) + suffix).unlink(missing_ok=True)
 
-    def _build(self, file, database, target_leaf, cancelled):
+    def _build(self, file, database, target_leaf, cancelled, *, pre_scan=None):
         db = connect(database)
         try:
             db.execute('PRAGMA journal_mode=WAL')
@@ -606,71 +631,152 @@ class TranscriptRepository:
             signature = str(getattr(stat, 'st_ino', 0))
             offset = int(meta.get('offset', 0))
             reset = meta.get('schema') != str(SCHEMA) or meta.get('identity') != signature or stat.st_size < offset
-            with file.open('rb') as source:
-                if offset and not reset:
+            from .transcript_worker import shared_worker
+            # Fast path for an already up-to-date SQLite index: verify the 4KB tail
+            # locally (<0.1ms) without an IPC round-trip or waiting for worker startup.
+            fast_unchanged = False
+            if (
+                pre_scan is None
+                and not reset
+                and offset > 0
+                and offset == stat.st_size
+                and meta.get('size') == str(stat.st_size)
+                and meta.get('mtime') == str(stat.st_mtime_ns)
+            ):
+                with file.open('rb') as source:
                     source.seek(max(0, offset - 4096))
-                    reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
-                    if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
-                        reset = True
-                if reset:
+                    if hashlib.sha256(source.read(min(offset, 4096))).hexdigest() == meta.get('tail'):
+                        fast_unchanged = True
+            scan = pre_scan
+            if fast_unchanged:
+                parsed, latest, cwd, tail = 0, meta.get('latest', ''), meta.get('cwd', str(file.parent)), meta.get('tail', '')
+                subagent_owners, compaction_events = set(), set()
+            elif scan is None:
+                worker = shared_worker()
+                if worker is not None:
+                    expected_size = int(meta['size']) if 'size' in meta and not reset else None
+                    expected_mtime = int(meta['mtime']) if 'mtime' in meta and not reset else None
+                    scan = worker.scan_entries(
+                        str(file),
+                        offset=0 if reset else offset,
+                        tail_hash='' if reset else meta.get('tail', ''),
+                        expected_size=expected_size,
+                        expected_mtime_ns=expected_mtime,
+                        initial_cwd='' if reset else meta.get('cwd', str(file.parent)),
+                        initial_latest='' if reset else meta.get('latest', ''),
+                        cancelled=cancelled,
+                    )
+            if fast_unchanged:
+                pass
+            elif scan is not None:
+                if reset or scan.get('reset'):
+                    reset = True
                     for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
                         db.execute('DELETE FROM ' + table)
-                    meta, offset = {}, 0
-                source.seek(offset)
-                parsed, latest, cwd = 0, meta.get('latest', ''), meta.get('cwd', str(file.parent))
-                subagent_owners, compaction_events = set(), set()
-                while True:
-                    if cancelled():
-                        raise Cancelled()
-                    at = source.tell()
-                    line = source.readline()
-                    if not line:
-                        break
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        # Retry a partial append the next time the file changes.
-                        if not line.endswith(b'\n'):
-                            source.seek(at)
+                    meta = {}
+                rows = scan.get('entries', ())
+                if rows:
+                    db.executemany(
+                        'INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (
+                            (
+                                r['id'], r['parent'], r['offset'], r['length'], r['kind'],
+                                r['role'], r['tool'], r['omitted'], r['eligible'], r['tools'],
+                                r['stop'], r['error'], r['title'],
+                            )
+                            for r in rows
+                        ),
+                    )
+                parsed = int(scan.get('parsed', 0))
+                latest = scan.get('latest', '')
+                cwd = scan.get('cwd', str(file.parent))
+                offset = int(scan.get('offset', 0))
+                tail = scan.get('tail', '')
+                subagent_owners = set(scan.get('subagent_owners', ()))
+                compaction_events = set(scan.get('compaction_events', ()))
+            else:
+                with file.open('rb') as source:
+                    if offset and not reset:
+                        source.seek(max(0, offset - 4096))
+                        reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
+                        if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
+                            reset = True
+                    if reset:
+                        for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
+                            db.execute('DELETE FROM ' + table)
+                        meta, offset = {}, 0
+                    source.seek(offset)
+                    parsed, latest, cwd = 0, meta.get('latest', ''), meta.get('cwd', str(file.parent))
+                    subagent_owners, compaction_events = set(), set()
+                    while True:
+                        if cancelled():
+                            raise Cancelled()
+                        at = source.tell()
+                        line = source.readline()
+                        if not line:
                             break
-                        continue
-                    parsed += 1
-                    if entry.get('type') == 'session':
-                        cwd = entry.get('cwd') or cwd
-                    elif entry.get('id'):
-                        message = entry.get('message') or {}
-                        content = message.get('content', '')
-                        role = message.get('role', '')
-                        text, thinking = content_text(content), content_thinking(content)
-                        text = text or ('' if message.get('stopReason') == 'aborted' else message.get('errorMessage', ''))
-                        wake = scheduled_wake_view(entry)
-                        if wake:
-                            role, text = 'user', wake['text']
-                        receipt = compaction_view(entry)
-                        vision = automatic_vision_view(entry) or background_job_view(entry)
-                        if receipt:
-                            role, text = 'assistant', receipt['text']
-                        tools = any(isinstance(c, dict) and c.get('type') == 'toolCall' for c in content) if isinstance(content, list) else False
-                        if vision:
-                            role, tools = vision['role'], True
-                        title = ''
-                        if role == 'user':
-                            title, attachments = split_attachments(text)
-                            title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
-                        data = entry.get('data') or {}
-                        tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') and isinstance(data, dict) else ''
-                        if receipt and data.get('version') == 2:
-                            tool = 'umeko-compaction:' + data['eventId']
-                            compaction_events.add(tool)
-                        if entry.get('customType') == 'umeko-subagent' and isinstance(data, dict) and data.get('ownerEntryId'):
-                            subagent_owners.add(data['ownerEntryId'])
-                        omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
-                        db.execute('INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                   (entry['id'], entry.get('parentId'), at, len(line), 'operation' if vision else entry.get('type', ''), role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), message.get('stopReason', ''), int(bool(message.get('errorMessage'))), title))
-                        latest = entry['id']
-                offset = source.tell()
-                source.seek(max(0, offset - 4096))
-                tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
+                        try:
+                            entry = json.loads(line)
+                        except ValueError:
+                            # Retry a partial append the next time the file changes.
+                            if not line.endswith(b'\n'):
+                                source.seek(at)
+                                break
+                            continue
+                        if not isinstance(entry, dict):
+                            continue
+                        parsed += 1
+                        if entry.get('type') == 'session':
+                            raw_cwd = entry.get('cwd')
+                            if isinstance(raw_cwd, str) and raw_cwd:
+                                cwd = raw_cwd
+                        elif isinstance(entry.get('id'), str) and entry['id']:
+                            raw_msg = entry.get('message')
+                            message = raw_msg if isinstance(raw_msg, dict) else {}
+                            content = message.get('content', '')
+                            raw_role = message.get('role', '')
+                            role = raw_role if isinstance(raw_role, str) else ''
+                            text, thinking = content_text(content), content_thinking(content)
+                            raw_stop = message.get('stopReason', '')
+                            stop_reason = raw_stop if isinstance(raw_stop, str) else ''
+                            raw_err = message.get('errorMessage', '')
+                            error_message = raw_err if isinstance(raw_err, str) else ('' if raw_err is None else str(raw_err))
+                            text = text or ('' if stop_reason == 'aborted' else error_message)
+                            wake = scheduled_wake_view(entry)
+                            if wake:
+                                role, text = 'user', wake['text']
+                            receipt = compaction_view(entry)
+                            vision = automatic_vision_view(entry) or background_job_view(entry)
+                            if receipt:
+                                role, text = 'assistant', receipt['text']
+                            tools = any(isinstance(c, dict) and c.get('type') == 'toolCall' for c in content) if isinstance(content, list) else False
+                            if vision:
+                                role, tools = vision['role'], True
+                            title = ''
+                            if role == 'user':
+                                title, attachments = split_attachments(text)
+                                title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
+                            raw_data = entry.get('data')
+                            data = raw_data if isinstance(raw_data, dict) else {}
+                            raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link') else ''
+                            tool = raw_tool if isinstance(raw_tool, str) else ''
+                            if receipt and data.get('version') == 2:
+                                tool = 'umeko-compaction:' + data['eventId']
+                                compaction_events.add(tool)
+                            if entry.get('customType') == 'umeko-subagent' and isinstance(data.get('ownerEntryId'), str) and data['ownerEntryId']:
+                                subagent_owners.add(data['ownerEntryId'])
+                            raw_omitted = entry.get('targetId', '') if entry.get('type') == 'context_edit' and entry.get('replacement') is None else ''
+                            omitted = raw_omitted if isinstance(raw_omitted, str) else ''
+                            raw_parent = entry.get('parentId')
+                            parent_id = raw_parent if isinstance(raw_parent, str) else None
+                            raw_kind = entry.get('type', '')
+                            entry_kind = 'operation' if vision else (raw_kind if isinstance(raw_kind, str) else '')
+                            db.execute('INSERT OR REPLACE INTO entries(id,parent,offset,length,kind,role,tool,omitted,eligible,tools,stop,error,title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (entry['id'], parent_id, at, len(line), entry_kind, role, tool, omitted, int(bool(receipt or vision) or role in ('user', 'assistant') and bool(text or thinking or tools)), int(tools), stop_reason, int(bool(error_message)), title))
+                            latest = entry['id']
+                    offset = source.tell()
+                    source.seek(max(0, offset - 4096))
+                    tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
             stat = file.stat()
             leaf = target_leaf or latest
             if meta and not parsed and meta.get('leaf') == leaf:
@@ -779,7 +885,54 @@ class TranscriptRepository:
                 WHERE n.pos>=(SELECT MIN(first_native) FROM display WHERE logical=?) AND n.pos<?''', (logical, start)).fetchone()[0])
         group, weight, first, last, stop = [], 0, start, start, prior['stop'] if prior else ''
         group_continuation = False
+        rows = db.execute('SELECT n.pos,e.* FROM native n JOIN entries e ON n.id=e.id WHERE n.pos>=? ORDER BY n.pos', (start,)).fetchall()
+        prefetched = {}
+        from .transcript_worker import shared_worker
+        worker = shared_worker()
+        if worker is not None and rows:
+            native_slices = [(int(v['offset']), int(v['length'])) for v in rows]
+            compact_native = worker.read_compact(str(file), native_slices, cancelled=cancelled)
+            if compact_native is not None and len(compact_native) == len(native_slices):
+                for key_slice, entry in zip(native_slices, compact_native):
+                    prefetched[key_slice] = entry
+                dep_slices = []
+                dep_seen = set(prefetched)
+                for entry in compact_native:
+                    if not isinstance(entry, dict):
+                        continue
+                    msg = entry.get('message')
+                    content = msg.get('content', []) if isinstance(msg, dict) else []
+                    if isinstance(content, list):
+                        for c in content:
+                            if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str):
+                                call = c['id']
+                                for value in db.execute("SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id WHERE e.tool=? AND e.role='toolResult' ORDER BY e.num", (call,)):
+                                    s = (int(value['offset']), int(value['length']))
+                                    if s not in dep_seen:
+                                        dep_seen.add(s); dep_slices.append(s)
+                                prefix = call + '/'
+                                for value in db.execute("SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id WHERE ((e.tool>=? AND e.tool<?) OR e.tool=?) AND e.kind='custom' ORDER BY e.num", (prefix, prefix + chr(0x10ffff), call)):
+                                    s = (int(value['offset']), int(value['length']))
+                                    if s not in dep_seen:
+                                        dep_seen.add(s); dep_slices.append(s)
+                    receipt = compaction_view(entry)
+                    if receipt and receipt['compaction'].get('version') == 2:
+                        for value in db.execute('''SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id
+                            WHERE e.tool=? AND e.id!=? ORDER BY e.num''',
+                            ('umeko-compaction:' + receipt['compaction']['eventId'], entry['id'])):
+                            s = (int(value['offset']), int(value['length']))
+                            if s not in dep_seen:
+                                dep_seen.add(s); dep_slices.append(s)
+                if dep_slices:
+                    compact_deps = worker.read_compact(str(file), dep_slices, cancelled=cancelled)
+                    if compact_deps is not None and len(compact_deps) == len(dep_slices):
+                        for key_slice, entry in zip(dep_slices, compact_deps):
+                            prefetched[key_slice] = entry
         def read(source, value):
+            key_slice = (int(value['offset']), int(value['length']))
+            cached = prefetched.get(key_slice)
+            if cached is not None:
+                return cached
             source.seek(value['offset'])
             return json.loads(source.read(value['length']))
         with file.open('rb') as source:
@@ -789,9 +942,12 @@ class TranscriptRepository:
                     return
                 calls = []
                 for entry in group:
-                    content = entry.get('message', {}).get('content', [])
+                    if not isinstance(entry, dict):
+                        continue
+                    msg = entry.get('message')
+                    content = msg.get('content', []) if isinstance(msg, dict) else []
                     if isinstance(content, list):
-                        calls.extend(c['id'] for c in content if isinstance(c, dict) and c.get('type') == 'toolCall')
+                        calls.extend(c['id'] for c in content if isinstance(c, dict) and c.get('type') == 'toolCall' and isinstance(c.get('id'), str))
                 dependencies = []
                 for entry in group:
                     receipt = compaction_view(entry)
@@ -822,8 +978,7 @@ class TranscriptRepository:
                         db.execute('INSERT INTO questions VALUES(?,?,?)', (question, row_start, title))
                         question += 1
                 group, weight = [], 0
-            cursor = db.execute('SELECT n.pos,e.* FROM native n JOIN entries e ON n.id=e.id WHERE n.pos>=? ORDER BY n.pos', (start,))
-            for value in cursor:
+            for value in rows:
                 if cancelled():
                     raise Cancelled()
                 merge = bool(previous_role == value['role'] == 'assistant' and not previous_notice and value['kind'] != 'custom'

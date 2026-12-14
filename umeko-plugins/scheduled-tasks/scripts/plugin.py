@@ -9,7 +9,7 @@ from threading import Thread
 from time import time
 from zoneinfo import ZoneInfoNotFoundError
 
-from PySide6.QtCore import QLockFile
+from PySide6.QtCore import QLockFile, QTimeZone
 from umeko_plugin_sdk import Plugin, PluginError
 from umeko_plugin_sdk.packages import validate_config
 from .scheduled_tasks import Schedule, ScheduledTasks
@@ -23,6 +23,13 @@ METHODS = json.loads((Path(__file__).resolve().parents[1] /
 
 def next_label(due):
     return datetime.fromtimestamp(due).astimezone().strftime('%Y-%m-%d %H:%M:%S %Z') if due is not None else ''
+
+
+def system_time_zone(session=None):
+    zone = (session or {}).get('timerTimeZone') or ''
+    if isinstance(zone, str) and zone.strip():
+        return zone.strip()
+    return bytes(QTimeZone.systemTimeZoneId()).decode() or 'UTC'
 
 
 class ScheduledTasksPlugin(Plugin):
@@ -87,7 +94,7 @@ class ScheduledTasksPlugin(Plugin):
                 task['global'] = task['target'].startswith('agent:')
                 task['target_missing'] = task['global'] and task['target'] not in global_targets
                 task['target_name'] = global_targets.get(task['target'], '无 / None') if task['global'] else next((row['name'] for row in targets if row['id'] == task['target']), '')
-            return {'tasks': tasks, 'limit': 5, 'time_zone': session.get('timerTimeZone', '')}
+            return {'tasks': tasks, 'limit': 5, 'time_zone': system_time_zone(session)}
         task_id = args.get('task_id')
         if method == 'history':return {'runs': self.store.history(task_id, limit=20, owner=owner)}
         if method in ('create', 'save'):
@@ -99,11 +106,11 @@ class ScheduledTasksPlugin(Plugin):
                 raise ValueError('Name, message and target must be text')
             if len(name) > 120 or len(message) > 8000 or len(json.dumps(message)) > 12000:
                 raise ValueError('Name or message is too long')
-            if args['schedule'].get('frequency') not in ('once', 'interval'):
-                raise ValueError('Only once and interval timers can be created')
+            if args['schedule'].get('frequency') not in ('once', 'interval', 'daily', 'weekly', 'monthly'):
+                raise ValueError('Only once, interval, daily, weekly and monthly timers can be created')
             now = self.now()
-            schedule = Schedule.from_dict(args['schedule'], now=now,
-                                          system_zone=session.get('timerTimeZone') or 'UTC')
+            tz = system_time_zone(session)
+            schedule = Schedule.from_dict(args['schedule'], now=now, system_zone=tz)
             enabled = args.get('enabled', True)
             if type(enabled) is not bool:raise ValueError('Enabled must be true or false')
             previous = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None) if task_id else None
@@ -119,7 +126,7 @@ class ScheduledTasksPlugin(Plugin):
                 model_oneshot=method == 'create' and schedule.frequency == 'once' and enabled)
             due = schedule.next_after(now) if enabled else None
             return {'task_id': identifier, 'next_at': due, 'next_label': next_label(due),
-                    'time_zone': session.get('timerTimeZone', '')}
+                    'time_zone': tz}
         if method in ('enable', 'disable', 'set_enabled'):
             enabled = args.get('enabled') if method == 'set_enabled' else method == 'enable'
             if type(enabled) is not bool:raise ValueError('Enabled must be true or false')

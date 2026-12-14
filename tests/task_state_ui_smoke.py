@@ -92,6 +92,11 @@ def check_turn_lifecycle():
     backend._handle_pi_event(record, {"type": "done"})
     settle()
     assert_turn("failed", "失败", "x")
+    failed_sidebar = find("sessionStatus_ui-failed")
+    assert failed_sidebar.isVisible()
+    assert find("taskStatusIcon", failed_sidebar).isVisible()
+    assert find("taskStatusIcon", failed_sidebar).property("name") == "x"
+    assert find("taskStatusIcon", failed_sidebar).property("sourceName") == "x-bold"
 
     record = live_turn("ui-stopped")
     backend.stop()
@@ -100,6 +105,11 @@ def check_turn_lifecycle():
     backend._handle_pi_event(record, {"type": "done"})
     settle()
     assert_turn("stopped", "已停止", "stop")
+    stopped_sidebar = find("sessionStatus_ui-stopped")
+    assert stopped_sidebar.isVisible()
+    assert find("taskStatusIcon", stopped_sidebar).isVisible()
+    assert find("taskStatusIcon", stopped_sidebar).property("name") == "stop"
+    assert find("taskStatusIcon", stopped_sidebar).property("sourceName") == "stop-bold"
 
     # A background completion keeps its terminal marker and unread distinction.
     background = live_turn("ui-background")
@@ -111,7 +121,10 @@ def check_turn_lifecycle():
     assert sidebar.property("state") == "finished"
     assert sidebar.property("unread") is True
     assert not find("taskStatusSpinner", sidebar).isVisible()
-    assert find("taskStatusIcon", sidebar).property("name") == "check"
+    assert not find("taskStatusIcon", sidebar).isVisible()
+    dot = find("taskStatusDot", sidebar)
+    assert dot.isVisible()
+    assert dot.property("color").name().lower() in ("#2563eb", "#60a5fa")
     assert not backend.running
 
     # Recreate the view from history and the real saved metadata, with no Pi launch.
@@ -126,7 +139,9 @@ def check_turn_lifecycle():
     assert backend._view is not background
     assert not backend.running
     assert_turn("finished", "已完成", "check")
-    assert find("sessionStatus_ui-background").property("unread") is False
+    read_sidebar = find("sessionStatus_ui-background")
+    assert read_sidebar.property("unread") is False
+    assert not read_sidebar.isVisible()
 
     # Normal historical text has no host completion receipt. Reading it, or
     # receiving a non-task ready event, must not add a sidebar Done badge.

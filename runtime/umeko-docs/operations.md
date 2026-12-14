@@ -15,6 +15,16 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `localCapabilities.list`（仅 python） | 无 | 无 | 否 |
+| `localCapabilities.get`（仅 python） | `id: string` | 无 | 否 |
+| `localCapabilities.download`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.import`（仅 python） | `id: string`, `path: string` | 无 | 是 |
+| `localCapabilities.verify`（仅 python） | `id: string` | 无 | 是 |
+| `localCapabilities.installProvider`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.uninstallProvider`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.deploy`（仅 python） | `id: string` | models | 是 |
+| `localCapabilities.setRoot`（仅 python） | `path: string` | 无 | 是 |
+| `plugins.installBundled`（仅 python） | `plugin: string` | 无 | 否 |
 | `generation.get` | 无 | 无 | 否 |
 | `generation.configure` | `config: json` | models | 否 |
 | `providers.save` | `id: string=""`, `name: string`, `api: string`, `baseUrl: string`, `key: string=""`, `models: json` | provider | 否 |
@@ -29,13 +39,16 @@
 | `models.select`（仅 python） | `provider: string`, `model: string`, `sessionId: string=""` | target | 否 |
 | `sessions.reasoning`（仅 python） | `value: string`, `sessionId: string=""` | target | 否 |
 | `agent.defaultReasoning`（仅 python） | `value: string` | 无 | 否 |
-| `themes.import` | `path: string` | 无 | 否 |
+| `themes.import` | `path: string` | 无 | ZIP |
 | `characters.import` | `path: string` | 无 | 否 |
 | `characters.select` | `id: string` | 无 | 否 |
 | `characters.configure` | `config: json` | 无 | 否 |
 | `characters.remove` | `id: string` | 无 | 否 |
 | `themes.select` | `id: string` | 无 | 否 |
 | `themes.remove` | `id: string` | 无 | 否 |
+| `wallpaper.get`（仅 python） | 无 | 无 | 否 |
+| `wallpaper.set`（仅 python） | `path: string=""`, `config: json={}` | 无 | 是 |
+| `wallpaper.reset`（仅 python） | 无 | 无 | 否 |
 | `appearance.language` | `language: string` | 无 | 否 |
 | `appearance.fontScale` | `scale: number` | 无 | 否 |
 | `appearance.fontFamily`（仅 python） | `family: string` | 无 | 否 |
@@ -48,6 +61,7 @@
 | `documents.previewMode`（仅 python） | `fileType: string`, `mode: string` | 无 | 否 |
 | `appearance.sidebar` | `width: integer`, `collapsed: boolean=false` | 无 | 否 |
 | `desktop.configure`（仅 python） | `config: json` | 无 | 否 |
+| `desktop.importCompletionSound`（仅 python） | `path: string` | 无 | 是 |
 | `remote-environments.add`（仅 python） | `name: string`, `host: string`, `platform: string` | 无 | 否 |
 | `remote-environments.list`（仅 python） | 无 | 无 | 否 |
 | `remote-environments.test`（仅 python） | `name: string` | 无 | 否 |
@@ -164,7 +178,11 @@ Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`wi
 
 `generation.get` 查询多模态选择、账号模型目录、工具开关和语音输入状态。用 `generation.configure` 保存局部设置。详见 [多模态和语音转写](generation-providers.md)。
 
-`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`widget`、`agents` 或 `command_rules`。
+`wallpaper.*` 管理聊天背景。`themes.import` 导入 ZIP 时会同时应用配色与背景图片。详见 [主题和聊天背景](themes.md)。
+
+`localCapabilities.*` 管理当前设备的版本化引擎和权重。详见 [本地能力管理](local-capabilities.md)。
+
+`plugins.*` 管理 Provider 插件。`widgets.*` 管理桌面 Widget。`help` 的 `arguments.topic` 可为 `plugins`、`provider`、`generation`、`settings`、`themes`、`widget`、`agents` 、`command_rules` 或 `local-capabilities`。
 
 ### `system.get`
 

@@ -18,6 +18,11 @@ Popup {
     readonly property bool note: kind === "note"
     readonly property bool quiz: kind === "quiz"
     readonly property bool research: kind === "research"
+    readonly property bool video: kind === "video"
+    readonly property bool documentAction: ["word", "excel", "powerpoint", "html"].includes(kind)
+    readonly property bool translation: kind === "translate"
+    readonly property bool requiresSetup: translation && !study.translationReady
+    readonly property bool acceptsAttachments: note || documentAction || translation
     readonly property var languages: [
         {value: "auto", label: tr("跟随对话", "Same as chat")},
         {value: "zh", label: tr("中文（简体）", "Simplified Chinese")},
@@ -43,8 +48,8 @@ Popup {
         kind = action.id
         heading = action.label
         glyph = action.icon
-        sources = references.slice()
-        selected = note ? [] : references.filter(row => row.selected).map(row => row.id)
+        sources = translation ? references.filter(row => row.name.toLowerCase().endsWith(".pdf")) : references.slice()
+        selected = note ? [] : sources.filter(row => row.selected).map(row => row.id)
         questionTypes = ["single", "multiple"]
         attachmentUrls = []
         language.currentIndex = 0
@@ -55,13 +60,14 @@ Popup {
         refList.visible = false
         form.contentItem.contentY = 0
         open()
-        if (note || research) topic.forceActiveFocus()
+        if (note || research || video || documentAction) topic.forceActiveFocus()
     }
     function setSelected(items, value, checked) {
         return checked ? items.concat(value) : items.filter(item => item !== value)
     }
     function addFiles(urls) {
-        const local = urls.map(url => url.toString()).filter(url => url.startsWith("file:"))
+        const local = urls.map(url => url.toString()).filter(url => url.startsWith("file:")
+            && (!translation || filename(url).toLowerCase().endsWith(".pdf")))
         if (!local.length) return false
         const added = attachmentUrls.slice()
         local.forEach(url => {
@@ -93,6 +99,8 @@ Popup {
         } else if (research) {
             settings.depth = first.currentValue
             settings.scope = second.currentValue
+        } else if (video) {
+            settings.seconds = first.currentValue
         } else if (kind === "report") {
             settings.length = first.currentValue
             settings.audience = second.currentValue
@@ -104,7 +112,8 @@ Popup {
         id: attachments
         title: setup.tr("添加参考资料素材", "Attach reference material")
         fileMode: FileDialog.OpenFiles
-        onAccepted: if (setup.opened && setup.note) setup.addFiles(selectedFiles)
+        nameFilters: setup.translation ? ["PDF (*.pdf)"] : [setup.tr("所有文件 (*)", "All files (*)")]
+        onAccepted: if (setup.opened && setup.acceptsAttachments) setup.addFiles(selectedFiles)
     }
 
     contentItem: Item {
@@ -116,8 +125,12 @@ Popup {
                 spacing: 10
                 Rectangle {
                     Layout.preferredWidth: 34; Layout.preferredHeight: 34
-                    color: Theme.accentBg; radius: 8
-                    Glyph { anchors.centerIn: parent; name: setup.glyph; color: Theme.accent; width: 18; height: 18 }
+                    color: setup.note ? Theme.accentBg : Theme.hover; radius: 8
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: setup.glyph; color: setup.note ? Theme.accent : "transparent"
+                        width: setup.note ? 18 : 22; height: width
+                    }
                 }
                 Text {
                     Layout.fillWidth: true
@@ -142,7 +155,7 @@ Popup {
                     spacing: 12
 
                     GridLayout {
-                        visible: !setup.note
+                        visible: !setup.note && !setup.documentAction && !setup.translation
                         Layout.fillWidth: true
                         columns: width >= 490 ? 3 : 2
                         columnSpacing: 12
@@ -151,12 +164,14 @@ Popup {
                             id: first
                             objectName: "studySetupPrimary"
                             title: setup.research ? setup.tr("研究深度", "Research depth")
+                                 : setup.video ? setup.tr("视频时长", "Video duration")
                                  : setup.quiz ? setup.tr("题目数量", "Questions") : setup.kind === "slides" ? setup.tr("页数", "Slides")
                                  : setup.kind === "map" ? setup.tr("层级", "Depth") : setup.tr("篇幅", "Length")
                             model: setup.research ? [
                                      {value: "standard", label: setup.tr("标准", "Standard")},
                                      {value: "extended", label: setup.tr("深入", "Extended")}
-                                 ] : setup.quiz ? [4, 6, 10, 15].map(value => ({value, label: setup.tr(value + " 题", String(value))}))
+                                 ] : setup.video ? [15, 30, 60, 90].map(value => ({value, label: setup.tr(value + " 秒", value + " s")}))
+                                 : setup.quiz ? [4, 6, 10, 15].map(value => ({value, label: setup.tr(value + " 题", String(value))}))
                                  : setup.kind === "slides" ? [5, 8, 12, 16].map(value => ({value, label: setup.tr(value + " 页", String(value))}))
                                  : setup.kind === "map" ? [2, 3, 4].map(value => ({value, label: setup.tr(value + " 层", String(value))}))
                                  : [
@@ -168,6 +183,7 @@ Popup {
                         Setting {
                             id: second
                             objectName: "studySetupSecondary"
+                            visible: !setup.video
                             title: setup.research ? setup.tr("研究范围", "Research scope")
                                  : setup.quiz ? setup.tr("难度", "Difficulty") : setup.kind === "slides" ? setup.tr("演示时长", "Duration")
                                  : setup.kind === "map" ? setup.tr("布局", "Layout") : setup.tr("读者", "Audience")
@@ -189,7 +205,7 @@ Popup {
                                      ]
                         }
                         Setting {
-                            Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                            Layout.columnSpan: parent.columns === 2 && !setup.video ? 2 : 1
                             id: language
                             objectName: "studySetupLanguage"
                             title: setup.tr("语言", "Language")
@@ -272,6 +288,8 @@ Popup {
                     FormLabel {
                         text: setup.research ? setup.tr("研究问题", "Research question")
                              : setup.note ? setup.tr("内容或整理要求", "Content or instructions")
+                             : setup.translation ? setup.tr("翻译要求（可选）", "Translation instructions (optional)")
+                             : setup.documentAction ? setup.tr("生成要求", "Document instructions")
                              : setup.tr("主题或重点（可选）", "Topic or emphasis (optional)")
                     }
                     ScrollView {
@@ -284,6 +302,8 @@ Popup {
                             objectName: "studySetupTopic"
                             placeholderText: setup.research ? setup.tr("例如：有哪些证据支持间隔复习？不同研究的条件有何区别？", "For example, what evidence supports spaced practice, and under what conditions?")
                                              : setup.note ? setup.tr("输入内容，或拖入、粘贴文件…", "Enter content, or drop or paste files…")
+                                             : setup.translation ? setup.tr("例如：保留术语缩写和公式", "For example, preserve abbreviations and formulas")
+                                             : setup.documentAction ? setup.tr("描述你想生成的文档", "Describe the document to create")
                                              : setup.quiz ? setup.tr("例如：重点考查概念的适用条件和容易混淆的地方", "For example, focus on common misconceptions")
                                              : setup.tr("例如：聚焦可操作的练习和复习安排", "For example, focus on practical exercises")
                             color: Theme.ink; placeholderTextColor: Theme.muted
@@ -291,7 +311,7 @@ Popup {
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
                             padding: 11
                             Keys.onPressed: event => {
-                                if (setup.note && event.matches(StandardKey.Paste) && setup.addFiles(setup.study.clipboardFiles()))
+                                if (setup.acceptsAttachments && event.matches(StandardKey.Paste) && setup.addFiles(setup.study.clipboardFiles()))
                                     event.accepted = true
                             }
                             onTextChanged: if (length > 8000) remove(8000, length)
@@ -300,12 +320,12 @@ Popup {
                     }
 
                     RowLayout {
-                        visible: setup.note
+                        visible: setup.acceptsAttachments
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
                         Text {
                             Layout.fillWidth: true
-                            text: "Markdown"; color: Theme.muted
+                            text: setup.translation ? "PDF" : setup.note ? "Markdown" : ""; color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                         }
                         ActionButton {
@@ -316,7 +336,7 @@ Popup {
                         }
                     }
                     Flow {
-                        visible: setup.note && setup.attachmentUrls.length > 0
+                        visible: setup.acceptsAttachments && setup.attachmentUrls.length > 0
                         Layout.fillWidth: true
                         spacing: 6
                         Repeater {
@@ -331,6 +351,13 @@ Popup {
                             }
                         }
                     }
+                    Text {
+                        visible: setup.requiresSetup
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: setup.tr("首次部署需要翻译引擎、约 72 MB 的版面权重和官方 Skill。各论文翻译实例共用安装，可复用已校验的本机权重。",
+                                       "First-time setup requires the translation engine, about 72 MB of layout weights, and the official Skill. Paper Translator instances share the installation and can reuse verified local weights.")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
                 }
             }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
@@ -340,10 +367,16 @@ Popup {
                 ActionButton { text: setup.tr("取消", "Cancel"); onClicked: setup.close() }
                 ActionButton {
                     objectName: "studyConfirmGeneration"; primary: true
-                    text: setup.research ? setup.tr("开始研究", "Start research") : setup.note ? setup.tr("生成参考资料", "Generate reference") : setup.tr("生成", "Generate")
+                    text: setup.research ? setup.tr("开始研究", "Start research")
+                          : setup.note ? setup.tr("生成参考资料", "Generate reference")
+                          : setup.translation ? (setup.requiresSetup && !setup.selected.length && !setup.attachmentUrls.length
+                              ? setup.tr("部署翻译引擎", "Set up translator") : setup.tr("开始翻译", "Translate"))
+                          : setup.tr("生成", "Generate")
                     enabled: !backend.busy && !setup.study.generating && !setup.study.importing && !setup.study.refreshing
                              && (setup.selected.length > 0 || setup.research && second.currentValue === "web"
-                                 || setup.note && (topic.text.trim().length > 0 || setup.attachmentUrls.length > 0))
+                                 || setup.video && topic.text.trim().length > 0
+                                 || (setup.note || setup.documentAction) && topic.text.trim().length > 0
+                                 || setup.acceptsAttachments && setup.attachmentUrls.length > 0 || setup.requiresSetup)
                              && (!setup.research || topic.text.trim().length > 0)
                              && (!setup.quiz || setup.questionTypes.length > 0)
                     onClicked: setup.submit()
@@ -354,7 +387,7 @@ Popup {
             id: attachmentDrop
             objectName: "studyReferenceCreationDrop"
             anchors.fill: parent
-            enabled: setup.opened && setup.note
+            enabled: setup.opened && setup.acceptsAttachments
             onEntered: drag => {
                 drag.accepted = drag.hasUrls && drag.urls.some(url => String(url).startsWith("file:"))
             }

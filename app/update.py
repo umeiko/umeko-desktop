@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -13,7 +14,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QStandardPaths, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
+from .filesystem_paths import filesystem_path, ordinary_path
 from .pi_runtime import node_executable
+from .plugin_file_actions import reveal_file
 from .windows_job import manage_qprocess
 
 
@@ -51,7 +54,7 @@ def start_update_cleanup(root, profile):
         save_job(job_file, dict(installDir=str(directory), executable=sys.executable,
             resourceRelative=os.path.relpath(root, directory), profileDir=str(profile),
             version=info['version'], updatesDir=str(cache / 'updates'), downloadsDir=str(downloads),
-            tempDir=tempfile.gettempdir()))
+            tempDir=tempfile.gettempdir(), keepDownloadedArchives=True))
         app = QGuiApplication.instance()
         process = manage_qprocess(QProcess(app))
         # Retain the worker until it exits. It never feeds the updater UI or toast.
@@ -149,13 +152,15 @@ class AppUpdater(QObject):
             cache.mkdir(parents=True, mode=0o700)
             directory = Path(sys.executable).resolve().parent
             if sys.platform == 'darwin': directory = directory.parent.parent
+            delete_package = bool(self.controller.store.data.get('update', {}).get('deletePackageAfterInstall', False))
             self.job = dict(repo='umeko-desktop', version=download.get('version', release['version']),
                 archive=download['path'], archiveName=download.get('name', Path(download['path']).name), sha256=download['sha256'], cache=str(cache),
                 installDir=str(directory), executable=sys.executable,
                 resourceRelative=os.path.relpath(self.controller.root, directory),
                 payloadRelative='Umeko.app' if sys.platform == 'darwin' else 'Umeko', parentPid=os.getpid(),
                 restartArgs=[], profileDir=str(self.controller.store.directory),
-                profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language)
+                profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language,
+                deleteArchiveOnExit=delete_package)
             self.job_file = cache / 'job.json'; save_job(self.job_file, self.job)
             self.run('prepare')
         except (OSError, KeyError, ValueError) as error:
@@ -300,6 +305,13 @@ class DataMigrationWorker(QThread):
                 transaction_lock.unlock()
 
 
+def archive_identity(file):
+    info = filesystem_path(file).lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('The update package is not a regular file.')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class UpdateInstaller(QObject):
     changed = Signal()
 
@@ -311,6 +323,9 @@ class UpdateInstaller(QObject):
         self.job = {}
         self.terminal_status = None
         self.closing = False
+        self.archive = None
+        self.archive_snapshot = None
+        self.delete_archive_on_exit = False
         self.process = manage_qprocess(QProcess(self))
         self.process.setProcessEnvironment(update_environment())
         self.process.readyReadStandardOutput.connect(self.consume)
@@ -332,6 +347,7 @@ class UpdateInstaller(QObject):
     def begin(self):
         try:
             self.job = json.loads(self.job_file.read_text(encoding='utf-8'))
+            self.delete_archive_on_exit = self._load_delete_archive_preference()
             self.changed.emit()
             if self.migration:
                 self.worker = DataMigrationWorker(self.job, self.job_file, self)
@@ -339,6 +355,7 @@ class UpdateInstaller(QObject):
                 self.worker.finished.connect(self.migration_finished)
                 self.worker.start()
                 return
+            self.remember_archive()
             self.process.start(node_executable(), [str(self.root / 'runtime/update-engine.mjs'),
                                                    'install', str(self.job_file), '--interactive'])
         except (OSError, ValueError, RuntimeError) as error:
@@ -368,6 +385,133 @@ class UpdateInstaller(QObject):
     @Property(bool, notify=changed)
     def canReturn(self):
         return self.migration and Path(str(self.job_file) + '.commit').is_file()
+
+    def remember_archive(self):
+        value = self.job.get('archive')
+        if not isinstance(value, str):
+            return
+        path = Path(value)
+        original_name = self.job.get('archiveName') or path.name
+        tar_download = (path.suffix.lower() == '.gz' and isinstance(original_name, str)
+                        and original_name.lower().endswith('.tar.gz'))
+        if not path.is_absolute() or (path.suffix.lower() != '.zip' and not tar_download):
+            return
+        try:
+            path = ordinary_path(filesystem_path(path.parent).resolve(strict=True)) / path.name
+            # The worker verifies the archive. Compare metadata to avoid hashing it again in the UI.
+            self.archive_snapshot = archive_identity(path)
+            self.archive = path
+        except (OSError, ValueError):
+            # Installation still validates the input independently.
+            return
+
+    @Property(bool, notify=changed)
+    def hasArchive(self):
+        return self._status['state'] == 'complete' and not self.migration and self.archive is not None
+
+    def archive_unchanged(self):
+        if archive_identity(self.archive) != self.archive_snapshot:
+            raise ValueError('The update package changed after installation.')
+
+    @Slot()
+    def revealArchive(self):
+        if not self.hasArchive:
+            return
+        try:
+            self.archive_unchanged()
+            if not reveal_file(self.archive):
+                raise OSError('Could not open the file manager.')
+        except (OSError, ValueError):
+            self._status['archiveError'] = ('Could not show the installer package.' if self.language == 'en'
+                                           else '无法在文件管理器中显示安装包。')
+        else:
+            if self._status.get('launched'):
+                return
+            self._status.pop('archiveError', None)
+        self.changed.emit()
+
+    def remove_archive(self):
+        try:
+            self.archive_unchanged()
+            filesystem_path(self.archive).unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+
+    @Property(bool, notify=changed)
+    def deleteArchiveOnExit(self):
+        return self.delete_archive_on_exit
+
+    def _settings_path(self):
+        profile = self.job.get('profileOverride') or self.job.get('profileDir')
+        if not isinstance(profile, str) or not profile.strip():
+            return None
+        path = Path(profile)
+        return path / 'settings.json' if path.is_absolute() else None
+
+    def _load_delete_archive_preference(self):
+        path = self._settings_path()
+        if path is not None and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                update = data.get('update') if isinstance(data, dict) else None
+                if isinstance(update, dict) and isinstance(update.get('deletePackageAfterInstall'), bool):
+                    return update['deletePackageAfterInstall']
+            except (OSError, ValueError):
+                pass
+        return bool(self.job.get('deleteArchiveOnExit', False))
+
+    def _save_delete_archive_preference(self, selected):
+        path = self._settings_path()
+        if path is None:
+            return
+        try:
+            data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+            if not isinstance(data, dict):
+                return
+            update = data.get('update')
+            if not isinstance(update, dict):
+                update = {}
+                data['update'] = update
+            if update.get('deletePackageAfterInstall') is selected:
+                return
+            update['deletePackageAfterInstall'] = selected
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            logging.warning('Could not save installer package deletion preference to %s', path)
+
+    @Slot(bool)
+    def setDeleteArchiveOnExit(self, selected):
+        selected = bool(selected)
+        self.delete_archive_on_exit = selected
+        self._save_delete_archive_preference(selected)
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def prepareClose(self):
+        if not self.delete_archive_on_exit or not self.hasArchive:
+            return True
+        try:
+            self.remove_archive()
+        except (OSError, ValueError):
+            if self._status.get('launched'):
+                message = ('Umeko opened, but the installer package could not be deleted.' if self.language == 'en'
+                           else 'Umeko 已打开，未能删除安装包。')
+            else:
+                message = ('Could not delete the installer package.' if self.language == 'en'
+                           else '未能删除安装包。')
+            self._status['archiveError'] = message
+            self.changed.emit()
+            return False
+        self.delete_archive_on_exit = False
+        return True
+
+    @Slot()
+    def cleanupOnQuit(self):
+        if not self.prepareClose():
+            logging.warning('Could not delete the installer package on exit: %s', self.archive)
 
     def consume(self):
         self.buffer += bytes(self.process.readAllStandardOutput())
@@ -401,8 +545,25 @@ class UpdateInstaller(QObject):
             self.process.closeWriteChannel()
 
     @Slot()
+    def stopBlockers(self):
+        if self._status['state'] != 'blocked' or self.process.state() != QProcess.Running:
+            return
+        self._status = dict(
+            state='stopping',
+            message='Stopping programs using the installation folder…' if self.language == 'en' else '正在停止占用安装目录的程序…',
+            progress=-1,
+        )
+        self.changed.emit()
+        if self.process.write(b'stop-blockers\n') < 0:
+            self.process.closeWriteChannel()
+
+    @Slot()
     def finish(self):
         state = self._status['state']
+        if self._status.get('launched'):
+            if self.prepareClose():
+                QGuiApplication.instance().quit()
+            return
         if state == 'blocked':
             self.closing = True
             self._status = dict(state='finishing', progress=-1)
@@ -428,6 +589,9 @@ class UpdateInstaller(QObject):
         p.setProcessEnvironment(environment)
         ok = p.startDetached(); p.deleteLater()
         if ok:
+            self._status['launched'] = True
+            if not self.prepareClose():
+                return
             if self.migration and self.job_file.parent.name.startswith('umeko-data-migration-'):
                 for suffix in ('', '.ready', '.commit', '.cancel'):
                     try: Path(str(self.job_file) + suffix).unlink(missing_ok=True)

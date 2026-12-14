@@ -41,6 +41,48 @@ class StaticPreviewTests(unittest.TestCase):
             finally:
                 preview.close()
 
+    def test_pdf_preview_serves_only_the_selected_file_and_supports_ranges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            pdf = directory / '文稿.pdf'
+            data = b'%PDF-1.7\npreview fixture\n%%EOF'
+            pdf.write_bytes(data)
+            (directory / 'other.pdf').write_bytes(data)
+            (directory / 'index.html').write_text('<h1>Preview</h1>')
+            reader = DocumentPreview()
+            try:
+                reader._state = read_preview(str(pdf), 'pdf')
+                with patch('app.webview.configuration', return_value={'available': True}):
+                    reader._presentation()
+                self.assertEqual(reader.state['fileType'], 'pdf')
+                self.assertEqual(reader.state['mode'], 'rendered')
+                url = reader.state['previewUrl']
+                with urllib.request.urlopen(urllib.request.Request(url, method='HEAD')) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'application/pdf')
+                    self.assertEqual(response.headers['Content-Disposition'], 'inline')
+                    self.assertEqual(response.headers['Accept-Ranges'], 'bytes')
+                    self.assertEqual(response.read(), b'')
+                for span, start, end in (('0-7', 0, 7), ('9-', 9, len(data) - 1), ('-5', len(data) - 5, len(data) - 1)):
+                    request = urllib.request.Request(url, headers={'Range': f'bytes={span}'})
+                    with urllib.request.urlopen(request) as response:
+                        self.assertEqual(response.status, 206)
+                        self.assertEqual(response.headers['Content-Range'], f'bytes {start}-{end}/{len(data)}')
+                        self.assertEqual(response.read(), data[start:end + 1])
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(urllib.request.Request(url, headers={'Range': 'bytes=999-'}))
+                self.assertEqual(error.exception.code, 416)
+                prefix = url.rsplit('/', 1)[0]
+                for name in ('other.pdf', 'index.html'):
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(prefix + '/' + name)
+                    self.assertEqual(error.exception.code, 404)
+                reader.cancel()
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(url)
+                self.assertEqual(error.exception.code, 404)
+            finally:
+                reader.close()
+
     def test_preferences_are_global_per_type_and_survive_new_reader(self):
         saved = SimpleNamespace(data={'ui': {}}, save=Mock())
         reader = DocumentPreview(store=saved)

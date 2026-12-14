@@ -74,8 +74,10 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     from app.data_location import resolve_data_location
     data_location = data_location or resolve_data_location()
     settings = startup_settings(data_location)
-    configure_graphics(settings)
-    configure(root, enabled=settings['webDisplay'] == 'embedded')
+    render_loop = configure_graphics(settings)
+    if os.environ.get("UMEKO_DIAGNOSTICS"):
+        diagnostic("QSG_RENDER_LOOP:" + (render_loop or "default"))
+    configure(root, enabled=settings['webDisplay'] == 'embedded', profile=data_location.directory)
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle("UmekoStyle")
     QQuickStyle.setFallbackStyle("Basic")
@@ -99,6 +101,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         engine.rootContext().setContextProperty("installer", installer)
         engine.load(QUrl.fromLocalFile(str(root / "app/qml/Installer.qml")))
         if not engine.rootObjects(): raise RuntimeError("安装器界面加载失败")
+        app.aboutToQuit.connect(installer.cleanupOnQuit)
         QTimer.singleShot(0, installer.begin)
         return app, engine, installer
     controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
@@ -132,6 +135,10 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.window_chrome import NativeWindowChrome
+    from app.quick_wake import QuickWake
+    quick_wake = QuickWake(controller)
+    engine.rootContext().setContextProperty("quickWake", quick_wake)
     from app.math_render import shared as math_renderer
     formulas = math_renderer()
     engine.rootContext().setContextProperty("mathRenderer", formulas)
@@ -144,6 +151,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     if not engine.rootObjects():
         controller.close()
         raise RuntimeError("QML 界面加载失败")
+    controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
+    from app.font_shortcuts import WindowFontShortcuts
+    controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
     app.aboutToQuit.connect(controller.close)
@@ -153,6 +163,14 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     controller.appearanceChanged.connect(lambda: controller._system_tray.set_language(controller.language))
     controller._system_tray.quitRequested.connect(app.quit)
     controller._system_tray.notificationRequested.connect(controller.toast)
+    quick_wake.tray = controller._system_tray
+
+    def sync_quick_wake():
+        quick_wake.set_enabled(owns_profile_lock and '--smoke' not in sys.argv
+                               and controller.desktopSettings['quickWakeEnabled'])
+
+    controller.desktopSettingsChanged.connect(sync_quick_wake)
+    sync_quick_wake()
     if controller.loginStartup.background or '--cli-host' in sys.argv:
         controller._system_tray.minimize_to_tray(notify=False)
     from app.notifications import TaskNotifications
@@ -228,10 +246,22 @@ if __name__ == "__main__":
             ensure_managed_job()
         app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
     except Exception as exc:
-        diagnostic(str(exc))
+        import traceback
+        details = traceback.format_exc()
+        diagnostic(details)
+        log_path = None
+        try:
+            data_location.directory.mkdir(parents=True, exist_ok=True)
+            log_path = data_location.directory / "startup-error.log"
+            log_path.write_text(details, encoding="utf-8")
+        except OSError:
+            log_path = None
         if not remote_smoke and not workdir_smoke and "--smoke" not in sys.argv and os.name == "nt":
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, "应用启动失败。请检查本机设置或从源码启动查看诊断。", "Umeko", 0x10)
+            body = "应用启动失败。请检查本机设置或从源码启动查看诊断。"
+            if log_path is not None:
+                body += f"\n\n诊断日志：{log_path}"
+            ctypes.windll.user32.MessageBoxW(None, body, "Umeko", 0x10)
         sys.exit(1)
     if instance_lock is not None and not any(arg in sys.argv for arg in (
             "--install-update", "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
@@ -252,6 +282,8 @@ if __name__ == "__main__":
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
+        if instance_lock is not None and '--cli-host' not in sys.argv:
+            controller.localCapabilities.start_automatic_speech()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

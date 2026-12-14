@@ -10,11 +10,11 @@ Column {
     signal backRequested()
     signal routeChanged()
     readonly property var categories: [
-        {id: "vision", label: I18n.t("图像理解"), glyph: "eye"},
-        {id: "image", label: I18n.t("图像生成"), glyph: "image"},
-        {id: "speech", label: I18n.t("语音生成"), glyph: "voice"},
-        {id: "transcription", label: I18n.t("语音转写"), glyph: "mic"},
-        {id: "video", label: I18n.t("视频生成"), glyph: "video"}
+        {id: "vision", label: I18n.t("图像理解"), glyph: "settings-vision"},
+        {id: "image", label: I18n.t("图像生成"), glyph: "settings-image"},
+        {id: "speech", label: I18n.t("语音生成"), glyph: "settings-speech"},
+        {id: "transcription", label: I18n.t("语音转写"), glyph: "settings-transcription"},
+        {id: "video", label: I18n.t("视频生成"), glyph: "study-video"}
     ]
     readonly property var category: categories.find(row => row.id === kind)
     spacing: 16
@@ -35,7 +35,7 @@ Column {
         contentItem: RowLayout {
             id: rowContent
             spacing: 12
-            Glyph { name: row.glyph; width: Theme.icon(20); height: width; color: Theme.muted }
+            SettingsIcon { name: row.glyph }
             Text {
                 Layout.fillWidth: true
                 text: row.label; color: Theme.ink; font.family: Theme.fontFamily
@@ -48,7 +48,7 @@ Column {
     MenuRow {
         objectName: "multimodalSettingsEntry"
         visible: !root.expanded; width: parent.width
-        label: I18n.t("多模态模型选项"); glyph: "image"
+        label: I18n.t("多模态模型选项"); glyph: "settings-multimodal"
         onClicked: root.openRequested()
     }
 

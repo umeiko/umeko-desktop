@@ -482,7 +482,7 @@ class SideChat(QObject):
             record.side_running = True
             requested_model = item.get("model", "")
             gateway = getattr(self.controller, "gateway", None)
-            model_info = next((row for row in gateway.models() if row["id"] == requested_model), None) if gateway else None
+            model_info = next((row for row in gateway.models(include_hidden=True) if row["id"] == requested_model), None) if gateway else None
             question = attachment_prompt(item["question"], item.get("attachments", []))
             self.controller._write_pi({"type": "side_question", "id": item["id"], "question": question,
                                        "history": history, "model": requested_model, "modelInfo": model_info,

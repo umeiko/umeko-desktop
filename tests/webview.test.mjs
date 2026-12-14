@@ -31,9 +31,9 @@ test('URL submissions reuse the delivery protocol and guidance appears only when
     const optionalEngine = process.platform==='linux' && process.arch==='x64';
     assert.equal(payload.webview.status,optionalEngine ? 'component_required' : 'unavailable');
     if (optionalEngine) {
-      assert.match(payload.webview.instructions,/SHA-256/);
-      assert.equal(payload.webview.downloadUrl,componentSpec.url);
-      assert.equal(payload.webview.sha256,componentSpec.sha256);
+      assert.match(payload.webview.instructions,/localCapabilities\.download/);
+      assert.equal(payload.webview.asset,'html-webview');
+      assert.ok(!payload.webview.downloadUrl);
     } else assert.ok(!payload.webview.instructions);
     assert.equal(chatboxItems(tool.name,result)[0].presentation,'external');
     assert.ok(!payload.webview.downloadCommand && !payload.webview.installCommand);

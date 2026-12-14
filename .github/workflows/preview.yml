@@ -103,6 +103,39 @@ jobs:
           cache: npm
           cache-dependency-path: runtime/package-lock.json
 
+      - name: Cache Cargo dependencies and native targets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/command-host/target
+            build/system-snapshot/target
+            build/local-capabilities/target
+            build/pet-speech/target
+            build/umeko-core/target
+            build/transcript-worker/target
+          key: cargo-pkg-${{ matrix.platform }}-${{ hashFiles('native/**/Cargo.lock', 'native/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-pkg-${{ matrix.platform }}-
+
+      - name: Cache Linux Qt IME SDK
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/qt-sdk
+            build/input-method
+          key: linux-qt-ime-v1-${{ hashFiles('requirements.txt', 'native/input-method/**') }}
+
+      - name: Cache Windows sandbox binaries
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/windows-sandbox-cache
+          key: windows-sandbox-v1-${{ hashFiles('scripts/build-windows-sandbox.py', 'scripts/umeko-sandbox.rs', 'scripts/windows-sandbox-search-access.rs', 'scripts/windows-sandbox-*.patch') }}
+
       - name: Linux desktop libraries
         if: runner.os == 'Linux'
         run: |

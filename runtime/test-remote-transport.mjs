@@ -11,6 +11,7 @@ import { connect } from "node:net";
 import { WebSocketServer } from "ws";
 import { RemoteConnection, RemoteRpcError, sshArguments, discoveryScript, listenerScript } from "./remote-transport.mjs";
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
+import { windowsSessionScript } from "./remote-windows-session.mjs";
 
 const info = { cwd: "file:///C:/Users/test", userHomeDir: "file:///C:/Users/test", platformOs: "windows", shell: { name: "powershell", path: "powershell.exe" } };
 class FakeSocket extends EventEmitter {
@@ -424,6 +425,48 @@ for (const [client, channel, lineBreak] of [
     } finally { connection.close(); }
   });
 }
+
+test("the Windows SSH session bridge keeps its stderr to one plain line within the cmd.exe limit", async () => {
+  const marker = "0123456789abcdef".repeat(2);
+  const script = windowsSessionScript(65535, marker);
+  assert.doesNotMatch(script, /Add-Type-ms|Stopwatch/);
+  const lines = script.split("\n");
+  assert.deepEqual(lines.slice(0, 3), ["$ErrorActionPreference = 'Stop'", "$ProgressPreference = 'SilentlyContinue'", "try {"]);
+  const handler = lines.lastIndexOf("} catch {");
+  assert.ok(handler > 0);
+  const body = lines.slice(3, handler).join("\n");
+  for (const step of ["Add-Type -TypeDefinition @'", "$client = [Net.Sockets.TcpClient]::new('127.0.0.1', 65535)", "[UmekoSessionPipe]::Copy($client, $ready)"]) {
+    assert.ok(body.includes(step), step);
+  }
+  const failure = lines.slice(handler + 1).join("\n");
+  assert.match(failure, /'umeko-windows-session: ' \+ \$_\.Exception\.GetBaseException\(\)\.Message/);
+  assert.match(failure, /\n  exit 1\n\}$/);
+
+  const connection = new RemoteConnection({ host: "fixture", platform: "windows" });
+  const child = new EventEmitter();
+  child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
+  let args, client;
+  connection._spawn = value => { args = value; return child; };
+  connection._openSocket = port => new Promise((resolve, reject) => {
+    client = connect(port, "127.0.0.1", resolve);
+    client.once("error", reject);
+  });
+  try {
+    await connection._openSessionSocket({ port: 65535, token: "unused" });
+    while (!args) await new Promise(resolve => setImmediate(resolve));
+    const command = args.at(-1);
+    assert.ok(command.length <= 8191, `${command.length} characters`);
+    const wrapper = Buffer.from(command.split(" ").at(-1), "base64").toString("utf16le");
+    const sent = inflateRawSync(Buffer.from(wrapper.match(/FromBase64String\('([^']+)'\)/)[1], "base64")).toString();
+    const sessionMarker = sent.match(/GetBytes\('([0-9a-f]{32})'/)[1];
+    assert.equal(sent, windowsSessionScript(65535, sessionMarker));
+  } finally {
+    client?.destroy();
+    child.emit("exit", 0);
+    child.emit("close", 0);
+    connection.close();
+  }
+});
 
 test("an SSH session child exiting clears the active tunnel reference", async () => {
   const connection = new RemoteConnection({ host: "fixture", platform: "linux" });

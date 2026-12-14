@@ -19,6 +19,7 @@ class ConversationSearch(QAbstractListModel):
         self._busy = self._limit = False
         self._count = self._skipped = self._generation = 0
         self._groups, self._flat = [], []
+        self._projects = {}
         self._worker, self._buffer = None, b''
         self._pump = QTimer(self)
         self._pump.setSingleShot(True)
@@ -51,8 +52,11 @@ class ConversationSearch(QAbstractListModel):
             return {}
         group, hit = self._flat[row]
         value = self._groups[group]
-        return ({'kind': 'session', 'sessionId': value['id'], 'title': value['title'], 'count': len(value['hits']), 'collapsed': value['collapsed']}
-                if hit < 0 else {**value['hits'][hit], 'kind': 'match'})
+        if hit >= 0:
+            return {**value['hits'][hit], 'kind': 'match'}
+        return {'kind': 'session', 'sessionId': value['id'], 'title': value['title'],
+                'count': len(value['hits']), 'collapsed': value['collapsed'],
+                **self._projects.get(value['id'], {})}
 
     def _rebuild(self):
         self.beginResetModel()
@@ -178,7 +182,7 @@ class ConversationSearch(QAbstractListModel):
         self._query = self._error = self._phase = ''
         self._count = self._skipped = 0
         self._limit = False
-        self.beginResetModel(); self._groups.clear(); self._flat.clear(); self.endResetModel()
+        self.beginResetModel(); self._groups.clear(); self._flat.clear(); self._projects.clear(); self.endResetModel()
         self.changed.emit()
 
     @Slot(str, 'QVariantMap')
@@ -190,18 +194,38 @@ class ConversationSearch(QAbstractListModel):
         self.changed.emit()
         if not self._start(): return
         controller = self.controller
-        workspace = str(Path(controller._view.workspace).resolve()) if controller._view.workspace else ''
+        # Global means all projects in the current mode. Cowork's launcher
+        # supplies its own set of instances, including on the empty home view.
+        scope = options.get('scope', 'global')
+        cowork = controller.cowork.active
+        instances = controller.cowork.profiles if cowork else None
+        project_only = not cowork and scope == 'project'
+        if project_only:
+            current = controller._project_workspace_key(controller._view.workspace)
+        show_projects = not cowork and scope == 'global'
+        if show_projects:
+            names = {os.path.normcase(p['path']): p.get('name') for p in controller.store.data['projects']
+                     if isinstance(p, dict) and isinstance(p.get('path'), str)}
+        include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]
+        exclude = [term.strip().casefold() for term in options.get('exclude', '').split(',') if term.strip()]
         sources = []
         for saved in controller._sessions:
-            if bool(saved.get('cowork')) != bool(controller._view.cowork): continue
-            saved_workspace = saved.get('workspace', '')
-            if (str(Path(saved_workspace).resolve()) if saved_workspace else '') != workspace: continue
-            if options.get('scope') == 'session' and saved['id'] != controller._view.id: continue
+            if scope == 'session' and saved['id'] != controller._view.id:
+                continue
+            if cowork:
+                if saved.get('cowork') not in instances: continue
+            elif saved.get('cowork'):
+                continue
+            workspace = saved.get('workspace') or ''
+            if project_only and controller._project_workspace_key(workspace) != current:
+                continue
             title = saved['title'].casefold()
-            include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]
-            exclude = [term.strip().casefold() for term in options.get('exclude', '').split(',') if term.strip()]
             if include and not any(term in title for term in include) or any(term in title for term in exclude): continue
             session = {key: saved.get(key, '') for key in ('id', 'title', 'file')}
+            session['workspace'] = workspace
+            if show_projects:
+                name = names.get(os.path.normcase(workspace)) or Path(workspace).name or workspace
+                self._projects[saved['id']] = {'projectName': name, 'workspace': workspace}
             record = controller._pool.find(saved['id'])
             if record:
                 session['leaf'] = record.search_leaf
@@ -217,7 +241,7 @@ class ConversationSearch(QAbstractListModel):
             self._busy, self._error = False, '未找到内置 ripgrep，请修复客户端安装'
             self.changed.emit(); return
         self._write({'type': 'search', 'id': self._generation, 'query': text, 'options': options,
-                     'workspace': workspace, 'cache': str(controller.store.directory / 'cache/conversation-search-v1'),
+                     'cache': str(controller.store.directory / 'cache/conversation-search-v1'),
                      'rg': str(rg), 'sessions': sources, 'maxResults': 20000})
 
     @Slot(int)
@@ -245,7 +269,9 @@ class ConversationSearch(QAbstractListModel):
         record = self.controller._pool.find(hit['sessionId'])
         if record is None:
             self.controller.toast.emit('原消息已不可用，请刷新搜索'); self.jumpReady.emit(-1, ''); return
-        self.controller._activate(record)
+        # A cold read-only preview already activated the destination.
+        if self.controller._view is not record:
+            self.controller._activate(record)
         target = self.controller._chat_model.row_for_entry(hit['entryId'])
         if target < 0: self.controller.toast.emit('原消息已不可用，请刷新搜索')
         else: self.controller._chat_model.requestRange(target, target)

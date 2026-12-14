@@ -43,7 +43,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Text {
-                Layout.fillWidth: true; text: I18n.t("Cowork 网络设置")
+                Layout.fillWidth: true; text: I18n.t("联网工具设置")
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(19); font.weight: Font.DemiBold
             }
             ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
@@ -65,6 +65,12 @@ Popup {
                     model: [I18n.t("跟随系统"), I18n.t("手动代理"), I18n.t("直连")]
                     Accessible.name: I18n.t("代理模式")
                 }
+                Text {
+                    visible: mode.currentIndex === 0
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: I18n.t("跟随系统使用系统代理地址。需要输入域账号和密码时，请选用手动代理。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
                 ColumnLayout {
                     visible: mode.currentIndex === 1
                     Layout.fillWidth: true; spacing: 7
@@ -79,7 +85,7 @@ Popup {
                         InputField {
                             id: username
                             Layout.fillWidth: true; maximumLength: 255
-                            placeholderText: I18n.t("代理用户名（可选）")
+                            placeholderText: I18n.t("用户名（如 DOMAIN\\user）")
                         }
                         InputField {
                             id: password
@@ -92,11 +98,11 @@ Popup {
                 CheckBox {
                     id: proxyDns; objectName: "coworkWebProxyDns"
                     Layout.fillWidth: true; visible: mode.currentIndex !== 2
-                    text: I18n.t("本机 DNS 无可用地址时，交由代理解析")
+                    text: I18n.t("通过代理解析 HTTPS 域名")
                 }
                 Text {
                     visible: proxyDns.visible && proxyDns.checked; Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: I18n.t("适用于无法本机解析的 HTTPS 地址。请使用受信任的代理。")
+                    text: I18n.t("代理会收到 HTTPS 域名，并使用它自己的 DNS 解析。")
                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                 }
                 Text {

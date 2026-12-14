@@ -65,7 +65,7 @@ try:
     workspace=str(Path(os.environ['UMEKO_DATA_DIR'])/'workspace');Path(workspace).mkdir()
     project=backend._ensure_project(workspace)
     backend._sessions=[{'id':f'menu-session-{i}','title':f'Context menu fixture {i:02d}','file':'','workspace':workspace} for i in range(30)]
-    backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}}
+    backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}, 'unread': True}
     backend._activate(backend._new_view(workspace))
     wait(lambda:find('sidebarRow_menu-session-0') is not None,'session row')
     session=window.findChild(QObject,'sessionContextMenu');project_menu=window.findChild(QObject,'projectContextMenu')

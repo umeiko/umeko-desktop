@@ -17,12 +17,14 @@ FocusScope {
         readonly property real scale: Theme.fontScale
         readonly property string language: I18n.language
         readonly property string revealPath: root.page.selection || ""
+        readonly property string petAssistantSettingsTarget: root.page.id === "global-agents" ? root.page.selection || "" : ""
         readonly property bool active: root.live
         readonly property var hostCapabilities: root.manager.hostServices.capabilities
         readonly property var conversation: root.manager.agentConversation
         readonly property Component conversationComponent: conversationRenderer
         readonly property Component contextUsageComponent: usageRenderer
         function openConversation(id) { return root.manager.selectConversation(id) }
+        function takePetAssistantSettings() { return root.manager.takePetAssistantSettings() }
         readonly property Component chatMessageComponent: chatMessageRenderer
         readonly property Component queuedMessagesComponent: queueRenderer
         signal response(string request, var value)

@@ -26,7 +26,7 @@ class StartupCleanupTests(unittest.TestCase):
         with patch('app.update.sys.frozen', False, create=True):
             self.assertIsNone(start_update_cleanup(Path('.'), Path('.')))
 
-    def test_packaged_start_cleans_legacy_files_and_preserves_profile(self):
+    def test_packaged_start_cleans_backups_and_preserves_download_and_profile(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             install, profile, cache = base / 'Umeko', base / 'profile', base / 'cache'
@@ -64,7 +64,7 @@ class StartupCleanupTests(unittest.TestCase):
             log = cache / 'update-cleanup.log'
             diagnostic = log.read_text(encoding='utf-8', errors='replace') if log.exists() else 'No cleanup worker log'
             self.assertFalse(backup.exists(), diagnostic)
-            self.assertFalse(package.exists())
+            self.assertEqual(package.read_text(), 'download')
             self.assertEqual((profile / 'settings.json').read_text(), 'settings')
             self.assertTrue((install / executable).exists())
             self.assertFalse(list(cache.glob('cleanup-*.json')))

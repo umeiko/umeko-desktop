@@ -29,7 +29,12 @@ def main():
         base=Path(temporary).resolve();agent=base/'agent';workspace=base/'workspace'
         workspace.mkdir();(workspace/'.git').mkdir();(base/'home').mkdir()
         folder=agent/'skills/文档整理';folder.mkdir(parents=True)
-        (folder/'SKILL.md').write_text('---\nname: documents\ndescription: Visible document skill.\n---\nGuide.\n',encoding='utf-8')
+        (folder/'SKILL.md').write_text(
+            '---\nname: documents\ndescription: |\n  Visible document skill.\n'
+            '  第二行说明，支持 **Markdown** 和 <标签>。\n'
+            '  ' + 'A long description for an imported Skill. ' * 45 + '\n---\nGuide.\n',
+            encoding='utf-8',
+        )
         for index in range(40):
             guide=agent/'skills'/('guide-'+str(index).zfill(2));guide.mkdir(parents=True)
             (guide/'SKILL.md').write_text(f'---\nname: guide-{index:02}\ndescription: Guide fixture.\n---\nInstructions.\n',encoding='utf-8')
@@ -66,6 +71,14 @@ def main():
             assert menu.height()>=180,'Menu kept the initial minimum height after composer layout'
             assert js(menu,'rowHeight')<40,'Menu rows lost the compact layout'
             wait(lambda:'文档整理' in query('/w'),'Native Skill catalog did not arrive')
+            entry = next(row for row in b.slashCommands.entries if row['title'] == '文档整理')
+            wait(lambda: (description := find('commandDescription_' + entry['id'])) is not None
+                 and description.isVisible(), 'Imported Skill description was not rendered')
+            description = find('commandDescription_' + entry['id'])
+            assert description.property('lineCount') == 1, description.property('lineCount')
+            assert description.property('truncated'), 'The long description did not elide'
+            assert description.height() <= js(menu, 'rowHeight')
+            assert 'Visible document skill. 第二行说明' in description.property('text')
             # A delayed catalog update must preserve an already scrolled menu,
             # including when newly discovered items are inserted above it.
             commands=b.slashCommands
@@ -127,7 +140,7 @@ def main():
             Path('build/ci-smoke').mkdir(parents=True,exist_ok=True)
             window.grabWindow().save('build/ci-smoke/slash-commands.png')
             assert not [w for w in warnings if 'CompactCommandMenu' in w or 'Composer.qml' in w],warnings
-            print('SLASH_COMMANDS_UI_OK: /, shared Skill prefixes, visible-name pinyin, attachment without send, Escape/edit, unknown slash, native reload, disabled Widget fence')
+            print('SLASH_COMMANDS_UI_OK: compact imported Skill descriptions, visible-name pinyin, scroll anchoring, attachment, keyboard navigation')
         finally:
             shiboken6.delete(engine);b.close();app.processEvents()
 if __name__=='__main__':main()

@@ -87,11 +87,12 @@ Item {
         const rows = []
         for (let i = 0; i < mappingRows.count; ++i) {
             const row = mappingRows.get(i)
-            rows.push({provider:row.provider, upstream:row.upstream, alias:row.alias, api:row.api,
+            rows.push({provider:row.provider, upstream:row.upstream, savedUpstream:row.savedUpstream, alias:row.alias, api:row.api,
                 contextWindowText:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
                 providerContextWindow:row.providerContextWindow, visionValue:row.visionValue, visionAuto:row.visionAuto,
                 reasoningLevelsJson:row.reasoningLevelsJson, reasoningLevelsAuto:row.reasoningLevelsAuto,
-                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto})
+                reasoningFormat:row.reasoningFormat, reasoningFormatAuto:row.reasoningFormatAuto,
+                hiddenModel:row.hiddenModel})
         }
         return rows
     }
@@ -109,7 +110,7 @@ Item {
                 contextWindow:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
                 vision:row.visionValue, visionAuto:row.visionAuto, reasoningLevels:JSON.parse(row.reasoningLevelsJson),
                 reasoningLevelsAuto:row.reasoningLevelsAuto, reasoningFormat:row.reasoningFormat,
-                reasoningFormatAuto:row.reasoningFormatAuto}))
+                reasoningFormatAuto:row.reasoningFormatAuto, hidden:row.hiddenModel}))
         }
         if (Object.keys(drafts).length && backend.saveMappingDrafts(JSON.stringify(drafts))) {
             mappingDirty = false
@@ -134,13 +135,13 @@ Item {
         }
         delete mappingDrafts[provider.id]
         for (const model of provider.models) {
-            mappingRows.append({provider:provider.id, upstream:model.upstream, alias:model.alias,
+            mappingRows.append({provider:provider.id, upstream:model.upstream, savedUpstream:model.upstream, alias:model.alias,
                 contextWindowText:String(model.contextWindow), contextWindowAuto:model.contextWindowAuto,
                 providerContextWindow:Number(model.providerContextWindow || 0), visionValue:model.vision,
                 visionAuto:model.visionAuto, reasoningLevelsJson:JSON.stringify(model.reasoningLevels || Reasoning.defaults),
                 reasoningLevelsAuto:model.reasoningLevelsAuto === true || model.reasoningLevels === undefined,
                 reasoningFormat:model.reasoningFormat || "openai", reasoningFormatAuto:model.reasoningFormatAuto !== false,
-                api:provider.api || ""})
+                api:provider.api || "", hiddenModel:model.hidden === true})
         }
     }
     function setMappingField(index, name, value) {
@@ -250,7 +251,7 @@ Item {
                         background: Rectangle { radius: 10; color: parent.hovered ? Theme.hover : Theme.surface; border.color: Theme.line }
                         contentItem: RowLayout {
                             id: groupEntry; spacing: 12
-                            Glyph { name: "layers"; width: Theme.icon(20); height: Theme.icon(20); color: Theme.muted }
+                            SettingsIcon { name: "settings-model-group" }
                             Text { text: I18n.t("模型组"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14) }
                             HelpButton {
                                 objectName: "modelGroupHelp"
@@ -374,12 +375,14 @@ Item {
                                     required property string api
                                     readonly property bool pluginModel: api === "plugin"
                                     required property string upstream
+                                    required property string savedUpstream
                                     required property string alias
                                     required property string contextWindowText
                                     required property bool contextWindowAuto
                                     required property double providerContextWindow
                                     required property bool visionValue
                                     required property bool visionAuto
+                                    required property bool hiddenModel
                                     required property string reasoningLevelsJson
                                     active: provider === root.mappingProviderId
                                     visible: active; Layout.fillWidth: true
@@ -393,30 +396,17 @@ Item {
                                         ActionButton { objectName: "mappingModelSettings_" + mappingDelegate.index; visible: !root.mappingEmbeddingOnly; glyph: "settings"; Layout.preferredWidth: Theme.control(34); quiet: true; hint: I18n.t("模型思考档位"); Accessible.name: hint; onClicked: mappingReasoning.edit(mappingDelegate.index, mappingDelegate.alias || mappingDelegate.upstream, mappingDelegate.reasoningLevelsJson, mappingRows.get(mappingDelegate.index), mappingDelegate.provider, mappingRows.get(mappingDelegate.index).api) }
                                         ActionButton { visible: !root.mappingEmbeddingOnly; enabled: !mappingDelegate.pluginModel; glyph: "trash"; quiet: true; width: Theme.control(34); hint: I18n.t("删除映射"); onClicked: { root.mappingDirty = true; mappingRows.remove(mappingDelegate.index) } }
                                     }
-                                    RowLayout {
-                                        visible: !root.mappingEmbeddingOnly; Layout.fillWidth: true; spacing: 8
-                                        Text { font.family: Theme.fontFamily; text: I18n.t("上下文长度"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                                        HelpButton { help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
-                                        ContextWindowField {
-                                            id: mappingContext
-                                            objectName: "mappingContext_" + mappingDelegate.index
-                                            Layout.preferredWidth: 190; Layout.fillWidth: false
-                                            modelName: mappingDelegate.upstream; customText: mappingDelegate.contextWindowText; automatic: mappingDelegate.contextWindowAuto; providerTokens: mappingDelegate.providerContextWindow
-                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "contextWindowText", value); root.setMappingField(mappingDelegate.index, "contextWindowAuto", automatic) }
-                                        }
-                                        VisionField {
-                                            objectName: "mappingVision_" + mappingDelegate.index
-                                            Layout.leftMargin: 12; Layout.preferredWidth: 190; Layout.fillWidth: false
-                                            modelName: mappingDelegate.upstream; visionEnabled: mappingDelegate.visionValue; automatic: mappingDelegate.visionAuto
-                                            onEdited: (value, automatic) => { root.setMappingField(mappingDelegate.index, "visionValue", value); root.setMappingField(mappingDelegate.index, "visionAuto", automatic) }
-                                        }
-                                        Item { Layout.fillWidth: true }
+                                    ModelOptions {
+                                        prefix: "mapping"
+                                        row: mappingDelegate
+                                        embeddingOnly: root.mappingEmbeddingOnly
+                                        onFieldEdited: (name, value) => root.setMappingField(mappingDelegate.index, name, value)
                                     }
                                     }
                                 }
                             }
                             RowLayout { Layout.fillWidth: true; spacing: 10
-                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || ""}) } } }
+                                ActionButton { objectName: "addMappingButton"; text: I18n.t("添加映射"); glyph: "plus"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: { const p = root.mappingAccount; if (p) { root.mappingDirty = true; mappingRows.append({provider:p.id, upstream:"", savedUpstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, api:p.api || "", hiddenModel:false}) } } }
                                 ActionButton { objectName: "refreshProviderModelsButton"; text: I18n.t("刷新模型信息"); glyph: "refresh"; enabled: !!root.mappingAccount && (root.mappingAccount.api === "openai" || root.mappingAccount.api === "anthropic"); onClicked: backend.refreshProviderModels(root.mappingProviderId) }
                                 Item { Layout.fillWidth: true }
                                 ActionButton { objectName: "saveMappingsButton"; text: I18n.t("保存映射"); primary: true; onClicked: root.saveMappingDrafts() }
@@ -438,38 +428,56 @@ Item {
     Popup {
         id: providerPopup; objectName: "providerEditorPopup"; parent: Overlay.overlay
         width: Math.min(Theme.control(760), parent.width - 40)
-        height: Math.min(parent.height - 40, providerEditor.implicitHeight + providerHeader.implicitHeight + providerFooter.implicitHeight + padding * 2 + 60)
-        x: (parent.width - width) / 2; y: (parent.height - height) / 2
-        onOpened: providerEditor.focusName()
-        modal: true; focus: true; padding: Theme.control(24)
+        height: Math.min(parent.height - 40, providerEditor.implicitHeight + providerHeader.implicitHeight
+                         + providerFooter.implicitHeight + padding * 2 + 2 * formLayout.spacing)
+        anchors.centerIn: parent
+        onOpened: {
+            providerFormScroll.contentItem.contentY = 0
+            providerEditor.focusName()
+        }
+        modal: true; focus: true; padding: 24
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         enter: Transition {}
         exit: Transition {}
-        background: Rectangle { radius: 16; color: Theme.surface; border.color: Theme.line }
-        Overlay.modal: Rectangle { color: "#32000000" }
+        background: FormDialogBackground {}
+        Overlay.modal: Rectangle { color: Theme.dark ? "#80040810" : "#46142038" }
         onClosed: { root.editingProvider = false; providerEditor.clearKey() }
         contentItem: ColumnLayout {
-            spacing: 20
-            RowLayout {
-                id: providerHeader; Layout.fillWidth: true; spacing: 16
-                Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: root.editId ? I18n.t("编辑供应商与模型") : I18n.t("添加供应商"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
-                ActionButton { objectName: "closeProviderEditorButton"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: providerPopup.close() }
+            id: formLayout
+            spacing: 18
+            FormDialogHeader {
+                id: providerHeader
+                Layout.fillWidth: true
+                artwork: "settings-provider"
+                title: root.editId ? I18n.t("编辑供应商与模型") : I18n.t("添加供应商")
+                closeName: "closeProviderEditorButton"
+                onDismissed: providerPopup.close()
             }
             ScrollView {
                 id: providerFormScroll; objectName: "providerFormScroll"
-                Layout.fillWidth: true; Layout.fillHeight: true
+                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
                 clip: true; contentWidth: availableWidth; contentHeight: providerEditor.implicitHeight
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                property bool revealNewModel: false
+                onContentHeightChanged: {
+                    if (!revealNewModel) return
+                    revealNewModel = false
+                    Qt.callLater(() => {
+                        const list = providerFormScroll.contentItem
+                        list.contentY = Math.max(0, list.contentHeight - list.height)
+                    })
+                }
                 ApiProviderFields {
                     id: providerEditor
                     width: providerFormScroll.availableWidth
+                    onAddingModel: providerFormScroll.revealNewModel = true
                 }
             }
             RowLayout {
-                id: providerFooter; Layout.fillWidth: true; spacing: 12
+                id: providerFooter; Layout.fillWidth: true; spacing: 10
                 Item { Layout.fillWidth: true }
-                ActionButton { objectName: "cancelProviderButton"; text: I18n.t("取消"); quiet: true; onClicked: providerPopup.close() }
+                ActionButton { objectName: "cancelProviderButton"; text: I18n.t("取消"); onClicked: providerPopup.close() }
                 ActionButton { objectName: "saveProviderButton"; text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditor.save()) providerPopup.close() } }
             }
         }

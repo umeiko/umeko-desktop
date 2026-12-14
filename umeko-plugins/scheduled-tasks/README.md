@@ -4,10 +4,13 @@
 
 Scheduled Tasks is **enabled by default**. Open it from the clock Widget entry or disable it in settings; an existing explicit opt-out is respected. Each conversation can retain **5 timers, including all global timers and disabled timers**. Deleting a timer frees a slot. Closing the panel keeps timers active; exiting Umeko stops scheduling.
 
-## 两种触发方式 / Two schedule types
+## 触发方式 / Schedule types
 
-- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用系统日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
-- **周期触发 / Repeat**：输入数值，单位只有**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **单次定时 / One time**：指定日期、时间和时区，只触发一次。新建时默认使用当前电脑日期、时间和时区。时区使用 `Asia/Shanghai`、`UTC` 等 IANA 名称。
+- **按间隔重复 / Interval**：输入数值，单位为**天、小时、分钟**，均支持小数。实际间隔不能小于 **15 秒**。例如 `0.25 分钟 = 15 秒`、`0.5 小时 = 30 分钟`、`1.5 天 = 36 小时`。
+- **每天 / Daily**：基于当前电脑时区，每天在指定时刻（如 `08:00`）触发。
+- **每周 / Weekly**：基于当前电脑时区，选择每周的一天或多天（`mon`–`sun`）并在指定时刻触发。
+- **每月 / Monthly**：基于当前电脑时区，选择每月几号（`1`–`31`）并在指定时刻触发（如每月 1 号 `08:00`）。当月天数不足所选日期时，在该月最后一天触发。
 
 列表中的下一次触发和运行记录按**系统本地时区**显示；编辑已有计划仍保留原定时的时区，不改变触发时刻。
 
@@ -57,6 +60,16 @@ Countdowns accept seconds and decimal days, hours or minutes. The target convers
 - 具体日期也可继续使用 `first_date`、`local_time` 和可选的 `zone`。
 
 Provide an ISO 8601 timestamp with an explicit offset in `at`, or a `local_time` with optional `day` (`today`, `tomorrow`, or `next`) and an optional IANA `zone`. Time-only schedules default to the next occurrence in the computer time zone.
+
+### 按日历重复 / Calendar recurrences（基于当前电脑时区）
+
+- 每天早上 8 点：`{"frequency":"daily","local_time":"08:00"}`
+- 每周一、三、五早上 9 点：`{"frequency":"weekly","weekdays":["mon","wed","fri"],"local_time":"09:00"}`
+- 每月 1 号早上 8 点：`{"frequency":"monthly","day_of_month":1,"local_time":"08:00"}`
+
+省略 `zone` 时默认使用用户当前的电脑时区；如需指定起始日期可额外传可选字段 `first_date`（`YYYY-MM-DD`）。
+
+Omit `zone` to use the computer's current local time zone. Calendar schedules (`daily`, `weekly`, `monthly`) also accept an optional `first_date` (`YYYY-MM-DD`).
 
 ### 模型单次计时槽 / Reusable Agent one-shot slot
 

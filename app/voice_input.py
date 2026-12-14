@@ -14,7 +14,7 @@ import time
 import uuid
 import wave
 
-from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, Property, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from umeko_provider_sdk import request_scope
@@ -385,7 +385,6 @@ class VoiceInputController(QObject):
         self._cancel_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
         self._closed = False
-        self._importing = False
         self._permission_token = None
         self._permission_callback = None
         self._devices_cache: list[dict[str, str]] | None = None
@@ -406,7 +405,7 @@ class VoiceInputController(QObject):
         self._workerNotice.connect(self._on_worker_notice)
         self.c.changed.connect(self.settings_changed)
         self.c.viewAboutToChange.connect(self.cancel)
-        self.c.jobDone.connect(self._asset_imported)
+        self.c.localCapabilities.changed.connect(self.stateChanged)
 
     def _transcription_settings(self):
         return normalize_multimodal(self.c.store.data.get("multimodal"))["transcription"]
@@ -614,8 +613,10 @@ class VoiceInputController(QObject):
     @Property('QVariantMap', notify=stateChanged)
     def assets(self):
         profile = self.c.store.directory
-        result = {kind: haidass_assets.installed(profile, kind) for kind in ('engine', 'weights')} | {
-            'importing': self._importing}
+        manager = self.c.localCapabilities
+        result = {kind: bool(manager.paths('asr-' + kind) or haidass_assets.installed(profile, kind))
+                  for kind in ('engine', 'weights')}
+        result['importing'] = manager.busy
         try:
             provider, _, _ = transcription_selection(self.c.store.data)
             if provider.get('pluginId') == 'haidass-asr':
@@ -631,24 +632,8 @@ class VoiceInputController(QObject):
 
     @Slot(str, str)
     def importAssets(self, kind, url):
-        file = QUrl(url).toLocalFile()
-        if self._importing or kind not in ('engine', 'weights') or not file:
-            return
-        self._importing = True
-        self.stateChanged.emit()
-        profile = self.c.store.directory
-        self.c._job('haidass-asr-assets', lambda: haidass_assets.install(profile, kind, Path(file)))
-
-    def _asset_imported(self, name, result):
-        if name != 'haidass-asr-assets':
-            return
-        self._importing = False
-        self.stateChanged.emit()
-        if result['ok']:
-            message = 'Haidass assets imported' if self.c.language == 'en' else 'Haidass 资产已导入'
-            self.c.toast.emit(message)
-        else:
-            self.c.toast.emit(str(result['value']))
+        if kind in ('engine', 'weights'):
+            self.c.localCapabilities.perform('import', 'asr-' + kind, url)
 
     def settings_changed(self):
         if not self.enabled and (self._listening or self._processing):

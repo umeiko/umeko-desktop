@@ -390,7 +390,9 @@ def main():
     log = diagnostic.read_text(encoding="utf-8") if diagnostic.exists() else ""
     lines = log.strip().splitlines()
     selected = next((line.split(":", 1)[1] for line in lines if line.startswith("NODE_EXECUTABLE:")), "")
-    expected = ['QML_READY', 'NATIVE_NOTIFICATIONS_READY:1']
+    # The packaged app records the Qt Quick render loop it configured; Windows defaults to basic.
+    render_loop = environment.get('QSG_RENDER_LOOP') or ('basic' if sys.platform == 'win32' else 'default')
+    expected = ['QSG_RENDER_LOOP:' + render_loop, 'QML_READY', 'NATIVE_NOTIFICATIONS_READY:1']
     if sys.platform.startswith('linux'): expected.append('IME_PLUGIN_READY:1')
     expected += ["NODE_EXECUTABLE:" + selected, "TRAY_ICON_READY:1", "EXIT:0"]
     if result.returncode or lines != expected or not selected or Path(selected).resolve() != node.resolve():
@@ -448,6 +450,20 @@ def main():
     collector_version = subprocess.check_output([str(snapshot), "--version"], timeout=10, text=True)
     if not collector_version.startswith("umeko-system-snapshot "):
         raise RuntimeError("系统信息采集程序未返回版本")
+    assets_binary = resources / "local-capabilities" / ("umeko-local-capabilities.exe" if os.name == "nt" else "umeko-local-capabilities")
+    request = {"operation": "list", "root": str((report_dir / "asset-fixture").resolve()), "resources": str(resources.resolve())}
+    check = subprocess.run([str(assets_binary)], input=json.dumps(request), encoding="utf-8", capture_output=True, timeout=15, check=True)
+    asset_rows = {row["id"]: row for row in json.loads(check.stdout)["result"]["assets"]}
+    if asset_rows["frontend-slides"]["state"] != "bundled" or asset_rows["quick-ocr-engine"]["state"] != "missing":
+        raise RuntimeError("Packaged capability catalog did not resolve application resources")
+    pet_speech = ("umeko_pet_speech.dll" if sys.platform == "win32" else
+                  "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
+    if not (resources / "pet-speech" / pet_speech).is_file():
+        raise RuntimeError("打包产物缺少桌宠语音合成库")
+    umeko_core = ("umeko_core.dll" if sys.platform == "win32" else
+                  "libumeko_core.dylib" if sys.platform == "darwin" else "libumeko_core.so")
+    if not (resources / "umeko-core" / umeko_core).is_file():
+        raise RuntimeError("打包产物缺少 umeko-core 原生加速库")
     if not args.preview:
         command = [str(node), str(ROOT / "scripts/background_jobs_smoke.mjs"), str(runtime)]
         if sys.platform == 'win32':

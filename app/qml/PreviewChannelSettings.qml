@@ -4,7 +4,18 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: root
+    property var about: backend.appAbout
     property var channel: backend.appAbout.preview
+    readonly property bool customSupported: !!(about && about.customChannelSupported)
+    readonly property bool customSelected: customSupported && root.channel.channel !== "preview" && about.updateChannel === "custom"
+    function pickerIndex() {
+        if (root.channel.supported) {
+            if (root.channel.channel === "preview") return 1
+            if (root.customSupported && root.about.updateChannel === "custom") return 2
+            return 0
+        }
+        return root.customSelected ? 1 : 0
+    }
     function remedy(name) {
         switch (name) {
         case "保留的正式版": return I18n.t("请从完整解压的正式版安装包启动，再检查运行前提。")
@@ -31,23 +42,89 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
         Picker {
             objectName: "updateChannelPicker"
-            visible: root.channel.supported
-            Layout.preferredWidth: 180
-            model: [I18n.t("正式版"), I18n.t("预览版")]
-            currentIndex: root.channel.channel === "preview" ? 1 : 0
-            enabled: !root.channel.busy
+            visible: root.channel.supported || root.customSupported
+            Layout.preferredWidth: 196
+            model: root.channel.supported
+                   ? (root.customSupported ? [I18n.t("正式版"), I18n.t("预览版"), I18n.t("第三方更新通道")]
+                                           : [I18n.t("正式版"), I18n.t("预览版")])
+                   : [I18n.t("正式版"), I18n.t("第三方更新通道")]
+            currentIndex: root.pickerIndex()
+            enabled: root.channel.canSelectChannel
             onActivated: index => {
-                if (index === 1 && root.channel.channel === "release") root.channel.preflight()
-                if (index === 0 && root.channel.channel === "preview") releaseConfirmation.open()
-                currentIndex = Qt.binding(() => root.channel.channel === "preview" ? 1 : 0)
+                if (root.channel.supported) {
+                    if (index === 1 && root.channel.channel === "release") {
+                        if (root.customSupported && root.about.updateChannel === "custom") root.about.setUpdateChannel("release")
+                        root.channel.preflight()
+                    } else if (index === 0) {
+                        if (root.channel.channel === "preview") releaseConfirmation.open()
+                        else if (root.customSupported) root.about.setUpdateChannel("release")
+                    } else if (index === 2 && root.customSupported) {
+                        if (root.channel.channel === "preview") {
+                            root.about.setUpdateChannel("custom")
+                            releaseConfirmation.open()
+                        } else {
+                            root.about.setUpdateChannel("custom")
+                        }
+                    }
+                } else if (root.customSupported) {
+                    root.about.setUpdateChannel(index === 1 ? "custom" : "release")
+                }
+                currentIndex = Qt.binding(() => root.pickerIndex())
             }
         }
     }
     Text {
         objectName: "previewChannelWarning"
         Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-        text: root.channel.supported ? I18n.t("正式版使用已发布的安装包。预览版从官方 main 分支的 Python 源码运行，包含最新未发布改动，可能不稳定。") : I18n.t("预览通道支持 Windows、macOS 和 Linux 的 Python 安装包。请从正式版安装包启用；普通源码工作目录不提供通道切换。")
+        text: root.customSelected
+              ? I18n.t("第三方更新通道从自定义更新服务器网关获取版本清单与安装包，下载前仍会校验 SHA-256。")
+              : (root.channel.supported
+                 ? I18n.t("正式版使用已发布的安装包。预览版从官方 main 分支的 Python 源码运行，包含最新未发布改动，可能不稳定。")
+                 : I18n.t("正式版使用 GitHub 已发布的安装包；如需内网或自定义分发，可切换为第三方更新通道。预览通道仅支持从正式版安装包启用。"))
         font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.muted
+    }
+    ColumnLayout {
+        objectName: "customUpdateChannelPanel"
+        Layout.fillWidth: true
+        visible: root.customSelected
+        spacing: 8
+        Text {
+            text: I18n.t("更新通道网址")
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.weight: Font.Medium; color: Theme.ink
+        }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            InputField {
+                id: customUrlInput
+                objectName: "customUpdateChannelUrlInput"
+                Layout.fillWidth: true
+                text: root.about ? (root.about.customChannelUrl || "") : ""
+                placeholderText: "https://your-alb.example.com/umeko-update"
+                enabled: !root.channel.busy
+                onAccepted: if (root.about) root.about.setCustomChannelUrl(text)
+            }
+            ActionButton {
+                objectName: "saveCustomUpdateChannelButton"
+                text: I18n.t("保存")
+                primary: true
+                enabled: !root.channel.busy
+                onClicked: if (root.about) root.about.setCustomChannelUrl(customUrlInput.text)
+            }
+        }
+        Text {
+            objectName: "customUpdateChannelError"
+            Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            visible: !!(root.about && root.about.customChannelError)
+            text: root.about ? I18n.t(root.about.customChannelError) : ""
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.danger
+        }
+        Text {
+            objectName: "customUpdateManifestHint"
+            Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            visible: !!(root.about && root.about.customManifestUrl) && !(root.about && root.about.customChannelError)
+            text: I18n.t("清单地址：") + (root.about ? root.about.customManifestUrl : "")
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted
+        }
     }
     Text {
         objectName: "previewChannelStatus"

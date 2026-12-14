@@ -166,7 +166,7 @@ class SkillJobs(QObject):
         if destination is not None and args.get('project') and not record.workspace:
             raise ValueError('Choose a project before importing project skills')
         folder_ops = ('skills.preview', 'skills.open', 'skills.copy', 'skills.insert', 'skills.rename', 'skills.delete')
-        if scoped and row and row.get('scope') in ('builtin', 'bundled') and (operation in ('skills.rename', 'skills.delete') or
+        if scoped and row and row.get('scope') in ('builtin', 'bundled', 'study-shared') and (operation in ('skills.rename', 'skills.delete') or
                 (operation == 'skills.open' and args.get('mode') == 'edit')):
             raise ValueError('内置 Cowork Skill 为只读 / Built-in Cowork skills are read-only')
         folder = self.folder_for(request, args['id']) if operation in folder_ops or (scoped and operation == 'skills.details') or operation == 'skills.attach' and row.get('kind') == 'folder' else None

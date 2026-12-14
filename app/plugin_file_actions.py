@@ -9,6 +9,19 @@ def copy_files(paths,cut=False):
     data.setData('x-special/gnome-copied-files',(('cut' if cut else 'copy')+'\n'+'\n'.join(QUrl.fromLocalFile(str(path)).toString() for path in paths)).encode('utf-8'))
     QGuiApplication.clipboard().setMimeData(data)
 
+def reveal_file(path):
+    """Show a local file in Finder, Explorer, or the default file manager."""
+    if sys.platform == 'win32':
+        subprocess.Popen(['explorer.exe', '/select,', str(path)],
+                         creationflags=subprocess.CREATE_NO_WINDOW)
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['/usr/bin/open', '-R', str(path)])
+    else:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+    return True
+
 def open_with(path):
     if os.name=='nt':
         def choose():

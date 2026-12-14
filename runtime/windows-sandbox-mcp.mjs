@@ -1,5 +1,5 @@
 import { StdioTransport } from '@earendil-works/pi-mcp';
-import { McpConnectionPool } from './mcp-connection-pool.mjs';
+import { isMcpTool, McpConnectionPool } from './mcp-connection-pool.mjs';
 
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
 // and its prohibition on retrying tool calls which may already have run.
@@ -80,8 +80,7 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
     let projectTrusted = false;
     let sessionId;
     pi.on('tool_call', async event => {
-      if (event.toolName.startsWith('mcp__') || ['codemode', 'tool_search',
-        'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(event.toolName)) {
+      if (isMcpTool(event.toolName) || ['codemode', 'tool_search'].includes(event.toolName)) {
         // A second policy update may queue while the first reconnect finishes.
         let waiting;
         do { waiting = reconnecting; await waiting; } while (waiting !== reconnecting);

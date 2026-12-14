@@ -13,8 +13,8 @@ import uuid
 from PySide6.QtCore import Slot
 
 from .multimodal_settings import (
-    DEFAULTS, MULTIMODAL_APIS, model_ids, provider_models,
-    repair_edited_voice, speech_output_limits, speech_voices, update_speech_voices,
+    DEFAULTS, MULTIMODAL_APIS, image_prompt_instructions, model_ids, provider_models,
+    repair_edited_voice, speech_output_limits, speech_voices, update_speech_voices, validate_image_prompt_instructions,
 )
 
 
@@ -172,7 +172,7 @@ class ImageProvidersMixin:
     def _image_provider_rows(self):
         return [{'id': p['id'], 'presetId': p.get('presetId', ''), 'name': p['name'],
                  'hasKey': bool(p.get('key')), 'baseUrl': p.get('baseUrl', ''),
-                 'model': (p.get('imageModels') or [''])[0]}
+                 'model': (p.get('imageModels') or [''])[0], 'imagePromptInstructions': image_prompt_instructions(p)}
                 for p in self.store.data['providers'] if p.get('api') == 'image']
 
     def _multimodal_provider_rows(self):
@@ -197,8 +197,38 @@ class ImageProvidersMixin:
                          'hasKey': bool(provider.get('key')), 'baseUrl': provider.get('baseUrl', ''),
                          'kinds': kinds, 'models': models, 'model': (models[kinds[0]] or [''])[0],
                          'speechVoices': speech_voices(provider) if 'speech' in kinds else {},
-                         'speechFormats': list(formats), 'speechSpeedRange': list(speed_range)})
+                         'speechFormats': list(formats), 'speechSpeedRange': list(speed_range),
+                         **({'imagePromptInstructions': image_prompt_instructions(provider)} if 'image' in kinds else {})})
         return rows
+
+    @Slot(str, str, result=bool)
+    def saveImagePromptInstructions(self, identifier, raw):
+        from .generation import capabilities
+        try:
+            instructions = validate_image_prompt_instructions(raw)
+            if self._models_busy():
+                raise ValueError('请等待当前任务结束后修改多模态设置')
+            with self.providerPlugins.lock:
+                previous = self.store.data['providers']
+                provider = next((p for p in previous if p['id'] == identifier and 'image' in capabilities(p)), None)
+                if provider is None:
+                    raise ValueError('请选择生图供应商 / Select an image provider')
+                if instructions == image_prompt_instructions(provider):
+                    return True
+                replacement = {**provider, 'imagePromptInstructions': instructions}
+                self.store.data['providers'] = [replacement if p is provider else p for p in previous]
+                try:
+                    self.store.save()
+                except (OSError, RuntimeError):
+                    self.store.data['providers'] = previous
+                    raise
+        except (ValueError, OSError, RuntimeError) as error:
+            self.toast.emit(str(error))
+            return False
+        if self.store.data['multimodal']['image']['providerId'] == identifier:
+            self._restart_pi()
+        self.changed.emit()
+        return True
 
     @Slot(str, str, result=bool)
     def saveImageProvider(self, preset_id, key):
@@ -220,7 +250,10 @@ class ImageProvidersMixin:
                 raise ValueError('多模态供应商类型无效 / Invalid multimodal provider kind')
             preset = MULTIMODAL_CUSTOM_PRESETS[kind]
             value = json.loads(raw)
-            if not isinstance(value, dict) or set(value) - {'id', 'name', 'baseUrl', 'key', 'model'}:
+            allowed = {'id', 'name', 'baseUrl', 'key', 'model'}
+            if kind == 'image':
+                allowed.add('imagePromptInstructions')
+            if not isinstance(value, dict) or set(value) - allowed:
                 raise ValueError('多模态供应商配置无效 / Invalid multimodal provider settings')
             existing = None
             if value.get('id'):
@@ -231,7 +264,10 @@ class ImageProvidersMixin:
             base = validate_base_url(_text(value.get('baseUrl'), 2048, 'Base URL'))
             name = _text(value.get('name'), 60, '供应商名称')
             model = _text(value.get('model'), 200, '模型 ID')
-            return self._save_multimodal_account(kind, preset, existing, value.get('key', ''), name, base, [model])
+            instructions = (validate_image_prompt_instructions(value['imagePromptInstructions'])
+                            if 'imagePromptInstructions' in value else None)
+            return self._save_multimodal_account(kind, preset, existing, value.get('key', ''), name, base, [model],
+                                                 image_instructions=instructions)
         except (ValueError, TypeError) as error:
             self.toast.emit(str(error))
             return False
@@ -261,14 +297,18 @@ class ImageProvidersMixin:
                 if any(model not in preset['models'] for model in models):
                     raise ValueError('请选择该供应商支持的生图模型 / Select a supported image model')
                 name, base = preset['name'], preset['baseUrl']
-            return self._save_multimodal_account(kind, preset, existing, value.get('key', ''), name, base, models,
-                                                 select=False, speech_voice_edits=value.get('speechVoiceLists') if kind == 'speech' else None)
+            instructions = (validate_image_prompt_instructions(value['imagePromptInstructions'])
+                            if kind == 'image' and 'imagePromptInstructions' in value else None)
+            return self._save_multimodal_account(
+                kind, preset, existing, value.get('key', ''), name, base, models, select=False,
+                speech_voice_edits=value.get('speechVoiceLists') if kind == 'speech' else None,
+                image_instructions=instructions)
         except (ValueError, TypeError) as error:
             self.toast.emit(str(error))
             return False
 
     def _save_multimodal_account(self, kind, preset, existing, key, name, base, models, *, select=True,
-                                 speech_voice_edits=None):
+                                 speech_voice_edits=None, image_instructions=None):
         previous_providers = self.store.data['providers']
         previous_settings = self.store.data['multimodal']
         try:
@@ -290,6 +330,8 @@ class ImageProvidersMixin:
             if kind == 'image':
                 provider['imageModels'] = list(models)
                 provider['imageProtocol'] = preset['protocol']
+                if image_instructions is not None:
+                    provider['imagePromptInstructions'] = image_instructions
             else:
                 provider['generationModels'] = list(models)
             if speech_voice_edits is not None:

@@ -12,7 +12,7 @@ class Backend(QObject):
     def __init__(self,directory):
         super().__init__();self.store=SimpleNamespace(directory=Path(directory),data={'selectedModel':'test'})
         self.characterPacks=[{'id':v,'portrait':v+'.png','name':v} for v in ('yanami','komari','kaju')]
-        self.characterStyle={'id':'komari'};self.gateway=SimpleNamespace(models=lambda:[{'id':'test'}]);self._sessions=[]
+        self.characterStyle={'id':'komari'};self.gateway=SimpleNamespace(models=lambda **_:[{'id':'test'}]);self._sessions=[]
         self._pool=PiSessionPool(self);self._view=SessionState(workspace='/work/one');self._pool.touch(self._view)
         self._command_pi=Mock(return_value=True)
 class Manager(QObject):

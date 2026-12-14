@@ -67,6 +67,21 @@ class PiControllerMixin:
                 'startedAt': (time.time() - elapsed) * 1000}
             if not record.cancelled and getattr(record, 'preparing_tools', ()):
                 status['toolArgsPreparing'] = True
+            elif not record.cancelled:
+                last_assistant = next((row for row in reversed(record.messages)
+                    if row.get('role') == 'assistant' and row.get('customType') != 'umeko-compaction'), None)
+                tools = last_assistant.get('tools', ()) if last_assistant else ()
+                waiting_subagent = any(
+                    tool.get('name') == 'subagent' and tool.get('state') == 'running'
+                    and isinstance(tool.get('subagent'), dict) and not tool['subagent'].get('isBackground')
+                    for tool in tools
+                )
+                other_running = any(
+                    tool.get('state') == 'running' and tool.get('name') != 'subagent'
+                    for tool in tools
+                )
+                if waiting_subagent and not other_running:
+                    status['waitingSubagent'] = True
             return status
         saved = self.store.data['sessionMeta'].get(record.id, {}).get('lastTurn')
         if saved:
@@ -88,8 +103,15 @@ class PiControllerMixin:
         if getattr(record, 'stop_detail', ''):
             status['detail'] = record.stop_detail
         plugins = getattr(self, '_desktop_plugins', None)
-        helper = getattr(getattr(plugins, '_pet', None), 'assistant', None)
+        pet = getattr(plugins, '_pet', None)
+        helper = getattr(pet, 'assistant', None)
         if helper: helper.completed(record, status)
+        if state == 'finished' and record.action in ('prompt', 'staged-continue', 'resume-model'):
+            last = record.messages[-1] if record.messages else {}
+            if last.get('stopReason') not in ('aborted', 'length'):
+                desktop_sound = getattr(self, '_play_desktop_completion_sound', None)
+                if desktop_sound:
+                    desktop_sound()
         if record.id:
             self.store.data['sessionMeta'].setdefault(record.id, {})['lastTurn'] = status
             self.store.save()
@@ -121,6 +143,12 @@ class PiControllerMixin:
     def _restart_pi(self):
         if getattr(self, '_slash_commands', None):
             self._slash_commands.invalidate()
+        record = self._view
+        provider = next((row for row in self.store.data["providers"] if row["id"] == record.provider), None)
+        if not record.busy and provider and any(
+                row["alias"] == record.model and row.get("hidden") is True for row in provider["models"]):
+            record.provider = self.store.data["selectedProvider"]
+            record.model = self.store.data["selectedModel"]
         for record in self._pool.records.values():
             if not record.busy:
                 record.context_usage = {}
@@ -149,19 +177,30 @@ class PiControllerMixin:
         self._desktop_plugins.sessionChanged.emit()
 
     def _merge_native_sessions(self, native):
-        native = [row for row in native if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-        existing = {session["id"]: session for session in self._sessions}
-        known_projects = {os.path.normcase(project['path']) for project in self.store.data['projects']}
+        native = [
+            row for row in (native if isinstance(native, list) else ())
+            if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+            and row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending
+        ]
+        existing = {session["id"]: session for session in self._sessions if isinstance(session, dict) and session.get("id")}
+        known_projects = {
+            os.path.normcase(project['path'])
+            for project in self.store.data.get('projects', [])
+            if isinstance(project, dict) and isinstance(project.get('path'), str) and project['path']
+        }
         for session in native:
             session_id = session['id']
             previous = existing.get(session_id)
             previous_workspace = previous.get('workspace') if previous is not None else None
             workspace = session.get('workspace')
+            if not isinstance(workspace, str) or '\0' in workspace:
+                workspace = ''
+                session = {**session, 'workspace': ''}
             if self._ungrouped_import(session_id, workspace, previous_workspace):
                 session = {**session, 'workspace': ''}
             elif workspace:
                 key = self._project_workspace_key(workspace)
-                if key not in known_projects:
+                if key and key not in known_projects:
                     self._ensure_project(workspace)
                     known_projects.add(key)
             if previous is not None:
@@ -278,7 +317,7 @@ class PiControllerMixin:
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
             boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
-            legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
+            legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
             windowsSandbox=sandbox.policy() if sandbox is not None else {"enabled": False},
@@ -287,7 +326,17 @@ class PiControllerMixin:
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
-            mcpEnv=self._mcp_environment(record.workspace), webview=webview_configuration(self.store.data.get('desktop')), loopReview=True)
+            mcpEnv=self._mcp_environment(record.workspace),
+            webview={**webview_configuration(self.store.data.get('desktop')),
+                     'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
+            loopReview=True)
+        if self._cowork.image_paths_only(record):
+            visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
+            payload['auxiliaryVision']['ocrFallback'] = {
+                'targets': [row for row in self.auxiliaryVisionModels
+                            if (row['providerId'], row['model']) in visible_models],
+                'canConfigure': self._cowork.allows_desktop_control(record),
+            }
         remote_workspace = self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
             Path(record.workspace).mkdir(parents=True, exist_ok=True)
@@ -326,6 +375,8 @@ class PiControllerMixin:
             payload.update(self._cowork.runtime_config(record, agent))
             if record.initial_title and not record.file:
                 payload['initialSessionTitle'] = record.initial_title
+        elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
+            payload['webToolScope'] = self._cowork.webNetwork.coding_scope
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
@@ -689,7 +740,10 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
+            was_active = record.subagents_active
             self._subagents.handle(record, event)
+            if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
+                self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
             if archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)
@@ -698,16 +752,18 @@ class PiControllerMixin:
             self._pool.trim()
             return
         if kind == 'umeko_request':
-            if record.cowork and not self._cowork.allows_desktop_control(record):
-                self._write_pi({"type": "umeko_response", "id": event.get("id"),
-                                "result": {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}}, record)
-                return
             def respond(result):
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
+            elif (record.cowork and not self._cowork.allows_desktop_control(record)
+                  and not self._umeko_control.allows_ocr_asset_request(record, request)
+                  and request != {'operation': 'generation.speechVoice', 'arguments': {'config': {}}}):
+                result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
+            elif record.cowork and request['operation'] == 'cowork.skills.import':
+                result = self._cowork.import_agent_skill(record, request['arguments'], respond)
             else:
                 result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
@@ -883,8 +939,18 @@ class PiControllerMixin:
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
+            cleared_preparing = False
             if record.preparing_tools:
-                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
+                matched_ids = {value for value in (event.get('id'), event.get('toolCallId')) if value}
+                remaining = [tool for tool in record.preparing_tools if tool['id'] not in matched_ids]
+                if len(remaining) == len(record.preparing_tools) and event.get('name'):
+                    for idx, tool in enumerate(remaining):
+                        if not tool.get('id') and tool.get('name') == event['name']:
+                            remaining = remaining[:idx] + remaining[idx + 1:]
+                            break
+                if remaining != record.preparing_tools:
+                    record.preparing_tools = remaining
+                    cleared_preparing = True
             if isinstance(event.get("subagent"), dict):
                 if not event["subagent"].get("resumeCall"):
                     self._subagents.merge(record, event["subagent"])
@@ -892,6 +958,8 @@ class PiControllerMixin:
                 # Live progress belongs to the independent side pane. Keep the
                 # main transcript card stable until its state changes.
                 if previous and previous.get("state") == event["state"]:
+                    if cleared_preparing and visible:
+                        self._publish_stream()
                     return
             record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)

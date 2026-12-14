@@ -56,11 +56,11 @@ export function collectToolCatalog(session, mcpTools = new Map()) {
   for(const extension of session.resourceLoader.getExtensions().extensions) {
     for(const registered of extension.tools?.values?.() || []) {
       const tool=registered.definition || registered;
-      if(tool.name) tools.set(tool.name,{name:tool.name,description:tool.description || '',parameters:tool.parameters,
+      if(tool.name) tools.set(tool.name,{name:tool.name,label:tool.label,description:tool.description || '',parameters:tool.parameters,
         exposure:tool.exposure || 'direct',source:extension.path,owner:sourceOf({...tool,source:extension.path})});
     }
   }
-  for(const tool of session.getAllTools()) tools.set(tool.name,{name:tool.name,description:tool.description,parameters:tool.parameters,
+  for(const tool of session.getAllTools()) tools.set(tool.name,{name:tool.name,label:tool.label || tools.get(tool.name)?.label,description:tool.description,parameters:tool.parameters,
     exposure:tool.exposure,source:tool.sourceInfo?.path || tool.sourceInfo?.kind || 'Pi',owner:sourceOf(tool)});
   return [...tools.values()].map(tool => ({...tool, ...mcpTools.get(tool.name)}));
 }

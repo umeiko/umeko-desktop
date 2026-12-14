@@ -201,18 +201,25 @@ export function mapMatch(data, projection, options={}) {
 export async function search(job, signal, emit) {
   const query=String(job.query || '');
   if(!query.trim()) {emit({type:'done',count:0});return;}
-  const options=job.options || {}, directory=join(resolve(job.cache),hash(job.workspace || 'unassigned'));
+  const options=job.options || {}, cache=resolve(job.cache);
+  // A session uses the same projection in global, project and conversation
+  // searches, regardless of which project was active when the search began.
+  const directories=new Set();
   const projections=new Map();
   let skipped=0,prepared=0;
   emit({type:'preparing',total:job.sessions.length});
   const prepare=async session=>{
     check(signal);
     try {
-      const value=await projectSession({...session,live:[]},directory,signal);projections.set(value.key+'.txt',value);
+      const folder=hash((session.workspace ?? job.workspace) || 'unassigned');
+      const directory=join(cache,folder);
+      const value=await projectSession({...session,live:[]},directory,signal);
+      directories.add(folder);
+      projections.set(value.file,value);
       if(session.live?.length){
         const nativeIds=new Set(value.graph.map(row=>row.id));
         const overlay=await projectSession({id:session.id+':live',title:session.title,file:'',live:session.live.filter(row=>!nativeIds.has(row.entryId))},directory,signal);
-        overlay.session=session;projections.set(overlay.key+'.txt',overlay);
+        overlay.session=session;projections.set(overlay.file,overlay);
       }
     }
     catch(error){check(signal);skipped++;emit({type:'source_error',sessionId:session.id,message:error.message});}
@@ -232,8 +239,10 @@ export async function search(job, signal, emit) {
   if(options.wholeWord)args.push('--word-regexp');
   // Multiline matches get complete byte offsets as in VS Code's rg provider.
   if(query.includes('\n'))args.push('--multiline');
-  args.push('--',query,'.');
-  const process=spawn(job.rg,args,{cwd:directory,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  // Keep the command line bounded on Windows. Even when scanning the cache
+  // root, only exact files prepared for this query can contribute matches.
+  args.push('--',query,...(directories.size<=512 ? directories : ['.']));
+  const process=spawn(job.rg,args,{cwd:cache,windowsHide:true,stdio:['ignore','pipe','pipe']});
   const abort=()=>process.kill();signal.addEventListener('abort',abort,{once:true});
   const decoder=createInterface({input:process.stdout,crlfDelay:Infinity});
   let stderr='',count=0,limitHit=false,batch=[],lastFlush=Date.now();
@@ -246,7 +255,7 @@ export async function search(job, signal, emit) {
       check(signal);
       const event=JSON.parse(line);if(event.type!=='match')continue;
       const path=event.data.path.text ?? Buffer.from(event.data.path.bytes,'base64').toString('utf8');
-      const key=path.replaceAll('\\','/').split('/').pop();const projection=projections.get(key);
+      const projection=projections.get(resolve(cache,path));
       if(!projection)continue; // stale/deleted conversations never leak into results
       for(const hit of mapMatch(event.data,projection,options)) {
         batch.push(hit);count++;

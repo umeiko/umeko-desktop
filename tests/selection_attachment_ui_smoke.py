@@ -1,4 +1,4 @@
-"""Real selection menu, paged extraction, drafts and stale async completions."""
+"""Real selection actions, paged extraction, drafts and stale async completions."""
 import json
 import os
 from pathlib import Path
@@ -53,9 +53,8 @@ def select(selection, start, end):
     QMetaObject.invokeMethod(selection, 'refresh')
 
 
-def attach(selection):
-    QMetaObject.invokeMethod(selection, 'attachToChat')
-    wait(lambda: not backend.selectionAttachmentBusy)
+def click(item):
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
 
 
 try:
@@ -74,6 +73,23 @@ try:
     assert backend.addAttachments(json.dumps([existing.as_uri()]))
     app.clipboard().setText('clipboard stays intact')
     selection = find('chatSelection')
+    bar = selection.findChild(QObject, 'selectionActionBar')
+    out = ROOT / 'artifacts/screenshots'
+    out.mkdir(parents=True, exist_ok=True)
+    # A drag shows the actions on release, aligned above the selected text.
+    paragraph = find('selectText_0_2')
+    drag_from = paragraph.mapToScene(QPointF(2, paragraph.height() / 2)).toPoint()
+    drag_to = paragraph.mapToScene(QPointF(65, paragraph.height() / 2)).toPoint()
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, drag_from)
+    QTest.mouseMove(window, drag_to)
+    wait(lambda: selection.property('hasSelection'))
+    assert not bar.isVisible()
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, drag_to)
+    wait(bar.isVisible)
+    assert bar.mapToScene(QPointF(0, bar.height())).y() < paragraph.mapToScene(QPointF()).y()
+    assert window.grabWindow().save(str(out / 'selection-action-bar.png'))
+    QTest.keyClick(window, Qt.Key_Escape)
+    assert not bar.isVisible() and not selection.property('hasSelection')
     start, end = {'row': 0, 'block': 0, 'offset': 0}, {'row': 0, 'block': 2, 'offset': 5}
     select(selection, start, end)
     # Open the actual menu over selected text and click the new action.
@@ -82,10 +98,9 @@ try:
     QTest.qWait(100)
     action = find('attachSelectedText')
     assert action.isVisible() and action.isEnabled()
-    out = ROOT / 'artifacts/screenshots'
-    out.mkdir(parents=True, exist_ok=True)
+    assert not bar.isVisible()
     window.grabWindow().save(str(out / 'issue135-selection-menu.png'))
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, action.mapToScene(action.boundingRect().center()).toPoint())
+    click(action)
     wait(lambda: len(backend.attachments) == 2)
     expected = '中文𠮷 selected words\n\nprint("preserved")\n\nLast '
     item = backend.attachments[-1]
@@ -100,11 +115,14 @@ try:
     assert item['path'] in attachment_prompt('follow up', backend.attachments)
     window.grabWindow().save(str(out / 'issue135-text-attachment.png'))
     # A second attachment must not change the bytes referenced by the first.
-    attach(selection)
-    assert len(backend.attachments) == 3
+    wait(bar.isVisible)
+    click(find('attachSelectionAction'))
+    wait(lambda: len(backend.attachments) == 3)
+    assert not bar.isVisible()
     assert backend.attachments[-1]['name'].endswith(' (2).md')
     assert Path(item['path']).read_text(encoding='utf-8') == expected
     # Hold extraction to test navigation and refresh races deterministically.
+    select(selection, start, end)
     for mutate in ('navigation', 'refresh'):
         entered, release = threading.Event(), threading.Event()
         def delayed(*args):
@@ -247,8 +265,19 @@ try:
         wait(lambda: set((workspace / '.umeko').glob('*.md')) == before)
     assert not backend.sideChat.state['attachments']
     assert backend.sideChat.states[record.key].attachments == [last]
+    backend._view.messages = [{'role': 'assistant', 'text': text, 'error': False}]
+    backend.chatChanged.emit()
+    QTest.qWait(300)
+    selection = find('chatSelection')
+    select(selection, {'row': 0, 'block': 0, 'offset': 0}, {'row': 0, 'block': 2, 'offset': 5})
+    selection.forceActiveFocus()
+    wait(find('selectionActionBar').isVisible)
+    click(find('sideQuestionSelectionAction'))
+    wait(lambda: len(backend.sideChat.state['attachments']) == 1 and find('sidePromptInput').hasActiveFocus())
+    assert backend.sideChat.state['count'] == 0
+    assert Path(backend.sideChat.state['attachments'][0]['path']).read_text(encoding='utf-8') == expected
     assert not warnings, warnings
-    print('Main and side selection attachments passed: menu, manual send, attachment order, Unicode, multi-block and paged selection, collisions, drafts, clipboard, navigation/refresh races, attachment limit and write errors.')
+    print('Main and side selection attachments passed: floating actions, menu, manual send, attachment order, Unicode, multi-block and paged selection, collisions, drafts, clipboard, navigation/refresh races, attachment limit and write errors.')
 finally:
     backend.close()
     engine.deleteLater()

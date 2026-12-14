@@ -298,8 +298,10 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }
-  async function stopRunning(reason) {
-    const running = [...registry.jobs.values()].filter(job => job.status === "running");
+  async function stopRunning(reason, { includeBackground = true } = {}) {
+    const running = [...registry.jobs.values()].filter(
+      job => job.status === "running" && (includeBackground || !job.background)
+    );
     return Promise.all(running.map(async job => {
       try { await kill(job.id, reason); } catch { /* stop reports the outcome below */ }
       return job.cleanup || { cleanup: "failed", remaining: job.pid ? [job.pid] : null };
@@ -368,9 +370,9 @@ export function createBackgroundJobsExtension(options = {}) {
   function disposeChild(id) {
     if (childSessions.delete(id)) return dispose(id, { removeDirectory: true });
   }
-  async function stop(id) {
+  async function stop(id, options) {
     const current = managers.get(id);
-    return current ? (await current).stopRunning("aborted") : [];
+    return current ? (await current).stopRunning("aborted", options) : [];
   }
   async function disposeAll() {
     const results = await Promise.allSettled([...managers.keys()].map(id => dispose(id)));

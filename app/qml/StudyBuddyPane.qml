@@ -2,26 +2,40 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtMultimedia
 
 FocusScope {
     id: root
     objectName: "studyBuddyWidget"
     property bool browserAllowed: false
     readonly property var study: backend.cowork.study
+    readonly property string workspaceType: study.workspaceType
+    readonly property string roleTitle: study.workspaceRole.title || ""
     readonly property string workspacePath: study.workspacePath
     readonly property var sources: study.sources
     readonly property int selectedCount: sources.filter(row => row.selected).length
     property string route: "home"
+    property bool actionsHidden: false
+    readonly property bool canCollapseActions: workspaceType === "office" || workspaceType === "papers"
+    readonly property bool actionsCollapsed: !actions.length || (canCollapseActions && actionsHidden)
     property var current: ({})
     readonly property bool filesBusy: study.importing || !!study.refreshing || !!study.generating
     signal attachFileRequested(string path)
-    readonly property var actions: [
-        {id: "slides", label: tr("演示文稿", "Presentation"), icon: "layout", hue: Theme.accent},
-        {id: "map", label: tr("思维导图", "Mind map"), icon: "chat-fork", hue: Theme.dark ? "#b5a3ed" : "#7152be"},
-        {id: "report", label: tr("报告", "Report"), icon: "file", hue: Theme.accent},
-        {id: "quiz", label: tr("测验", "Quiz"), icon: "help", hue: Theme.dark ? "#6cc9d0" : "#087f89"},
-        {id: "research", label: tr("深度研究", "Deep research"), icon: "search", hue: Theme.accent}
-    ]
+    readonly property var actions: workspaceType === "office" ? [
+        {id: "word", label: tr("生成 Word", "Create Word"), icon: "study-word"},
+        {id: "excel", label: tr("生成 Excel", "Create Excel"), icon: "study-excel"},
+        {id: "powerpoint", label: tr("生成 PowerPoint", "Create PowerPoint"), icon: "study-powerpoint"},
+        {id: "html", label: tr("HTML 展示", "HTML presentation"), icon: "study-html"}
+    ] : workspaceType === "papers" ? [
+        {id: "translate", label: tr("翻译文稿", "Translate manuscript"), icon: "study-translate"}
+    ] : workspaceType === "study" ? [
+        {id: "slides", label: tr("演示文稿", "Presentation"), icon: "study-slides"},
+        {id: "map", label: tr("思维导图", "Mind map"), icon: "study-map"},
+        {id: "report", label: tr("报告", "Report"), icon: "study-report"},
+        {id: "quiz", label: tr("测验", "Quiz"), icon: "study-quiz"},
+        {id: "research", label: tr("深度研究", "Deep research"), icon: "study-research"},
+        {id: "video", label: tr("演示视频生成", "Presentation video"), icon: "study-video"}
+    ] : []
 
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function home() {
@@ -39,6 +53,7 @@ FocusScope {
         if (opened.id) { current = opened; route = "source" }
     }
     onWorkspacePathChanged: {
+        actionsHidden = false
         fileMenu?.close()
         referenceMenu?.close()
         settingsMenu?.close()
@@ -101,12 +116,12 @@ FocusScope {
         ContextAction {
             objectName: "studyArtifactCopy"
             text: I18n.t("复制"); glyph: "copy"
-            onTriggered: backend.copyChatboxFile(fileMenu.target.path)
+            onTriggered: backend.copyChatboxFile(fileMenu.target.projectPath || fileMenu.target.path)
         }
         ContextAction {
             objectName: "studyArtifactReveal"
             text: I18n.t("在资源管理器中打开"); glyph: "folder"
-            onTriggered: backend.openChatboxPath(fileMenu.target.path, true)
+            onTriggered: backend.openChatboxPath(fileMenu.target.projectPath || fileMenu.target.path, true)
         }
         ContextAction {
             objectName: "studyArtifactAttach"
@@ -156,7 +171,7 @@ FocusScope {
             }
             Text {
                 Layout.fillWidth: true
-                text: confirm.chat ? root.tr("永久清空当前主会话的聊天记录。学习资料和产物会保留。",
+                text: confirm.chat ? root.tr("永久清空当前主会话的聊天记录。参考资料和产物会保留。",
                                              "Permanently clear the main conversation. References and artifacts will be kept.")
                                    : root.tr("将「" + confirm.filename + "」移到废纸篓。", "Move “" + confirm.filename + "” to the Trash.")
                 textFormat: Text.PlainText; wrapMode: Text.Wrap
@@ -190,22 +205,25 @@ FocusScope {
             Layout.leftMargin: 16; Layout.rightMargin: 16
             Layout.preferredHeight: Theme.control(54)
             spacing: 8
-            Rectangle {
+            CoworkIcon {
                 visible: root.route === "home"
-                Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: width
-                color: Theme.accentBg; radius: 8
-                Glyph { anchors.centerIn: parent; name: "bulb"; color: Theme.accent; width: Theme.icon(17); height: width }
+                typeId: root.workspaceType
+                tone: root.study.workspaceRole.tone || "blue"
+                Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: Theme.control(32)
             }
             Text {
+                objectName: "coworkWorkspaceTitle"
                 visible: root.route === "home"
-                text: root.tr("学习助手", "Study Buddy")
+                text: root.roleTitle
+                textFormat: Text.PlainText; elide: Text.ElideRight
+                Layout.minimumWidth: 0
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
                 color: Theme.ink
             }
             ActionButton {
                 objectName: "studyBackHome"
-                visible: root.route !== "home"; quiet: true; glyph: "arrow-left"; text: root.tr("学习助手", "Study Buddy")
-                hint: root.tr("返回学习助手主页", "Back to Study Buddy")
+                visible: root.route !== "home"; quiet: true; glyph: "arrow-left"; text: root.roleTitle
+                hint: root.tr("返回主页", "Back to home")
                 onClicked: root.home()
             }
             Glyph {
@@ -214,18 +232,39 @@ FocusScope {
             }
             Text {
                 visible: root.route !== "home"; Layout.fillWidth: true
-                text: root.route === "quiz" ? root.tr("应用  ›  测验", "App  ›  Quiz") : root.route === "app" ? root.tr("应用", "App") : root.tr("参考资料", "Reference")
+                text: root.route === "quiz" ? root.tr("应用  ›  测验", "App  ›  Quiz")
+                      : root.route === "app" ? root.tr("应用", "App")
+                      : root.route === "assets" ? root.tr("图片素材", "Image assets") : root.tr("参考资料", "Reference")
                 color: Theme.ink; elide: Text.ElideRight
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
             Item { Layout.fillWidth: true; visible: root.route === "home" }
+            RowLayout {
+                id: collapsedTools
+                visible: root.route === "home" && root.actionsCollapsed
+                BusyIndicator {
+                    visible: !!root.study.generating; running: visible
+                    Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                    Accessible.name: root.tr("正在生成…", "Generating…")
+                }
+            }
+            ActionButton {
+                objectName: root.workspaceType + "ActionsToggle"
+                visible: root.route === "home" && root.canCollapseActions
+                glyph: root.actionsCollapsed ? "chevron-down" : "chevron-up"
+                quiet: true
+                Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: width
+                hint: root.actionsCollapsed ? root.tr("展开操作", "Show actions") : root.tr("收起操作", "Hide actions")
+                Accessible.name: hint
+                onClicked: root.actionsHidden = !root.actionsHidden
+            }
             ActionButton {
                 id: settingsButton
                 objectName: "studySettings"
                 visible: root.route === "home"
                 glyph: "settings"; quiet: true
                 Layout.preferredWidth: Theme.control(32); Layout.preferredHeight: width
-                hint: root.tr("学习助手设置", "Study Buddy settings")
+                hint: root.tr("工作区设置", "Workspace settings")
                 Accessible.name: hint
                 onClicked: settingsMenu.openAt(mapToItem(root, width - settingsMenu.width, height))
             }
@@ -238,6 +277,18 @@ FocusScope {
             visible: root.route === "home"
             Layout.fillWidth: true; Layout.fillHeight: true
             orientation: Qt.Vertical
+            // Snap the first divider shut on release. Hiding the pane also
+            // removes its handle, so references can start at the header.
+            property real actionsHeightAtPress: 0
+            onResizingChanged: {
+                if (!root.canCollapseActions || root.actionsCollapsed) return
+                if (resizing) {
+                    actionsHeightAtPress = actionsArea.height
+                } else if (actionsArea.height < Theme.control(48) && actionsArea.height < actionsHeightAtPress) {
+                    root.actionsHidden = true
+                    actionsArea.SplitView.preferredHeight = actionsHeightAtPress
+                }
+            }
             handle: Rectangle {
                 objectName: "studySplitHandle"
                 implicitHeight: 9; color: Theme.surface
@@ -253,8 +304,9 @@ FocusScope {
             Flickable {
                 id: actionsArea
                 objectName: "studyActionsSection"
-                SplitView.preferredHeight: Theme.control(width >= 460 ? 138 : 178)
-                SplitView.minimumHeight: Math.min(Theme.control(104), split.height * .35)
+                visible: !root.actionsCollapsed
+                SplitView.preferredHeight: root.workspaceType === "papers" ? contentHeight : Theme.control(width >= 460 ? 138 : 178)
+                SplitView.minimumHeight: root.canCollapseActions ? 0 : Math.min(Theme.control(104), split.height * .35)
                 contentHeight: actionColumn.implicitHeight + 24
                 clip: true; boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -262,14 +314,17 @@ FocusScope {
                     id: actionColumn
                     x: 16; y: 12; width: actionsArea.width - 32; spacing: 9
                     RowLayout {
+                        id: actionsHeader
                         Layout.fillWidth: true
                         Text {
-                            text: root.tr("生成", "Create"); color: Theme.muted
+                            text: root.workspaceType === "study" ? root.tr("生成", "Create") : root.tr("操作", "Actions")
+                            color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
                         ActionButton {
                             objectName: "studyRefreshReferences"
+                            parent: root.actionsCollapsed ? collapsedTools : actionsHeader
                             glyph: "refresh-cw"; quiet: true
                             Layout.preferredWidth: 28; Layout.preferredHeight: 28
                             enabled: !root.filesBusy
@@ -295,7 +350,7 @@ FocusScope {
                                 objectName: "studyGenerate_" + modelData.id
                                 Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 70
                                 Layout.preferredHeight: Theme.control(36)
-                                glyph: modelData.icon; glyphColor: modelData.hue; text: modelData.label
+                                glyph: modelData.icon; glyphColor: "transparent"; text: modelData.label
                                 enabled: !!root.workspacePath && !backend.historyOnly
                                 onClicked: setup.begin(modelData, root.sources)
                             }
@@ -306,7 +361,7 @@ FocusScope {
 
             Item {
                 objectName: "studyReferencesSection"
-                SplitView.preferredHeight: split.height * .35
+                SplitView.preferredHeight: split.height * (root.actions.length ? .35 : .5)
                 SplitView.minimumHeight: Math.min(Theme.control(128), split.height * .35)
                 clip: true
                 ColumnLayout {
@@ -318,6 +373,17 @@ FocusScope {
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
+                        ActionButton {
+                            objectName: "studyOpenImageLibrary"
+                            glyph: "image"; quiet: true
+                            Layout.preferredWidth: 28; Layout.preferredHeight: 28
+                            hint: root.tr("图片素材库", "Image library")
+                            Accessible.name: hint
+                            onClicked: {
+                                root.study.refreshImages()
+                                root.route = "assets"
+                            }
+                        }
                         ActionButton {
                             glyph: "folder"; quiet: true
                             Layout.preferredWidth: 28; Layout.preferredHeight: 28
@@ -525,7 +591,11 @@ FocusScope {
                                     }
                                     contentItem: RowLayout {
                                         spacing: 9
-                                        Glyph { name: artifact.format ? artifact.format.icon : "file"; color: artifact.format ? artifact.format.hue : Theme.muted; Layout.preferredWidth: Theme.icon(18); Layout.preferredHeight: width }
+                                        Glyph {
+                                            name: artifact.format ? artifact.format.icon : "file"
+                                            color: artifact.format ? "transparent" : Theme.muted
+                                            Layout.preferredWidth: Theme.icon(18); Layout.preferredHeight: width
+                                        }
                                         ColumnLayout {
                                             Layout.fillWidth: true; spacing: 2
                                             Text {
@@ -570,23 +640,52 @@ FocusScope {
             id: childPage
             Layout.fillWidth: true; Layout.fillHeight: true
             active: root.route !== "home"; visible: active
-            sourceComponent: active ? artifactPage : null
+            sourceComponent: !active ? null : root.route === "assets" ? assetsPage : artifactPage
         }
     }
 
     StudySetup { id: setup; study: root.study }
     Component {
+        id: assetsPage
+        Item {
+            StudyImageLibrary {
+                anchors.fill: parent; anchors.margins: 14
+                library: root.study.images
+                language: backend.language
+            }
+        }
+    }
+    Component {
         id: artifactPage
         ColumnLayout {
             spacing: 8
-            Text {
+            RowLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 14
-                text: root.current.title || ""; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(17); font.weight: Font.DemiBold
+                Text {
+                    Layout.fillWidth: true
+                    text: root.current.title || ""; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(17); font.weight: Font.DemiBold
+                }
+                ActionButton {
+                    objectName: "studyOpenPdfExternal"
+                    visible: !!root.current.pdfPreview
+                    quiet: true; glyph: "external-link"
+                    text: root.tr("打开原文件", "Open original file")
+                    onClicked: backend.openChatboxPath(root.current.path, false)
+                }
+                ActionButton {
+                    objectName: "studyOpenPresentation"
+                    visible: !!root.current.entryPath
+                    quiet: true; glyph: "external-link"
+                    text: root.current.kind === "slides" ? root.tr("在浏览器中演示", "Present in browser")
+                          : root.tr("在浏览器中打开", "Open in browser")
+                    onClicked: backend.openChatboxPath(root.current.entryPath, false)
+                }
             }
             Loader {
                 Layout.fillWidth: true; Layout.fillHeight: true
-                sourceComponent: root.current.kind === "quiz" ? quizPage : root.current.imageUrl ? imagePage : documentPage
+                sourceComponent: root.current.kind === "quiz" ? quizPage : root.current.imageUrl ? imagePage
+                                 : root.current.videoUrl ? videoPage : documentPage
             }
         }
     }
@@ -607,10 +706,45 @@ FocusScope {
         }
     }
     Component {
+        id: videoPage
+        ColumnLayout {
+            spacing: 8
+            MediaPlayer {
+                id: player
+                source: root.current.videoUrl || ""
+                videoOutput: video
+                audioOutput: AudioOutput {}
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                color: "#171b22"
+                VideoOutput { id: video; anchors.fill: parent }
+            }
+            RowLayout {
+                Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12
+                ActionButton {
+                    quiet: true
+                    text: player.playbackState === MediaPlayer.PlayingState ? root.tr("暂停", "Pause") : root.tr("播放", "Play")
+                    onClicked: player.playbackState === MediaPlayer.PlayingState ? player.pause() : player.play()
+                }
+                Slider {
+                    Layout.fillWidth: true; to: player.duration || 1; value: player.position
+                    enabled: player.seekable
+                    onMoved: player.position = value
+                }
+            }
+            Text {
+                Layout.fillWidth: true; Layout.leftMargin: 14
+                visible: !!player.errorString; text: player.errorString; wrapMode: Text.Wrap; color: Theme.muted
+            }
+        }
+    }
+    Component {
         id: documentPage
         DocumentSurface {
             objectName: "studyDocumentSurface"
-            preview: root.study.preview; webviewAvailable: root.study.webviewAvailable
+            preview: root.study.preview
+            webviewAvailable: root.current.pdfPreview ? backend.webviewAvailable : root.study.webviewAvailable
             browserAllowed: root.browserAllowed
             showBrowserNavigation: ["map", "report", "research"].includes(root.current.kind)
         }

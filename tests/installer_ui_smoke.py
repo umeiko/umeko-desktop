@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ.setdefault('QT_QUICK_CONTROLS_STYLE', 'Basic')
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
@@ -26,7 +26,7 @@ from app.update import UpdateInstaller, update_environment
 app = QGuiApplication([])
 app.setQuitOnLastWindowClosed(False)
 
-def run_case(bad_hash, blocked=False):
+def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True):
     with tempfile.TemporaryDirectory(prefix='umeko-installer-ui-') as temp:
         base = Path(temp); target = base / 'installed'; target.mkdir()
         exe = 'Umeko.exe' if os.name == 'nt' else 'Umeko'
@@ -81,6 +81,9 @@ def run_case(bad_hash, blocked=False):
         assert not window.close(), 'Closing during installation must be blocked'
         retry = find('retryInstallationButton')
         assert not retry.isVisible()
+        delete_package = find('deleteInstallerPackage')
+        reveal_package = find('revealInstallerPackage')
+        assert not delete_package.isVisible() and not reveal_package.isVisible()
         installer.begin()
 
         def wait_for(*states):
@@ -107,29 +110,66 @@ def run_case(bad_hash, blocked=False):
         assert Path(str(job_file)+'.ready').is_file()
         assert executable.read_bytes() == (b'old app' if bad_hash else b'new app')
         QTest.qWait(100)
+        assert delete_package.isVisible() == (not bad_hash)
+        assert reveal_package.isVisible() == (not bad_hash)
         out = ROOT / 'artifacts/screenshots'; out.mkdir(parents=True, exist_ok=True)
         shot_name = 'installer-error.png' if bad_hash else 'installer-complete.png'
         assert window.grabWindow().save(str(out / shot_name))
         if not bad_hash:
             assert (base / 'job.json.result').is_file()
-            if sys.platform == 'linux':
+            assert not delete_package.property('checked') and archive.is_file()
+            finish = find('finishInstallationButton')
+            assert finish.property('text') == '打开 Umeko'
+
+            def click(item):
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                                 item.mapToScene(item.boundingRect().center()).toPoint())
+
+            with patch('app.update.reveal_file', return_value=True) as reveal:
+                click(reveal_package)
+                reveal.assert_called_once_with(archive.resolve())
+            assert archive.is_file()
+            if delete_archive:
+                click(delete_package)
+                assert delete_package.property('checked')
+
+            if exit_action == 'close':
+                with patch('app.update.QProcess') as process:
+                    assert window.close(), 'The completed installer should close'
+                    process.assert_not_called()
+            elif exit_action == 'quit':
+                app.aboutToQuit.connect(installer.cleanupOnQuit)
+                QTimer.singleShot(0, app.quit)
+                assert app.exec() == 0
+                app.aboutToQuit.disconnect(installer.cleanupOnQuit)
+            elif sys.platform == 'linux':
                 # Finish launches the actual installed executable and exits the helper.
                 launched = base / 'launched'
                 executable.write_text('#!/bin/sh\nprintf launched > ' + str(launched) + '\n')
                 executable.chmod(0o755)
                 with patch('app.update.QGuiApplication.instance') as application:
-                    installer.finish()
+                    click(finish)
                     application.return_value.quit.assert_called_once()
                 for _ in range(100):
                     QTest.qWait(10)
                     if launched.exists(): break
                 assert launched.read_text() == 'launched'
+            else:
+                with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as application:
+                    process.return_value.startDetached.return_value = True
+                    click(finish)
+                    process.return_value.startDetached.assert_called_once()
+                    application.return_value.quit.assert_called_once()
+            assert archive.exists() == (not delete_archive)
         assert not warnings, warnings
         assert window.close()
         import shiboken6
         shiboken6.delete(engine)
 
 run_case(False)
+run_case(False, exit_action='close')
+run_case(False, exit_action='close', delete_archive=False)
 run_case(True)
-run_case(False, blocked=True)
-print('INSTALLER_UI_OK: independent UI, worker handshake, ZIP installation, SHA failure, folder lock retry and completion')
+run_case(False, blocked=True, delete_archive=False)
+run_case(False, exit_action='quit')
+print('INSTALLER_UI_OK: worker handshake, ZIP installation, reveal, selected cleanup on launch, close and app quit, SHA failure and folder lock retry')

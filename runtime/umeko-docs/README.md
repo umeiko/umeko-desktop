@@ -12,7 +12,7 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 - [辅助视觉模型、自动识图和 analyze_image](auxiliary-vision.md)
 - [Provider 插件：供应商接入、认证与模型](provider-plugins.md)
 - [Widget 插件：桌面面板与 Agent 交互](widget-plugins.md)
-- [制作、导入和切换主题](themes.md)
+- [制作和导入主题、生成与设置聊天背景](themes.md)（`help` 的 `themes` 主题）
 - [动画形象、角色资源和第三方形象包](characters.md)
 - [Umeko Desktop、外观、运行与上下文设置](settings.md)（`help` 的 `settings` 主题）
 - [命令规则与记住审批](command-rules.md)
@@ -24,6 +24,8 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 - [全部操作及参数](operations.md)
 
 ## Generation（多模态与语音输入）
+
+引擎和权重通过 [本地能力管理](local-capabilities.md) 按能力包查看和下载。用 `localCapabilities.list` 获取当前设备上的可用能力。
 
 用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取 [Generation 配置指南](generation-providers.md)，查找 `image_gen`、`voice_gen`、`video_gen`、`audio_recognition` 的配置方法，以及 HAIDASS ASR 的本地语音输入部署流程。用 `generation.get` 核对当前选择。辅助图像理解使用 [`analyze_image`](auxiliary-vision.md)。
 

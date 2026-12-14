@@ -45,6 +45,7 @@ def run(output):
         button = item("openCoworkButton")
         badge = item("coworkSidebarExperimentalBadge")
         label = item("coworkSidebarModeLabel")
+        glyph = item("coworkModeIcon")
         sidebar = item("sidebar")
         settings = item("settingsButton")
 
@@ -61,6 +62,21 @@ def run(output):
         def width(pixels):
             assert backend.saveSidebarLayout(pixels, False)
             wait(lambda: abs(sidebar.width() - pixels) <= 0.75 and button.isEnabled(), pixels)
+
+        def check_cards():
+            # The longer full-toolset badge used to force the entire card beyond
+            # its bounds, including the description and the settings button.
+            QTest.qWait(150)
+            for role in ("office", "papers"):
+                card = item("coworkCard_" + role)
+                bounds = card.mapRectToScene(card.boundingRect()).adjusted(8, 8, -8, -8)
+                for part in ("coworkCardEdit_", "coworkDescription_", "coworkUse_"):
+                    child = item(part + role)
+                    rect = child.mapRectToScene(child.boundingRect())
+                    assert bounds.contains(rect), (role, part, rect, bounds)
+                description = item("coworkDescription_" + role)
+                assert not description.property("truncated")
+                assert description.property("paintedWidth") <= description.width() + 1
 
         def incoming(text, mark, wrapped):
             wait(lambda: label.property("text") == text and badge.isVisible(), text)
@@ -82,32 +98,57 @@ def run(output):
         try:
             backend.setLanguage("zh")
             wait(lambda: backend.language == "zh", "Chinese locale")
-            assert not button.isVisible(), "Cowork disabled by default"
-            assert backend.saveDesktopSettings('{"coworkEnabled":true}')
+            assert button.isVisible(), "Cowork enabled by default"
             encoding = backend._view
             width(300)
-            incoming("协同办公（CoWork）", "实验版", wrapped=False)
+            incoming("协同办公", "实验版", wrapped=False)
+            assert glyph.property("source").fileName() == "cowork-mode.svg"
             capture("238-zh-enter-cowork.png")
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "enter")
-            assert not badge.isVisible() and button.property("hint") == "编码（AICoding）"
-            capture("238-zh-return-coding.png")
+            wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "enter")
+            assert not badge.isVisible() and button.property("hint") == "返回 Umeko"
+            assert glyph.property("source").fileName() == "umeko-mode.svg"
+            assert item("newChatButton").property("text") == "工作台"
+            capture("238-zh-return-umeko.png")
+            home = item("coworkHome")
+            window.resize(1150, 800)
+            check_cards()
+            assert item("coworkCard_office").width() < 270
+            backend.setFontScale(1.5)
+            check_cards()
+            backend.setFontScale(1)
+            window.resize(1180, 760)
+            for _ in range(3):
+                click()
+                wait(lambda: not backend.cowork.active and backend._view is encoding, "quick return")
+                click()
+                wait(lambda: backend.cowork.active and item("coworkHome").isVisible(), "quick enter")
+                assert item("coworkHome") is home, "Re-created Cowork cards on a warm switch"
+            assert not backend.cowork.saveInstance('', 'study', 'Resume fixture', str(base))
+            study_view = backend._view
+            assert study_view.cowork
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
             width(200)
-            incoming("协同办公（CoWork）", "实验版", wrapped=True)
+            incoming("协同办公", "实验版", wrapped=False)
             assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
             capture("238-zh-narrow-experimental.png")
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "编码（AICoding）", "narrow enter")
+            wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "narrow enter")
+            assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
+            backend.cowork.showOverview()
+            assert not backend.cowork.activeRole
             assert not badge.isVisible()
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "narrow return")
             backend.setLanguage("en")
-            incoming("CoWork", "Experimental", wrapped=None)
+            incoming("Cowork", "Experimental", wrapped=None)
             assert label.property("lineCount") == 1
             click()
-            wait(lambda: backend.cowork.active and label.property("text") == "AICoding", "English enter")
+            wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")
+            assert item("newChatButton").property("text") == "Workspace"
+            check_cards()
+            assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
             assert not badge.isVisible()
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "English return")
@@ -115,7 +156,7 @@ def run(output):
             wait(lambda: not button.isVisible(), "disabled again")
             assert settings.isVisible()
             assert not [warning for warning in warnings if "Binding loop" in warning], warnings
-            print("PASS: same Qt button, zh/en, default disabled, 300/200px, badge containment and session restore.")
+            print("PASS: same Qt button, zh/en, default enabled, 300/200px, badge containment and session restore.")
         finally:
             backend.close()
             window.close()

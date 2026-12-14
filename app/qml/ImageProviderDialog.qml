@@ -43,6 +43,7 @@ Popup {
         apiKey.clear(); selected = preset; editingId = identifier || ""
         accountName.text = account ? account.name : ""
         baseUrl.text = account ? account.baseUrl : ""
+        promptInstructions.text = account?.imagePromptInstructions || ""
         modelsEditor.load(account ? account.models[kind] : (preset.models || []))
         voicesEditor.load()
         providerScroll.contentY = 0
@@ -155,6 +156,11 @@ Popup {
                     fixedCatalog: !root.custom
                     catalog: root.selected ? root.selected.modelDetails || [] : []
                 }
+                ImagePromptInstructionsField {
+                    id: promptInstructions
+                    inputName: "imageProviderPromptInstructions"
+                    visible: root.kind === "image"; Layout.fillWidth: true
+                }
                 SpeechVoicesEditor {
                     id: voicesEditor; Layout.fillWidth: true
                     visible: root.kind === "speech" && models.length > 0
@@ -177,12 +183,13 @@ Popup {
                         onClicked: {
                             root.submitting = true
                             try {
-                                const saved = backend.saveGenerationProvider(root.kind, JSON.stringify({
+                                const settings = {
                                     id: root.editingId, presetId: root.selected.id, name: accountName.text,
                                     baseUrl: baseUrl.text, models: modelsEditor.models, key: apiKey.text,
                                     speechVoiceLists: voicesEditor.savedEdits
-                                }))
-                                if (saved) root.close()
+                                }
+                                if (root.kind === "image") settings.imagePromptInstructions = promptInstructions.text
+                                if (backend.saveGenerationProvider(root.kind, JSON.stringify(settings))) root.close()
                             }
                             finally { root.submitting = false }
                         }
