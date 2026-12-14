@@ -476,6 +476,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = self._new_view()
         from .voice_input import VoiceInputController
         self._voice_input = VoiceInputController(self)
+        self._voice_input.stateChanged.connect(self._local_capabilities.activityChanged)
         from .completion_sound import CompletionSound
         self._task_completion_sound = CompletionSound(self)
         self._completion_sound_importing = False
