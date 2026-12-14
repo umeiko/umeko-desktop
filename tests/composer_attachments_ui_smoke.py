@@ -3,7 +3,8 @@
 Main composer, side chat (PaneChatComposer) and group chat (global-agents plugin, limit 8):
 up to three attachments keep the single-row height, more wrap onto a second row, and past
 two rows the chips scroll vertically. Every remove button stays inside the row, is reachable
-with the mouse wheel and the keyboard, and the text input is never covered.
+with the scroll bar and the mouse wheel, and the text input is never covered. A row the
+user dragged up with the scroll bar stays there when the window is resized.
 """
 import json
 import os
@@ -127,6 +128,27 @@ def check_surface(label, row_name, input_name, add, count, single_row):
         assert scrollbar and float(scrollbar[0].property("opacity")) > 0, f"{label} {count}: no visible scrollbar for hidden rows"
         assert row.height() < (tops[2] - tops[0]) + 1, f"{label} {count}: more than two rows shown"
         assert inside(chips[-1], row), f"{label} {count}: the newest attachment is not scrolled into view"
+        # Drag the scroll bar from the bottom (newest attachment shown) to the top.
+        bar = scrollbar[0]
+        start = bar.mapToScene(QPointF(bar.width() / 2, bar.height() - 4)).toPoint()
+        end = bar.mapToScene(QPointF(bar.width() / 2, -40)).toPoint()
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+        for step in range(1, 9):
+            QTest.mouseMove(window, start + (end - start) * step / 8)
+            QTest.qWait(15)
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
+        QTest.qWait(60)
+        assert row.property("contentY") < 1 and inside(buttons(row)[0], row), f"{label} {count}: dragging the scroll bar did not reach the first row"
+        # Resizing the window (the rows change) must not send the row back to the newest
+        # attachment. The group chat page lays itself out again at other widths, so only
+        # the two composers of the main window are resized here.
+        if label != "group":
+            width = window.width()
+            for size in (width + 400, width):
+                window.setWidth(size)
+                QTest.qWait(150)
+            row = find(row_name)
+            assert row.property("contentY") < 1, f"{label} {count}: the row jumped back after a resize ({row.property('contentY')})"
         for _ in range(10):
             wheel(row, 120)
         assert inside(buttons(row)[0], row), f"{label} {count}: the wheel does not reach the first attachment"
@@ -142,20 +164,12 @@ def check_surface(label, row_name, input_name, add, count, single_row):
     return row.height(), len(tops)
 
 
-def check_keyboard_and_removal(label, row_name, count_now):
-    row = find(row_name)
-    first = buttons(row)[-1]
-    assert first.property("activeFocusOnTab"), f"{label}: remove buttons are not in the Tab order"
-    first.forceActiveFocus(Qt.TabFocusReason)
-    QTest.qWait(30)
-    assert inside(first, row) and first.property("visualFocus"), f"{label}: focused remove button not shown"
-    QTest.keyClick(window, Qt.Key_Space)
-    wait(lambda: len(buttons(find(row_name))) == count_now - 1 if find(row_name) else count_now == 1,
-         f"{label}: Space on a focused remove button did not remove it")
-    for _ in range(count_now - 1):
+def check_removal(label, row_name, count_now):
+    for _ in range(count_now):
         row = find(row_name)
         visible = [b for b in buttons(row) if inside(b, row)]
-        assert visible, f"{label}: no visible remove button"
+        assert visible, (f"{label}: no visible remove button", row.property("contentY"), row.property("contentHeight"), row.height(),
+                         [round(b.mapToItem(row, QPointF(0, 0)).y()) for b in buttons(row)])
         point = visible[0].mapToScene(QPointF(visible[0].width() / 2, visible[0].height() / 2))
         before = len(buttons(row))
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
@@ -180,7 +194,7 @@ try:
             assert backend.addAttachments(json.dumps(chunk))
             heights[count] = check_surface("main", "composerAttachments", "promptInput", None, count, single)
         results.append(("main", width, heights))
-        check_keyboard_and_removal("main", "composerAttachments", 8)
+        check_removal("main", "composerAttachments", 8)
 
         # Side chat.
         backend.desktopPlugins.openPage("side-chat")
@@ -193,7 +207,7 @@ try:
             assert backend.sideChat.addAttachments(json.dumps(chunk))
             heights[count] = check_surface("side", "sideComposerAttachments", "sidePromptInput", None, count, single)
         results.append(("side", width, heights))
-        check_keyboard_and_removal("side", "sideComposerAttachments", 8)
+        check_removal("side", "sideComposerAttachments", 8)
         evaluate(window, "toggleSideChat()")
         wait(lambda: find("sidePromptInput") is None, "side chat closed")
         QTest.qWait(300)
@@ -216,10 +230,11 @@ try:
         heights[3] = check_surface("group", "groupChatAttachments", "groupChatComposer", None, 3, None)
         single = heights[3][0]
         for count, chunk in ((4, urls[3:4]), (5, urls[4:5]), (8, urls[5:8])):
+            group = find("groupChat")
             evaluate(group, f"acceptChatFiles({json.dumps(chunk)})")
             heights[count] = check_surface("group", "groupChatAttachments", "groupChatComposer", None, count, single)
         results.append(("group", width, heights))
-        check_keyboard_and_removal("group", "groupChatAttachments", 8)
+        check_removal("group", "groupChatAttachments", 8)
         backend.desktopPlugins.closePage()
         QTest.qWait(300)
 

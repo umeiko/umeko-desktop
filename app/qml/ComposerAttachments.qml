@@ -36,11 +36,6 @@ Flickable {
         const end = Math.max(0, contentHeight - height)
         contentY = followNewest ? end : Math.max(0, Math.min(contentY, end))
     }
-    function reveal(item) {
-        const top = item.mapToItem(attachmentFlow, 0, 0).y
-        if (top < contentY) contentY = top
-        else if (top + item.height > contentY + height) contentY = Math.min(contentHeight - height, top + item.height - height)
-    }
 
     // Step a row per wheel notch rather than Flickable's momentum, which is hard to
     // stop on a row this short.
@@ -60,11 +55,14 @@ Flickable {
         objectName: "composerAttachmentsScrollBar"
         orientation: Qt.Vertical
         reveal: root.overflowing
+        onPressedChanged: if (pressed) root.followNewest = false
     }
 
     Flow {
         id: attachmentFlow
-        width: root.width - (root.overflowing ? 12 : 0)
+        // Always leave room for the scroll bar, so the width does not depend on
+        // whether the chips overflow (which depends on the width).
+        width: Math.max(0, root.width - 12)
         spacing: root.rowGap
         Repeater {
             model: root.items
@@ -75,7 +73,6 @@ Flickable {
                 height: root.chipHeight
                 radius: 7
                 color: Theme.accentBg
-                border.color: removeButton.visualFocus ? Theme.accent : "transparent"
                 Glyph {
                     x: 9
                     anchors.verticalCenter: parent.verticalCenter
@@ -105,9 +102,7 @@ Flickable {
                     height: Theme.control(27)
                     quiet: true
                     glyph: "x"
-                    focusPolicy: Qt.TabFocus
                     Accessible.name: (I18n.language === "en" ? "Remove attachment " : "移除附件 ") + chip.modelData.name
-                    onActiveFocusChanged: if (activeFocus) root.reveal(chip)
                     onClicked: root.removeRequested(chip.modelData.id)
                 }
             }
