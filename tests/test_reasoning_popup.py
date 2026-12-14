@@ -27,6 +27,7 @@ class PopupBackend(QObject):
     config = Property('QVariantMap', lambda self: {
         'providers': [], 'fontFamily': '', 'theme': 'light',
         'selectedProvider': '', 'selectedModel': ''}, notify=changed)
+    modelSelection = Property('QVariantMap', lambda self: {'provider': '', 'model': ''}, notify=changed)
     themeStyle = Property('QVariantMap', lambda self: {}, constant=True)
     fontScale = Property(float, lambda self: 1.0, constant=True)
     lineSpacing = Property(str, lambda self: 'standard', constant=True)
