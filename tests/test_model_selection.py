@@ -225,11 +225,14 @@ class ModelSelectionTests(unittest.TestCase):
         model.update(reasoningLevels=["low", "high"], reasoningLevelsAuto=False)
         counts = self.count_refreshes()
         record = self.start()
+        # A saved session id makes the turn end record the effort in sessionMeta.
+        record.id = "effort-fixture"
         self.complete(record)
         baseline_saves = counts["saves"]
         efforts = []
         self.controller.reasoningChanged.connect(lambda: efforts.append(self.controller.reasoningEffort))
         record = self.start()
+        self.assertEqual(record.id, "effort-fixture")
         record.pending_reasoning_effort = "high"
         counts.update(changed=0, selection=0, saves=0)
         self.complete(record)
@@ -237,9 +240,15 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertIn("high", efforts)
         self.assertEqual(counts["changed"], 0)
         self.assertEqual(counts["saves"], baseline_saves)
+        self.assertEqual(self.controller.store.data["sessionMeta"]["effort-fixture"]["reasoningEffort"], "high")
         self.assertTrue(self.controller._viewport_save.isActive())
-        if record.id:
-            self.assertEqual(self.controller.store.data["sessionMeta"][record.id]["reasoningEffort"], "high")
+        deadline = time.monotonic() + 5
+        while self.controller._viewport_save.isActive() and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        self.assertFalse(self.controller._viewport_save.isActive())
+        saved = Store()
+        self.assertEqual(saved.data["sessionMeta"]["effort-fixture"]["reasoningEffort"], "high")
 
     def test_provider_names_follow_provider_changes(self):
         """The selector's provider name refreshes when a provider is renamed (`changed` notifies it)."""
