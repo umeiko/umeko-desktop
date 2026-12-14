@@ -135,12 +135,16 @@ def file_identity(info):
     return (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ino)
 
 
-def snapshot(root):
+def snapshot(root, *, include=None):
     """Remember source entries so an outside edit cannot be discarded after copying."""
     entries = {}
     for directory, dirs, files in os.walk(root, followlinks=False, onerror=raise_scan_error):
         folder = Path(directory)
-        if folder == root:
+        if include is not None:
+            relative = folder.relative_to(root)
+            dirs[:] = [name for name in dirs if include(relative, name)]
+            files = [name for name in files if include(relative, name)]
+        elif folder == root:
             dirs[:] = [name for name in dirs if name not in METADATA | TRANSIENT]
             files = [name for name in files if name not in METADATA | TRANSIENT]
         for name in dirs + files:
@@ -154,8 +158,9 @@ def snapshot(root):
     return entries
 
 
-def copy_profile(source, target, stage, entries, publish):
-    total = sum(size for mode, size, *_ in entries.values() if stat.S_ISREG(mode))
+def copy_profile(source, target, stage, entries, publish, *, links=None):
+    links = links or {}
+    total = sum(size for path, (mode, size, *_) in entries.items() if stat.S_ISREG(mode) and path not in links)
     copied = 0
     next_update = 0.0
     directories = []
@@ -175,6 +180,12 @@ def copy_profile(source, target, stage, entries, publish):
                 link = absolute
             new.symlink_to(link, target_is_directory=old.is_dir())
         else:
+            if relative in links:
+                try:
+                    os.link(stage / links[relative], new)
+                    continue
+                except OSError:
+                    total += identity[1]
             digest = hashlib.sha256()
             with old.open('rb') as reader, new.open('xb') as writer:
                 opened = os.fstat(reader.fileno())
@@ -197,26 +208,37 @@ def copy_profile(source, target, stage, entries, publish):
     return directories
 
 
-def remove_verified_entries(source, entries):
+def _remove_verified_entry(path, identity):
+    old_mode, _, _, old_inode = identity
+    current = path.lstat()
+    if path.parent.resolve() != path.parent:
+        return False
+    if stat.S_ISDIR(old_mode):
+        if current.st_mode != old_mode or current.st_ino != old_inode:
+            return False
+        path.rmdir()
+    elif file_identity(current) == identity:
+        path.unlink()
+    else:
+        return False
+    return True
+
+
+def remove_verified_entries(source, entries, *, retries=0):
     complete = True
     for relative, identity in reversed(entries.items()):
         path = source / relative
-        try:
-            old_mode, _, _, old_inode = identity
-            current = path.lstat()
-            if path.parent.resolve() != path.parent:
-                complete = False
-            elif stat.S_ISDIR(old_mode):
-                if current.st_mode == old_mode and current.st_ino == old_inode:
-                    path.rmdir()
-                else:
+        while True:
+            try:
+                if not _remove_verified_entry(path, identity):
                     complete = False
-            elif file_identity(current) == identity:
-                path.unlink()
-            else:
-                complete = False
-        except OSError:
-            complete = False
+                break
+            except OSError as error:
+                if not retries or not _is_transient_rename_error(error):
+                    complete = False
+                    break
+                retries -= 1
+                time.sleep(RENAME_RETRY_DELAY)
     return complete
 
 

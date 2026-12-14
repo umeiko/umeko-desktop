@@ -20,25 +20,6 @@ def _key(path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
-def preview_limit(name: str) -> int:
-    """Bytes to fetch for previewing ``name`` in the document pane.
-
-    The pane reads plain text, logs and code (except HTML/SVG, which it may
-    render) only up to ``document_preview.READ_LIMIT`` of a local file, so
-    fetching more of a server file only makes the user wait. Markdown, HTML,
-    PDF, sheets and images are shown from the whole file: up to the 10 MiB
-    preview limit (VS Code uses 10 MB as its remote large-file limit).
-    """
-    from pathlib import Path
-    from .document_preview import READ_LIMIT, document_kind
-    from .workspace_executor import MAX_PREVIEW_BYTES
-    kind = document_kind(str(name or ''), '')
-    suffix = Path(str(name or '')).suffix.lower()
-    if kind == 'text' or (kind == 'code' and suffix not in ('.html', '.htm', '.svg')):
-        return READ_LIMIT
-    return MAX_PREVIEW_BYTES
-
-
 def size_text(value) -> str:
     """``256 KiB`` / ``10 MiB`` for the truncation note."""
     size = max(0, int(value or 0))

@@ -24,7 +24,7 @@ from PySide6.QtCore import QObject, Signal  # noqa: E402
 
 from app import remote_attachments, remote_open, remote_previews  # noqa: E402
 from app.desktop_plugins import DesktopPlugins  # noqa: E402
-from app.workspace_executor import MAX_DOWNLOAD_BYTES, WorkspaceExecutor  # noqa: E402
+from app.workspace_executor import MAX_DOWNLOAD_BYTES, WorkspaceExecutor, preview_limit  # noqa: E402
 
 LINUX = {'environment': 'dev-linux', 'host': 'dev-linux', 'platform': 'linux', 'remotePath': '/home/umeko-dev/proj'}
 WINDOWS = {'environment': 'dev-win', 'host': 'dev-win', 'platform': 'windows', 'remotePath': 'D:\\work\\proj'}
@@ -355,9 +355,9 @@ class PreviewSourceTests(Base):
     def test_preview_size_follows_what_the_preview_pane_reads(self):
         from app.document_preview import READ_LIMIT
         for name in ('big-15mib.log', 'main.py', 'table.csv', 'notes.txt'):
-            self.assertEqual(remote_previews.preview_limit(name), READ_LIMIT, name)
+            self.assertEqual(preview_limit(name), READ_LIMIT, name)
         for name in ('README.md', 'page.html', 'icon.svg', 'large-12mib.pdf', 'sheet.xlsx', 'photo.png', 'data.bin'):
-            self.assertEqual(remote_previews.preview_limit(name), 10 * 1024 * 1024, name)
+            self.assertEqual(preview_limit(name), 10 * 1024 * 1024, name)
         self.assertEqual([remote_previews.size_text(value) for value in (262144, 10 << 20, 1536 * 1024, 100)],
                          ['256 KiB', '10 MiB', '1.5 MiB', '0.1 KiB'])
 

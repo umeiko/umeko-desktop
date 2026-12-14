@@ -47,18 +47,15 @@ class RemoteOpen(QObject):
 
         Runs on a worker thread like :meth:`open`, so it is not bound to the
         plugin operation timeout. Text, logs and code fetch only what the pane
-        reads of a local file (``remote_previews.preview_limit``). A newer
+        reads of a local file (``workspace_executor.preview_limit``). A newer
         preview in the same session replaces an older one; a result that
         arrives after the user switched sessions is dropped.
         """
-        from . import remote_paths
-        from .remote_previews import preview_limit
         executor = self.b._workspace_executor
         snapshot = dict(remote)
-        limit = preview_limit(remote_paths.base_name(server_path))
         self.b.toast.emit(READING_TEXT)
         request = self._requests.submit('remote-preview', session_token,
-                                        lambda: executor.preview_server_file(snapshot, server_path, max_bytes=limit))
+                                        lambda: executor.preview_server_file(snapshot, server_path))
         self._jobs[request] = ('preview', plugin)
         return request
 

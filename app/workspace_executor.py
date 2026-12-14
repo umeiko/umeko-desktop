@@ -12,12 +12,11 @@ import posixpath
 import ntpath
 import re
 import shutil
-import stat
 import subprocess
 import threading
 from pathlib import Path
 
-from . import remote_paths, remote_previews
+from . import remote_cache, remote_paths, remote_previews
 from .pi_runtime import CREATE_NO_WINDOW
 
 MAX_PREVIEW_BYTES = 10 * 1024 * 1024
@@ -33,19 +32,35 @@ def _safe_file_name(name: str) -> str:
     return ''.join(ch if ch not in '<>:"/\\|?*' else '_' for ch in name)[:120] or 'preview.txt'
 
 
-def _replace_cache_file(target: Path, raw: bytes, *, read_only: bool = False) -> None:
-    """Write ``raw`` to ``target`` atomically, clearing a read-only bit left by an older copy."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(target.name + '.part')
-    if temp.exists():
-        os.chmod(temp, stat.S_IWRITE | stat.S_IREAD)
-        temp.unlink()
-    temp.write_bytes(raw)
-    if target.exists():
-        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-    os.replace(temp, target)
-    if read_only:
-        os.chmod(target, stat.S_IREAD)
+def preview_limit(name: str) -> int:
+    """Bytes to fetch for previewing the server file ``name``.
+
+    The document pane reads plain text, logs and code (except HTML/SVG, which
+    it may render) only up to ``document_preview.READ_LIMIT`` of a local file,
+    so fetching more only makes the user wait. Markdown, HTML, PDF, sheets and
+    images are shown from the whole file, up to :data:`MAX_PREVIEW_BYTES`
+    (VS Code uses 10 MB as its remote large-file limit).
+    """
+    from .document_preview import READ_LIMIT, document_kind
+    kind = document_kind(str(name or ''), '')
+    suffix = Path(str(name or '')).suffix.lower()
+    if kind == 'text' or (kind == 'code' and suffix not in ('.html', '.htm', '.svg')):
+        return READ_LIMIT
+    return MAX_PREVIEW_BYTES
+
+
+def transfer_timeout(size: int) -> float:
+    """Seconds to wait for one read of ``size`` bytes from the server.
+
+    A slow server uplink needs about 6 s per MiB (measured: a 12 MiB file took
+    about 75 s); allow 10 s per MiB on top of a fixed minute.
+    """
+    return 60.0 + 10.0 * (max(0, int(size)) // (1024 * 1024) + 1)
+
+
+def _replace_cache_file(target: Path, raw: bytes, *, read_only: bool = False) -> Path:
+    """Write ``raw`` as the copy ``target``; returns the path used (``name (2).ext`` when the old copy is locked)."""
+    return remote_cache.write_bytes(target, raw, read_only=read_only)
 
 
 class WorkspaceExecutor:
@@ -123,9 +138,18 @@ class WorkspaceExecutor:
                       **{key: value for key, value in remote_paths.source_fields(remote, target).items() if key != 'serverPath'})
         return result
 
-    def preview_server_file(self, remote: dict, server_path: str, *, max_bytes: int = MAX_PREVIEW_BYTES) -> dict:
-        """Copy the first ``max_bytes`` of an explicit server file into ``cache/remote-previews``.
+    def _cache_root(self) -> Path:
+        return self._controller.store.directory / 'cache' / 'remote-previews'
 
+    def _handed_out(self, path: Path) -> None:
+        """The copy is shown or opened now: keep it, then bring the cache under its cap."""
+        remote_cache.mark_in_use(path)
+        remote_cache.trim(self._cache_root())
+
+    def preview_server_file(self, remote: dict, server_path: str, *, max_bytes: int | None = None) -> dict:
+        """Copy the start of an explicit server file into ``cache/remote-previews``.
+
+        ``max_bytes`` defaults to :func:`preview_limit` for the file name.
         Blocking; call it from a worker thread (``remote_requests.RemoteRequests``).
         """
         try:
@@ -133,17 +157,17 @@ class WorkspaceExecutor:
         except ValueError as error:
             return {'ok': False, 'error': str(error)}
         env_name, platform = remote['environment'], remote.get('platform', 'linux')
+        if max_bytes is None:
+            max_bytes = preview_limit(remote_paths.base_name(target))
         max_bytes = max(1, min(int(max_bytes), MAX_PREVIEW_BYTES))
-        # A slow server uplink needs about 6 s per MiB (measured: a 12 MiB
-        # file took about 75 s); allow 10 s per MiB on top of a fixed minute.
         res = self._service().call('workspaceOp', {
             'name': env_name, 'op': 'readFile', 'cwd': remote['remotePath'], 'path': target, 'maxBytes': max_bytes,
-        }, timeout=60.0 + 10.0 * (max_bytes // (1024 * 1024) + 1))
+        }, timeout=transfer_timeout(max_bytes))
         if not res.get('ok'):
             return res
         raw = base64.b64decode(res.get('dataBase64', ''))
-        local_file = self._cache_path(env_name, target, platform)
-        _replace_cache_file(local_file, raw)
+        local_file = _replace_cache_file(self._cache_path(env_name, target, platform), raw)
+        self._handed_out(local_file)
         remote_previews.remember(local_file, remote, target, display=remote_paths.display(remote, target),
                                  truncated=bool(res.get('truncated')), size=res.get('size', len(raw)))
         return self._described(remote, target, {
@@ -162,34 +186,42 @@ class WorkspaceExecutor:
         except ValueError as error:
             return {'ok': False, 'error': str(error)}
         env_name, platform = remote['environment'], remote.get('platform', 'linux')
-        pieces: list[bytes] = []
-        offset, size = 0, None
-        while True:
-            res = self._service().call('workspaceOp', {
-                'name': env_name, 'op': 'readFile', 'cwd': remote['remotePath'], 'path': target,
-                'maxBytes': DOWNLOAD_CHUNK_BYTES, 'offset': offset,
-            }, timeout=120.0)
-            if not res.get('ok'):
-                return res
-            total = int(res.get('size', 0))
-            if size is None:
-                size = total
-                if size > max_total:
-                    return {'ok': False, 'error': f'File is too large to download ({size} bytes, limit {max_total} bytes)',
-                            'size': size, 'limit': max_total, 'tooLarge': True}
-            elif total != size:
+        destination = self._cache_path(env_name, target, platform, full_copy=True)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Each chunk goes straight to this request's own temp file: memory use
+        # stays at one chunk, and parallel downloads never share a file.
+        temp = remote_cache.temp_path(destination)
+        try:
+            with open(temp, 'wb', buffering=0) as output:
+                offset, size = 0, None
+                while True:
+                    res = self._service().call('workspaceOp', {
+                        'name': env_name, 'op': 'readFile', 'cwd': remote['remotePath'], 'path': target,
+                        'maxBytes': DOWNLOAD_CHUNK_BYTES, 'offset': offset,
+                    }, timeout=transfer_timeout(DOWNLOAD_CHUNK_BYTES))
+                    if not res.get('ok'):
+                        return res
+                    total = int(res.get('size', 0))
+                    if size is None:
+                        size = total
+                        if size > max_total:
+                            return {'ok': False, 'error': f'File is too large to download ({size} bytes, limit {max_total} bytes)',
+                                    'size': size, 'limit': max_total, 'tooLarge': True}
+                    elif total != size:
+                        return {'ok': False, 'error': 'The server file changed during download'}
+                    raw = base64.b64decode(res.get('dataBase64', ''))
+                    output.write(raw)
+                    offset += len(raw)
+                    if offset >= size or not res.get('truncated'):
+                        break
+                    if not raw:
+                        return {'ok': False, 'error': 'The server returned no data before the end of the file'}
+            if offset != size:
                 return {'ok': False, 'error': 'The server file changed during download'}
-            raw = base64.b64decode(res.get('dataBase64', ''))
-            pieces.append(raw)
-            offset += len(raw)
-            if offset >= size or not res.get('truncated'):
-                break
-            if not raw:
-                return {'ok': False, 'error': 'The server returned no data before the end of the file'}
-        if offset != size:
-            return {'ok': False, 'error': 'The server file changed during download'}
-        local_file = self._cache_path(env_name, target, platform, full_copy=True)
-        _replace_cache_file(local_file, b''.join(pieces), read_only=True)
+            local_file = remote_cache.install(temp, destination, read_only=True)
+        finally:
+            temp.unlink(missing_ok=True)
+        self._handed_out(local_file)
         return self._described(remote, target, {
             'ok': True, 'localPath': str(local_file), 'name': local_file.name, 'size': size, 'truncated': False, 'readOnly': True,
         })
@@ -313,15 +345,16 @@ class WorkspaceExecutor:
 
         if operation == 'workspace.previewFile':
             target = self._remote_resolve(remote, args.get('path', ''))
-            max_bytes = max(1, min(int(args.get('maxBytes', MAX_PREVIEW_BYTES)), MAX_PREVIEW_BYTES))
+            requested = args.get('maxBytes', preview_limit(remote_paths.base_name(target)))
+            max_bytes = max(1, min(int(requested), MAX_PREVIEW_BYTES))
             res = self._service().call('workspaceOp', {
                 'name': env_name, 'op': 'readFile', 'cwd': root, 'path': target, 'maxBytes': max_bytes,
-            }, timeout=60.0)
+            }, timeout=transfer_timeout(max_bytes))
             if not res.get('ok'):
                 return res
             raw = base64.b64decode(res.get('dataBase64', ''))
-            local_file = self._cache_path(env_name, target, platform)
-            _replace_cache_file(local_file, raw)
+            local_file = _replace_cache_file(self._cache_path(env_name, target, platform), raw)
+            self._handed_out(local_file)
             remote_previews.remember(local_file, remote, target, display=remote_paths.display(remote, target),
                                      truncated=bool(res.get('truncated')), size=res.get('size', len(raw)))
             return {'ok': True, 'localPath': str(local_file), 'name': local_file.name, 'size': res.get('size', len(raw)), 'truncated': bool(res.get('truncated'))}
