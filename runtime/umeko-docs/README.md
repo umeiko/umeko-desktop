@@ -39,7 +39,7 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 
 用户附带 `terminal-ID-...` 终端时，读取 Widget `terminal` 的文档并操作已有终端；终端 ID 作为方法参数传入，插件包 ID 是 `terminal`。Agent 输入的命令和输出会出现在用户的同一个终端界面。
 
-- [全局子智能体、双向智能体总线与消息队列](global-agents.md)
+- [全局智能体、super_agent 与消息队列](global-agents.md)
 
 ## Windows 上运行 Python 项目命令
 

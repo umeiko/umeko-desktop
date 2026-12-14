@@ -90,7 +90,7 @@ class ImWidgetChannel:
 
     def require_active(self):
         if not self.agents.active:
-            raise ValueError('请先启用全局子智能体 Widget。')
+            raise ValueError('请先启用全局智能体 Widget。')
 
     def payload(self, group, arguments, dated):
         text = self.agents.text(arguments, 'text', 1000)
@@ -171,7 +171,7 @@ class ImWidgetChannel:
         else:
             record = service.record('agent:' + agent)
             prompt = '【外部群聊】' if interactive else '【外部群聊】最终回复正文将自动发回原群。'
-        if (record.busy or record.bus_task or record.approval or record.subagents_active
+        if (record.busy or record.agent_task_id or record.approval or record.subagents_active
                 or action == 'startShared' and record.background_jobs_active
                 or self.owns(record) or record.key in service.group_chat.active
                 or not record.im_channel and any(item['sent'] and item['target'] == 'agent:' + agent

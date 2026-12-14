@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="shop" x1=".3" x2=".65" y2="1">
+      <stop stop-color="#4937ba"/><stop offset="1" stop-color="#9054f5"/>
+    </linearGradient>
+    <linearGradient id="roof" x1=".6" x2=".4" y2="1">
+      <stop stop-color="#ffa1d6"/><stop offset="1" stop-color="#e94393"/>
+    </linearGradient>
+  </defs>
+  <rect x="3.5" y="10" width="25" height="19" rx="3.5" fill="url(#shop)"/>
+  <path d="M1 12 4 5q1-2 3-2h18q2 0 3 2l3 7a3.75 4 0 0 1-7.5 0 3.75 4 0 0 1-7.5 0 3.75 4 0 0 1-7.5 0A3.75 4 0 0 1 1 12Z" fill="url(#roof)"/>
+  <path d="M10 3 8.5 12a3.75 4 0 0 0 7.5 0V3Zm12 0 1.5 9a3.75 4 0 0 0 7.5 0l-3-7q-1-2-3-2Z" fill="#ffd7ef"/>
+  <path d="M12 29v-5a4 4 0 0 1 8 0v5Z" fill="#eee8ff"/>
+</svg>

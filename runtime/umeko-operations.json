@@ -143,15 +143,6 @@
     "updates.cancel": {"target":"about","method":"cancelUpdate","args":[]},
     "updates.install": {"target":"about","method":"installUpdate","idle":"all","async":true,"args":[]},
     "kernel.check": {"target":"backend","method":"checkKernel","async":true,"args":[]},
-    "kernel.update": {"target":"backend","method":"updateKernel","idle":"all","async":true,"args":[]},
-    "agent_bus.create": {"target":"global-agents","args":[["requestKey","string"],["name","string",""],["character","string",""],["model","string",""],["instructions","string",""]]},
-    "agent_bus.creation_status": {"target":"global-agents","read":true,"args":[["requestId","string"]]},
-    "agent_bus.connections": {"target":"global-agents","read":true,"args":[]},
-    "agent_bus.set_connection": {"target":"global-agents","args":[["sessionId","string"],["enabled","boolean"]]},
-    "agent_bus.set_model": {"target":"global-agents","editions":["python"],"description":"协调会话为已连接的成员选择已配置模型或模型组。额度不足暂停时，切换模型后继续原对话。","args":[["targetId","string"],["model","string"],["reasoningEffort","string",""]]},
-    "agent_bus.overview": {"target":"global-agents","read":true,"args":[]},
-    "agent_bus.requests": {"target":"global-agents","read":true,"args":[]},
-    "agent_bus.dispatch": {"target":"global-agents","args":[["targetId","string"],["text","string"],["access","string",""]]},
-    "agent_bus.reply": {"target":"global-agents","args":[["requestId","string"],["result","string"],["status","string","completed"]]}
+    "kernel.update": {"target":"backend","method":"updateKernel","idle":"all","async":true,"args":[]}
   }
 }

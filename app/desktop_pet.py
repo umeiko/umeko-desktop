@@ -145,7 +145,7 @@ class DesktopPet(QObject):
     @Slot(str, str, result='QVariantMap')
     def sendTask(self, text, identifier):
         if not self.assistant:
-            return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局子智能体'}
+            return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
         return self.assistant.submit(text, identifier)
 
     @Slot(str, result=int)

@@ -84,6 +84,8 @@ class GenerationTests(unittest.TestCase):
                     return
                 if fixture.mode == 'error':
                     return self.reply(json.dumps({'error': {'message': 'test quota reason; key=fixture-secret', 'code': 'insufficient_quota'}}).encode(), status=429)
+                if fixture.mode == 'reject-seed' and 'seed' in body:
+                    return self.reply(b'{"error":{"message":"Unsupported parameter seed","param":"seed"}}', status=400)
                 if self.path == '/v1/audio/speech':
                     return self.reply(AUDIO, 'audio/mpeg')
                 if fixture.mode == 'url':
@@ -139,6 +141,44 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(path, '/v1/images/generations')
         self.assertEqual(headers['Authorization'], 'Bearer fixture-secret')
         self.assertEqual(body, {'model': 'manual-image', 'prompt': 'a dot', 'n': 1, 'size': '1024x1024', 'quality': 'test-quality', 'output_format': 'png'})
+
+    def test_image_seed_range_and_automatic_fallback(self):
+        request = {'kind': 'image', 'prompt': 'plum'}
+        for seed in (True, None, '', '10', -1, 1.5, 2**31):
+            with self.subTest(seed=seed), self.assertRaises(ValueError):
+                self.gateway.generate(dict(request, seed=seed))
+        self.assertFalse(self.calls)
+        self.mode = 'reject-seed'
+        for seed in (0, 42):
+            result = self.gateway.generate(dict(request, seed=seed, automaticSeed=True))
+            self.assertTrue(result['seedOmitted'])
+        self.assertEqual([call[2].get('seed') for call in self.calls], [0, None, None])
+        with self.assertRaises(RequestFailure):
+            self.gateway.generate(dict(request, seed=2147483647))
+        self.assertEqual(self.calls[-1][2]['seed'], 2147483647)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_local_image_seed_reaches_each_engine_call_and_restores_client(self):
+        from app.local_generation_assets import ManagedGeneration, IMAGE, IMAGE_BF16
+        managed = ManagedGeneration(SimpleNamespace(paths=lambda *args, **kwargs: {}))
+        command = ['engine', '--seed', '999', '--', 'an image of --seed']
+
+        class Client:
+            weights = object()
+            def engine(self):
+                return Path('engine')
+            def run_engine(self, args):
+                return args
+
+        for provider, version in ((IMAGE, '0.2.0'), (IMAGE_BF16, '0.4.0')):
+            client = Client()
+            with self.assertRaises(InterruptedError):
+                with managed.use(provider, version, client, {}, {'seed': 2147483647}):
+                    for expected in ('2147483647', '0'):
+                        self.assertEqual(client.run_engine(command), ['engine', '--seed', expected, '--', command[-1]])
+                    raise InterruptedError()
+            self.assertEqual(client.run_engine(command)[2], '999')
+            self.assertNotIn('run_engine', vars(client))
 
     def test_url_image_download_has_no_provider_authorization(self):
         self.mode = 'url'
@@ -321,8 +361,10 @@ class GenerationTests(unittest.TestCase):
                 calls.append(args)
                 return [{'data': PNG, 'mimeType': 'image/png'}]
         self.gateway.plugins = Plugins()
-        self.assertEqual(self.gateway.generate({'kind': 'image', 'prompt': 'dot'})['items'][0]['extension'], 'png')
+        self.assertEqual(self.gateway.generate({'kind': 'image', 'prompt': 'dot', 'seed': 0, 'automaticSeed': True})['items'][0]['extension'], 'png')
         self.assertEqual(calls[0][:4], ('fixture', 'image', 'manual-image', 'dot'))
+        self.assertEqual(calls[0][4]['seed'], 0)
+        self.assertNotIn('automaticSeed', calls[0][4])
 
     def test_plugin_manifest_generation_declaration(self):
         from umeko_provider_sdk.packages import validate_folder

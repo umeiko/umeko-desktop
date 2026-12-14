@@ -1,0 +1,70 @@
+.pragma library
+
+// Only bundled artwork can be loaded, even for names supplied by an extension.
+const artwork = {
+    read: "tool-read",
+    write: "tool-write",
+    edit: "tool-edit",
+    apply_patch: "tool-patch",
+    grep: "tool-grep",
+    find: "tool-find",
+    ls: "sidebar-folder",
+    bash: "file-shell",
+    powershell: "tool-powershell",
+    codemode: "tool-code",
+    tool_search: "tool-search",
+    // Older transcripts retain the original Pi command names.
+    pi: "tool-pi",
+    pi_commands: "tool-pi",
+    run_pi_command: "tool-pi",
+    remote_files: "tool-remote-files",
+    remote_network: "settings-provider",
+    remote_command: "tool-remote-command",
+    background_job: "tool-job",
+    background_job_end: "tool-done",
+    scheduled_task: "widget-alarm",
+    umeko_desktop: "umeko-mode",
+    super_agent: "tool-agent",
+    subagent: "tool-subagent",
+    steer_subagent: "tool-steer",
+    get_subagent_result: "tool-result",
+    spec_main_chat: "widget-chat",
+    submit_to_chatbox: "tool-send",
+    submit_to_chatgroup: "sidebar-group",
+    reply_to_groupchat: "tool-reply",
+    send_to_user: "tool-tell",
+    reminder: "tool-bell",
+    image_gen: "settings-image",
+    voice_gen: "settings-speech",
+    video_gen: "study-video",
+    audio_recognition: "settings-transcription",
+    analyze_image: "settings-vision",
+    study_images: "tool-gallery",
+    ocr_image: "cowork-ocr",
+    read_pdf_text: "file-pdf",
+    ocr_pdf: "tool-pdf-scan",
+    web_search: "tool-web-search",
+    web_fetch: "settings-network",
+    web_tools_config: "tool-web-config",
+    web_download_pdf: "tool-pdf-download",
+    study_install_skill: "widget-market",
+    mcp__study_frontend_slides__validate_slide_html: "study-html",
+    mcp__study_frontend_slides__extract_pptx_offline: "study-powerpoint",
+    list_mcp_resources: "cowork-knowledge",
+    list_mcp_resource_templates: "widget-manager",
+    read_mcp_resource: "settings-local"
+}
+
+function icon(name, origin) {
+    // The catalog has provenance. Transcripts may only have a qualified name.
+    const fromMcp = origin === "builtin:mcp" || origin.startsWith("mcp:")
+    const qualified = /^mcp(?:__|[.:]|$)/i.test(name)
+    if (fromMcp && !qualified && !name.includes("_mcp_")) return "tool-mcp"
+    if (Object.prototype.hasOwnProperty.call(artwork, name)) return artwork[name]
+    return fromMcp || qualified ? "tool-mcp" : "tool-extension"
+}
+
+function badge(action) {
+    if (!["create", "list", "chat", "reply", "delete", "requests", "set_model"].includes(action)) return ""
+    return "tool-badge-" + action.replace("_", "-")
+}
