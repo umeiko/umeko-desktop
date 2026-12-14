@@ -4,7 +4,7 @@
   "id": "scheduled-tasks",
   "version": "1.0.0",
   "name": "定时任务",
-  "summary": "向本会话或已关联全局智能体定时发消息",
+  "summary": "向本会话或全局智能体定时发消息",
   "description": "默认开启；支持单次、按间隔循环以及每日/每周/每月日历计划，基于本机时区。全局计时器跨会话共享，每会话最多5个（含全局）。",
   "author": "Umeko",
   "icon": "clock",
@@ -19,7 +19,7 @@
     "document": "README.md",
     "methods": {
       "targets": {
-        "description": "列出本次会话可触发的主 Agent 和已连接 AgentBus 的全局智能体。",
+        "description": "列出本次会话可触发的主 Agent 和所有可用的全局智能体。",
         "parameters": {
           "type": "object",
           "properties": {},
@@ -37,7 +37,7 @@
         }
       },
       "create": {
-        "description": "Create and arm a timer (enabled=true by default). One-shot countdowns start now. Reuses an expired, immediately enabled model-created one-shot in this conversation; never overwrites an armed/running or manually edited timer. Maximum 5 timers. Global-Agent timers are shared across all conversations and count toward every conversation’s 5 slots; the original delivery source and Agent Bus permissions are retained.",
+        "description": "Create and arm a timer (enabled=true by default). One-shot countdowns start now. Reuses an expired, immediately enabled model-created one-shot in this conversation; never overwrites an armed/running or manually edited timer. Maximum 5 timers. Global-Agent timers are shared across all conversations and count toward every conversation’s 5 slots; the original delivery source is retained.",
         "parameters": {
           "type": "object",
           "properties": {

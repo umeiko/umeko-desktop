@@ -69,29 +69,59 @@ Flickable {
             delegate: Rectangle {
                 id: chip
                 required property var modelData
-                width: Math.min(attachmentName.implicitWidth, 165) + Theme.control(63)
+                readonly property bool terminal: modelData.kind === "terminal"
+                readonly property string folder: terminal ? modelData.initialFolder || "" : ""
+                readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
+                readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
+                readonly property real available: Math.max(0, width - Theme.control(63))
+                readonly property bool showFolder: !!folder && root.width >= Theme.control(150)
+                objectName: terminal ? "terminalAttachment" : ""
+                width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + Theme.control(63)
                 height: root.chipHeight
-                radius: 7
-                color: Theme.accentBg
-                Glyph {
-                    x: 9
+                radius: terminal ? 10 : 7
+                color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
+                border.color: terminal ? Theme.line : "transparent"
+                HoverHandler { id: attachmentHover }
+                HoverTip {
+                    active: chip.terminal && attachmentHover.hovered && !removeButton.hovered
+                    heading: I18n.t("终端") + " · " + chip.modelData.name
+                    text: chip.folder ? I18n.t("启动目录") + " · " + chip.folder : chip.modelData.name
+                }
+                FileArtwork {
+                    x: Theme.control(8)
                     anchors.verticalCenter: parent.verticalCenter
-                    name: chip.modelData.kind === "web" ? "globe" : chip.modelData.kind === "folder" ? "folder"
-                        : chip.modelData.kind === "image" ? "image" : "file"
-                    width: Theme.icon(15)
-                    height: Theme.icon(15)
+                    fileName: chip.modelData.path || chip.modelData.name || ""
+                    kind: chip.modelData.kind || ""
+                    width: Theme.icon(chip.terminal ? 19 : 18); height: width
                 }
                 Text {
                     id: attachmentName
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, 165)
+                    width: Math.min(chip.nameWidth, chip.showFolder ? Math.max(chip.available - chip.folderWidth, chip.available * 0.46) : chip.available)
                     text: chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: Theme.ink
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(10, visible)
+                    font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
+                    font.weight: chip.terminal ? Font.DemiBold : Font.Normal
+                }
+                Row {
+                    visible: chip.showFolder
+                    x: attachmentName.x + attachmentName.width + Theme.control(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.control(5)
+                    Rectangle { width: 1; height: Theme.control(13); color: Theme.line; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph { name: "folder"; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        id: folderText
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, chip.available - attachmentName.width - Theme.control(33))
+                        text: chip.folder; textFormat: Text.PlainText; elide: Text.ElideMiddle
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                        color: Theme.muted
+                    }
                 }
                 ActionButton {
                     id: removeButton
@@ -102,7 +132,8 @@ Flickable {
                     height: Theme.control(27)
                     quiet: true
                     glyph: "x"
-                    Accessible.name: (I18n.language === "en" ? "Remove attachment " : "移除附件 ") + chip.modelData.name
+                    hint: chip.terminal ? I18n.t("移除本条消息的终端引用") : ""
+                    Accessible.name: chip.terminal ? hint : (I18n.language === "en" ? "Remove attachment " : "移除附件 ") + chip.modelData.name
                     onClicked: root.removeRequested(chip.modelData.id)
                 }
             }

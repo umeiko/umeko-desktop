@@ -373,7 +373,12 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
               'speech': ('voice', 'format', 'speed'), 'video': ('seconds', 'size')}
     options = {key: body.get(key, defaults.get(key)) for key in fields[kind]}
     options = {key: value for key, value in options.items() if value is not None and value != ''}
+    seed_omitted = False
     if kind == 'image':
+        if 'seed' in body:
+            if type(body['seed']) is not int or not 0 <= body['seed'] < 2**31:
+                raise ValueError('图片 seed 必须为 0 到 2147483647 的整数')
+            options['seed'] = body['seed']
         if type(options.get('count', 1)) is not int or not 1 <= options.get('count', 1) <= 10:
             raise ValueError('图片数量必须为 1 到 10')
         if options.get('format', '') not in ('', 'png', 'jpeg', 'webp'):
@@ -435,7 +440,7 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                         image_path, payload = image_request(provider, model, text, options)
                     else:
                         payload.update(prompt=text, n=options.get('count', 1))
-                        payload.update({k: options[k] for k in ('size', 'quality') if k in options})
+                        payload.update({k: options[k] for k in ('size', 'quality', 'seed') if k in options})
                         if options.get('format'):
                             payload['output_format'] = options['format']
                 elif kind == 'speech':
@@ -444,6 +449,9 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                     payload.update(prompt=text, **options)
                 saved = (gateway.store.data.get('multimodal') or {}).get(kind) or {}
                 automatic = set()
+                # Only implicit defaults may be dropped on a parameter-specific rejection.
+                if kind == 'image' and 'seed' in options and body.get('automaticSeed') is True:
+                    automatic.add('parameters.seed' if provider.get('imageProtocol') == 'dashscope' else 'seed')
                 if kind == 'image' and 'count' not in body and 'count' not in saved:
                     automatic.add('n')
                 elif kind == 'speech':
@@ -464,6 +472,9 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
                     if kind == 'speech':
                         items = [_media(raw, kind, options.get('format', 'mp3'), headers.get_content_type())]
                     elif kind == 'image':
+                        if 'seed' in options:
+                            sent = records[-1]['request']['body']
+                            seed_omitted = 'seed' not in sent.get('parameters', sent)
                         result = json.loads(raw)
                         from .image_providers import response as image_response
                         values = image_response(provider, result)
@@ -493,7 +504,8 @@ def generate(gateway, body, on_progress=None, *, poll_interval=2.0):
             if cancelled.is_set():
                 raise GenerationCancelled('生成已取消')
             gateway.diagnostics.compatibility(provider, request, records)
-            return {'items': items, 'provider': provider.get('name', ''), 'model': model}
+            return {'items': items, 'provider': provider.get('name', ''), 'model': model,
+                    **({'seedOmitted': True} if seed_omitted else {})}
     except GenerationCancelled:
         raise
     except Exception as exc:

@@ -81,6 +81,37 @@ class ManagedImageWeights:
         self.check_available(folder)
 
 
+@contextmanager
+def _image_seed(client, seed):
+    """Pinned Haidass providers replace parameters.seed with random CLI arguments."""
+    run = getattr(client, 'run_engine', None)
+    if seed is None or not callable(run):
+        yield
+        return
+    index = 0
+
+    def run_seeded(command):
+        nonlocal index
+        # Only change the engine flag, never prompt text after the -- delimiter.
+        args = list(command)
+        if len(args) >= 4 and args[-4] == '--seed' and args[-2] == '--':
+            args[-3] = str((seed + index) % (2**31))
+            index += 1
+        return run(args)
+
+    # Only this client, for the duration of its locked generation. Core ML
+    # fallback inside run_engine receives the same arguments as its first try.
+    had_override = 'run_engine' in vars(client)
+    client.run_engine = run_seeded
+    try:
+        yield
+    finally:
+        if had_override:
+            client.run_engine = run
+        else:
+            del client.run_engine
+
+
 class ManagedGeneration:
     def __init__(self, assets):
         self.assets = assets
@@ -113,7 +144,7 @@ class ManagedGeneration:
         engine_version, weights_version = versions[version]
         capability = IMAGE_CAPABILITIES[plugin]
         main_asset = 'image-bf16-part2' if plugin == IMAGE_BF16 else 'image-q8-main'
-        with self._image_lock:
+        with self._image_lock, _image_seed(client, parameters.get('seed')):
             engine = self.assets.paths(f'{capability}-engine', version=engine_version).get('engine')
             main = self.assets.paths(main_asset, version=weights_version).get('model')
             writing = self.assets.paths(f'{capability}-writing', version=weights_version).get('model')

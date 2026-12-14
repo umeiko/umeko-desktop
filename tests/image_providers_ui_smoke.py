@@ -38,9 +38,8 @@ class Handler(BaseHTTPRequestHandler):
             chat_requests.append(body)
             done = any(m['role'] == 'tool' and m.get('tool_call_id') == 'image-call' for m in body['messages'])
             guide_seen = any(m['role'] == 'tool' and m.get('tool_call_id') == 'image-guide' for m in body['messages'])
-            guide_configured = any(tool['function']['name'] == 'image_gen' and
-                                   'prompt' not in tool['function']['parameters'].get('required', [])
-                                   for tool in body.get('tools', []))
+            guide_configured = any('On the first use of this provider in the conversation, call image_gen' in str(m['content'])
+                                   for m in body['messages'] if m['role'] == 'system')
             read_guide = guide_configured and not guide_seen
             call = None if done else {'id': 'image-guide' if read_guide else 'image-call', 'type': 'function',
                 'function': {'name': 'image_gen', 'arguments': json.dumps({} if read_guide else {
@@ -194,13 +193,20 @@ try:
         native = [call for call in calls if call[2] is not None][-1]
         assert native[0] == path, calls
         assert native[1]['Authorization'] == 'Bearer fixture-image-key'
+        image_seed = native[2].get('parameters', native[2])['seed']
+        assert type(image_seed) is int and 0 <= image_seed < 2**31
+        assert any('seed' in tool['function']['parameters']['properties']
+                   for tool in chat_requests[-1]['tools'] if tool['function']['name'] == 'image_gen')
+        assert any(str(image_seed) in str(m['content']) for m in chat_requests[-1]['messages']
+                   if m['role'] == 'tool' and m.get('tool_call_id') == 'image-call')
         if preset_id == 'qwen-image':
             assert native[2]['input']['messages'][0]['content'][0]['text'] == 'A small orange cat in natural light'
             guides = [m['content'] for body in chat_requests for m in body['messages']
                       if m['role'] == 'tool' and m.get('tool_call_id') == 'image-guide']
             assert any('使用自然光与横向构图' in json.dumps(content, ensure_ascii=False) for content in guides)
         if preset_id == 'openai-image':
-            assert native[2] == {'model': 'custom-image', 'prompt': 'A small orange cat', 'n': 1, 'output_format': 'png'}
+            assert native[2] == {'model': 'custom-image', 'prompt': 'A small orange cat', 'n': 1,
+                                  'output_format': 'png', 'seed': image_seed}
         assert 'Authorization' not in calls[-1][1]
         wait(lambda: find('chatboxImage_image-call_0') is not None and find('chatboxImage_image-call_0').property('loaded'), 'Generated image did not load in chat')
         assert find('chatboxCard_image-call_0').isVisible()

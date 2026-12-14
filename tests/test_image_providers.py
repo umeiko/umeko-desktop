@@ -255,6 +255,16 @@ class ImageProviderProtocolTests(unittest.TestCase):
         self.assertEqual(self.calls[0][0], '/api/images/generations')
         self.assertEqual(self.calls[0][2], {'model': 'custom-image', 'prompt': 'a cat', 'n': 1, 'size': '1024x1024', 'quality': 'high', 'output_format': 'png'})
 
+    def test_seed_location_matches_the_protocol_including_zero(self):
+        for preset in ('qwen-image', 'openai-image', 'volcengine-image'):
+            with self.subTest(preset=preset):
+                gateway = self.gateway(preset)
+                gateway.generate({'kind': 'image', 'prompt': 'a cat', 'seed': 0, 'automaticSeed': True})
+                body = self.calls[-2][2]
+                self.assertEqual(body.get('parameters', body)['seed'], 0)
+                self.assertEqual('seed' in body, preset != 'qwen-image')
+                self.assertNotIn('automaticSeed', body)
+
     def test_each_native_model_uses_its_own_limits_and_request_shape(self):
         for preset in PRESETS:
             for model in preset['models']:
