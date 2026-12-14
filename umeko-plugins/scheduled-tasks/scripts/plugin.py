@@ -1,4 +1,4 @@
-"""Session-owned timers, delivered through the existing Widget and Agent Bus APIs."""
+"""Session-owned timers, delivered through the existing Widget and super_agent APIs."""
 from collections import defaultdict, deque
 from datetime import datetime
 import json
@@ -116,7 +116,7 @@ class ScheduledTasksPlugin(Plugin):
             previous = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None) if task_id else None
             shared = previous and previous['target'].startswith('agent:') and previous['target'] == target
             if target not in allowed and not (shared and (target in global_targets or not enabled)):
-                raise ValueError('目标未与本会话建立 Agent Bus / Target is not connected')
+                raise ValueError('目标智能体不可用 / Target is unavailable')
             if scope and target != scope:
                 raise ValueError('悬浮小助手只能为自己设置计时器 / Pet timer target must be itself')
             if shared:
@@ -133,7 +133,7 @@ class ScheduledTasksPlugin(Plugin):
             if enabled:
                 task = next((row for row in self.store.tasks(owner=owner) if row['id'] == task_id), None)
                 if not task:raise ValueError('Timer does not belong to this conversation')
-                if task['target'] not in allowed and not (task['target'].startswith('agent:') and task['target'] in global_targets):raise ValueError('Target is no longer connected')
+                if task['target'] not in allowed and not (task['target'].startswith('agent:') and task['target'] in global_targets):raise ValueError('Target is unavailable')
             self.store.set_enabled(task_id, enabled, self.now(), owner=owner)
             return {'task_id': task_id, 'enabled': enabled}
         if method == 'delete':

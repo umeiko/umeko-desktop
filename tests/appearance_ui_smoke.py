@@ -18,8 +18,8 @@ os.environ["UMEKO_LANGUAGE"] = "zh"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPointF, Qt, Signal, Slot
-from PySide6.QtGui import QTextBlockFormat, QTextTable
+from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPointF, Qt, Signal, Slot, QUrl
+from PySide6.QtGui import QFontDatabase, QTextBlockFormat, QTextTable
 from PySide6.QtTest import QSignalSpy, QTest
 from app.storage import Store
 from app.terminal_view import TerminalView
@@ -211,6 +211,60 @@ with ExitStack() as mocks:
         window.setProperty("settingsTab", 5)
         settle()
 
+        # Both data-directory entry points use the same picker and confirmation.
+        # Exercise the appearance shortcut without moving the running profile.
+        assert_row(["openUserDataDirectory", "migrateUserDataDirectory"])
+        target = Path(sandbox.name).resolve() / "迁移目标"
+        target.mkdir()
+        with patch("app.native_folder_dialog.linux_folder_command", return_value=None), \
+                patch("PySide6.QtWidgets.QFileDialog.getExistingDirectory", return_value=str(target)), \
+                patch.object(backend, "_owns_profile_lock", True), \
+                patch.object(backend.appAbout.updater, "migrate", return_value=True) as migrate:
+            signal("migrateUserDataDirectory", "clicked")
+            assert find("confirmDataDirectoryMigration").isVisible()
+            signal("cancelDataDirectoryMigration", "clicked")
+            migrate.assert_not_called()
+            signal("migrateUserDataDirectory", "clicked")
+            signal("confirmDataDirectoryMigration", "clicked")
+            migrate.assert_called_once_with(target, create_missing=False)
+
+        popup = window.findChild(QObject, "interfaceFontMenu")
+        signal(popup, "open")
+        search = find("interfaceFontSearch")
+        results = find("interfaceFontResults")
+        assert search.hasActiveFocus()
+        total = results.property("count")
+        assert total >= 3
+        if results.property("contentHeight") > results.height():
+            bar = find("interfaceFontScrollBar")
+            assert bar.isVisible() and bar.property("interactive")
+        search.setProperty("text", "no-such-umeko-font-987654321")
+        settle()
+        assert results.property("count") == 0
+        signal(search, "accepted")
+        assert popup.property("visible") and not backend.config["fontFamily"]
+        signal("clearFontSearch", "clicked")
+        assert results.property("count") == total
+        if "PingFang SC" in backend.availableFonts:
+            search.setProperty("text", "苹方")
+            settle()
+            assert_font(find("interfaceFontSample", results.property("currentItem")), "PingFang SC")
+        search.setProperty("text", " S E R I F ")
+        settle()
+        assert_font(find("interfaceFontSample", results.property("currentItem")), "serif")
+        assert not backend.config["fontFamily"]
+        signal(search, "accepted")
+        assert backend.config["fontFamily"] == "serif"
+        assert not popup.property("visible")
+        signal(popup, "open")
+        assert search.property("text") == ""
+        assert_font(find("interfaceFontSample", results.property("currentItem")), "serif")
+        search.setProperty("text", "系统默认")
+        settle()
+        assert_font(find("interfaceFontSample", results.property("currentItem")), default_family)
+        signal(search, "accepted")
+        assert not backend.config["fontFamily"]
+
         # Invoke QML controls/signals directly; never synthesize mouse or key events.
         for percentage in (75, 100, 125):
             signal("fontPreset_" + str(percentage), "clicked")
@@ -329,6 +383,31 @@ with ExitStack() as mocks:
 
         # Font changes reach four visible UI regions, then restore system default.
         picker = find("interfaceFontFamily")
+        assert find("loadInterfaceFont").isEnabled()
+        assert set(QFontDatabase.families()).issubset(backend.availableFonts)
+        invalid = Path(sandbox.name) / "invalid.ttf"
+        invalid.write_bytes(b"not a font")
+        assert not backend.loadInterfaceFont(QUrl.fromLocalFile(str(invalid)))
+        assert not backend.loadInterfaceFont(QUrl("https://example.invalid/font.otf"))
+        assert backend.config["fontFamily"] == ""
+        source = next((font for font in (
+            Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/arial.ttf",
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        ) if font.is_file()), None)
+        if source:
+            from app.interface_fonts import restore_fonts
+            imported = Path(sandbox.name) / "本地字体.TTF"
+            imported.write_bytes(source.read_bytes())
+            for _ in range(2):
+                assert backend.loadInterfaceFont(QUrl.fromLocalFile(str(imported)))
+            imported.unlink()
+            settle()
+            selected = backend.config["fontFamily"]
+            assert selected and selected == app.font().family() == picker.property("currentText")
+            assert len(list((backend.store.directory / "fonts").iterdir())) == 1
+            assert selected in restore_fonts(backend.store.directory)
+            assert Store().data["fontFamily"] == selected
         family = "serif"
         picker.setProperty("currentIndex", backend.availableFonts.index(family))
         signal(picker, "activated", Q_ARG(int, backend.availableFonts.index(family)))
@@ -385,11 +464,11 @@ with ExitStack() as mocks:
             appearance = find("appearanceSettings")
             scroll = find("settingsScroll")
             assert appearance.width() <= scroll.width() + 2
-            for name in ("fontScaleValue", "fontScaleLabel", "interfaceFontFamily"):
+            for name in ("fontScaleValue", "fontScaleLabel", "interfaceFontFamily", "loadInterfaceFont"):
                 control = find(name)
                 assert_inside(control, control.parentItem())
         assert not warnings, "\n".join(warnings)
-        print("APPEARANCE_UI_OK: controls, hidden-font deferral/reveal, attachment sizing, prose spacing, streaming, font propagation/reset and 75%/125% layouts")
+        print("APPEARANCE_UI_OK: font search/preview, profile migration shortcut, controls, hidden-font deferral/reveal, attachment sizing, prose spacing, streaming, font propagation/reset and 75%/125% layouts")
     finally:
         if terminal is not None:
             terminal.timer.stop()

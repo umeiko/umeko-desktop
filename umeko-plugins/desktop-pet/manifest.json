@@ -6,7 +6,7 @@
   "version": "1.0.0",
   "icon": "pet",
   "summary": "桌宠陪伴、悬浮小助手、提醒与待办",
-  "description": "官方内置桌宠。显示桌宠且启用全局子智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动与导入形象。",
+  "description": "官方内置桌宠。显示桌宠且启用全局智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动与导入形象。",
   "author": "Umeko",
   "lifecycle": "application",
   "entrypoint": "scripts/plugin.py:create_plugin",

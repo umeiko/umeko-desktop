@@ -786,12 +786,18 @@ ApplicationWindow {
                     objectName: "newChatButton"
                     width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
                     text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
-                    glyph: backend.cowork.active ? "grid" : "plus"; hint: text
+                    glyph: backend.cowork.active ? "cowork-workspace" : "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {
                         Row {
                             x: 10; width: parent.width - 20; spacing: 6; anchors.verticalCenter: parent.verticalCenter
-                            Glyph { id: newChatGlyph; name: newChatAction.glyph; width: Math.min(Theme.icon(18), 22); height: width; anchors.verticalCenter: parent.verticalCenter }
+                            Glyph {
+                                id: newChatGlyph
+                                name: newChatAction.glyph
+                                color: backend.cowork.active ? "transparent" : Theme.muted
+                                width: Math.min(Theme.icon(18), 22); height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                             Text { font.family: Theme.fontFamily; width: Math.max(0, parent.width - newChatGlyph.width - parent.spacing); elide: Text.ElideRight; text: newChatAction.text; font.pixelSize: Theme.font(12, visible); color: Theme.ink; anchors.verticalCenter: parent.verticalCenter }
                         }
                     }

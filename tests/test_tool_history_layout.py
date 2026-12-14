@@ -12,6 +12,46 @@ LONG_NAME = "mcp__github_enterprise_workspace__get_pull_request_revi_08d4ef2b"
 PARALLEL_NAMES = ["mcp__github__get_pull_request", "mcp__github__list_pull_request_reviews"]
 
 
+def check_tool_icons(history, backend, descendants):
+    from PySide6.QtTest import QTest
+    from app.cowork_catalog import TOOL_OWNERS
+    from app.pi_capabilities import REMOTE_WORKSPACE_TOOLS
+
+    names = sorted(set(TOOL_OWNERS) | REMOTE_WORKSPACE_TOOLS | {
+        "background_job_end", "spec_main_chat", "submit_to_chatgroup", "reply_to_groupchat",
+        "send_to_user", "reminder", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+    })
+    actions = ["create", "list", "chat", "reply", "delete", "requests", "set_model"]
+    calls = [{"name": name, "id": name} for name in names]
+    calls += [{"name": "super_agent", "id": action, "arguments": {"action": action}} for action in actions]
+    calls += [{"name": LONG_NAME, "id": "mcp"}, {"name": "read", "id": "short", "source": "builtin:mcp"},
+              {"name": "../file", "id": "extension"}, {"name": "constructor", "id": "reserved"}]
+    backend.insert("tools", [dict(state="running", arguments={}) | call for call in calls])
+    history.setProperty("expanded", True)
+    QTest.qWait(100)
+    items = {item.objectName(): item for item in descendants(history) if item.objectName()}
+    icons = {call["id"]: items["toolIcon_" + call["id"]] for call in calls}
+    for name, icon in icons.items():
+        assert icon.isVisible() and icon.implicitWidth() > 0, name
+        assert Path(icon.property("source").toLocalFile()).is_file(), name
+        if name in names:
+            assert icon.property("iconName") not in {"tool-mcp", "tool-extension", "file"}, name
+    assert {icons[key].property("iconName") for key in ("mcp", "short")} == {"tool-mcp"}
+    assert {icons[key].property("iconName") for key in ("extension", "reserved")} == {"tool-extension"}
+    assert {icons[key].property("iconName") for key in actions} == {"tool-agent"}
+    badges = {icons[key].property("badgeName") for key in actions}
+    assert "" not in badges and len(badges) == len(actions)
+    for locale, title, label in (("en", "Super Agent", "Send message"), ("zh", "全局智能体", "发送消息")):
+        backend.insert("language", locale)
+        QTest.qWait(25)
+        texts = {item.property("text") for item in icons["chat"].parentItem().childItems() if item.isVisible()}
+        assert {title, label} <= texts, texts
+        assert title in history.property("runningNames")
+    row = icons["mcp"].parentItem()
+    label = next(item for item in row.childItems() if item.property("text") == LONG_NAME and item.width() > 0)
+    assert label.x() + label.width() <= items["toolRowAffordance_mcp"].x()
+
+
 def render_cases(output=None):
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QFont, QFontDatabase
@@ -86,6 +126,7 @@ ApplicationWindow {
                     if image.isNull() or not image.save(str(path)):
                         raise RuntimeError("Screenshot failed: " + str(path))
                 records.append(row)
+        check_tool_icons(history, backend, descendants)
         if warnings:
             raise RuntimeError("\n".join(warnings))
         return records

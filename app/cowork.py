@@ -39,7 +39,7 @@ CHARACTER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,47}')
 # exposed through the desktop tool when the role grants it.
 DESKTOP_TOOL = 'umeko_desktop'
 AUXILIARY_VISION_TOOL = 'analyze_image'
-CHILD_UNAVAILABLE_TOOLS = frozenset((DESKTOP_TOOL, 'scheduled_task', 'apply_patch', 'codemode', 'tool_search', *DELEGATION_TOOLS))
+CHILD_UNAVAILABLE_TOOLS = frozenset((DESKTOP_TOOL, 'super_agent', 'scheduled_task', 'apply_patch', 'codemode', 'tool_search', *DELEGATION_TOOLS))
 PUBLIC_CREATOR_SKILL = 'bundled:skill-creator'
 SHARED_STUDY_SKILLS = ('study-shared:hyperframes', 'study-shared:hyperframes-cli', 'study-shared:hyperframes-registry')
 SKILL_ORDER = {name: position for position, name in enumerate(SKILL_LABELS)}
@@ -704,12 +704,12 @@ class Cowork(QObject):
                 and self.b.desktopPlugins.skills_enabled(record)
                 and bool(skills.get(selector, {'local-image-ocr', 'complex-document-ocr'}).intersection(category['skills'])))
 
-    def allows_desktop_control(self, record):
+    def allows_desktop_control(self, record, tool=DESKTOP_TOOL):
         role = self.profiles.get(record.cowork, {})
         category = self.categories.get(role.get('typeId'), {})
         return (self.b.desktopSettings['coworkEnabled'] and bool(category) and
-                DESKTOP_TOOL not in self._disabled_tools(record) and
-                (self.uses_main_tools(record) or DESKTOP_TOOL in category['tools']))
+                tool not in self._disabled_tools(record) and
+                (self.uses_main_tools(record) or tool in category['tools']))
 
     def allows_session_widget_tool(self, record, name):
         category = self.categories.get(self.profiles.get(record.cowork, {}).get('typeId'), {})
