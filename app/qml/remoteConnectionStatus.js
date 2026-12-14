@@ -25,7 +25,11 @@ function megabytes(bytes) {
 }
 // The download step picks up a file placed in the cache folder while it runs
 // (remote-transport.mjs remoteExecAsset).
+// A cached file whose digest did not match was deleted before this download
+// (remote-transport.mjs remoteExecAsset); say so and name the file.
 function placeHint(download) {
+    if (download.discarded && download.cacheDir)
+        return "本机缓存目录 " + download.cacheDir + " 中的 " + download.asset + " 校验值与发布版本不一致，已删除并重新下载。"
     return download.cacheDir ? "也可将 " + download.asset + " 放到本机缓存目录 " + download.cacheDir + "，放好后自动继续。" : ""
 }
 function downloadProgress(download) {

@@ -97,6 +97,13 @@ class RemoteConnectionStatusTests(unittest.TestCase):
         self.assertEqual(self.describe({**row, 'state': 'reconnecting'})['text'], '正在下载远程组件…')
         self.assertEqual(self.describe({'state': 'connected', 'download': row['download']})['text'], '')
 
+    def test_a_discarded_cache_file_is_named_while_downloading_again(self):
+        row = {'state': 'connecting', 'download': {'asset': 'a.tar.gz', 'cacheDir': 'C:\\cache\\v1', 'received': 0, 'total': 0,
+                                                   'discarded': True}}
+        status = self.describe(row)
+        self.assertEqual(status['text'], '正在下载远程组件…')
+        self.assertEqual(status['hint'], '本机缓存目录 C:\\cache\\v1 中的 a.tar.gz 校验值与发布版本不一致，已删除并重新下载。')
+
     def test_templated_status_texts_translate_to_english(self):
         cases = {
             '已下载 4.3 MB / 28.8 MB': 'Downloaded 4.3 MB / 28.8 MB',
@@ -106,6 +113,8 @@ class RemoteConnectionStatusTests(unittest.TestCase):
             '也可将 a.tar.gz 放到本机缓存目录 C:\\cache\\v1，放好后自动继续。':
                 'You can also place a.tar.gz in the local cache folder C:\\cache\\v1; connecting continues once it is there.',
             '正在下载远程组件…': 'Downloading the remote component…',
+            '本机缓存目录 C:\\cache\\v1 中的 a.tar.gz 校验值与发布版本不一致，已删除并重新下载。':
+                'a.tar.gz in the local cache folder C:\\cache\\v1 did not match the release checksum; it was deleted and is being downloaded again.',
             '本机缓存目录 C:\\Users\\me\\AppData\\Local\\Umeko\\remote-exec\\rust-v0.172.0 无法写入（EPERM），无法下载远程组件 a.tar.gz。请检查该目录的写入权限后重新连接。':
                 'The local cache folder C:\\Users\\me\\AppData\\Local\\Umeko\\remote-exec\\rust-v0.172.0 cannot be written (EPERM), so the remote component a.tar.gz cannot be downloaded. Check write permission for that folder, then connect again.',
         }

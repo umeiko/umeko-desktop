@@ -89,6 +89,8 @@ class RemoteEnvironments:
             status['download'] = {key: download[key] for key in ('asset', 'cacheDir') if isinstance(download.get(key), str)} | {
                 key: int(download[key]) for key in ('received', 'total')
                 if isinstance(download.get(key), (int, float)) and not isinstance(download[key], bool) and download[key] >= 0}
+            if download.get('discarded') is True:
+                status['download']['discarded'] = True
         network = event.get('networkStatus')
         if state == 'connected' and isinstance(network, dict) and network.get('network') in ('local', 'remote'):
             status['networkStatus'] = {key: network[key] for key in ('network', 'message', 'outbound', 'outboundLabel')

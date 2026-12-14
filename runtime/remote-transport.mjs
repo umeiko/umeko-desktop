@@ -253,7 +253,16 @@ export async function remoteExecAsset(platform, arch, options = {}) {
   if (await exists(packaged)) return packaged;
   const cache = options.cacheDir || join(process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "Umeko", "remote-exec", manifest.version);
   const target = join(cache, asset.name);
-  if (await exists(target)) return target;
+  const sha256 = options.assetSha256 ?? asset.sha256;
+  // A cached file may have been placed by hand (the failure text asks for
+  // that) or left incomplete; only a file with the release digest is used.
+  // Any other file is removed and downloaded again, and the user is told.
+  let discarded = false;
+  if (await exists(target)) {
+    if (await fileSha256(target).catch(() => "") === sha256) return target;
+    await unlink(target).catch(() => {});
+    discarded = true;
+  }
   // Every caller waiting on the same file sees its progress; the download
   // itself runs once.
   const joined = assetDownloads.get(target);
@@ -272,7 +281,6 @@ export async function remoteExecAsset(platform, arch, options = {}) {
         code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, unwritable: true,
       });
     }
-    const sha256 = options.assetSha256 ?? asset.sha256;
     const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
     const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
     const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
@@ -297,7 +305,7 @@ export async function remoteExecAsset(platform, arch, options = {}) {
       const now = Date.now();
       if (!force && now - reportedAt < progressMs) return;
       reportedAt = now;
-      const progress = { asset: asset.name, cacheDir: cache, received, total };
+      const progress = { asset: asset.name, cacheDir: cache, received, total, ...(discarded ? { discarded: true } : {}) };
       for (const listener of listeners) { try { listener(progress); } catch {} }
     };
     const onStart = size => { received = 0; total = size; report(true); };
@@ -321,6 +329,7 @@ export async function remoteExecAsset(platform, arch, options = {}) {
       } catch {} finally { checking = false; }
     }, progressMs);
     restart();
+    if (discarded) report(true);
     try {
       for (let attempt = 0; ; attempt++) {
         const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;

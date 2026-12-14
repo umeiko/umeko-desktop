@@ -95,7 +95,33 @@ test("bundled and cached assets are used without a download", async () => {
     await mkdir(cacheDir, { recursive: true });
     const arm = manifest.assets["linux-arm64"].name;
     await writeFile(join(cacheDir, arm), "cached");
-    assert.equal(await remoteExecAsset("linux", "arm64", { assetsDir, cacheDir, downloadAsset: never }), join(cacheDir, arm));
+    assert.equal(await remoteExecAsset("linux", "arm64", { assetsDir, cacheDir, assetSha256: sha("cached"), downloadAsset: never }), join(cacheDir, arm));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a cached file with the wrong digest is deleted, reported and downloaded again", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const target = join(cacheDir, linuxAsset.name), progress = [];
+  let downloads = 0;
+  try {
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(target, "truncated copy");
+    const path = await remoteExecAsset("linux", "x64", {
+      assetsDir, cacheDir, assetSha256: sha("release bytes"), onProgress: event => progress.push(event),
+      downloadAsset: async (url, asset, { onStart, onData }) => {
+        downloads++;
+        onStart(13);
+        await writeFile(asset.temporary, "release bytes");
+        onData(13);
+      },
+    });
+    assert.equal(path, target);
+    assert.equal(downloads, 1);
+    assert.equal(await readFile(target, "utf8"), "release bytes");
+    assert.deepEqual(progress[0], { asset: linuxAsset.name, cacheDir, received: 0, total: 0, discarded: true });
+    assert.ok(progress.every(event => event.discarded === true));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

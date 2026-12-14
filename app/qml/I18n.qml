@@ -51,6 +51,8 @@ QtObject {
             [/^已下载 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/, English.strings["已下载 {progress}"].replace("{progress}", "$1")],
             [/^正在连接服务器：(\S+)，已下载远程组件 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/,
              English.strings["正在连接服务器：{host}，已下载远程组件 {progress}"].replace("{host}", "$1").replace("{progress}", "$2")],
+            [/^本机缓存目录 ([\s\S]+) 中的 (\S+) 校验值与发布版本不一致，已删除并重新下载。$/,
+             English.strings["本机缓存目录 {cache} 中的 {asset} 校验值与发布版本不一致，已删除并重新下载。"].replace("{cache}", "$1").replace("{asset}", "$2")],
             [/^也可将 (\S+) 放到本机缓存目录 ([\s\S]+)，放好后自动继续。$/,
              English.strings["也可将 {asset} 放到本机缓存目录 {cache}，放好后自动继续。"].replace("{asset}", "$1").replace("{cache}", "$2")],
             [/^本机缓存目录 ([\s\S]+) 无法写入（([^）]*)），无法下载远程组件 (\S+)。请检查该目录的写入权限后重新连接。$/,

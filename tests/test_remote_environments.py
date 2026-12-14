@@ -38,6 +38,10 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': download})
         self.assertEqual(self.registry.rows()[0]['download'],
                          {'asset': 'codex-exec-server.tar.gz', 'cacheDir': 'C:/cache', 'received': 1024, 'total': 4096})
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': True}})
+        self.assertIs(self.registry.rows()[0]['download']['discarded'], True)
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': 'yes'}})
+        self.assertNotIn('discarded', self.registry.rows()[0]['download'])
         self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {'received': 5}})
         self.assertNotIn('download', self.registry.rows()[0])
         self.registry.observe('desktop', {**environment, 'state': 'error', 'message': 'boom', 'download': download})
