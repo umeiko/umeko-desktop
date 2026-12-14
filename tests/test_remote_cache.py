@@ -232,7 +232,10 @@ class SharedStringsTests(unittest.TestCase):
         text = (ROOT / 'app' / 'qml' / 'english.js').read_text(encoding='utf-8')
         for key in ('正在读取服务器文件…', '这是服务器文件的副本，在这里的修改不会写回服务器'):
             self.assertEqual(len(re.findall('^  "' + re.escape(key) + '":', text, re.M)), 1, key)
-        self.assertNotRegex(text, r'\d MB')  # sizes are written in MiB
+        # Remote file sizes are written in MiB (other features keep their own units).
+        for line in text.splitlines():
+            if '服务器' in line or '完整下载' in line:
+                self.assertNotRegex(line, r'\d MB\b', line)
 
 
 if __name__ == '__main__':
