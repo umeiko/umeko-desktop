@@ -147,6 +147,11 @@ test("server instruction files, Skills and prompts reach Pi; local decoys never 
     assert.equal(expandPromptTemplate("/review main.py", prompts), "Review main.py carefully.");
 
     const { session } = await Pi.createAgentSessionFromServices({ services, sessionManager: Pi.SessionManager.inMemory(local.mirror) });
+    // session.prompt() expands "/name" with session.promptTemplates (agent-session.js _preparePrompt),
+    // so the running session holds the server template and its server content.
+    const sessionTemplate = session.promptTemplates.find(row => row.name === "review");
+    assert.equal(sessionTemplate.filePath, "/home/umeko-dev/proj/.pi/prompts/review.md");
+    assert.equal(expandPromptTemplate("/review main.py", [...session.promptTemplates]), "Review main.py carefully.");
     const prompt = session.systemPrompt;
     assert.match(prompt, /SERVER-PROJECT-MARKER/);
     assert.match(prompt, /SERVER-PARENT-MARKER/);

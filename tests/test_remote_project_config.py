@@ -157,6 +157,21 @@ class SlashMenuRemoteSkillTests(unittest.TestCase):
         self.b.viewChanged.emit()
         self.assertEqual(prefetched, ['remote-chat'])
 
+    def test_prompt_templates_are_not_menu_rows_or_sent_as_messages(self):
+        # The desktop menu lists commands, Widgets and Skills only, for local and remote
+        # projects alike; a typed "/name" goes to execute(), which never sends it to Pi.
+        self.commands.refresh()
+        name, value, _ = self.run_job()
+        self.commands.finished(name, {'ok': True, 'value': value})
+        self.assertEqual({row['group'] for row in self.commands.entries}, {'命令', '技能'})
+        self.b.busy = self.b.kernelBusy = False
+        self.b._command_pi = Mock(return_value=True)
+        toasts = []
+        self.b.toast.connect(toasts.append)
+        self.assertFalse(self.commands.execute('/devcheck-cmd'))
+        self.b._command_pi.assert_not_called()
+        self.assertEqual(toasts, ['请选择命令、Widget 或技能 / Choose a command, Widget or Skill'])
+
     def test_choosing_a_server_skill_attaches_the_server_folder(self):
         self.commands.refresh()
         name, value, _ = self.run_job()
@@ -287,6 +302,22 @@ ApplicationWindow {
                                              {'ok': True, 'text': '{"mcpServers": {"stale": {}}}'})
         self.application.processEvents()
         self.assertEqual(panel.property('projectSaved'), SERVER_MCP)
+        self.assertEqual(self.warnings, [])
+
+    def test_showing_the_panel_again_rereads_the_server_file(self):
+        # Same rule as a local project: load() runs when the panel is shown again and has no
+        # unsaved edits, and a remote load always reads the server (resources(force=True)).
+        self.gate.set()
+        panel = self.load_panel()
+        panel.setProperty('scope', 'project')
+        self.assertTrue(wait_until(lambda: panel.property('projectSaved') == SERVER_MCP))
+        changed = '{\n  "mcpServers": {}\n}\n'
+        self.server_text = changed
+        panel.setProperty('visible', False)
+        self.application.processEvents()
+        panel.setProperty('visible', True)
+        self.assertTrue(wait_until(lambda: panel.property('projectSaved') == changed))
+        self.assertEqual(self.find('mcpJsonEditor').property('text'), changed)
         self.assertEqual(self.warnings, [])
 
     def test_save_writes_the_server_file_and_starts_nothing_here(self):
