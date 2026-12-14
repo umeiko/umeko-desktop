@@ -20,7 +20,11 @@ Column {
     readonly property bool handingOff: actualTools.length > 0 && preparingTool?.handoff === true
     readonly property string preparation: handingOff ? "" : preparationSummary()
     readonly property bool running: handingOff || actualTools.some(tool => tool.state === "running")
-    readonly property string runningNames: actualTools.filter(tool => tool.state === "running").map(tool => tool.video ? tool.name + " · " + videoProgress(tool.video) : tool.name === "analyze_image" && tool.arguments?.model ? preview(tool) : tool.name).join(", ")
+    readonly property string runningNames: actualTools.filter(tool => tool.state === "running").map(tool => {
+        if (tool.video) return tool.name + " · " + videoProgress(tool.video)
+        if (tool.name === "analyze_image" && tool.arguments?.model) return preview(tool)
+        return tool.name === "super_agent" ? action(tool.name) : tool.name
+    }).join(", ")
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
     readonly property bool commandsOnly: actualTools.length > 0 && actualTools.every(tool => command(tool.name))
         && (!handingOff || pendingCalls.every(tool => command(tool.name)))
@@ -53,7 +57,15 @@ Column {
     // chatbox preview instead of folding out the file text. Failed reads keep
     // the inline row because the error text is the useful content there.
     function opensPreview(tool) { return tool.name === "read" && !!tool.path && tool.state !== "error" }
-    function action(name) { return ({read:I18n.t("读取"),write:I18n.t("写入"),edit:I18n.t("编辑"),apply_patch:I18n.t("应用补丁"),bash:I18n.t("运行"),powershell:I18n.t("运行"),grep:I18n.t("搜索"),find:I18n.t("查找"),ls:I18n.t("浏览"),codemode:I18n.t("执行代码"),tool_search:I18n.t("查找工具"),submit_to_chatbox:I18n.t("展示附件"),subagent:I18n.t("子代理")})[name] || name }
+    function action(name) {
+        const labels = {
+            read: I18n.t("读取"), write: I18n.t("写入"), edit: I18n.t("编辑"), apply_patch: I18n.t("应用补丁"),
+            bash: I18n.t("运行"), powershell: I18n.t("运行"), grep: I18n.t("搜索"), find: I18n.t("查找"),
+            ls: I18n.t("浏览"), codemode: I18n.t("执行代码"), tool_search: I18n.t("查找工具"),
+            submit_to_chatbox: I18n.t("展示附件"), super_agent: I18n.t("全局智能体"), subagent: I18n.t("子代理")
+        }
+        return Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name
+    }
     function continuation(tool) { return tool.name === "subagent" && (tool.subagent?.resumeCall || !!tool.arguments?.resume) }
     function toolAction(tool) { return continuation(tool) ? I18n.t("继续子代理") : action(tool.name) }
     function executionSummary() {
@@ -95,6 +107,7 @@ Column {
         case "apply_patch": return I18n.t("正在准备应用补丁")
         case "bash": return I18n.t("正在准备使用 Bash")
         case "powershell": return I18n.t("正在准备使用 PowerShell")
+        case "super_agent": return I18n.t("正在准备调用 %1").arg(action(name))
         default: return name ? I18n.t("正在准备调用 %1").arg(name) : I18n.t("正在准备调用工具")
         }
     }
@@ -112,6 +125,17 @@ Column {
     function agentActivity(value) { return value === "Continuing" ? I18n.t("继续执行中") : value || "" }
     function preview(tool) {
         const args = tool.arguments || {}
+        if (tool.name === "super_agent") {
+            switch (args.action) {
+            case "create": return I18n.t("创建") + (args.name ? " · " + args.name : "")
+            case "list": return I18n.t("查看列表")
+            case "chat": return I18n.t("发送消息")
+            case "delete": return I18n.t("删除")
+            case "reply": return I18n.t("回复")
+            case "requests": return I18n.t("请求记录")
+            case "set_model": return I18n.t("切换模型")
+            }
+        }
         if (tool.name === "apply_patch") return (tool.patchFiles || []).join(" · ")
         if (tool.video) return videoProgress(tool.video) + (args.prompt ? " · " + args.prompt : "")
         if (tool.name === "analyze_image" && args.model) {
@@ -198,17 +222,28 @@ Column {
                     anchors.fill: parent; selectionController: root.selectionController
                     onClicked: toolRow.activate()
                 }
-                HoverTip { active: toolRow.opensPreview && rowMouse.interactionHovered && !pathMouse.interactionHovered; text: root.shownPath(toolRow.tool) + I18n.t("\n点击预览") }
-                Glyph {
-                    name: {
-                        const toolName = toolRow.tool.name
-                        if (toolName === "background_job_end") return "clock"
-                        if (root.command(toolName)) return "terminal"
-                        return ["edit", "write", "apply_patch"].includes(toolName) ? "edit" : "file"
-                    }
-                    width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter
+                HoverTip {
+                    active: rowMouse.interactionHovered && !pathMouse.interactionHovered && (toolRow.opensPreview || verb.truncated)
+                    text: toolRow.opensPreview ? root.shownPath(toolRow.tool) + I18n.t("\n点击预览") : verb.text
                 }
-                Text { font.family: Theme.fontFamily; id: verb; x: Theme.icon(14) + 8; text: toolRow.tool.label || root.toolAction(toolRow.tool); color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter }
+                ToolIcon {
+                    id: toolMark
+                    objectName: "toolIcon_" + toolRow.tool.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    toolName: toolRow.tool.name || ""
+                    origin: toolRow.tool.source || ""
+                    action: toolRow.tool.arguments?.action || ""
+                }
+                Text {
+                    id: verb
+                    x: toolMark.width + 8
+                    width: Math.min(implicitWidth, Math.max(0, parent.width - x - Theme.control(42)))
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: toolRow.tool.name === "super_agent" ? root.action(toolRow.tool.name) : toolRow.tool.label || root.toolAction(toolRow.tool)
+                    textFormat: Text.PlainText; elide: Text.ElideMiddle
+                    color: Theme.muted; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible, root.selectionController)
+                }
                 Text { font.family: Theme.fontFamily;
                     id: pathLabel; objectName: "toolPath_" + toolRow.tool.id
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42))
@@ -229,7 +264,7 @@ Column {
                 }
                 Text { font.family: Theme.fontFamily;
                     x: verb.x + verb.width + 6; width: Math.max(0, parent.width - x - Theme.control(42)); visible: !pathLabel.visible
-                    text: root.preview(toolRow.tool); elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter
+                    text: root.preview(toolRow.tool); textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.muted; font.pixelSize: Theme.font(12, visible, root.selectionController); anchors.verticalCenter: parent.verticalCenter
                 }
                 Glyph {
                     objectName: "toolRowAffordance_" + toolRow.tool.id

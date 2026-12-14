@@ -128,6 +128,13 @@ SectionCard {
                             x: 14; y: 14; width: parent.width - 28; spacing: 9
                             RowLayout {
                                 Layout.fillWidth: true
+                                ToolIcon {
+                                    visible: root.isTools
+                                    toolName: entry.modelData.name || ""
+                                    origin: entry.modelData.source || ""
+                                    Layout.preferredWidth: Theme.icon(18)
+                                    Layout.preferredHeight: Theme.icon(18)
+                                }
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 4
                                     Text { Layout.fillWidth: true; text: (root.section === "commands" ? "/" : "") + entry.modelData.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: root.isTools || root.section === "commands" ? "Consolas" : Theme.fontFamily }

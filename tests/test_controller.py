@@ -294,13 +294,30 @@ class KernelUpdateTests(unittest.TestCase):
             finally:
                 controller.close()
 
+    def test_first_terminal_only_message_uses_display_name_as_title(self):
+        from app.message_attachments import terminal_attachment
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": str(Path(temp) / "data")}):
+            controller = Controller(ROOT)
+            try:
+                record = controller._view
+                ref = terminal_attachment(dict(terminalId="terminal-ID-0123456789ab", name="Build", initialFolder="app"))
+                record.attachments = [{**ref, "id":"fixture"}]
+                with patch.object(controller, "_command_pi", return_value=True) as command:
+                    self.assertTrue(controller._send(""))
+                    self.assertIn(ref["path"], command.call_args.kwargs["text"])
+                self.assertEqual(record.title, "Build")
+                self.assertFalse(record.attachments)
+            finally:
+                controller.close()
+
     def test_returned_attachment_queue_restores_clean_draft_and_file_tags(self):
         from app.message_attachments import attachment_prompt
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": str(Path(temp) / "data")}):
             controller = Controller(ROOT)
             try:
                 record = controller._view
-                raw = attachment_prompt("Please inspect", [{"kind":"image", "path":"/tmp/screenshot.png"}])
+                terminal = {"kind":"terminal", "name":"zsh", "path":"terminal-ID-0123456789ab", "initialFolder":"app"}
+                raw = attachment_prompt("Please inspect", [{"kind":"image", "path":"/tmp/screenshot.png"}, terminal])
                 controller._handle_pi_event(record, {"type":"queue", "steering":[], "followUp":[raw]})
                 self.assertEqual(controller.queuedMessages[0]["text"], "Please inspect")
                 self.assertEqual(controller.queuedMessages[0]["attachments"][0]["name"], "screenshot.png")
@@ -309,7 +326,9 @@ class KernelUpdateTests(unittest.TestCase):
                 self.assertEqual(record.attachments[0]["path"], "/tmp/screenshot.png")
                 self.assertEqual(record.attachments[0]["kind"], "file")
                 controller._handle_pi_event(record, {"type":"queue_rejected", "text":raw, "message":"fixture rejection"})
-                self.assertEqual(len(record.attachments), 1)
+                self.assertEqual(len(record.attachments), 2)
+                self.assertEqual({key: record.attachments[1][key] for key in terminal}, terminal)
+                self.assertNotIn("terminal-ID-", record.draft)
                 self.assertNotIn("用户提供的路径", record.draft)
             finally:
                 controller.close()

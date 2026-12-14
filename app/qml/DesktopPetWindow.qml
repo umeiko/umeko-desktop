@@ -252,33 +252,54 @@ Window {
     }
     Rectangle {
         id:bubble; objectName:"desktopPetSpeechBubble"; anchors.horizontalCenter:parent.horizontalCenter
-        readonly property real textInset: 12 + (root.assistantCaption ? soundToggle.width + 4 : 0)
+        readonly property int paddingX: 12
+        readonly property real firstLineInset: root.assistantCaption ? soundToggle.x + soundToggle.width + 2 - paddingX : 0
+        // Reserve the control only on the first line. Measure the complete reply
+        // and lay out the animated prefix with exactly the same wrapping.
+        function wrapCaption(line, availableWidth) {
+            if (line.number === 0 && firstLineInset > 0) {
+                line.width = Math.max(1, availableWidth - firstLineInset)
+                line.x = firstLineInset
+            }
+        }
+        readonly property real textWidth: width - paddingX * 2
         readonly property real bodyHeight: Math.max(captionMeasure.implicitHeight + 16,
                                                     root.assistantCaption ? soundToggle.height + 8 : 0)
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
         z: root.assistantCaption ? 2 : 0
-        width: Math.min(root.width, Math.max(captionMeasure.width + textInset + 12,
-                                             root.modelFailureCaption ? modelSettings.implicitWidth + 24 : 0))
+        width: Math.min(root.width, paddingX * 2 + Math.max(Math.ceil(captionUnwrapped.implicitWidth) + firstLineInset,
+                                                            root.modelFailureCaption ? modelSettings.implicitWidth : 0))
         height: bodyHeight + (root.modelFailureCaption ? modelSettings.height + 6 : 0)
         radius:12
         color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
         Text {
             id:captionUnwrapped; visible:false
             text:root.caption;textFormat:Text.PlainText
-            font.family:Theme.fontFamily;font.pixelSize:Theme.font(11,bubble.visible)
+            font.family:Theme.fontFamily;font.pixelSize:Theme.font(11)
         }
         Text {
-            id:captionMeasure; visible:false
-            width:Math.min(captionUnwrapped.implicitWidth,Math.max(48,root.width-bubble.textInset-12));text:root.caption;textFormat:Text.PlainText
-            wrapMode:Text.Wrap
-            font:captionUnwrapped.font
+            id: captionMeasure
+            visible: false
+            // Measure against the window limit before the bubble has a width.
+            // Measuring against its old width can briefly displace the pet and composer.
+            width: Math.max(1, root.width - bubble.paddingX * 2)
+            text: root.caption
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font: captionUnwrapped.font
+            onLineLaidOut: line => bubble.wrapCaption(line, width)
         }
         Text {
-            objectName:"desktopPetSpeechText"
-            anchors.left:parent.left;anchors.leftMargin:bubble.textInset;anchors.top:parent.top;anchors.topMargin:8
-            width:captionMeasure.width;text:root.revealedCaption;textFormat:Text.PlainText
-            wrapMode:Text.Wrap;color:Theme.ink;font:captionMeasure.font
+            objectName: "desktopPetSpeechText"
+            x: bubble.paddingX; y: 8
+            width: bubble.textWidth
+            text: root.revealedCaption
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.ink
+            font: captionUnwrapped.font
+            onLineLaidOut: line => bubble.wrapCaption(line, width)
         }
         ActionButton {
             id: soundToggle
@@ -286,9 +307,19 @@ Window {
             visible: root.assistantCaption
             anchors.left: parent.left; anchors.leftMargin: 6
             anchors.top: parent.top; anchors.topMargin: 4
-            width: Theme.control(24); height: width
-            quiet: true
+            readonly property int iconSize: Theme.icon(15)
+            width: Math.max(24, iconSize + 8); height: width
+            // The hit area extends beyond the glyph. Never paint over line two.
+            background: null
             glyph: root.config.speechSoundEnabled ? "audio-volume" : "audio-muted"
+            contentItem: Item {
+                Glyph {
+                    anchors.centerIn: parent
+                    width: soundToggle.iconSize; height: width
+                    name: soundToggle.glyph
+                    color: soundToggle.visualFocus ? Theme.accent : soundToggle.glyphColor
+                }
+            }
             Accessible.name: I18n.t(root.config.speechSoundEnabled ? "关闭桌宠声音" : "开启桌宠声音")
             onClicked: root.pet.ui("configure", {speechSoundEnabled: !root.config.speechSoundEnabled})
         }

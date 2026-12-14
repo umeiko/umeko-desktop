@@ -11,7 +11,7 @@ import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
-import { UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
+import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
@@ -129,7 +129,7 @@ function shellSnapshotExtension(getShellPath) {
 globalThis[Symbol.for("umeko:shell-environment")] = (name, env, config) =>
   shellSnapshots.environment(name, env.PI_SESSION_ID || runtime?.session.sessionManager.getSessionId(), env,
     name === "bash" ? config.shell : undefined);
-const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, UMEKO_TOOL, "background_job"];
+const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, SUPER_AGENT, UMEKO_TOOL, "background_job"];
 const remoteTools = ["remote_command", "remote_files", "remote_network"];
 const applyPatchEnabled = model => config?.models?.some(row => row.id === model?.id && row.applyPatch === true) === true;
 const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?.find(row => row.id === modelId)?.streamMaxRetries);
@@ -962,7 +962,7 @@ function exposeNativeTools(session) {
   }
   if (config?.globalCoordinator) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
-    session.setActiveToolsByName([...new Set([UMEKO_TOOL,
+    session.setActiveToolsByName([...new Set([UMEKO_TOOL, SUPER_AGENT,
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn()).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
       ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),

@@ -25,7 +25,7 @@ function latestAttachedImages(ctx, resolvePath = path => resolve(ctx.cwd, path))
     const text = textOf(entry.message), marker = text.lastIndexOf(ATTACHMENT_HEADER);
     if (marker < 0) continue;
     const attachments = text.slice(marker + ATTACHMENT_HEADER.length).split('\n');
-    if (!attachments.every(line => /^- (file|folder|image|web): .+$/.test(line))) continue;
+    if (!attachments.every(line => /^- (file|folder|image|web|terminal): .+$/.test(line))) continue;
     const images = attachments.filter(line => line.startsWith('- image: '));
     if (images.length) return new Set(images.map(line => resolvePath(line.slice('- image: '.length))));
   }

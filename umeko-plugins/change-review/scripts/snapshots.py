@@ -21,6 +21,9 @@ def remove_snapshot(folder):
         pass
 
 class Snapshot:
+    transient = False
+    include_paths = None
+
     def __init__(self, workspace, state, cancelled=None, prefix='review-'):
         self.workspace = Path(workspace).resolve()
         if not self.workspace.is_dir(): raise SnapshotError('请先选择存在的会话工作目录')
@@ -74,50 +77,69 @@ class Snapshot:
         repository = probe.strip() == b'true'
         raw = self.run(['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], private=not repository)
         names = sorted(set(raw.split(b'\0')) - {b''})
-        limited = len(names) > MAX_FILES
+        if self.include_paths is not None:
+            allowed = {name.encode('utf-8') for name in self.include_paths}
+            names = [name for name in names if name in allowed]
+        limited = incomplete_listing = len(names) > MAX_FILES
         names = names[:MAX_FILES]
-        files = {}; copied = []; total = 0
+        files = {}; total = 0
+        for encoded in names:
+            if time.monotonic() >= self.deadline or self.cancelled.is_set(): raise SnapshotError('采集超时或已取消；本轮审查不可用')
+            try:relative = encoded.decode('utf-8')
+            except UnicodeDecodeError:limited=incomplete_listing=True;continue
+            if len(relative)>4096:limited=incomplete_listing=True;continue
+            # Never descend into repository metadata, submodules or links.
+            parts = PurePosixPath(relative).parts
+            if not parts or any(p in ('.git','..') for p in parts) or PurePosixPath(relative).is_absolute(): continue
+            source = self.workspace.joinpath(*parts)
+            try:
+                resolved = source.resolve()
+                if not resolved.is_relative_to(self.workspace) or resolved.is_relative_to(self.folder.parent): continue
+                info = source.lstat()
+                if not stat.S_ISREG(info.st_mode): continue
+                record = {'size':info.st_size,'stamp':[info.st_mtime_ns,info.st_ctime_ns], 'mode':'100755' if info.st_mode & 0o111 else '100644'}
+                files[relative] = record
+                if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL:
+                    record['omitted'] = True; limited = True; continue
+                # O_NOFOLLOW and fstat guard replacements with links/special files.
+                descriptor = os.open(source, os.O_RDONLY | getattr(os,'O_NOFOLLOW',0) | getattr(os,'O_NONBLOCK',0))
+                with os.fdopen(descriptor,'rb') as stream:
+                    before = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(before.st_mode): record['omitted']=True; limited=True; continue
+                    content = stream.read(MAX_FILE + 1)
+                    after = os.fstat(stream.fileno())
+                if len(content)>MAX_FILE or (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+                    record['omitted']=True; limited=True; continue
+                if total+len(content)>MAX_TOTAL:record['omitted']=True;limited=True;continue
+                total += len(content)
+                record['content'] = content
+                record['binary'] = b'\0' in content
+            except FileNotFoundError:
+                # ls-files includes tracked files already deleted before the
+                # loop. Absence is a valid baseline, not an incomplete scan.
+                if relative in files:files[relative]['omitted']=True;limited=True
+            except (OSError,ValueError):
+                if relative in files: files[relative]['omitted']=True
+                else: incomplete_listing=True
+                limited=True
+        result = {'files': files, 'limited': limited, 'repository': repository, 'captured': time.time()}
+        if self.transient:
+            result['incompleteListing'] = incomplete_listing
+        else:
+            result['tree'] = self.write_tree(files)
+        return result
+
+    def write_tree(self, files):
+        copied = []
         with tempfile.TemporaryDirectory(prefix='files-', dir=self.folder) as temporary:
             staging = Path(temporary)
-            for encoded in names:
-                if time.monotonic() >= self.deadline or self.cancelled.is_set(): raise SnapshotError('采集超时或已取消；本轮审查不可用')
-                try:relative = encoded.decode('utf-8')
-                except UnicodeDecodeError:limited=True;continue
-                if len(relative)>4096:limited=True;continue
-                # Never descend into repository metadata, submodules or links.
-                parts = PurePosixPath(relative).parts
-                if not parts or any(p in ('.git','..') for p in parts) or PurePosixPath(relative).is_absolute(): continue
-                source = self.workspace.joinpath(*parts)
-                try:
-                    if not source.resolve().is_relative_to(self.workspace) or source.resolve().is_relative_to(self.folder.parent): continue
-                    info = source.lstat()
-                    if not stat.S_ISREG(info.st_mode): continue
-                    record = {'size':info.st_size,'stamp':[info.st_mtime_ns,info.st_ctime_ns], 'mode':'100755' if info.st_mode & 0o111 else '100644'}
-                    files[relative] = record
-                    if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL:
-                        record['omitted'] = True; limited = True; continue
-                    # O_NOFOLLOW and fstat guard replacements with links/special files.
-                    descriptor = os.open(source, os.O_RDONLY | getattr(os,'O_NOFOLLOW',0) | getattr(os,'O_NONBLOCK',0))
-                    with os.fdopen(descriptor,'rb') as stream:
-                        before = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(before.st_mode): record['omitted']=True; limited=True; continue
-                        content = stream.read(MAX_FILE + 1)
-                        after = os.fstat(stream.fileno())
-                    if len(content)>MAX_FILE or (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
-                        record['omitted']=True; limited=True; continue
-                    if total+len(content)>MAX_TOTAL:record['omitted']=True;limited=True;continue
-                    total += len(content)
-                    destination = staging.joinpath(*parts); destination.parent.mkdir(parents=True,exist_ok=True)
-                    destination.write_bytes(content)
-                    record['binary'] = b'\0' in content
-                    copied.append(relative)
-                except FileNotFoundError:
-                    # ls-files includes tracked files already deleted before the
-                    # loop. Absence is a valid baseline, not an incomplete scan.
-                    if relative in files:files[relative]['omitted']=True;limited=True
-                except (OSError,ValueError):
-                    if relative in files: files[relative]['omitted']=True
-                    limited=True
+            for relative, record in files.items():
+                if 'content' not in record:
+                    continue
+                destination = staging.joinpath(*PurePosixPath(relative).parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(record.pop('content'))
+                copied.append(relative)
             paths = ''.join(json.dumps(str(staging.joinpath(*PurePosixPath(p).parts)),ensure_ascii=False)+'\n' for p in copied).encode('utf-8', 'surrogateescape')
             hashes = self.run(['hash-object','-w','--no-filters','--stdin-paths'],data=paths,private=True).splitlines() if copied else []
             if len(hashes)!=len(copied):raise SnapshotError('快照不完整，请重新开始任务')
@@ -128,11 +150,12 @@ class Snapshot:
                 entries.append(files[relative]['mode'].encode()+b' '+blob+b'\t'+os.fsencode(relative)+b'\0')
             if entries:self.run(['update-index','-z','--index-info'],private=True,data=b''.join(entries))
             tree=self.run(['write-tree'],private=True).decode().strip()
-        return {'files':files,'tree':tree,'limited':limited,'repository':repository,'captured':time.time()}
+        return tree
 
     def begin(self):
         self.base=self.capture()
-        self.run(['update-ref','refs/review/base',self.base['tree']],private=True)
+        if not self.transient:
+            self.run(['update-ref','refs/review/base',self.base['tree']],private=True)
 
     def finish(self):
         if self.base is None:raise SnapshotError('未取得本轮开始前的基线，请开启后重新开始一轮任务')
@@ -143,15 +166,34 @@ class Snapshot:
         for path in sorted(a.keys()|b.keys()):
             left,right=a.get(path),b.get(path)
             if not right and self.end['limited'] and (self.workspace/path).exists():continue
-            baseline_missing=not left and self.base['limited']
+            # A skipped large sibling doesn't make a new text file ambiguous.
+            baseline_missing = not left and self.base.get('incompleteListing', self.base['limited'])
             omitted=bool((left or {}).get('omitted') or (right or {}).get('omitted'))
             if left and right:
                 if omitted:
                     if (left['size'],left['stamp'],left['mode'])==(right['size'],right['stamp'],right['mode']):continue
-                elif (left.get('blob'),left['mode'])==(right.get('blob'),right['mode']):continue
+                elif left['mode'] == right['mode'] and left.get('blob') == right.get('blob') and left.get('content') == right.get('content'):
+                    continue
             binary=bool((left or {}).get('binary') or (right or {}).get('binary'))
             rows.append({'path':path,'status':'?' if baseline_missing else 'A' if not left else 'D' if not right else 'M',
                 'binary':binary,'omitted':omitted or baseline_missing,'added':-1,'removed':-1})
+        if self.transient:
+            # Keep the whole baseline only until the end of the turn. Build
+            # private Git objects exclusively for changed, readable files.
+            for snapshot in (self.base, self.end):
+                records = snapshot['files']
+                snapshot['files'] = {row['path']: records[row['path']] for row in rows if row['path'] in records}
+                if rows:
+                    snapshot['tree'] = self.write_tree(snapshot['files'])
+        if rows or not self.transient:
+            self.statistics(rows)
+        self.entries = rows
+        self.limited = self.base['limited'] or self.end['limited']
+        self.started, self.ended = self.base['captured'], self.end['captured']
+        return {'entries':rows,'limited':self.limited, 'repository':self.base['repository'],
+            'started':self.started,'ended':self.ended}
+
+    def statistics(self, rows):
         # Git supplies the statistics; rename detection is intentionally off so
         # large workspaces cannot trigger quadratic similarity searches.
         stats=self.run(['diff-tree','--no-commit-id','--numstat','-r','-z','--no-renames','--no-ext-diff','--no-textconv',self.base['tree'],self.end['tree']],private=True)
@@ -166,13 +208,15 @@ class Snapshot:
         # Keep only the two trees required by this review. Refresh must not
         # accumulate old versions as unreachable loose objects. These refs and
         # pruning are confined to the private repository.
+        if self.transient:
+            # Preserve the two small trees for durable reviews and origin import.
+            if self.folder.name.startswith('checkpoint-'):
+                self.run(['update-ref', '--stdin'], private=True, data=(
+                    'update refs/review/base ' + self.base['tree'] + '\n' +
+                    'update refs/review/end ' + self.end['tree'] + '\n').encode('ascii'))
+            return
         self.run(['update-ref','refs/review/end',self.end['tree']],private=True)
         self.run(['prune','--expire=now'],private=True)
-        self.entries = rows
-        self.limited = self.base['limited'] or self.end['limited']
-        self.started, self.ended = self.base['captured'], self.end['captured']
-        return {'entries':rows,'limited':self.limited, 'repository':self.base['repository'],
-            'started':self.started,'ended':self.ended}
 
     def diff(self,path):
         if not self.base or not self.end:raise SnapshotError('尚无已完成的快照')
@@ -226,3 +270,20 @@ class Snapshot:
         if not self.closed:
             if remove: remove_snapshot(self.folder)
             self.closed = True
+
+
+class TurnSnapshot(Snapshot):
+    """Keep the baseline in RAM, materialize only changed files at completion."""
+    transient = True
+
+    def save(self, **metadata):
+        # An interrupted turn has no usable diff. Don't serialize the in-memory
+        # workspace (including unrelated files) into the crash marker.
+        if not self.end or 'tree' not in self.end or 'tree' not in self.base:
+            marker = {'version': 1, 'workspace': str(self.workspace), 'entries': [],
+                      'started': (self.base or {}).get('captured', 0), **metadata}
+            temporary = self.folder / 'checkpoint.tmp'
+            temporary.write_text(json.dumps(marker, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(self.folder / 'checkpoint.json')
+            return
+        super().save(**metadata)

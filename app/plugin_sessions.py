@@ -72,7 +72,7 @@ def session_policy(backend, record):
     tools = profile.get('tools', [])
     if not isinstance(tools, list) or any(not isinstance(name, str) or not name or len(name) > 256 for name in tools):
         raise ValueError('The profile tools must be exact tool names')
-    if set(tools) & {'umeko_desktop', 'pi', 'pi_commands'}:
+    if set(tools) & {'umeko_desktop', 'super_agent', 'pi', 'pi_commands'}:
         raise ValueError('Desktop administration tools cannot be enabled in plugin session profiles')
     mode = profile.get('permissionMode', 'ask')
     if mode not in ('ask', 'auto'):

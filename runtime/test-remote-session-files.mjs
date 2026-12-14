@@ -247,6 +247,14 @@ test("image_gen in a remote session writes to the server with unique names and s
   assert.equal(items[0].source, "remote");
   assert.equal(items[0].kind, "image");
   assert.deepEqual(await readdir(f.mirror), [], "nothing is written into the local mirror");
+  assert.ok(Number.isInteger(summary.seed), "the seed is reported like in a local session");
+
+  // An explicit seed is kept for the session once the server files are written.
+  const sessionManager = { getSessionId: () => "remote-session", getBranch: () => entries.map(([customType, data]) => ({ customType, data })) };
+  const seeded = await tools.find(tool => tool.name === "image_gen").execute("call-seed", { prompt: "plum", seed: 1234 },
+    undefined, () => {}, { cwd: f.mirror, sessionManager });
+  assert.equal(JSON.parse(seeded.content[0].text).seed, 1234);
+  assert.deepEqual(entries.filter(([type]) => type === "umeko-image-seed").at(-1)[1], { sessionId: "remote-session", seed: 1234, explicit: true });
 
   // Cowork artifacts go to <project>/<folder>/output on the server.
   config.cowork = { artifactFolder: "job-1" };

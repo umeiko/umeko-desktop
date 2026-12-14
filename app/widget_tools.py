@@ -127,7 +127,7 @@ class WidgetTools:
         run = bus.im_channel.active.get(record.key) if record else None
         group_runs = getattr(getattr(bus, 'group_chat', None), 'active', ())
         private = not run and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
-                                              or getattr(record, 'bus_task', None)))
+                                              or getattr(record, 'agent_task_id', None)))
         sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         tools = []
         for tool in self.catalog():
