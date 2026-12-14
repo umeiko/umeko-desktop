@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {coordinatorToolGate,coordinatorExtension} from '../runtime/umeko-control.mjs';
 import {createCoordinatorSkills,coordinatorSkillCatalog,coordinatorSkillPaths} from '../runtime/coordinator-skills.mjs';
@@ -41,13 +39,15 @@ test('coordinator Skill reader cannot expose workspace files, disabled Skills, o
   assert.equal((await disabled[0].execute('disabled',{path:join(folder,'SKILL.md')})).isError,true);
   assert.equal(coordinatorToolGate({toolName:'read'},{skillReader:true}),undefined);
   assert.equal(coordinatorToolGate({toolName:'bash'},{skillReader:true}).block,true);
-  assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation:'agent_bus.create'}},{skillReader:true}).block,true);
+  assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation:'super_agent'}},{skillReader:true}).block,true);
  } finally {rmSync(root,{recursive:true,force:true});}
 });
-test('coordinator gate only admits the bridge and safe discovery calls',()=>{
- for(const operation of ['agent_bus.overview','agent_bus.dispatch','agent_bus.requests','agent_bus.reply','agent_bus.connections','agent_bus.set_connection','help','models.list'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}),undefined);
- for(const operation of ['agent_bus.create','agent_bus.creation_status','batch','sessions.send','widgets.call','appearance.fontScale','providers.save','jobs.get'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}).block,true);
- for(const toolName of ['bash','write','read','codemode','tool_search','run_pi_command','subagent'])assert.equal(coordinatorToolGate({toolName,input:{operation:'agent_bus.overview'}}).block,true);
+test('coordinator gate admits direct conversation and safe discovery calls',()=>{
+ for(const action of ['list','chat','requests','reply','set_model'])assert.equal(coordinatorToolGate({toolName:'super_agent',input:{action}}),undefined);
+ for(const action of ['create','delete'])assert.equal(coordinatorToolGate({toolName:'super_agent',input:{action}}).block,true);
+ for(const operation of ['help','models.list'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}),undefined);
+ for(const operation of ['super_agent','batch','sessions.send','widgets.call','appearance.fontScale','providers.save','jobs.get'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}).block,true);
+ for(const toolName of ['bash','write','read','codemode','tool_search','run_pi_command','subagent'])assert.equal(coordinatorToolGate({toolName,input:{operation:'list'}}).block,true);
 });
 test('the mandatory extension installs a pre-execution gate',()=>{
  const hooks=[];coordinatorExtension({on:(name,fn)=>hooks.push([name,fn])});assert.equal(hooks.length,1);assert.equal(hooks[0][0],'tool_call');assert.equal(hooks[0][1]({toolName:'bash'}).block,true);
@@ -64,7 +64,7 @@ test('native tools are opt-in per coordinator and cannot enable management or pr
  const options={nativeTools:[...CORE_TOOLS,'subagent','send_to_user','reminder','run_pi_command']};
  for(const toolName of ['subagent','codemode','tool_search','run_pi_command','send_to_user','reminder'])
   assert.equal(coordinatorToolGate({toolName},options)?.block,true);
- assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation:'agent_bus.create'}},options)?.block,true);
+ assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation:'super_agent'}},options)?.block,true);
  const registered=[];
  createCoordinatorSkills({globalCoordinator:true,coordinatorTools:['read']}).extension({registerTool:t=>registered.push(t)});
  assert.equal(registered.length,0,'An enabled native reader must retain Pi file/image behavior');
@@ -73,21 +73,25 @@ test('native tools are opt-in per coordinator and cannot enable management or pr
  assert.deepEqual(restricted.map(t=>t.name),['read'],'Other tools do not broaden the Skill reader');
 });
 
-test('bus project search joins native Windows paths with saved project names',()=>{
- const qml=readFileSync(new URL('../umeko-plugins/global-agents/qml/Main.qml',import.meta.url),'utf8');
- const code=qml.slice(qml.indexOf('function bridgeTree('),qml.indexOf('function toggleProject('));
- const context=vm.createContext({Qt:{platform:{os:'windows'}}});
- vm.runInContext(code,context);
- const projects=[{path:'C:/Work/Project/',name:'Named acceptance project'}];
- const targets=[{id:'session:one',kind:'session',workspace:'c:\\Work\\Project',title:'First'},{id:'session:two',kind:'session',workspace:'C:/WORK/PROJECT',title:'Second'}];
- const rows=context.bridgeTree(projects,targets,'Named acceptance',{});
- assert.equal(rows.length,3);assert.equal(rows[0].title,'Named acceptance project');
- assert.equal(rows[0].key,'c:/work/project');assert.equal(rows[0].count,2);
- assert.deepEqual(Array.from(rows.slice(1),row=>row.id),['session:one','session:two']);
- assert.equal(context.bridgeTree(projects,targets,'',{'c:/work/project':true}).length,1);
- context.Qt.platform.os='linux';
- const sensitive=context.bridgeTree([{path:'/Work',name:'Upper'}],[{id:'a',kind:'session',workspace:'/Work'},{id:'b',kind:'session',workspace:'/work'}],'',{});
- assert.equal(sensitive.filter(row=>row.kind==='project').length,2);
+test('super_agent is a standalone tool for both roles, including direct ordinary lifecycle calls', async()=>{
+ const {createUmekoControl}=await import('../runtime/umeko-control.mjs');
+ for(const globalCoordinator of [false,true]){
+  const tools={}, events=[];
+  const control=createUmekoControl({emit:e=>events.push(e)});
+  control.extension({registerCommand(){},registerTool:tool=>tools[tool.name]=tool}, {globalCoordinator});
+  const direct=tools.super_agent;
+  assert.equal(direct.exposure,'direct');
+  for(const action of ['create','delete']) assert.equal(direct.parameters.properties.action.enum.includes(action),!globalCoordinator);
+  const request=direct.execute('test',{action:'list'});
+  assert.equal(events[0].operation,'super_agent');
+  assert.deepEqual(events[0].arguments,{action:'list'});
+  control.response({id:events[0].id,result:{ok:true,targets:[]}});
+  assert.equal((await request).isError,false);
+  const item={operation:'super_agent', arguments:{action:'list'}};
+  for(const command of [item,{operation:'batch',arguments:{operations:[item]}}])
+    assert.equal((await tools.umeko_desktop.execute('test',command)).isError,true);
+  assert.equal(events.length,1);
+ }
 });
 
 // Dedicated speech must remain separate from the public coordinator management API.

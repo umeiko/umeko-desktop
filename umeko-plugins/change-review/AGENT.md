@@ -1,13 +1,10 @@
 # 本轮变更审查与代码检查点 Widget
 
-默认停用，按用户意愿通过 widgets.enable 开启。宿主自动在主 Agent loop 开始和结束时驱动采集，无需调用 begin/finish；这些方法不是 Agent API。不要自行执行 git init/add/commit 来协助此 Widget。
+内置，默认启用。用户可在插件管理中关闭。宿主自动在主 Agent loop 开始和结束时驱动采集，无需调用 begin/finish；这些方法不是 Agent API。不要自行执行 git init/add/commit 来协助此 Widget。
 
-`widgets.config` 的 `config` 对象支持：
-- `autoOpen:boolean`（缺省 true）：完成时是否自动展开面板。
-- `checkpoints:boolean`（缺省 false）：是否持久保存每轮检查点。临时审查与该开关无关，仍只保留最近一轮。
-- `maxCheckpoints:integer`（缺省 20）与 `maxCheckpointMB:integer`（缺省 512）：本机保留上限。
+本地会话有文件变更时自动保存检查点，按会话和工作目录隔离。重启后可查看，未完成的记录不可恢复。侧栏由用户手动打开。远程工作区和旧版明确设置 `checkpoints: false` 的会话使用临时审查，退出或停用后清理。旧版 `autoOpen` 已停用。不要代替用户更改历史保存偏好。
 
-配置立即生效且保留当前基线与结果。持久检查点按会话和工作目录归属，重启后仍可读；中断记录不可切换。
+`maxCheckpoints`（默认 20）和 `maxCheckpointMB`（默认 512）为本机保留目标。自动检查点仅保存变更文件的前后版本，恢复只处理当前会话所记录的变更路径。
 
 - status({offset?:integer}) 返回当前聊天最近一轮的 entries、total、hasMore、active、reason、limited、error，列表每页 200 项。
 - diff({path:string}) 返回最近一轮某个文件的有界只读 unified diff 和 truncated。

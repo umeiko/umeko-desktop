@@ -287,7 +287,7 @@ class WidgetHost(QObject):
             return identifier
         if request['operation'] in ('scheduledTasks.trigger', 'scheduledTasks.status') and identifier == 'scheduled-tasks' and self.m.entries[identifier].get('builtin') and self.m.application(identifier):
             # This built-in service revalidates the captured persistent source
-            # and Agent Bus relation, independently of the displayed chat.
+            # and global agent identity, independently of the displayed chat.
             return identifier
         if request['operation'] in WORKSPACE_OPERATIONS and self.m.application(identifier):
             session = request['session']

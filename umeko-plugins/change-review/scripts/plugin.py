@@ -4,8 +4,8 @@ import json
 import uuid
 
 from umeko_plugin_sdk import Plugin, PluginError
-from .restoration import execute_restore, public_plan, restore_diff, restore_plan, same
-from .snapshots import Snapshot, SnapshotError, remove_snapshot
+from .restoration import execute_restore, public_plan, restore_diff, restore_plan, same, read_record
+from .snapshots import Snapshot, SnapshotError, TurnSnapshot, remove_snapshot
 from .remote_snapshots import RemoteSnapshot
 
 
@@ -13,6 +13,7 @@ class ChangeReview(Plugin):
     def __init__(self, context):
         super().__init__(context)
         self.active = {}
+        self.temporary = OrderedDict()
         self.latest = None
         self.history = {}
         self.loaded = OrderedDict()
@@ -55,7 +56,7 @@ class ChangeReview(Plugin):
     @staticmethod
     def summary(data, folder):
         entries = data.get('entries', [])
-        return {key: data.get(key) for key in ('id', 'token', 'sessionId', 'workspace', 'loopId', 'title', 'reason', 'kind', 'state', 'started', 'ended', 'limited')} | {
+        return {key: data.get(key) for key in ('id', 'token', 'sessionId', 'workspace', 'loopId', 'messageTime', 'title', 'reason', 'kind', 'state', 'started', 'ended', 'limited')} | {
             'checkpointId': data['id'], 'folder': str(folder), 'entries': entries,
             'total': len(entries), 'added': sum(max(0, row.get('added', 0)) for row in entries),
             'removed': sum(max(0, row.get('removed', 0)) for row in entries),
@@ -66,7 +67,7 @@ class ChangeReview(Plugin):
         return (self.target()['id'] or key[0]) + '|' + key[1]
 
     def ordered(self, key):
-        return sorted([item for item in self.history.values() if self.owns(item, key) and item['kind'] != 'recovery'],
+        return sorted([item for item in self.history.values() if self.owns(item, key) and item['kind'] != 'recovery' and item['state'] == 'complete'],
                       key=lambda item: (item['kind'] != 'origin', item.get('started') or item.get('ended') or 0, item['checkpointId']))
 
     def current_id(self, key):
@@ -89,16 +90,14 @@ class ChangeReview(Plugin):
         index = next((index for index, item in enumerate(rows) if item['checkpointId'] == identifier), -1)
         return rows[index + 1:] if index >= 0 else []
 
-    def ensure_origin(self, key, source=None):
-        existing = next((item for item in self.ordered(key) if item['kind'] == 'origin'), None)
-        if existing:
-            return existing['checkpointId']
-        rows = self.ordered(key)
-        if source is None and not rows:
-            return ''
+    def ensure_origin(self, key, source):
+        # Create the initial checkpoint only for a first edit. An origin
+        # evicted by retention must not be recreated on every history read.
+        if self.ordered(key):
+            return
+        origin = self.new_item(key, '初始状态', 'origin')
         try:
-            snapshot = source['snapshot'] if source is not None else self.snapshot_for(rows[0]['checkpointId'], key)
-            origin = self.new_item(key, '初始状态', 'origin')
+            snapshot = source['snapshot']
             origin['loopId'], origin['reason'], origin['active'] = '', 'origin', False
             origin['snapshot'] = Snapshot(key[1], self.context.state_dir, self.context.cancelled, prefix='checkpoint-')
             origin['snapshot'].run(['fetch', str(snapshot.repo), 'refs/review/base:refs/review/base'], private=True)
@@ -112,19 +111,42 @@ class ChangeReview(Plugin):
             origin['snapshot'].close(remove=False)
             return origin['checkpointId']
         except (SnapshotError, OSError, ValueError):
+            if origin.get('snapshot'):
+                origin['snapshot'].close()
             return ''
 
-    @staticmethod
-    def different_files(left, right):
-        return any(not same(left.get(path), right.get(path)) for path in left.keys() | right.keys())
+    def version_files(self, identifier, key):
+        # A file first edited after the requested version belongs in its
+        # pre-edit state. Otherwise use its last edit through that version.
+        # Only recorded paths participate, even with older full snapshots.
+        files, sources, known = {}, {}, {}
+        past_target = False
+        for row in self.ordered(key):
+            if row['entries']:
+                turn = self.snapshot_for(row['checkpointId'], key)
+                for entry in row['entries']:
+                    path = entry['path']
+                    before = turn.base['files'].get(path)
+                    after = turn.end['files'].get(path)
+                    if entry.get('omitted'):
+                        before = after = {'omitted': True}
+                    known.setdefault(path, []).extend((before, after))
+                    if not past_target or path not in files:
+                        files[path] = before if past_target else after
+                        sources[path] = turn
+            if row['checkpointId'] == identifier:
+                past_target = True
+        if not past_target:
+            raise PluginError('检查点尚未完成，不能恢复')
+        return files, sources, known
 
-    def diverged(self, key, after_files=None):
+    def diverged(self, key):
         identifier = self.current_id(key)
         if not identifier:
             return False
         snapshot = self.snapshot_for(identifier, key)
-        files = after_files if after_files is not None else snapshot.capture()['files']
-        return self.different_files(snapshot.end['files'], files)
+        files, _, _ = self.version_files(identifier, key)
+        return any(not same(read_record(snapshot, path), record) for path, record in files.items())
 
     def delete_checkpoint(self, identifier):
         item = self.history.pop(identifier, None)
@@ -135,8 +157,10 @@ class ChangeReview(Plugin):
             snapshot.close(remove=False)
         if self.latest and self.latest[1].get('checkpointId') == identifier:
             self.latest = None
-        self.restore_plans.pop(identifier, None)
+        self.restore_plans.clear()
         remove_snapshot(item['folder'])
+        if identifier not in self.current.values():
+            return
         for identity, current in list(self.current.items()):
             if current == identifier:
                 self.current.pop(identity)
@@ -144,9 +168,9 @@ class ChangeReview(Plugin):
         temporary.write_text(json.dumps({'version': 1, 'versions': self.current}, ensure_ascii=False), encoding='utf-8')
         temporary.replace(self.context.state_dir / 'current.json')
 
-    def truncate_future(self, key, after_files=None):
+    def truncate_future(self, key):
         future = self.future(key)
-        if not future or not self.diverged(key, after_files):
+        if not future:
             return 0
         for item in future:
             self.delete_checkpoint(item['checkpointId'])
@@ -156,7 +180,7 @@ class ChangeReview(Plugin):
     def save_item(self, item, state):
         item['state'] = state
         snapshot = item['snapshot']
-        metadata = {key: item.get(key) for key in ('checkpointId', 'title', 'reason', 'kind', 'loopId', 'state')}
+        metadata = {key: item.get(key) for key in ('checkpointId', 'title', 'reason', 'kind', 'loopId', 'messageTime', 'state')}
         metadata.update(id=item['checkpointId'], token=item['token'], sessionId=item['sessionId'],
                         workspace=item['workspace'], pinned=item.get('pinned', False), error=item.get('error', ''))
         metadata.pop('checkpointId', None)
@@ -181,14 +205,68 @@ class ChangeReview(Plugin):
 
     def clear_latest(self):
         if self.latest:
-            self.dispose(self.latest[1])
+            item = self.latest[1]
+            if self.temporary.get(item['loopId']) is not item:
+                self.dispose(item)
             self.latest = None
 
-    def item(self, key):
-        return self.active.get(key) or (self.latest[1] if self.latest and self.latest[0] == key else None)
+    def remember_turn(self, key, item):
+        self.latest = (key, item)
+        if item['checkpointId']:
+            return
+        if not item['entries']:
+            self.dispose(item)
+            return
+        previous = self.temporary.pop(item['loopId'], None)
+        self.dispose(previous)
+        self.temporary[item['loopId']] = item
+        # Account for both sides, including incompressible binary blobs.
+        budget = 128 * 1024 * 1024
+        for index, turn in enumerate(reversed(list(self.temporary.values()))):
+            snapshot = turn['snapshot']
+            if isinstance(snapshot, TurnSnapshot):
+                budget -= sum(row['size'] for side in (snapshot.base, snapshot.end)
+                              for row in side['files'].values() if not row.get('omitted'))
+            if index and (index >= 20 or budget < 0):
+                self.dispose(self.temporary.pop(turn['loopId']))
 
-    def changed(self):
-        self.context.publish('review.changed', {})
+    def item(self, key):
+        if key in self.active:
+            return self.active[key]
+        if self.latest and self.latest[0] == key and self.latest[1]['kind'] != 'recovery':
+            return self.latest[1]
+        rows = self.turns(key) + [row for row in self.ordered(key) if row['kind'] == 'agent']
+        return max(rows, key=lambda row: row.get('ended') or row.get('started') or 0, default=None)
+
+    def turns(self, key):
+        return [row for row in self.temporary.values() if self.owns(row, key)]
+
+    def cards(self, key):
+        # No diff content crosses into the chat model. Bound the reply even
+        # with 200 checkpoints, thousands of files or unusually long paths.
+        turns = self.turns(key) + [row for row in self.ordered(key) if row['state'] == 'complete']
+        cards = {}
+        budget = 192 * 1024
+        for row in sorted(turns, key=lambda r: r.get('ended') or 0, reverse=True):
+            entries, stamp = row['entries'], row.get('messageTime')
+            if not entries or not stamp or str(stamp) in cards:
+                continue
+            preview = []
+            for entry in entries[:8]:
+                cost = len(json.dumps(entry))
+                if cost > budget:
+                    break
+                budget -= cost
+                preview.append(entry)
+            cards[str(stamp)] = {'loopId': row['loopId'], 'checkpointId': row['checkpointId'],
+                'total': len(entries), 'limited': bool(row.get('limited')),
+                'added': sum(max(0, e['added']) for e in entries),
+                'removed': sum(max(0, e['removed']) for e in entries),
+                'counted': any(e['added'] >= 0 for e in entries), 'entries': preview}
+        return cards
+
+    def changed(self, active=False):
+        self.context.publish('review.changed', {'active': active})
 
     def capture_error(self, item, error):
         item['error'] = str(error)[:500]
@@ -208,7 +286,12 @@ class ChangeReview(Plugin):
         self.dispose(item)
 
     def persistent(self):
-        return self.context.config.get('checkpoints') is True
+        # Respect a saved opt-out. Remote reviews live on the remote host
+        # and cannot be restored using a local Git object directory.
+        source = self.context.request_session or self.context.session
+        remote = source.get('remoteWorkspace')
+        return (self.context.config.get('checkpoints') is not False
+                and not (isinstance(remote, dict) and remote.get('environment')))
 
     def new_item(self, key, title='', kind='agent'):
         target = self.target()
@@ -235,15 +318,7 @@ class ChangeReview(Plugin):
 
     def plan_for(self, identifier, key):
         snapshot = self.snapshot_for(identifier, key)
-        current = self.snapshot_for(self.current_id(key) or identifier, key)
-        states = []
-        for item in self.history.values():
-            if item['state'] != 'complete' or str(Path(item['workspace']).resolve()) != key[1]:
-                continue
-            other = Snapshot.load(key[1], item['folder'], self.context.cancelled)
-            if other.end:
-                states.append(other.end['files'])
-        return restore_plan(snapshot, states, current)
+        return restore_plan(snapshot, *self.version_files(identifier, key))
 
     def selected(self, arguments, key):
         identifier = arguments.get('checkpointId', '')
@@ -252,20 +327,26 @@ class ChangeReview(Plugin):
             if not item or not self.owns(item, key):
                 raise PluginError('检查点不存在或不属于当前会话')
             return item
+        if arguments.get('loopId'):
+            for row in self.ordered(key):
+                if row['loopId'] == arguments['loopId']:
+                    return row
+            turn = self.temporary.get(arguments['loopId'])
+            if turn and self.owns(turn, key):
+                return turn
         return self.item(key)
 
     def _make_snapshot(self, key, prefix):
         source = self.context.request_session or self.context.session
         if isinstance(source.get('remoteWorkspace'), dict) and source['remoteWorkspace'].get('environment'):
             return RemoteSnapshot(self.context, source, self.context.state_dir, self.context.cancelled, prefix=prefix)
-        return Snapshot(key[1], self.context.state_dir, self.context.cancelled, prefix=prefix)
+        return TurnSnapshot(key[1], self.context.state_dir, self.context.cancelled, prefix=prefix)
 
     def handle(self, method, arguments):
         key = self.key()
         if method == 'begin':
             self.notice = ''
-            self.truncate_future(key)
-            self.clear_latest()
+            self.restore_plans.clear()
             previous = self.active.pop(key, None)
             self.dispose(previous, interrupted=True)
             if len(self.active) >= 8:
@@ -276,12 +357,11 @@ class ChangeReview(Plugin):
             try:
                 item['snapshot'] = self._make_snapshot(key, prefix='checkpoint-' if item['checkpointId'] else 'review-')
                 item['snapshot'].begin()
-                if item['checkpointId'] and not isinstance(item['snapshot'], RemoteSnapshot):
-                    self.ensure_origin(key, item)
+                if item['checkpointId']:
                     self.save_item(item, 'active')
             except (SnapshotError, OSError, ValueError, TimeoutError, PluginError) as error:
                 self.capture_error(item, error)
-            self.changed()
+            self.changed(active=True)
             return {'captured': not bool(item['error']), 'error': item['error'], 'checkpointId': item['checkpointId']}
 
         if method == 'finish':
@@ -292,6 +372,7 @@ class ChangeReview(Plugin):
             self.clear_latest()
             item['active'] = False
             item['reason'] = arguments.get('reason', 'completed')
+            item['messageTime'] = arguments.get('messageTime')
             item['sessionId'] = self.target()['id'] or item['sessionId']
             if arguments.get('title'):
                 item['title'] = str(arguments['title']).strip()[:80] or item['title']
@@ -303,19 +384,21 @@ class ChangeReview(Plugin):
                         item['checkpointId'] = ''
                         item['snapshot'] = None
                     elif item['checkpointId']:
-                        if not isinstance(item['snapshot'], RemoteSnapshot):
-                            self.truncate_future(key, item['snapshot'].end['files'])
+                        # An active marker must never count as a future version.
+                        self.history.pop(item['checkpointId'], None)
+                        self.truncate_future(key)
+                        self.ensure_origin(key, item)
                         self.save_item(item, 'complete')
                         self.set_current(key, item['checkpointId'])
                         self.retention()
                 except (SnapshotError, OSError, ValueError, TimeoutError, PluginError) as error:
                     self.capture_error(item, error)
-            self.latest = (key, item)
+            self.remember_turn(key, item)
             self.changed()
-            if self.context.config.get('autoOpen', True):
-                self.context.open_page()
             return {'reviewed': True, 'files': len(item['entries']), 'error': item['error'], 'checkpointId': item['checkpointId']}
 
+        if method == 'cards':
+            return self.cards(key)
         if method == 'timeline':
             return self.timeline(key, arguments)
         if method == 'restorePreview':
@@ -342,15 +425,8 @@ class ChangeReview(Plugin):
         item = self.selected(arguments, key)
         if arguments.get('loopId') and (not item or item['loopId'] != arguments['loopId']):
             raise PluginError('本轮记录已替换')
-        if method == 'refresh':
-            if item and item.get('snapshot') and not item['active'] and not item.get('checkpointId'):
-                try:
-                    item.update(item['snapshot'].finish())
-                    item['error'] = ''
-                except (SnapshotError, OSError, ValueError, TimeoutError) as error:
-                    self.capture_error(item, error)
-            return self.status(item, arguments)
-        if method == 'status':
+        if method in ('refresh', 'status'):
+            # Historical reviews are immutable, including the most recent turn.
             return self.status(item, arguments)
         if method == 'tree':
             return self.tree(item, arguments)
@@ -358,7 +434,9 @@ class ChangeReview(Plugin):
             if not item or item['active'] or item.get('state') == 'error' or (item.get('error') and not item.get('entries')):
                 raise PluginError('本轮差异尚不可用')
             try:
-                snapshot = self.snapshot_for(arguments['checkpointId'], key) if arguments.get('checkpointId') else item.get('snapshot')
+                snapshot = item.get('snapshot')
+                if not snapshot and item.get('checkpointId'):
+                    snapshot = self.snapshot_for(item['checkpointId'], key)
                 if not snapshot:
                     raise PluginError('本轮差异尚不可用')
                 return snapshot.diff(arguments.get('path', ''))
@@ -378,15 +456,17 @@ class ChangeReview(Plugin):
         raise PluginError('未知审查操作')
 
     def timeline(self, key, args):
-        self.ensure_origin(key)
         kind = args.get('kind', 'all')
         rows = [item for item in self.history.values() if self.owns(item, key) and item['kind'] != 'recovery' and (kind == 'all' or item['kind'] == kind)]
         for item in self.active.values():
-            if item['checkpointId'] and self.owns(item, key) and kind in ('all', 'agent'):
-                rows.append(self.summary({**item, 'state': 'active', 'base': item['snapshot'].base if item.get('snapshot') else None,
+            if item['checkpointId'] and item['checkpointId'] not in self.history and self.owns(item, key) and kind in ('all', 'agent'):
+                rows.append(self.summary({**item, 'id': item['checkpointId'], 'state': 'active', 'base': item['snapshot'].base if item.get('snapshot') else None,
                     'end': None}, item['snapshot'].folder if item.get('snapshot') else Path('')))
         unique = {item['checkpointId']: item for item in rows}
-        rows = sorted(unique.values(), key=lambda item: (item['kind'] == 'origin', -(item.get('ended') or item.get('started') or 0), item['checkpointId']))
+        rows = list(unique.values())
+        if kind in ('all', 'agent'):
+            rows.extend(self.summary({**item, 'id': '', 'state': 'complete'}, '') for item in self.turns(key))
+        rows = sorted(rows, key=lambda item: (item['kind'] == 'origin', -(item.get('ended') or item.get('started') or 0), item['checkpointId']))
         current = self.current_id(key)
         future = self.future(key)
         try:
@@ -396,7 +476,7 @@ class ChangeReview(Plugin):
         offset = max(0, min(100000, int(args.get('offset', 0))))
         size = max(1, min(100, int(args.get('limit', 50))))
         page = [{**{k: v for k, v in item.items() if k not in ('entries', 'folder', 'token', 'sessionId', 'workspace')},
-                 'current': item['checkpointId'] == current} for item in rows[offset:offset + size]]
+                 'current': bool(current and item['checkpointId'] == current)} for item in rows[offset:offset + size]]
         return {'entries': page, 'total': len(rows), 'offset': offset, 'hasMore': offset + len(page) < len(rows),
                 'checkpoints': self.persistent(), 'currentId': current, 'futureCount': len(future),
                 'diverged': diverged, 'notice': self.notice}
@@ -421,6 +501,8 @@ class ChangeReview(Plugin):
         recovery['reason'] = 'restore'
         recovery['active'] = False
         recovery['snapshot'] = Snapshot(key[1], self.context.state_dir, self.context.cancelled, prefix='checkpoint-')
+        recovery['snapshot'].include_paths = {row['path'] for row in plan['entries']
+                                               if row['action'] in ('create', 'restore', 'delete')}
         try:
             recovery['snapshot'].begin()
             self.save_item(recovery, 'active')
@@ -442,7 +524,8 @@ class ChangeReview(Plugin):
             recovery.update(entries=recovery['snapshot'].entries, limited=recovery['snapshot'].limited,
                             started=recovery['snapshot'].started, ended=recovery['snapshot'].ended)
             self.latest = (key, recovery)
-            self.restore_plans.pop(identifier, None)
+            self.restore_plans.clear()
+            self.retention()
             self.changed()
             return result
         finally:
@@ -452,7 +535,7 @@ class ChangeReview(Plugin):
 
     def edit_history(self, key, method, args):
         if method == 'cleanup':
-            self.retention(force=True)
+            self.retention()
             self.changed()
             return {'done': True}
         identifier = args.get('checkpointId', '')
@@ -481,27 +564,31 @@ class ChangeReview(Plugin):
         self.changed()
         return {'done': True}
 
-    def retention(self, force=False):
+    def retention(self):
         limit = max(1, min(200, int(self.context.config.get('maxCheckpoints', 20))))
         capacity = max(16, min(4096, int(self.context.config.get('maxCheckpointMB', 512)))) * 1024 * 1024
-        rows = sorted(self.history.values(), key=lambda item: item.get('ended') or item.get('started') or 0)
-        protected = {item['checkpointId'] for item in self.active.values()} | set(self.current.values())
+        rows = sorted(self.history.values(), key=lambda row: row.get('ended') or row.get('started') or 0)
+        protected = {item['checkpointId'] for item in self.active.values()}
+        # Protect this chat while trimming. Protecting every past chat's tip
+        # indefinitely would make automatic checkpoints grow without bound.
+        protected.add(self.current_id(self.key()))
         if self.latest:
             protected.add(self.latest[1].get('checkpointId'))
-        def folder_size(item):
+        sizes = {}
+        for item in rows:
             try:
-                return sum(path.stat().st_size for path in Path(item['folder']).rglob('*') if path.is_file())
+                sizes[item['checkpointId']] = sum(path.stat().st_size for path in Path(item['folder']).rglob('*') if path.is_file())
             except OSError:
-                return 0
-        while len(self.history) > limit or sum(folder_size(item) for item in self.history.values()) > capacity:
-            candidates = [item for item in rows if item['checkpointId'] in self.history and not item['pinned'] and item['checkpointId'] not in protected]
-            if not candidates:
+                sizes[item['checkpointId']] = 0
+        total = sum(sizes.values())
+        for item in rows:
+            if len(self.history) <= limit and total <= capacity:
                 break
-            item = candidates[0]
-            self.delete_checkpoint(item['checkpointId'])
-            rows = rows[1:]
-            if not force and len(self.history) <= limit:
+            identifier = item['checkpointId']
+            if item['pinned'] or identifier in protected:
                 continue
+            total -= sizes[identifier]
+            self.delete_checkpoint(identifier)
 
     @staticmethod
     def page(rows, offset):
@@ -521,7 +608,7 @@ class ChangeReview(Plugin):
                     'error': '', 'limited': False, 'reason': '', 'loopId': ''}
         offset = max(0, min(4000, int(args.get('offset', 0))))
         page = self.page(item['entries'], offset)
-        return {**{k: v for k, v in item.items() if k not in ('snapshot', 'entries')},
+        return {**{k: v for k, v in item.items() if k not in ('snapshot', 'entries', 'folder', 'token', 'sessionId', 'workspace')},
                 'entries': page, 'total': len(item['entries']), 'offset': offset,
                 'addedTotal': sum(max(0, row.get('added', 0)) for row in item['entries']),
                 'removedTotal': sum(max(0, row.get('removed', 0)) for row in item['entries']),
@@ -556,6 +643,9 @@ class ChangeReview(Plugin):
             self.dispose(item, interrupted=True)
         self.active.clear()
         self.clear_latest()
+        for item in self.temporary.values():
+            self.dispose(item)
+        self.temporary.clear()
         for snapshot in self.loaded.values():
             snapshot.close(remove=False)
         self.loaded.clear()

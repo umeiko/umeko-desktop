@@ -33,11 +33,11 @@ class Fixture:
             return Completion(tool_calls=[{'id':'direct-timer-in-test','name':'scheduled_task',
                 'arguments':{'action':'create','name':'Native tool test','message':'Verification',
                              'enabled':False,'schedule':{'frequency':'once','delay_value':5,'delay_unit':'minutes'}}}])
-        request = re.search(r'requestId=([a-f0-9]{32})', content)
-        if request and 'Agent Bus sender' in content:
-            return Completion(tool_calls=[{'id': 'timer-reply-' + request[1], 'name': 'umeko_desktop',
-                'arguments': {'operation': 'agent_bus.reply', 'arguments': {'requestId': request[1],
-                    'status': 'completed', 'result': 'Timer received by the real global Agent.'}}}])
+        request = re.search(r'requestId="([a-f0-9]{32})', content)
+        if request and 'Incoming message from' in content:
+            return Completion(tool_calls=[{'id': 'timer-reply-' + request[1], 'name': 'super_agent',
+                'arguments': {'action': 'reply', 'requestId': request[1],
+                    'status': 'completed', 'result': 'Timer received by the real Super Agent.'}}])
         return Completion("【演示】任务已完成。" if language == "zh" else "[Demo] Task completed.")
 
 def until(test, label, attempts=400):
@@ -106,9 +106,8 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
     before = (foreground.draft, list(foreground.attachments))
     manager = backend.desktopPlugins
     bus = manager.global_agents
-    connected = bus.handle('create', {'name': '演示 · 整理助手', 'model': 'umeko-default', 'instructions': 'Reply to every Agent Bus request explicitly.'})['id']
-    unconnected = bus.handle('create', {'name': '演示 · 未关联助手', 'model': 'umeko-default'})['id']
-    bus.handle('setBridge', {'id': 'session:' + foreground.key, 'agentId': connected, 'enabled': True})
+    connected = bus.handle('create', {'name': '演示 · 整理助手', 'model': 'umeko-default', 'instructions': 'Reply to every super_agent request explicitly.'})['id']
+    second_agent = bus.handle('create', {'name': '演示 · 第二位助手', 'model': 'umeko-default'})['id']
     try:
         assert manager.enabled('scheduled-tasks')
         menu = find('desktopPluginSessionMenu')
@@ -130,7 +129,8 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
             find('scheduledTaskName').setProperty('text', name)
             find('scheduledTaskPrompt').setProperty('text', '【演示】请整理任务摘要。' if language == 'zh' else '[Demo] Summarize this task.')
             find('scheduledTaskFrequency').setProperty('currentIndex', frequency)
-            find('scheduledTaskTarget').setProperty('currentIndex', target)
+            index = next(i for i, row in enumerate(values('targets')) if row['id'] == ('agent:' + connected if target else 'main'))
+            find('scheduledTaskTarget').setProperty('currentIndex', index)
             if frequency == 0:
                 find('scheduledTaskDate').setProperty('text', due.strftime('%Y-%m-%d'))
                 find('scheduledTaskTime').setProperty('text', due.strftime('%H:%M:%S'))
@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
 
         due = datetime.now(timezone.utc) + timedelta(seconds=24)
         names = (['【演示】项目摘要', '【演示】委派整理助手', '【演示】每隔 0.25 分钟检查']
-                 if language == 'zh' else ['[Demo] Project digest', '[Demo] Delegate to global Agent', '[Demo] Every 0.25 minutes'])
+                 if language == 'zh' else ['[Demo] Project digest', '[Demo] Delegate to Super Agent', '[Demo] Every 0.25 minutes'])
         tasks = []
         colors = {}
         for name, frequency, enabled, target in zip(names, (0, 0, 1), (True, True, False), (0, 1, 0)):
@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         sessions = [run['session_id'] for run in primary_runs + linked_runs]
         assert sessions[0] == sessions[1] == foreground.id and sessions[2]
         assert any(row['target'] == 'agent:' + connected for row in bus.requests.values())
-        assert unconnected not in {row['id'].removeprefix('agent:') for row in values('targets')}
+        assert second_agent in {row['id'].removeprefix('agent:') for row in values('targets')}
         click('scheduledNewOrBack')
         until(lambda: not panel.property('pending'), 'List did not refresh')
 
@@ -246,7 +246,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
 
         # The direct tool routes by its actual caller and returns completed Widget results.
         allowed_targets = agent('targets')['result']['targets']
-        assert {row['id'] for row in allowed_targets} == {'main', 'agent:' + connected}
+        assert {row['id'] for row in allowed_targets} == {'main', *('agent:' + key for key in bus.agents)}
         extra = []
         for unit in ('hours', 'days'):
             reply = agent('create', {'name':'Agent-created ' + unit, 'message':'Demo interval', 'enabled':False,
@@ -265,19 +265,6 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         assert len(agent('list', caller=other)['result']['tasks']) == 1
         assert not agent('delete', {'task_id':extra[0]}, caller=other)['ok']
         for key in extra:assert agent('delete', {'task_id':key})['ok']
-
-        # A previously valid target is checked again when the timer fires.
-        later = datetime.now(timezone.utc) + timedelta(seconds=4)
-        revoked = agent('create', {'name':'Disconnected test', 'message':'Must not reach the unlinked Agent',
-            'target':'agent:' + connected, 'schedule':{'frequency':'once','first_date':later.strftime('%Y-%m-%d'),
-                'local_time':later.strftime('%H:%M:%S'),'zone':'UTC'}})
-        assert revoked['ok'], revoked
-        bus.handle('setBridge', {'id':'session:' + foreground.id,'agentId':connected,'enabled':False})
-        key = revoked['result']['task_id']
-        until(lambda: any(row['state'] == 'failed' for row in agent('history', {'task_id':key})['result']['runs']),
-              'Disconnected target did not record a failure')
-        assert agent('delete', {'task_id':key})['ok']
-        bus.handle('setBridge', {'id':'session:' + foreground.id,'agentId':connected,'enabled':True})
 
         # Immediate model one-shots reuse their expired slot through the real
         # Widget channel, without replacing the manual tasks above.
@@ -331,7 +318,6 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         click('scheduledNewOrBack')
         until(lambda: not panel.property('pending'), 'List not ready')
         removed = bus.handle('create', {'name':'演示 · 可删除目标', 'model':'umeko-default'})['id']
-        bus.handle('setBridge', {'id':'session:' + foreground.id, 'agentId':removed, 'enabled':True})
         result = agent('create', {'name':'【演示】共享本地时间', 'message':'Retain this history after deleting the target',
             'target':'agent:' + removed, 'schedule':{'frequency':'once','first_date':'2030-01-01',
                 'local_time':'04:00:00','zone':'America/Los_Angeles'}})
@@ -473,7 +459,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         result = json.loads(completed_direct_tool()['result'])
         assert result['ok'] and result['result']['task_id'], result
         assert agent('delete', {'task_id':result['result']['task_id']}, caller=native_record)['ok']
-        print(f'{language}: real main/AgentBus delivery; decimal 15s repeat across foreground switch; disconnected target rejected; Widget Agent CRUD/quota/owner boundaries; local time/global cards/orphan history/default enablement; colors and 200% bounds; drafts/attachments preserved')
+        print(f'{language}: real main/super_agent delivery; decimal 15s repeat across foreground switch; all available global targets listed; Widget Agent CRUD/quota/owner boundaries; local time/global cards/orphan history/default enablement; colors and 200% bounds; drafts/attachments preserved')
     finally:
         backend.close()
         app.processEvents()

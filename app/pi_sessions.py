@@ -58,8 +58,8 @@ class SessionState:
     id: str = ""
     file: str = ""
     workspace: str = ""
-    bus_task: str = ""
-    bus_read_only: bool = False
+    agent_task_id: str = ""
+    agent_task_read_only: bool = False
     model: str = ""
     provider: str = ""
     pending_selection: tuple[str, str] | None = None
