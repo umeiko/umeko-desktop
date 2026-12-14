@@ -84,7 +84,26 @@ class ReviewTests(unittest.TestCase):
         marker=self.root/'executed';self.git('config','filter.danger.clean',f'touch {marker}')
         (self.work/'file.txt').write_bytes(b'one\r\n');self.begin();(self.work/'file.txt').write_bytes(b'two\r\n');self.snap.finish()
         self.assertIn('+two',self.snap.diff('file.txt')['text']);self.assertFalse(marker.exists())
-    def test_worker_loop_cancellation_status_and_open_target(self):
+    def test_default_review_only_materializes_changed_files(self):
+        (self.work / 'large.bin').write_bytes(b'x' * (engine.MAX_FILE + 1))
+        (self.work / 'unrelated').write_text('untouched')
+        (self.work / 'old').write_text('old\n')
+        self.snap = engine.TurnSnapshot(self.work, self.state)
+        self.snap.begin()
+        (self.work / 'old').unlink()
+        (self.work / 'new').write_text('one\ntwo\n')
+        (self.work / 'image.bin').write_bytes(b'\x00data')
+        result = self.snap.finish()
+        self.assertTrue(result['limited'])
+        self.assertEqual(set(self.snap.base['files']), {'old'})
+        self.assertEqual(set(self.snap.end['files']), {'new', 'image.bin'})
+        rows = {r['path']: r for r in result['entries']}
+        self.assertEqual((rows['new']['status'], rows['new']['added']), ('A', 2))
+        self.assertEqual(rows['old']['removed'], 1)
+        self.assertTrue(rows['image.bin']['binary'])
+        self.assertIn('+two', self.snap.diff('new')['text'])
+
+    def test_explicit_opt_out_keeps_temporary_turns_immutable_isolated_and_quiet(self):
         m,defaults,_=validate(ROOT/'umeko-plugins/change-review')
         self.assertEqual(m['lifecycle'],'application');self.assertNotIn('git.write',m['permissions'])
         proc=subprocess.Popen([sys.executable,'-B',str(ROOT/'plugin-runtime/worker.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -96,18 +115,23 @@ class ReviewTests(unittest.TestCase):
                 if value.get('type')=='event':events.append(value);continue
                 self.assertTrue(value['ok'],value);return value['result']
         try:
-            call('init','initialize',{'path':str(ROOT/'umeko-plugins/change-review'),'stateDir':str(self.state),'config':defaults,'session':target})
+            call('init','initialize',{'path':str(ROOT/'umeko-plugins/change-review'),'stateDir':str(self.state),'config':{**defaults,'checkpoints':False,'autoOpen':True},'session':target})
             (self.work/'file').write_text('old\n');call('begin','call',{'method':'begin','arguments':{'loopId':'loop-one'},'session':target})
-            (self.work/'file').write_text('new\n');call('finish','call',{'method':'finish','arguments':{'loopId':'loop-one','reason':'cancelled'},'session':target})
+            (self.work/'file').write_text('new\n');call('finish','call',{'method':'finish','arguments':{'loopId':'loop-one','reason':'cancelled','messageTime':123},'session':target})
             status=call('status','call',{'method':'status','arguments':{},'session':target});self.assertEqual(status['reason'],'cancelled');self.assertEqual(status['total'],1)
-            opens=[e for e in events if e.get('event')=='page.open'];self.assertEqual(opens[0]['arguments']['session'],target)
-            other={**target,'token':'other'};self.assertTrue(call('other','call',{'method':'status','arguments':{},'session':other})['empty'])
+            self.assertFalse(any(e.get('event') == 'page.open' for e in events))
+            def review(session, method, **args):
+                return call('query', 'call', {'method':method, 'arguments':args, 'session':session})
+            card=review(target, 'cards')['123']
+            self.assertEqual((card['total'],card['added'],card['removed']), (1,1,1))
+            self.assertEqual(card['entries'][0]['path'], 'file')
+            other={**target,'token':'other','id':'other'};self.assertTrue(call('other','call',{'method':'status','arguments':{},'session':other})['empty'])
             again=call('again','call',{'method':'finish','arguments':{'loopId':'loop-one'},'session':target});self.assertFalse(again['reviewed'])
             original=next(self.state.glob('review-*'))
-            # A new loop in another chat drops the sole completed review.
+            # Background turns must not steal the active conversation’s review.
             call('second-begin','call',{'method':'begin','arguments':{'loopId':'loop-two'},'session':other})
-            self.assertFalse(original.exists())
-            self.assertTrue(call('old-status','call',{'method':'status','arguments':{},'session':target})['empty'])
+            self.assertTrue(original.exists())
+            self.assertEqual(review(target,'status')['loopId'],'loop-one')
             (self.work/'src').mkdir();(self.work/'src'/'中文 file.py').write_text('print(1)\n')
             (self.work/'src'/'nested').mkdir();(self.work/'src'/'nested'/'data.txt').write_text('text\n')
             call('second-finish','call',{'method':'finish','arguments':{'loopId':'loop-two'},'session':other})
@@ -116,8 +140,23 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(tree['entries'][0]['count'],2)
             children=call('tree-src','call',{'method':'tree','arguments':{'path':'src'},'session':other})
             self.assertEqual([row['name'] for row in children['entries']],['nested','中文 file.py'])
-            self.assertTrue(call('old-after-finish','call',{'method':'status','arguments':{},'session':target})['empty'])
-            self.assertEqual(len(list(self.state.glob('review-*'))),1)
+            self.assertEqual(review(target,'status')['loopId'],'loop-one')
+            self.assertEqual(review(other,'cards'),{})
+            self.assertEqual(len(list(self.state.glob('review-*'))),2)
+            review(target,'begin',loopId='three')
+            (self.work/'file').write_text('third\n')
+            review(target,'finish',loopId='three',messageTime=456)
+            review(target,'begin',loopId='empty')
+            review(target,'finish',loopId='empty',messageTime=789)
+            self.assertEqual(set(review(target,'cards')),{'123','456'})
+            self.assertEqual([r['loopId'] for r in review(target,'timeline')['entries']],['three','loop-one'])
+            self.assertIn('-new',review(target,'diff',loopId='three',path='file')['text'])
+            (self.work/'file').write_text('outside\n')
+            review(target,'refresh',loopId='loop-one')
+            diff=review(target,'diff',loopId='loop-one',path='file')['text']
+            self.assertIn('+new',diff)
+            self.assertNotIn('outside',diff)
+            self.assertIn('-old',diff)
 
         finally:
             proc.stdin.close();proc.wait(timeout=10);proc.stdout.close();proc.stderr.close()

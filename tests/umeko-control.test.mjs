@@ -73,18 +73,18 @@ test('pi.run preserves errors from the session Bash tool', async () => {
   assert.deepEqual(JSON.parse(result.content[0].text), { ok: false, status: 'failed', exitCode: null, output: 'Command denied' });
 });
 
-test('one desktop tool and a directory-only help keep management instructions on demand', async () => {
+test('separate conversation tool and directory-only desktop help keep management instructions on demand', async () => {
   const tools = [], commands = [], control = createUmekoControl({ emit() { throw new Error('help must be local'); } });
   control.extension({ registerTool: tool => tools.push(tool), registerCommand: (name, body) => commands.push({ name, body }) });
-  assert.deepEqual(tools.map(tool => tool.name), ['umeko_desktop']);
+  assert.deepEqual(tools.map(tool => tool.name), ['super_agent', 'umeko_desktop']);
   assert.deepEqual(commands.map(command => command.name), ['help']);
-  const result = await tools[0].execute('help', { operation: 'help' });
+  const result = await tools.find(t=>t.name==='umeko_desktop').execute('help', { operation: 'help' });
   const help = JSON.parse(result.content[0].text);
   assert.ok(existsSync(help.entry)); assert.ok(existsSync(help.docsRoot));
   assert.equal(Object.hasOwn(help, 'commands'), false);
   assert.match(UMEKO_PROMPT, /Pi provider configuration does not apply/);
   assert.match(UMEKO_PROMPT, /umeko-desk.*临时文件.*\.\/\.umeko/);
-  for (const text of [UMEKO_PROMPT, tools[0].description]) {
+  for (const text of [UMEKO_PROMPT, tools.find(t=>t.name==='umeko_desktop').description]) {
     assert.doesNotMatch(text, /agent_bus|global.subagent|coordinator|requestKey/i);
     assert.match(text, /widgets\.docs/);
   }

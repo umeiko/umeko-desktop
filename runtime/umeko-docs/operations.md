@@ -144,15 +144,6 @@
 | `updates.install` | 无 | all | 是 |
 | `kernel.check` | 无 | 无 | 是 |
 | `kernel.update` | 无 | all | 是 |
-| `agent_bus.create` | `requestKey: string`, `name: string=""`, `character: string=""`, `model: string=""`, `instructions: string=""` | 无 | 否 |
-| `agent_bus.creation_status` | `requestId: string` | 无 | 否 |
-| `agent_bus.connections` | 无 | 无 | 否 |
-| `agent_bus.set_connection` | `sessionId: string`, `enabled: boolean` | 无 | 否 |
-| `agent_bus.set_model`（仅 python） | `targetId: string`, `model: string`, `reasoningEffort: string=""` | 无 | 否 |
-| `agent_bus.overview` | 无 | 无 | 否 |
-| `agent_bus.requests` | 无 | 无 | 否 |
-| `agent_bus.dispatch` | `targetId: string`, `text: string`, `access: string=""` | 无 | 否 |
-| `agent_bus.reply` | `requestId: string`, `result: string`, `status: string="completed"` | 无 | 否 |
 
 等待空闲范围 `target` 表示指定的 `sessionId`，省略时使用调用会话。
 

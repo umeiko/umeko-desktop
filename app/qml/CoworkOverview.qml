@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "coworkTone.js" as CoworkTone
 
 Rectangle {
     id: root
@@ -64,21 +63,11 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: heroLayout.implicitHeight + 44
                     radius: 16
-                    color: Theme.surface
                     border.color: Theme.line
-                    clip: true
-
-                    Rectangle {
-                        width: 220; height: 220; radius: 110
-                        anchors.right: parent.right; anchors.rightMargin: -56
-                        anchors.top: parent.top; anchors.topMargin: -92
-                        color: Qt.alpha(Theme.accent, Theme.dark ? 0.12 : 0.07)
-                    }
-                    Rectangle {
-                        width: 140; height: 140; radius: 70
-                        anchors.right: parent.right; anchors.rightMargin: 96
-                        anchors.bottom: parent.bottom; anchors.bottomMargin: -76
-                        color: Qt.alpha(Theme.accent, Theme.dark ? 0.07 : 0.045)
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.4; color: Theme.surface }
+                        GradientStop { position: 1; color: Qt.tint(Theme.surface, Qt.alpha(Theme.accent, Theme.dark ? 0.12 : 0.07)) }
                     }
 
                     GridLayout {
@@ -207,19 +196,14 @@ Rectangle {
 
                         Repeater {
                             model: root.instances
-                            delegate: Rectangle {
+                            delegate: RoleCard {
                                 id: instanceCard
                                 required property var modelData
-                                readonly property var tone: CoworkTone.palette(modelData.tone, Theme.dark)
-                                readonly property bool highlighted: instanceAction.hovered || instanceAction.activeFocus
+                                tone: instanceIcon.colors
+                                trigger: instanceAction
                                 objectName: "coworkInstanceCard_" + modelData.id
                                 width: instanceFlow.cardWidth
                                 height: Math.max(76, Math.round(76 * Math.max(1, Theme.fontScale)))
-                                radius: 13
-                                color: highlighted ? (Theme.dark ? Qt.lighter(Theme.surface, 1.07) : Theme.hover) : Theme.surface
-                                border.color: highlighted ? tone.border : Theme.line
-                                Behavior on color { ColorAnimation { duration: 130 } }
-                                Behavior on border.color { ColorAnimation { duration: 130 } }
 
                                 AbstractButton {
                                     id: instanceAction
@@ -237,6 +221,7 @@ Rectangle {
                                     spacing: 12
 
                                     CoworkIcon {
+                                        id: instanceIcon
                                         objectName: "coworkInstanceIcon_" + instanceCard.modelData.id
                                         typeId: instanceCard.modelData.typeId
                                         typeName: instanceCard.modelData.typeName
@@ -283,8 +268,8 @@ Rectangle {
                                         name: "arrow-right"
                                         width: Theme.icon(15)
                                         height: Theme.icon(15)
-                                        color: instanceCard.highlighted ? instanceCard.tone.fg : Theme.muted
-                                        opacity: instanceCard.highlighted ? 1 : 0.55
+                                        color: instanceCard.cardHovered ? instanceCard.tone.fg : Theme.muted
+                                        opacity: instanceCard.cardHovered ? 1 : 0.55
                                     }
                                 }
 
@@ -351,35 +336,19 @@ Rectangle {
 
                         Repeater {
                             model: root.catalog
-                            delegate: Rectangle {
+                            delegate: RoleCard {
                                 id: typeCard
                                 required property var modelData
-                                readonly property var tone: CoworkTone.palette(modelData.tone, Theme.dark)
+                                tone: typeIcon.colors
+                                trigger: cardAction
+                                editHovered: editTypeButton.hovered || editTypeButton.visualFocus
                                 readonly property int activeInstances: root.instanceCounts[modelData.id] || 0
-                                readonly property bool cardHovered: cardAction.hovered || cardAction.activeFocus || editTypeButton.hovered
                                 objectName: "coworkCard_" + modelData.id
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 Layout.preferredWidth: 1
                                 Layout.minimumWidth: 0
                                 implicitHeight: Math.max(Theme.control(170), cardContent.implicitHeight + 32)
-                                radius: 14
-                                color: cardHovered ? (Theme.dark ? Qt.lighter(Theme.surface, 1.07) : Theme.surface) : Theme.surface
-                                border.color: cardHovered ? tone.border : Theme.line
-                                clip: true
-                                Behavior on color { ColorAnimation { duration: 140 } }
-                                Behavior on border.color { ColorAnimation { duration: 140 } }
-
-                                // Soft top highlight strip revealed on hover.
-                                Rectangle {
-                                    anchors.top: parent.top
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    height: 3
-                                    color: typeCard.tone.fg
-                                    opacity: typeCard.cardHovered ? 0.85 : 0
-                                    Behavior on opacity { NumberAnimation { duration: 150 } }
-                                }
 
                                 AbstractButton {
                                     id: cardAction
@@ -402,6 +371,7 @@ Rectangle {
                                         spacing: 11
 
                                         CoworkIcon {
+                                            id: typeIcon
                                             objectName: "coworkTypeIcon_" + typeCard.modelData.id
                                             typeId: typeCard.modelData.id
                                             typeName: typeCard.modelData.name
@@ -563,6 +533,28 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // Keep the tint and stroke on the same rounded surface. Item.clip is rectangular.
+    component RoleCard: Rectangle {
+        id: frame
+        required property var tone
+        required property AbstractButton trigger
+        property bool editHovered: false
+        readonly property bool cardHovered: trigger.hovered || trigger.visualFocus || editHovered
+        radius: 14
+        border.color: trigger.visualFocus ? tone.fg : cardHovered ? tone.border : Theme.line
+        Behavior on border.color { ColorAnimation { duration: 140 } }
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: frame.trigger.down ? frame.tone.bg : frame.cardHovered
+                    ? Qt.tint(Theme.surface, Qt.alpha(frame.tone.bg, Theme.dark ? 0.75 : 0.52))
+                    : Theme.surface
+                Behavior on color { ColorAnimation { duration: 140 } }
+            }
+            GradientStop { position: 1; color: Theme.surface }
         }
     }
 

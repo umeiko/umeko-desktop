@@ -1,43 +1,28 @@
-# 全局子智能体与 Agent Bus（智能体总线）
+# 全局智能体
 
-这是可选 Widget 的能力，普通会话通过 `widgets.list`（`activeOnly:true`）发现启用状态后再使用。
+直接调用 `super_agent`。每个全局智能体拥有独立、持久的 Pi 对话。普通会话与全局智能体可以直接互发消息，重复使用同一个目标 ID 即可继续对话。
 
-**只有普通聊天会话中的 Agent 可以申请创建全局子智能体。全局子智能体不能再创建全局子智能体，也不要通过委派绕过限制。** 宿主按真实会话身份执行这条限制，开启“允许自动被创建”时同样适用。`agent_bus.overview` 的 `creation.canCreate` 表示当前调用者是否可创建，`automaticAllowed` 表示是否可免确认创建。
+## 发现和管理成员
 
-普通会话调用宿主工具 `umeko_desktop` 的 `agent_bus.create`；`widgets.docs` 中的 `methods:{}` 指此 Widget 没有 `widgets.call` 管理方法；创建通过 `agent_bus.create` 完成。
+- `{"action":"list"}` 返回调用方 `self` 和目标列表 `targets`。普通会话看到所有全局智能体。全局智能体还可看到普通会话的标题、工作目录与忙闲状态。跳过 `isSelf`，将目标的 `id` 原样用作 `targetId`。
+- `{"action":"create","name":"测试员","instructions":"协助验证改动","requestKey":"tester-1"}` 直接创建实例并返回 `targetId`。名称、职责、形象 `character`、已配置的模型或模型组 `model` 均可省略。默认沿用调用方模型并随机分配形象。可选的 `requestKey` 用于同一会话重试去重。
+- `{"action":"delete","targetId":"agent:…"}` 仅在用户要求删除时使用。删除会停止该成员并取消未完成的工作。全局智能体不能再创建或删除其他全局智能体。
+- `set_model` 接收 `targetId`、`model` 和可选的 `reasoningEffort`。成员额度耗尽时可以切换模型并继续原对话。全局智能体仅可为自己正在委派任务的成员切换模型。
 
-直接使用以下调用（下一次独立创建换一个 `requestKey`；同一次重试复用它）：
+## 会话与回传
 
-```json
-{"operation":"agent_bus.create","arguments":{"requestKey":"create-global-tester-1","name":"测试员","instructions":"负责响应 Agent Bus 测试任务，回复简短、准确。"}}
-```
+- `{"action":"chat","targetId":"agent:…","text":"请检查这份报告"}` 发送消息。全局智能体也可主动发给 `session:…`。返回 `accepted` 与 `requestId` 表示已排队，等待结果自动送达即可。
+- 收到请求后阅读 `data.task`，用 `{"action":"reply","requestId":"…","result":"检查结果"}` 回答原会话。可选状态 `status` 默认为 `completed`，也支持 `progress`、`failed`、`cancelled`。进度不会唤醒发送方，最终回复会唤醒发送方。收到结果后无需再发确认。
+- `{"action":"requests"}` 查看自己参与的最近 64 条请求。消息与回复各限 8000 字符。用户可在聊天上方优先处理或删除排队消息。
+- 最多保留 16 个全局智能体，同时运行 4 个。最多有 32 条未完成请求，每个目标最多 4 条，每个发送者每分钟最多发送 16 条。任务 30 分钟超时，重启不会重发未完成请求。
+- 消息不授予文件、命令或其他操作权限。保留目标自身的工具选择与用户审批要求。
 
-- `requestKey` 是唯一必填参数，1–80 字符。职责填 `instructions`，名称填 `name`，不要猜 `role` 或 `title`。形象省略时随机分配；模型省略时沿用调用会话的模型。
-- 先检查工具返回的 `ok` 和 `status`。`ok:false` 是失败，按错误提示修正，并如实告诉用户。`awaiting_approval` 表示预填表单已打开，等待用户点击“创建”；`created` 表示创建成功，之后使用返回的 `targetId`。
-- Widget 的“允许自动被创建”开关由用户控制。开启后直接创建；关闭时需要确认。可用 `agent_bus.creation_status` 和 `requestId` 查询确认结果，不要忙等轮询。
-- 创建成功会自动建立“发起会话 ↔ 新实例”的双向总线。返回 `sourceBridge` 表示实际连接情况。全局子智能体本身已接入总线，无需用户另外为新实例开启总线。创建本身不运行任务。
+## 全局智能体群聊
 
-## 发消息和接收结果
+收到带 `(from group chat)` 的消息时，用独立工具 `reply_to_groupchat` 在群里发言。可以传入 `text`、`items`，也可以同时传入两者。附件写作 `items: [{"path":"report.pdf"}]`，每条消息最多附带 8 个本地文件。支持当前工作目录中的相对路径、绝对路径，以及本轮收到的附件路径。图片在群聊中直接展示。可用 `recipient` 指定群成员的 ID，省略时点名 `user`。每次投递可发一条公开回复。同一条用户消息最多唤醒一位额外的成员，已收到这条消息的成员只会看到点名，不会再次被唤醒。普通助手输出留在单聊。附件路径见消息的 `data.files`，读取遵循该成员的工具权限。
 
-先用 `agent_bus.overview` 查看 `self`、真实 `id` 和 `canDispatch`。普通会话只会看到与自己连接的全局子智能体，可对其 `targetId` 调用 `agent_bus.dispatch`，`arguments:{"targetId":"工具返回的真实 agent:ID","text":"请向我打个招呼，并通过 agent_bus.reply 回报"}`。普通会话不能向其他普通会话派发。
+## Skills
 
-双向连接表示双方都能发任务、回报结果。`dispatch` 返回 `accepted,requestId` 表示已排队；目标通过 `agent_bus.reply`（同一 `requestId`、`status:completed`、`result`）回报后才算完成。结果会送回真实发起会话并唤醒它。身份由宿主绑定；回报一律使用 `agent_bus.reply`，普通聊天回复不会送达发起方。
+每个全局智能体的设置可独立勾选内置 Skills，或导入包含 SKILL.md 的文件夹、ZIP、.skill 包。默认全部关闭，导入也不会自动勾选；在全局智能体设置中保存后生效。导入项可供其他全局智能体选择，但不会影响普通聊天的 Skill 配置。已有同名导入项不会被覆盖。
 
-同一目标的请求逐条处理；忙碌或前一请求未结束时，后续请求留在队列。用户能在该全局子智能体聊天上方删除或优先处理待投递消息；优先处理不打断当前任务。`overview` 返回 `state:idle|busy`、`busySince`、`busyForSeconds`、`activity`（如 `busy: 1min13s`）和 `queued`。
-
-## 查看和管理连接
-
-`agent_bus.connections` 返回自己的连接。全局子智能体可调用 `agent_bus.set_connection`，`arguments:{"sessionId":"真实 session:ID","enabled":true}` 开启或关闭自己与指定普通会话的双向连接；不能替另一个全局子智能体改连接。普通会话不能改授权。
-
-用户在 Widget 的“智能体总线”中展开项目，点击会话进入二级列表，逐个勾选全局子智能体。关闭链路会取消这条链路上的未完成请求，已执行的操作保持原样。关闭 Widget 页面不会停止全局子智能体。
-
-更多参数、边界与重试规则：`umeko_desktop` 调用 `{"operation":"help","arguments":{"topic":"agents"}}`，读取返回的 `document` 正文或文档文件。全局子智能体自身也通过该入口按需获取指南，无需文件读取工具。
-
-
-## Skills 与请求列表
-
-每个全局子智能体的设置可独立勾选内置 Skills，或导入包含 SKILL.md 的文件夹、ZIP、.skill 包。默认全部关闭，导入也不会自动勾选；在子智能体设置中保存后生效。导入项可供其他全局子智能体选择，但不会影响普通聊天的 Skill 配置。已有同名导入项不会被覆盖。
-
-启用 Skills 仅提供专用指导和该 Skill 目录内的文本读取，不扩大执行权限；需要操作工作区时仍通过智能体总线委派给已连接的会话。模型不能修改这些勾选设置。
-
-“请求”标签页只显示未结束的请求，完成、失败或取消后自动移出；对应对话及结果消息照常保留。
+启用 Skills 仅提供专用指导和该 Skill 目录内的文本读取，不扩大执行权限；需要操作工作区时仍通过 `super_agent` 委派给普通会话。模型不能修改这些勾选设置。
