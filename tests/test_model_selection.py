@@ -1,4 +1,5 @@
 """Selected models survive completion and session changes with an offline runtime."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -217,6 +218,46 @@ class ModelSelectionTests(unittest.TestCase):
         saved = Store()
         self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
         self.assert_next_send("choice-b")
+
+    def test_pending_reasoning_effort_commits_at_turn_end_without_full_refresh(self):
+        """An effort chosen during a reply (terminal `/effort`) applies at the turn end like a model switch."""
+        model = self.controller.store.data["providers"][0]["models"][0]
+        model.update(reasoningLevels=["low", "high"], reasoningLevelsAuto=False)
+        counts = self.count_refreshes()
+        record = self.start()
+        self.complete(record)
+        baseline_saves = counts["saves"]
+        efforts = []
+        self.controller.reasoningChanged.connect(lambda: efforts.append(self.controller.reasoningEffort))
+        record = self.start()
+        record.pending_reasoning_effort = "high"
+        counts.update(changed=0, selection=0, saves=0)
+        self.complete(record)
+        self.assertEqual((record.reasoning_effort, record.pending_reasoning_effort), ("high", None))
+        self.assertIn("high", efforts)
+        self.assertEqual(counts["changed"], 0)
+        self.assertEqual(counts["saves"], baseline_saves)
+        self.assertTrue(self.controller._viewport_save.isActive())
+        if record.id:
+            self.assertEqual(self.controller.store.data["sessionMeta"][record.id]["reasoningEffort"], "high")
+
+    def test_provider_names_follow_provider_changes(self):
+        """The selector's provider name refreshes when a provider is renamed (`changed` notifies it)."""
+        self.assertEqual(self.controller.providerNames["selection-fixture"], "Selection Fixture")
+        seen = []
+        self.controller.changed.connect(lambda: seen.append(self.controller.providerNames.get("selection-fixture")))
+        for target in ("_restart_pi",):
+            replacement = patch.object(self.controller, target)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        replacement = patch.object(self.controller._reasoning_discovery, "refresh")
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        rows = json.dumps([{"upstream": name, "alias": name} for name in ("choice-a", "choice-b", "choice-c")])
+        self.assertTrue(self.controller.saveProvider("selection-fixture", "Renamed Fixture", "openai",
+                                                     "https://selection.invalid/v1", "unit-test-key", rows))
+        self.assertEqual(seen[-1:], ["Renamed Fixture"])
+        self.assertEqual(self.controller.providerNames["selection-fixture"], "Renamed Fixture")
 
     def test_quit_right_after_switch_keeps_last_choice(self):
         """Quitting before the 800 ms write still stores the last selection."""
