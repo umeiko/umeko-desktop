@@ -120,7 +120,30 @@ function checkErrors(settings) {
   const errors = settings.drainErrors();
   if (errors.length) throw new Error(errors.map(e => e.error?.message || e.message || "Pi 设置无法读写").join("; "));
 }
+// The allowed .pi/settings.json fields of a remote project's server folder, per
+// settings manager. Pi's applyOverrides merges them over the user's settings with
+// Pi's own deepMergeSettings; a reload or a save recomputes the merged settings
+// without them, so they are applied again after a reload.
+const remoteProjectSettings = new WeakMap();
+function keepRemoteProjectSettings(settings, project) {
+  if (!project || !Object.keys(project).length) return settings;
+  remoteProjectSettings.set(settings, project);
+  settings.applyOverrides(project);
+  const reload = settings.reload.bind(settings);
+  settings.reload = async () => { await reload(); settings.applyOverrides(project); };
+  return settings;
+}
+
+/**
+ * ``input.remoteProject`` is the server resources of a remote project
+ * (remote-project-resources.mjs) or ``{}`` while they are not read yet.
+ */
 export async function prepareNativeSettings(Pi, input) {
+  const settings = await prepareLocalSettings(Pi, input);
+  return input.remoteProject ? keepRemoteProjectSettings(settings, input.remoteProject.settings) : settings;
+}
+
+async function prepareLocalSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
   if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
@@ -213,6 +236,8 @@ export async function sessionResourceSettings(Pi, input, native) {
   const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
   await settings.flush(); checkErrors(settings);
+  const project=remoteProjectSettings.get(native);
+  if(project) settings.applyOverrides(project);
   const reload=settings.reload.bind(settings);
   settings.reload=async()=>{
     await native.reload(); checkErrors(native);
@@ -222,6 +247,9 @@ export async function sessionResourceSettings(Pi, input, native) {
     await reload();
     for(const row of rows) if(typeof overrides[row.path] === "boolean") selectExtension(settings,input,row,overrides[row.path]);
     await settings.flush(); checkErrors(settings);
+    // Saving recomputes the merged settings without overrides (settings-manager.js save).
+    const project=remoteProjectSettings.get(native);
+    if(project) settings.applyOverrides(project);
   };
   return settings;
 }

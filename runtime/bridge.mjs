@@ -7,7 +7,7 @@ import { excludedSessionTools, toolSelection, collectToolCatalog } from "./sessi
 import { installProviderPolicy, setGateway, setMcpNetwork } from "./provider-policy.mjs";
 import { prepareNativeSettings, sessionResourceSettings, sessionExtensionPaths, manageResources, builtins, extensionName, SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { sessionSkillOptions, manageSkills } from "./skills.mjs";
-import { createRemoteProjectSession, localGlobalContextFile, mergeRemoteProjectSettings } from "./remote-project-resources.mjs";
+import { createRemoteProjectSession, localGlobalContextFile } from "./remote-project-resources.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
@@ -1015,9 +1015,9 @@ async function restoreSubagentSession(child, context, customTools) {
   const scoped = profile ? coworkSubagentResources(profile) : undefined;
   const storedPrompt = context?.systemPrompt?.replace(
     "完成任务后，如有需要，请使用 notify_parent 工具向主智能体简要汇报结果。", SUBAGENT_COMPLETION_HINT);
-  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,remoteProject:Boolean(remoteProject)});
+  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,remoteProject:remoteProject && (remoteProject.resources || {})});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
-  const policy = Pi.SettingsManager.inMemory({...(remoteProject ? mergeRemoteProjectSettings(Pi, settings.getSettings(), remoteProject.resources) : settings.getSettings()),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
+  const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
@@ -1042,6 +1042,8 @@ async function restoreSubagentSession(child, context, customTools) {
     if (restoredMcpTools.length && tools !== undefined) tools = [...tools, ...restoredMcpTools];
   }
   const childSkills = scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native);
+  // The mirror folder is not the project: Pi must not read its .pi folder (same as the main session).
+  if (remoteProject) policy.setProjectTrusted(false);
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...childSkills,
     ...(remoteProject && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
@@ -1169,10 +1171,10 @@ async function init(input) {
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
     // Load normal Pi settings/resources without importing auth.json or models.json.
-    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, remoteProject: Boolean(remoteProject) });
-    const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
     if (remoteProject) await remoteProject.load();
-    const nativeSettings = remoteProject ? mergeRemoteProjectSettings(Pi, settingsManager.getSettings(), remoteProject.resources) : settingsManager.getSettings();
+    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, remoteProject: remoteProject && (remoteProject.resources || {}) });
+    const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
+    const nativeSettings = settingsManager.getSettings();
     let selectedExtensions = input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
       await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : null;
     const childHasExternal = coworkProfiles?.some(profile => Object.values(profile.toolOwners || {}).some(owner => isAbsolute(owner)));
@@ -1199,7 +1201,8 @@ async function init(input) {
       defaultTools: [...new Set([...nativeTools, ...(remoteWorkspaceEnabled ? remoteTools : []), ...(settingsManager.getDefaultTools() || [])])],
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
-    }, { projectTrusted: !input.agent?.safeMode && !remoteProject });
+    }, { projectTrusted: !input.agent?.safeMode });
+    if (remoteProject) settings.setProjectTrusted(false);
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
     const desktopControlPrompt = restrictedCowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
@@ -1556,6 +1559,7 @@ async function promptWithInterrupts(first) {
     const generation = commandCancellation;
     await selectModel(next.model || first.model);
     emit({type:"active_model",model:runtime.session.model.id});
+    await remoteProject?.settle();
     if (remoteProject?.takeReloadPending()) await reloadSession(runtime.session);
     await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {

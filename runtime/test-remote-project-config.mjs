@@ -7,8 +7,8 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Pi from "@earendil-works/pi-coding-agent";
-import { nativePathFromUri, normalizeRemotePath } from "./remote-paths.mjs";
-import { prepareNativeSettings } from "./resources.mjs";
+import { nativePathFromUri, normalizeRemotePath, remotePathToUri } from "./remote-paths.mjs";
+import { prepareNativeSettings, sessionResourceSettings } from "./resources.mjs";
 import { manageSkills } from "./skills.mjs";
 import {
   connectionFs, createRemoteProjectSession, filterProjectSettings, localGlobalContextFile,
@@ -176,6 +176,91 @@ test("project settings keep only the allowed fields and merge with Pi's own rule
   assert.deepEqual(merged.compaction, { enabled: false, reserveTokens: 1234 });
   assert.deepEqual(merged.packages, ["npm:mine"]);
   assert.deepEqual(remoteMcpEntries(resources).map(row => [row.name, row.scope, row.remote]), [["server-tools", "project", true]]);
+});
+
+test("the server's allowed settings reach the session through prepareNativeSettings and survive a reload", async () => {
+  const local = localLayout();
+  const server = linuxServer();
+  try {
+    const resources = await readRemoteProjectResources({ fs: connectionFs(server.entry, "linux"), remotePath: "/home/umeko-dev/proj", platform: "linux" });
+    writeFileSync(join(local.agentDir, "settings.json"), JSON.stringify({ compaction: { enabled: false, reserveTokens: 5 } }));
+    const native = await prepareNativeSettings(Pi, { cwd: local.mirror, agentDir: local.agentDir, agent: {}, remoteProject: resources });
+    // Server value over the user's, the user's other fields kept; the mirror's .pi/settings.json (999) is never read.
+    assert.deepEqual(native.getSettings().compaction, { enabled: false, reserveTokens: 1234 });
+    assert.equal(native.isProjectTrusted(), false);
+    await native.reload();
+    assert.deepEqual(native.getSettings().compaction, { enabled: false, reserveTokens: 1234 });
+    const session = await sessionResourceSettings(Pi, { cwd: local.mirror, agentDir: local.agentDir, agent: {},
+      sessionExtensions: { "builtin:mcp": false } }, native);
+    assert.notEqual(session, native, "the chat-level extension switch builds its own manager");
+    assert.equal(session.getSettings().compaction.reserveTokens, 1234);
+    // Not read yet: project trust is still off, no project settings.
+    const pending = await prepareNativeSettings(Pi, { cwd: local.mirror, agentDir: local.agentDir, agent: {}, remoteProject: {} });
+    assert.deepEqual(pending.getSettings().compaction, { enabled: false, reserveTokens: 5 });
+    assert.equal(pending.isProjectTrusted(), false);
+  } finally { rmSync(local.root, { recursive: true, force: true }); }
+});
+
+test("session start does not wait for a server that is not connected yet", async () => {
+  const server = linuxServer();
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const connection = { ...server.entry.connection, state: "connecting", async waitForReady() { await ready; connection.state = "connected"; return {}; } };
+  const notices = [];
+  const holder = createRemoteProjectSession({
+    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
+    getEntry: async () => ({ ...server.entry, connection }), emit: event => notices.push(event), mirrorDir: "C:\\mirror-start", connectedWaitMs: 100,
+  });
+  let timer;
+  const started = await Promise.race([holder.load().then(value => ({ value })),
+    new Promise(resolve => { timer = setTimeout(() => resolve("blocked"), 2000); })]);
+  clearTimeout(timer);
+  assert.notEqual(started, "blocked", "load() must not wait for the connection");
+  assert.equal(started.value, null);
+  assert.equal(holder.takeReloadPending(), false);
+  // A prompt waits at most connectedWaitMs for the background read.
+  const before = Date.now();
+  await holder.settle();
+  assert.ok(Date.now() - before < 1000);
+  assert.equal(holder.resources, null);
+  release();
+  await holder.settle();
+  assert.equal(holder.resources.contextFiles.length, 2);
+  assert.equal(holder.takeReloadPending(), true, "the next prompt reloads the session with the server files");
+  assert.deepEqual(notices, []);
+  holder.close();
+
+  // Already connected: session start reads the files first.
+  const connected = createRemoteProjectSession({
+    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
+    getEntry: async () => server.entry, mirrorDir: "C:\\mirror-connected",
+  });
+  assert.equal((await connected.load()).contextFiles.length, 2);
+  assert.equal(connected.takeReloadPending(), false);
+  connected.close();
+});
+
+test("a symbolic link back to a parent Skill folder is walked once", async () => {
+  const server = linuxServer();
+  const base = server.entry.connection;
+  const skillsDir = "/home/umeko-dev/proj/.pi/skills";
+  // .pi/skills/loop links to .pi/skills; the exec-server follows the link when listing.
+  const real = path => path.replace(/\/loop(?=\/|$)/g, "");
+  let listed = 0;
+  const connection = { ...base, async rpc(method, params, options) {
+    const path = nativePathFromUri(params.path, "linux");
+    if (method === "fs/canonicalize") return { path: remotePathToUri(real(path), "linux") };
+    const result = await base.rpc(method, { ...params, path: remotePathToUri(real(path), "linux") }, options);
+    if (method === "fs/readDirectory" && real(path) === skillsDir) {
+      listed++;
+      return { entries: [...result.entries, { fileName: "loop", isDirectory: true, isFile: false }] };
+    }
+    return result;
+  } };
+  const resources = await readRemoteProjectResources({ fs: connectionFs({ ...server.entry, connection }, "linux"), remotePath: "/home/umeko-dev/proj", platform: "linux" });
+  assert.equal(listed, 1);
+  assert.deepEqual(resources.skills.map(skill => skill.filePath).sort(), [
+    "/home/umeko-dev/proj/.agents/skills/team/SKILL.md", "/home/umeko-dev/proj/.pi/skills/p-skill/SKILL.md"]);
 });
 
 test("a Windows server project is read with its own paths and names", async () => {

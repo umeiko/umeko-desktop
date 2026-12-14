@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { joinRemotePath, normalizeRemotePath, remoteDirname, remotePathToUri } from "./remote-paths.mjs";
+import { joinRemotePath, nativePathFromUri, normalizeRemotePath, remoteDirname, remotePathToUri } from "./remote-paths.mjs";
 
 const piEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { parseFrontmatter } = await import(new URL("./utils/frontmatter.js", piEntry));
@@ -81,6 +81,14 @@ export function connectionFs(entry, platform, signal) {
     async readFile(path) {
       const result = await entry.connection.rpc("fs/readFile", { path: uri(path), followSymlinks: true }, { signal });
       return Buffer.from(result?.dataBase64 || "", "base64");
+    },
+    /** The folder with links resolved (remote-environments.mjs browse uses the same call); the path itself if that fails. */
+    async realPath(path) {
+      try {
+        const result = await entry.connection.rpc("fs/canonicalize", { path: uri(path) }, { signal });
+        if (result?.path) return normalizeRemotePath(nativePathFromUri(result.path, platform), platform);
+      } catch {}
+      return normalizeRemotePath(path, platform);
     },
   };
 }
@@ -158,6 +166,17 @@ function ignorePatterns(text, prefix) {
 // Pi 1.5.2 dist/core/package-manager.js collectSkillEntries (with addIgnoreRules), on the server.
 async function collectSkillEntries(fs, dir, mode, platform, state, ig = ignore(), root = dir, depth = 0) {
   if (depth > LIMITS.depth) { state.truncated = true; return []; }
+  // The exec-server's fs/readDirectory follows symbolic links, as Pi does locally
+  // (package-manager.js collectSkillEntries stats a link and walks into it), so a
+  // link back to a parent would loop. Walk each real folder once; Pi's loadSkills
+  // likewise keeps one copy per real path (skills.js getResourcePathKey).
+  if (typeof fs.realPath === "function") {
+    const real = await fs.realPath(dir);
+    const key = platform === "windows" ? real.toLowerCase() : real;
+    (state.visited ||= new Set());
+    if (state.visited.has(key)) return [];
+    state.visited.add(key);
+  }
   const entries = await listOrEmpty(fs, dir);
   if (!entries) return [];
   state.entries += entries.length;
@@ -399,15 +418,22 @@ export function localGlobalContextFile(agentDir) {
 
 // Same wait as the desktop's remote file reads (app/workspace_executor.py, 60 s).
 export const REMOTE_READ_TIMEOUT_MS = 60_000;
+// Longest wait at session start or before a prompt, only while the connection is
+// already up or a read is already running: the SSH connect timeout of
+// remote-transport.mjs (sshArgs ConnectTimeout=10, handshakeTimeoutMs 10 s).
+export const CONNECTED_WAIT_MS = 10_000;
 
 /**
- * Server resources for one remote Pi session. The first read happens before the
- * session is created; when the server cannot be reached in time the session
- * starts without them, keeps waiting for the connection in the background, and
- * marks a reload so the next prompt picks the server files up automatically.
+ * Server resources for one remote Pi session. Session start waits for them only
+ * when this process is already connected to the server, and then at most
+ * CONNECTED_WAIT_MS. Otherwise the read runs in the background, the session
+ * starts at once, and the next prompt waits briefly for a read still running,
+ * then reloads the session with the server files (Pi's session.reload() runs
+ * the resource loader again, and its overrides read the current resources).
  */
-export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mirrorDir, timeoutMs = REMOTE_READ_TIMEOUT_MS }) {
-  const state = { resources: null, error: "", reloadPending: false, waiting: false, closed: false };
+export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mirrorDir, timeoutMs = REMOTE_READ_TIMEOUT_MS,
+  connectedWaitMs = CONNECTED_WAIT_MS }) {
+  const state = { resources: null, error: "", reloadPending: false, waiting: null, closed: false };
   async function read(signal) {
     const entry = await getEntry(remoteWorkspace.environment, signal);
     const platform = entry.platform || remoteWorkspace.platform || "linux";
@@ -420,10 +446,12 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
     state.error = "";
     rememberRemoteProject(mirrorDir, resources);
   }
-  function waitInBackground() {
+  function notice() {
+    emit?.({ type: "notice", message: `暂未读到服务器上的项目文件（${remoteWorkspace.host || remoteWorkspace.environment}:${remoteWorkspace.remotePath}）：${state.error}。连接就绪后会自动加入，并在下一条消息前重新加载。` });
+  }
+  function waitInBackground(report = false) {
     if (state.waiting || state.closed) return;
-    state.waiting = true;
-    void (async () => {
+    state.waiting = (async () => {
       try {
         // The connection's own reconnect rules decide how long this waits.
         const resources = await read();
@@ -432,7 +460,8 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
         state.reloadPending = true;
       } catch (error) {
         state.error = error?.message || String(error);
-      } finally { state.waiting = false; }
+        if (report) notice();
+      } finally { state.waiting = null; }
     })();
   }
   return {
@@ -441,14 +470,28 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
     async load() {
       // Already waiting for the connection: do not hold up another session start.
       if (state.waiting) return state.resources;
+      let entry = null;
+      try { entry = await getEntry(remoteWorkspace.environment, AbortSignal.timeout(connectedWaitMs)); } catch {}
+      if (entry?.connection?.state !== "connected") {
+        waitInBackground(true);
+        return state.resources;
+      }
       try {
-        store(await read(AbortSignal.timeout(timeoutMs)));
+        store(await read(AbortSignal.timeout(connectedWaitMs)));
       } catch (error) {
         state.error = error?.message || String(error);
-        emit?.({ type: "notice", message: `暂未读到服务器上的项目文件（${remoteWorkspace.host || remoteWorkspace.environment}:${remoteWorkspace.remotePath}）：${state.error}。连接就绪后会自动加入，并在下一条消息前重新加载。` });
+        notice();
         waitInBackground();
       }
       return state.resources;
+    },
+    /** Before a prompt: wait at most CONNECTED_WAIT_MS for a background read still running. */
+    async settle() {
+      const waiting = state.waiting;
+      if (!waiting) return;
+      let timer;
+      await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
+      clearTimeout(timer);
     },
     /** Read again before /reload; keep the previous values if the server is unreachable. */
     async refresh() {
