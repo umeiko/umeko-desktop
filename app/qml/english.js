@@ -1148,6 +1148,8 @@ var strings = {
   "复杂任务也不用着急，先让佳树列一个计划，一步步完成。": "Complex task? No rush. Let Kaju make a plan and work through it step by step.",
   "同一家供应商可以加多个账号，起好别名就不容易弄混啦。": "You can add several accounts for one provider. Give them aliases to tell them apart.",
   "想换条路线试试？点一下“分支”，就能保留上下文继续探索。": "Want to try another route? Click Branch to explore while keeping the context.",
+  "正在读取服务器文件…": "Reading the server file…",
+  "这是服务器文件的副本，在这里的修改不会写回服务器": "This is a copy of the server file. Changes made here are not written back to the server.",
   "海盐蓝": "Sea Salt Blue",
   "柠檬黄": "Lemon Yellow",
   "Umeko 主题 (*.umeko-theme.json *.json *.zip)": "Umeko themes (*.umeko-theme.json *.json *.zip)",
