@@ -486,10 +486,10 @@ const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
 const mcpTools = new Map();
 let commandCancellation = 0;
-const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
+const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,getReasoningEffort:()=>reasoningEffort,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text)}),
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),images:items.flatMap(item=>item.images || [])}),
   beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
@@ -1690,7 +1690,7 @@ async function execute(input) {
     if (validEffort(input.value)) reasoningEffort = input.value;
     return;
   }
-  if (["follow-up", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+  if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
       return;

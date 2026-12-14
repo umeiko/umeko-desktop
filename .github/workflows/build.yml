@@ -121,6 +121,8 @@ jobs:
             tests/apply-patch.test.mjs \
             tests/apply-patch-bridge.test.mjs \
             tests/model-selection-queue.test.mjs \
+            tests/running-input-delivery-queue.test.mjs \
+            tests/running-input-delivery-bridge.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \

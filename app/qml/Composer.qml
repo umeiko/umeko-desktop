@@ -100,7 +100,7 @@ Item {
     QueuedMessages {
         id: queued
         width: parent.width
-        messageHoverHint: I18n.t("Ctrl+S直接插入")
+        messageHoverHint: I18n.t("Ctrl+S 立即发送")
     }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {

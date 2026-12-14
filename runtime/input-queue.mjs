@@ -6,7 +6,7 @@
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,getReasoningEffort,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
     const previous=[...items];
@@ -14,21 +14,27 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
       const index=previous.findIndex(item=>item.nativeText===text && item.mode===mode);
       const item=index>=0 ? previous.splice(index,1)[0] : adding || {id:crypto.randomUUID(),text,images:[]};
       return {...item,nativeText:text,mode};
-    })).concat(deferred.map(item=>({...item,mode:"followUp"})));
-    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold})=>({id,text,mode,...(hold ? {hold} : {})})));
+    })).concat(deferred.map(item=>({...item,mode:item.mode || "followUp",deferred:true})));
+    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold,deferred})=>({id,text,mode,...(hold ? {hold} : {}),...(deferred ? {deferred} : {})})));
   }
   function publish() {
     const session=getSession();
     sync(session.getSteeringMessages(),session.getFollowUpMessages());
   }
-  async function enqueue(item,mode="followUp") {
+  // Steering and follow-up share the deferral rules: a different model or
+  // reasoning effort, a command, or an earlier deferred item waits for the
+  // next prompt boundary so the request snapshot and FIFO order hold.
+  async function enqueue(queued,mode=queued.mode || "followUp") {
+    const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (mode === "followUp" && (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel))) {
-      deferred.push({...item,id:item.id || crypto.randomUUID()});
+    const nextEffort=interrupts.length ? interrupts.at(-1).reasoningEffort : getReasoningEffort?.();
+    const effortChanged=getReasoningEffort && item.reasoningEffort !== undefined && item.reasoningEffort !== nextEffort;
+    if (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel) || effortChanged) {
+      deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
     }
-    adding={...item,id:item.id || crypto.randomUUID()};
+    adding={...item,id:item.id || crypto.randomUUID(),mode};
     try { await getSession()[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
     finally { adding=undefined; }
   }

@@ -140,6 +140,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
 
+    @property
+    def runningInputDelivery(self):
+        """What Enter does while a task runs; read on every send so running sessions follow it."""
+        return self.store.data['desktop'].get('runningInputDelivery', 'afterTask')
+
     @Property('QVariantMap', notify=taskCompletionSoundChanged)
     def taskCompletionSoundState(self):
         value = self.store.data['desktop']['taskCompletionSoundFile']
@@ -3385,7 +3390,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def send(self, text):
-        return self._send(text)
+        delivery = self.runningInputDelivery
+        return self._send(text, steering=delivery == "sendNow", native_steer=delivery == "afterTools")
 
     @Slot(str, result=bool)
     def steer(self, text):

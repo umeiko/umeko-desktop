@@ -459,7 +459,7 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True):
+    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True, native_steer=False):
         record = terminal_record or self._view
         if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
             return False
@@ -526,7 +526,8 @@ class PiControllerMixin:
                 effort = record.pending_reasoning_effort
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
-            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
+            kind = "steer" if steering else "native-steer" if native_steer else "follow-up"
+            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else kind, "text": text, "images": images,
                 "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
             if use_composer:
                 record.attachments, record.draft = [], ""
@@ -866,7 +867,7 @@ class PiControllerMixin:
             if visible:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
-            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])])
+            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])], event.get("images"))
         elif kind == "async_compaction":
             state = event.get("state", "")
             if state == "running":

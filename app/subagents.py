@@ -538,7 +538,8 @@ class Subagents(QObject):
 
     @Slot(str, result=bool)
     def send(self, text):
-        return self._send(text)
+        delivery = getattr(self.controller, "runningInputDelivery", "afterTask")
+        return self._send(text, interrupt=delivery == "sendNow", steering=delivery == "afterTools")
 
     @Slot(str, result=bool)
     def steer(self, text):
@@ -546,7 +547,7 @@ class Subagents(QObject):
             return bool(self.queuedMessages) and self._queue_command("promote-queue")
         return self._send(text, interrupt=True)
 
-    def _send(self, text, interrupt=False):
+    def _send(self, text, interrupt=False, steering=False):
         import time
         from .message_attachments import attachment_prompt
         text = text.strip()
@@ -565,7 +566,7 @@ class Subagents(QObject):
         self._pending[request] = {"key": key, "text": text, "attachmentIds": {item["id"] for item in attachments}, "time": time.monotonic()}
         self._drafts[(self.owner.key, self.selected_id)] = text
         if not self._command(self.owner, {"action": "send", "id": self.selected_id, "text": prompt,
-                "mode": "interrupt" if interrupt else "followUp", "messageId": request, "requestId": request}):
+                "mode": "interrupt" if interrupt else "steering" if steering else "followUp", "messageId": request, "requestId": request}):
             self._pending.pop(request)
             self.controller.toast.emit("Pi 尚未就绪，请稍后重试")
             return False
