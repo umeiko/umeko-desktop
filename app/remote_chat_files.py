@@ -25,12 +25,13 @@ from . import remote_paths
 from .chatbox import AUDIO_SUFFIXES, media_view
 from .document_preview import document_kind
 from .remote_requests import RemoteRequests
+from .workspace_executor import MAX_PREVIEW_BYTES
 
 IMAGE_SUFFIXES = frozenset(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'))
 # Images above this size are not previewed in the viewer (chatbox.py uses the
-# same 20 MiB bound); the 10 MiB preview read would cut them, so they are
+# same 20 MiB bound); the shared preview read would cut them, so they are
 # downloaded whole and opened with the system program instead.
-INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+INLINE_IMAGE_BYTES = MAX_PREVIEW_BYTES
 COPY_NOTICE = '这是服务器文件的副本，在这里的修改不会写回服务器'
 
 
@@ -216,7 +217,7 @@ class RemoteChatFiles(QObject):
             if result.get('missing'):
                 self.c.toast.emit('服务器上没有这个文件')
             elif result.get('tooLarge'):
-                self.c.toast.emit('文件超过 512 MB，无法完整下载')
+                self.c.toast.emit('文件超过 512 MiB，无法完整下载')
             else:
                 self.c.toast.emit('无法读取服务器文件')
             return

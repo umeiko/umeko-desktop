@@ -35,6 +35,7 @@ class _Server:
     def call(self, method, params=None, *, timeout=120.0):
         params = dict(params or {})
         self.calls.append(params)
+        self.timeouts = [*getattr(self, 'timeouts', []), timeout]
         op, path = params.get('op'), params.get('path')
         if op == 'home':
             return {'ok': True, 'home': self.home}
@@ -210,6 +211,27 @@ class RemoteChatFilesTests(unittest.TestCase):
         self.assertEqual(info['display'], 'dev-host:/var/log/app.log')
         self.assertFalse(info['truncated'])
         self.assertFalse(self.files.loading)
+
+    def test_preview_uses_shared_limit_and_timeout(self):
+        from app import workspace_executor
+        big_log = b'line\n' * 200000  # about 1 MiB, more than the text pane reads
+        self.server.files['/var/log/big.log'] = big_log
+        self.files.open(self.tool_item('/var/log/big.log'), 'preview')
+        self.settle(lambda: self.opened)
+        read = [(call, timeout) for call, timeout in zip(self.server.calls, self.server.timeouts) if call.get('op') == 'readFile']
+        limit = workspace_executor.preview_limit('big.log')
+        self.assertEqual([(call['maxBytes'], timeout) for call, timeout in read],
+                         [(limit, workspace_executor.transfer_timeout(limit))])
+        self.assertTrue(self.opened[0][1]['truncated'])
+        self.assertEqual(len(Path(self.opened[0][1]['path']).read_bytes()), limit)
+
+    def test_too_large_notice_uses_mib(self):
+        self.server.files['/home/umeko-dev/app/huge.iso'] = b'x'
+        with mock.patch.object(WorkspaceExecutor, 'download_server_file',
+                               return_value={'ok': False, 'tooLarge': True, 'error': 'too large'}):
+            self.files.open(self.tool_item('/home/umeko-dev/app/huge.iso'), 'preview')
+            self.settle(lambda: any('512' in text for text in self.toasts.items))
+        self.assertIn('文件超过 512 MiB，无法完整下载', self.toasts.items)
 
     def test_answer_for_other_session_is_dropped(self):
         self.files.open(self.tool_item('/home/umeko-dev/app/src/main.py'), 'preview')

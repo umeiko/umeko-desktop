@@ -276,3 +276,14 @@ test("audio_recognition is available in a remote session and reads the server au
   createGenerationExtension({ getConfig: () => config, getRemoteFs: () => null })({ registerTool: row => unavailable.push(row) });
   assert.ok(!unavailable.some(row => row.name === "audio_recognition"), "not offered without server file access");
 });
+
+test("cache copies written at the same time each use their own temporary file", async t => {
+  const f = await fixture(t);
+  const payloads = Array.from({ length: 8 }, (_, index) => Buffer.alloc(256 * 1024, 65 + index));
+  const results = await Promise.allSettled(payloads.map(data => f.remoteFs.writeCache("/home/u/proj/out.png", data)));
+  assert.deepEqual(results.map(row => row.status), payloads.map(() => "fulfilled"));
+  const target = expectedCache(f.dataDir, "/home/u/proj/out.png", "linux");
+  const written = await readFile(target);
+  assert.ok(payloads.some(data => data.equals(written)), "the copy is one whole payload");
+  assert.deepEqual((await readdir(dirname(target))).filter(name => name.endsWith(".part")), []);
+});

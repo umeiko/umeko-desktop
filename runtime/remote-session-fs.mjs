@@ -3,7 +3,7 @@
 // server's files instead. A server file is shown through a local copy in the
 // shared preview cache, and the server path stays the file's identity (the same
 // approach as dsh-remote's file references: download a copy, keep the remote path).
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -61,6 +61,7 @@ export function createRemoteSessionFs({ remoteWorkspace, getEntry, dataDir }) {
   if (!dataDir) throw new Error("A data directory is required for remote previews");
   const { environment, host, platform: configuredPlatform, remotePath } = remoteWorkspace;
   let known;
+  const installs = new Map();
 
   async function context(signal) {
     const entry = await getEntry(environment, signal);
@@ -141,13 +142,24 @@ export function createRemoteSessionFs({ remoteWorkspace, getEntry, dataDir }) {
   async function writeCache(serverPath, data) {
     const target = cachePath(serverPath);
     await mkdir(dirname(target), { recursive: true });
-    const temporary = `${target}.part`;
-    await writable(temporary);
-    await rm(temporary, { force: true });
-    await writeFile(temporary, data);
-    await writable(target);
-    await rename(temporary, target);
-    await chmod(target, 0o444).catch(() => {});
+    // Each write has its own temporary name, so writers of the same copy never
+    // remove or rename each other's file. Installs of one copy run one after
+    // another: on Windows a rename over a copy another write has just made
+    // read-only fails.
+    const temporary = join(dirname(target), `.${randomUUID()}.part`);
+    try {
+      await writeFile(temporary, data);
+      const previous = installs.get(target) || Promise.resolve();
+      const current = previous.catch(() => {}).then(async () => {
+        await writable(target);
+        await rename(temporary, target);
+        await chmod(target, 0o444).catch(() => {});
+      });
+      installs.set(target, current);
+      try { await current; } finally { if (installs.get(target) === current) installs.delete(target); }
+    } finally {
+      await rm(temporary, { force: true });
+    }
     return target;
   }
 
