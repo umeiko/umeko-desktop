@@ -92,16 +92,18 @@ $acl.SetAccessRuleProtection($true,$false)
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
 $acl.AddAccessRule($rule);Set-Acl -LiteralPath $root -AclObject $acl
-$staged=${uploadId ? `(Test-Path -LiteralPath (Join-Path $root ${quotePs(`upload-${uploadId}`)}) -PathType Leaf)` : "$false"}
-@{arch=$arch;root=$root;binary=$binary;present=(Test-Path -LiteralPath $binary -PathType Leaf);staged=$staged} | ConvertTo-Json -Compress
+$stagedSize=-1
+${uploadId ? `$stagedPath=Join-Path $root ${quotePs(`upload-${uploadId}`)}
+if(Test-Path -LiteralPath $stagedPath -PathType Leaf){$stagedSize=(Get-Item -LiteralPath $stagedPath).Length}
+` : ""}@{arch=$arch;root=$root;binary=$binary;present=(Test-Path -LiteralPath $binary -PathType Leaf);staged=($stagedSize -ge 0);stagedSize=$stagedSize} | ConvertTo-Json -Compress
 `;
   return `set -eu
 case "$(uname -m)" in x86_64|amd64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo 'Unsupported remote architecture' >&2; exit 1;; esac
 root="$HOME/.local/share/umeko/remote-exec/${manifest.version}/$arch"
 umask 077; mkdir -p "$root"; chmod 700 "$root"
 present=false; [ ! -f "$root/codex-exec-server" ] || present=true
-staged=false${uploadId ? `; [ ! -f "$root/"${quoteSh(`upload-${uploadId}`)} ] || staged=true` : ""}
-printf '%s\\n' "$arch" "$root" "$root/codex-exec-server" "$present" "$staged"
+staged=false; staged_size=-1${uploadId ? `; if [ -f "$root/"${quoteSh(`upload-${uploadId}`)} ]; then staged=true; staged_size=$(wc -c < "$root/"${quoteSh(`upload-${uploadId}`)} | tr -d ' '); fi` : ""}
+printf '%s\\n' "$arch" "$root" "$root/codex-exec-server" "$present" "$staged" "$staged_size"
 `;
 }
 
@@ -638,6 +640,28 @@ export class RemoteConnection {
     }
   }
 
+  // A retry after a failed install step finds this connection's staging file
+  // already complete. OpenSSH sftp refuses to resume onto a destination that is
+  // the same size or larger (sftp-client.c do_upload: "destination file same
+  // size or larger"), so resuming is only for a shorter file; a complete one is
+  // used when its digest matches, anything else is uploaded again from the start.
+  async _stagedUpload(asset, temporary, info) {
+    if (info.staged !== true) return "fresh";
+    if (typeof info.stagedSize !== "number") return "resume";
+    const size = (await stat(asset)).size;
+    if (info.stagedSize < size) return "resume";
+    if (info.stagedSize === size) {
+      const command = this.config.platform === "windows"
+        ? `$ErrorActionPreference='Stop';(Get-FileHash -Algorithm SHA256 -LiteralPath ${quotePs(temporary)}).Hash.ToLowerInvariant()`
+        : `sha256sum ${quoteSh(temporary)} | cut -d ' ' -f 1`;
+      let remote = "";
+      try { remote = (await this._ssh(command)).trim().toLowerCase(); }
+      catch (error) { if (error.transport || error.name === "AbortError") throw error; }
+      if (remote && remote === await fileSha256(asset)) return "complete";
+    }
+    return "fresh";
+  }
+
   async _bootstrap() {
     const sftp = process.platform === "win32" || this.config.platform === "windows";
     // A connection owns its staging name across retries. Other sessions use
@@ -647,18 +671,26 @@ export class RemoteConnection {
     let info;
     if (this.config.platform === "windows") info = JSON.parse(infoText);
     else {
-      const [arch, root, binary, present, staged] = infoText.split(/\r?\n/);
-      info = { arch, root, binary, present: present === "true", staged: staged === "true" };
+      const [arch, root, binary, present, staged, stagedSize] = infoText.split(/\r?\n/);
+      info = { arch, root, binary, present: present === "true", staged: staged === "true",
+        ...(stagedSize !== undefined && /^-?\d+$/.test(stagedSize) ? { stagedSize: Number(stagedSize) } : {}) };
     }
     if (!info.present) {
+      const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
+      let downloading = false;
       const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
-        onProgress: download => this._state(this.state, { ...(this.outageStartedAt === undefined ? {} : this._outageDetails()), download }) });
+        onProgress: download => { downloading = true; this._state(this.state, { ...details(), download }); } });
+      // The asset is ready (downloaded or placed by hand): the status goes back
+      // to connecting and preparing while it is uploaded and started.
+      if (downloading) this._state(this.state, details());
       const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
       // First deployment can take minutes over a jump host. This is a single
       // scoped transfer, not a background retry or a server-wide operation.
       const timeout = 30 * 60_000;
-      if (sftp) await this._sftpUpload(asset, temporary, { timeout, resume: info.staged === true });
-      else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
+      if (sftp) {
+        const upload = await this._stagedUpload(asset, temporary, info);
+        if (upload !== "complete") await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
+      } else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
       const install = this.config.platform === "windows"
         ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} }`
         : `set -eu

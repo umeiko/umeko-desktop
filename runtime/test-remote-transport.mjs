@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { inflateRawSync } from "node:zlib";
 import fs from "node:fs/promises";
 import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
@@ -526,4 +527,88 @@ test("a retry during the first connection reports connecting; after a session it
     assert.ok(!states.includes("connecting"), states.join(","));
     assert.equal(states.at(-1), "connected");
   } finally { connection.close(); }
+});
+
+// Bootstrap of a Windows remote over SFTP with a scripted remote: discovery
+// reports this connection's staging file, sha256 commands answer from
+// \`remoteDigest\`, install fails once when asked to.
+async function stagedBootstrap({ stagedSize, remoteDigest, failInstallOnce = false, platform = "windows" }) {
+  const manifest = JSON.parse(await readFile(new URL("./remote-exec-assets.json", import.meta.url), "utf8"));
+  const directory = await mkdtemp(join(tmpdir(), "umeko-staged-test-"));
+  const name = manifest.assets[`${platform}-x64`].name;
+  const payload = "synthetic executor payload";
+  await writeFile(join(directory, name), payload);
+  const connection = new RemoteConnection({ host: "existing-alias", platform }, { assetsDir: directory });
+  connection.sftpUploadId = "aaaaaaaaaaaa";
+  const root = platform === "windows" ? "C:\\Users\\test\\remote" : "/home/test/remote";
+  const binary = platform === "windows" ? `${root}\\codex-exec-server.exe` : `${root}/codex-exec-server`;
+  const listener = { port: 41000, token: "x".repeat(48) };
+  const calls = { uploads: [], digests: 0, installs: 0 };
+  let failInstall = failInstallOnce, size = stagedSize;
+  connection._ssh = async source => {
+    if (source.includes("uname -m") || source.includes("$arch=")) {
+      const staged = size >= 0;
+      return platform === "windows"
+        ? JSON.stringify({ arch: "x64", root, binary, present: false, staged, stagedSize: size })
+        : ["x64", root, binary, "false", String(staged), String(size)].join("\n");
+    }
+    if (source.includes("Get-FileHash") || source.includes("sha256sum")) { calls.digests++; return `${remoteDigest(payload)}\n`; }
+    if (source.includes("Move-Item") || source.includes("tar -xzf")) {
+      calls.installs++;
+      if (failInstall) { failInstall = false; throw Object.assign(new Error("SSH command failed (exit 255)"), { transport: true }); }
+      return "";
+    }
+    return platform === "windows" ? JSON.stringify(listener) : `${listener.port}\n${listener.token}`;
+  };
+  connection._sftpUpload = async (_local, remote, { resume }) => {
+    calls.uploads.push(resume ? "resume" : "fresh");
+    assert.equal(remote, `${root}/upload-aaaaaaaaaaaa`);
+    size = payload.length;
+  };
+  return { connection, calls, listener, payload, cleanup: async () => { connection.close(); await fs.rm(directory, { recursive: true, force: true }); } };
+}
+const sha = text => createHash("sha256").update(text).digest("hex");
+
+test("a retry after a failed install uses the complete staged upload instead of resuming onto it", async () => {
+  for (const platform of ["windows", "linux"]) {
+    const run = await stagedBootstrap({ stagedSize: -1, remoteDigest: sha, failInstallOnce: true, platform });
+    try {
+      // First attempt: fresh upload completes, then the install command fails.
+      await assert.rejects(run.connection._bootstrap(), /exit 255/);
+      assert.deepEqual(run.calls.uploads, ["fresh"]);
+      // Retry: the staged file is complete and its digest matches, so no
+      // resume (which OpenSSH refuses for a same-size destination).
+      assert.deepEqual(await run.connection._bootstrap(), run.listener);
+      assert.deepEqual(run.calls.uploads, ["fresh"], platform);
+      assert.equal(run.calls.digests, 1);
+      assert.equal(run.calls.installs, 2);
+    } finally { await run.cleanup(); }
+  }
+});
+
+test("a staged upload is resumed only while shorter; a complete one with another digest or a longer one is uploaded again", async () => {
+  const payload = "synthetic executor payload";
+  const cases = [
+    { stagedSize: 5, remoteDigest: sha, expected: ["resume"], digests: 0 },
+    { stagedSize: payload.length, remoteDigest: () => "0".repeat(64), expected: ["fresh"], digests: 1 },
+    { stagedSize: payload.length + 10, remoteDigest: sha, expected: ["fresh"], digests: 0 },
+    { stagedSize: -1, remoteDigest: sha, expected: ["fresh"], digests: 0 },
+  ];
+  for (const item of cases) {
+    const run = await stagedBootstrap(item);
+    try {
+      assert.deepEqual(await run.connection._bootstrap(), run.listener);
+      assert.deepEqual(run.calls.uploads, item.expected, JSON.stringify(item.stagedSize));
+      assert.equal(run.calls.digests, item.digests);
+    } finally { await run.cleanup(); }
+  }
+});
+
+test("discovery reports the staging file size on Linux and Windows", () => {
+  const linux = discoveryScript("linux", "abc123def456");
+  assert.match(linux, /staged_size=\$\(wc -c < "\$root\/"'upload-abc123def456'/);
+  assert.match(linux, /"\$staged" "\$staged_size"$/m);
+  const windows = discoveryScript("windows", "abc123def456");
+  assert.match(windows, /\$stagedSize=\(Get-Item -LiteralPath \$stagedPath\)\.Length/);
+  assert.match(windows, /staged=\(\$stagedSize -ge 0\);stagedSize=\$stagedSize/);
 });

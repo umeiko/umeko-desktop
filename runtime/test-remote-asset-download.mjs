@@ -414,3 +414,31 @@ test("the connection state carries download progress while connecting", async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("once the asset is ready the state goes back to connecting without download progress", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const states = [];
+  const connection = new RemoteConnection({ host: "linux-alias", platform: "linux" }, {
+    sshCommand: process.execPath, assetsDir, cacheDir, assetProgressIntervalMs: 0,
+    downloadAsset: async (_url, target, { onStart, onData }) => { onStart(4); onData(4); await writeFile(target.temporary, "data"); },
+    onState: (state, detail) => states.push({ state, ...detail }),
+  });
+  connection._selectSsh = async () => {};
+  connection._ssh = async (source, options = {}) => {
+    if (source.includes("uname -m")) return ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false", "-1"].join("\n");
+    // The upload step: by now the picker must no longer show download progress.
+    if (options.inputFile) throw Object.assign(new Error("stop here"), { fatal: true });
+    return "";
+  };
+  connection._sftpUpload = async () => { throw Object.assign(new Error("stop here"), { fatal: true }); };
+  try {
+    await connection.ready().then(() => null, failure => failure);
+    const last = states.findLastIndex(row => row.download);
+    assert.ok(last >= 0);
+    assert.equal(states[last + 1].state, "connecting");
+    assert.equal(states[last + 1].download, undefined);
+  } finally {
+    connection.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
