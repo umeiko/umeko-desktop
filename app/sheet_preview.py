@@ -86,7 +86,7 @@ def read_first_sheet(stream, info, cancelled):
         row_count = max((pos[0] for pos in values), default=0)
         cols = max((pos[1] for pos in values), default=0)
         rows = [[values.get((r, c), '') for c in range(1, cols + 1)] for r in range(1, row_count + 1)]
-        return first.get('name', '')[:100], rows, cols, truncated
+        return first.get('name', '')[:100], rows, cols, truncated, len(sheets)
 
 
 SHEET_ERRORS = (BadZipFile, ET.ParseError, ValueError, KeyError, OSError, RuntimeError)

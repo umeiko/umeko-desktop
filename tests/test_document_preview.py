@@ -171,6 +171,16 @@ class DocumentPreviewTests(unittest.TestCase):
             self.assertNotIn('error', result)
             self.assertIn('\ufffd', result['text'])
 
+    def test_markdown_names_images_and_math_the_preview_shows_as_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'notes.md'
+            for text, expected in (('# 标题\n\n正文 $5 和 $6 元\n', []),
+                                   ('![销售图](chart.png)\n', ['image']),
+                                   ('增长率 $g = a/b$\n', ['math']),
+                                   ('$$\nS = 1\n$$\n\n![图](a.png)\n', ['image', 'math'])):
+                path.write_text(text, encoding='utf-8')
+                self.assertEqual(read_preview(str(path), 'markdown')['textOnly'], expected, text)
+
     def test_open_preview_follows_changes_on_disk(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         reader = DocumentPreview()

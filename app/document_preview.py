@@ -2,6 +2,7 @@
 import codecs
 import json
 import os
+import re
 import stat
 import threading
 from collections import OrderedDict
@@ -55,6 +56,24 @@ def _whatwg_gb18030_euro(error):
 codecs.register_error('umeko-whatwg-gb18030', _whatwg_gb18030_euro)
 
 
+_MARKDOWN_IMAGE = re.compile(r'!\[[^\]\n]*\]\(')
+_MARKDOWN_MATH = re.compile(r'\$\$|(?<![\\$\w])\$(?=\S)[^$\n]+(?<=\S)\$(?![\w$])')
+
+
+def _markdown_text_only(text):
+    """Name the Markdown parts the preview shows as text, unlike the chat reply.
+
+    The preview renderer (runtime/markdown-preview.mjs) writes images as
+    "[图片: alt]" and leaves math as source, while chat replies draw both.
+    """
+    parts = []
+    if _MARKDOWN_IMAGE.search(text):
+        parts.append('image')
+    if _MARKDOWN_MATH.search(text):
+        parts.append('math')
+    return parts
+
+
 def _decode_preview_text(raw, truncated):
     """Decode preview bytes with the same rule as the `read` tool.
 
@@ -95,13 +114,13 @@ def read_preview(path, kind='', cancelled=lambda: False):
             if kind == 'xlsx':
                 from .sheet_preview import read_first_sheet, SHEET_ERRORS
                 try:
-                    sheet, rows, cols, truncated = read_first_sheet(stream, info, cancelled)
+                    sheet, rows, cols, truncated, sheet_count = read_first_sheet(stream, info, cancelled)
                 except InterruptedError:
                     raise
                 except SHEET_ERRORS:
                     return fail('无法预览此工作簿，请打开完整文件')
                 return {**result, 'kind': 'xlsx', 'fileType': 'xlsx', 'sheetName': sheet,
-                        'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated,
+                        'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated, 'sheetCount': sheet_count,
                         'text': '\n'.join('\t'.join(row) for row in rows), 'bytes': info.st_size}
             raw = stream.read(MARKDOWN_LIMIT if kind == 'markdown' else READ_LIMIT)
     except InterruptedError:
@@ -135,7 +154,7 @@ def read_preview(path, kind='', cancelled=lambda: False):
                 'html': '', 'bytes': info.st_size, 'truncated': truncated,
                 'simple': False, 'highlight': False, 'language': 'markdown',
                 'chunked': True, '_blocks': blocks, '_source': list(source_blocks(text)),
-                'renderNote': note}
+                'renderNote': note, 'textOnly': _markdown_text_only(text)}
     if len(text) > TEXT_LIMIT:
         text, truncated = text[:TEXT_LIMIT], True
     source = text.split('\n')

@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-ui-') as temporary:
     assert pane.property('mode')=='document' and web.property('item') is None and loader.property('item') is not None
     assert all('<img' not in row.get('html','') for row in controller.documentPreview.blocks.rows)
     assert any('Markdown' in str(i.property('text')) for i in find_all('documentBlockText_'))
+    # The preview shows images as text, unlike the chat reply; say so on screen.
+    notice=find('documentTextOnlyNotice')
+    assert notice.isVisible() and controller.documentPreview.state['textOnly']==['image'],notice.property('text')
+    # An open preview follows edits on disk instead of keeping the first copy.
+    markdown.write_text(markdown.read_text(encoding='utf-8').replace('# 交付物预览','# 交付物预览（第二版）'),encoding='utf-8')
+    wait(lambda:markdown_ready() and any('第二版' in str(i.property('text')) for i in find_all('documentBlockText_')))
     output=ROOT/'artifacts/screenshots';output.mkdir(parents=True,exist_ok=True);assert window.grabWindow().save(str(output/'document-markdown.png'))
     # All settings entry points close the entire pane and unload its content.
     for entry in ('button','shortcut','direct'):

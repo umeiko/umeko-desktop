@@ -41,6 +41,16 @@ Item {
         Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.truncated && !root.browserMode; text: I18n.t("仅显示部分内容，打开可查看完整文件"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.simple && !root.sourceMode; text: I18n.t("文档较复杂，已使用纯文本预览"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.renderNote; text: I18n.t(root.state.renderNote || ""); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentSheetNotice"; font.family: Theme.fontFamily; width: parent.width; visible: root.state.kind === "xlsx" && (root.state.sheetCount || 0) > 1; text: I18n.t("仅显示第一个工作表，此工作簿共 %1 个工作表").arg(root.state.sheetCount || 0); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text {
+            objectName: "documentTextOnlyNotice"
+            readonly property var parts: root.state.textOnly || []
+            font.family: Theme.fontFamily; width: parent.width; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
+            visible: root.state.fileType === "markdown" && !root.sourceMode && parts.length > 0
+            text: parts.length > 1 ? I18n.t("预览中图片和公式以文字显示，打开可查看完整效果")
+                : parts[0] === "image" ? I18n.t("预览中图片以文字显示，打开可查看完整效果")
+                : I18n.t("预览中公式以源码显示，打开可查看完整效果")
+        }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: root.state.kind === "code" && !root.state.highlight; text: I18n.t("代码较大，已关闭语法高亮"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
     }
 
