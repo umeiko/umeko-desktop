@@ -1148,6 +1148,14 @@ async function init(input) {
   if (input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) {
     mkdirSync(cwd, { recursive: true });
   }
+  // New sub-agents are built by the community package through subagent-sdk.mjs,
+  // not by this file; hand them the same server tools as the main session.
+  globalThis[Symbol.for("umeko:remote-workspace-factory")] =
+    input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator
+      ? () => createRemoteWorkspaceExtension({
+        remoteWorkspace: input.remoteWorkspace, getEntry: remoteEnvironments.getEntry, emit, localCwd: cwd, toolsApi: remoteToolsApi,
+      })
+      : undefined;
   if (!existsSync(cwd)) throw new Error("工作目录不存在");
   mkdirSync(input.sessionDir, { recursive: true });
   mkdirSync(input.agentDir, { recursive: true });
@@ -1312,7 +1320,9 @@ async function init(input) {
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
-            subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork }) },
+            // A worktree would be a local folder; remote sub-agents work in the server project instead.
+            subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork &&
+              !(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
