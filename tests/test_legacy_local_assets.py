@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -12,13 +14,145 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
 from app.legacy_local_assets import scan_generation_assets
-from app.local_capabilities import LocalCapabilities, request_assets
+from app.local_capabilities import LocalCapabilities, library_root, request_assets
+from app.local_library_migration import move_library
 from app.local_generation_assets import ASR, IMAGE, TTS
 from app.local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
 from app.windows_job import run_managed
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_removals_are_queued_behind_active_download_and_respect_manual_uninstall(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = False
+
+            def _job(self, name, run):
+                self.jobDone.emit(name, {'ok': True, 'value': run()})
+
+        with TemporaryDirectory() as directory:
+            host = Host()
+            host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
+            host._models_busy = lambda: False
+            manager = LocalCapabilities(host)
+            manager._deployment = Mock()
+            manager._deployment.uninstall.return_value = {'capability': 'speech-input'}
+            manager._catalog_snapshot = lambda root: None
+            manager._pending = ('local-capabilities:download', 'speech-output', 'download')
+            manager._download_active = 'speech-output'
+            manager.perform('uninstallProvider', 'speech-input')
+            self.assertEqual(manager.downloads['removing'], ['speech-input'])
+            manager._deployment.uninstall.assert_not_called()
+            manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
+            manager._start_next_download()
+            app.processEvents()
+            manager._deployment.uninstall.assert_called_once_with('speech-input')
+            self.assertFalse(manager.busy)
+            reopened = LocalCapabilities(host)
+            reopened.start_automatic_speech()
+            self.assertEqual(reopened._startup_speech, ['speech-output'])
+            reopened._set_startup_speech('speech-input', True)
+            self.assertFalse(LocalCapabilities(host)._disabled_startup)
+            host._closing = True
+
+    def test_move_waits_for_download_and_idle_then_updates_catalog_and_reclaims_space(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = False
+
+            def _job(self, name, run):
+                self.jobDone.emit(name, {'ok': True, 'value': run()})
+
+        with TemporaryDirectory() as directory:
+            host = Host()
+            profile = Path(directory).resolve()
+            host.store = SimpleNamespace(directory=profile, data={'providers': []})
+            manager = LocalCapabilities(host)
+            source = manager.default_root
+            destination = profile / '新位置'
+            relative = Path('engines/asr-engine/0.1.0/windows-x64/asr.exe')
+            partial = Path('weights/asr-weights/0.1.0/.download-all-abc.part')
+            for filename in (relative, partial, Path('notes.txt'), Path('weights/unrelated/file')):
+                (source / filename).parent.mkdir(parents=True, exist_ok=True)
+                (source / filename).write_bytes(b'keep')
+            linked = relative.with_name('linked')
+            os.link(source / relative, source / linked)
+
+            def request(root, operation):
+                return {'root': str(root), 'platform': 'windows-x64', 'assets': [
+                    {'id': 'asr-engine', 'kind': 'engines', 'state': 'installed',
+                     'paths': {'engine': str(root / relative)}},
+                    {'id': 'asr-weights', 'kind': 'weights', 'state': 'missing'}]}
+
+            manager._request = request
+            manager._speech_deployment_idle = Mock(return_value=False)
+            manager._pending = ('local-capabilities:download', 'speech-input', 'download')
+            manager._download_active = 'speech-input'
+            manager.moveRoot(str(destination))
+            self.assertEqual(manager.migration['state'], 'waiting')
+            manager._finish_operation(manager._pending[0], {'ok': True, 'value': {}})
+            manager._advance_migration()
+            self.assertFalse(destination.exists())
+            manager._speech_deployment_idle.return_value = True
+            manager._advance_migration()
+            manager._speech_deployment_idle.return_value = False
+            app.processEvents()
+            self.assertEqual(manager.migration['state'], 'waiting-cleanup')
+            self.assertEqual(manager.paths('asr-engine')['engine'], str(destination / relative))
+            self.assertEqual(library_root(profile), destination)
+            self.assertTrue((source / relative).is_file())
+            manager._speech_deployment_idle.return_value = True
+            manager._advance_migration()
+            app.processEvents()
+            self.assertFalse(manager.busy)
+            self.assertEqual(manager.migration['state'], 'done')
+            self.assertEqual(manager.migration['fraction'], 1)
+            self.assertTrue((destination / relative).samefile(destination / linked))
+            self.assertEqual((destination / partial).read_bytes(), b'keep')
+            self.assertFalse((source / partial).exists())
+            self.assertFalse((source / relative).exists())
+            self.assertTrue((source / 'notes.txt').exists())
+            self.assertTrue((source / 'weights/unrelated/file').exists())
+            host._closing = True
+
+    def test_move_rejects_nested_conflicting_and_full_destinations_and_rolls_back(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            source = base / 'source'
+            target = base / 'target'
+            relative = Path('weights/asr-weights/model.onnx')
+            (source / relative).parent.mkdir(parents=True)
+            (source / relative).write_bytes(b'original')
+            catalog = {'platform': 'windows-x64', 'assets': [
+                {'id': 'asr-weights', 'kind': 'weights', 'state': 'installed'}]}
+            activate = Mock(side_effect=PermissionError('cannot save'))
+
+            def move(folder):
+                move_library(source, folder, catalog, Mock(return_value=catalog), activate, Mock())
+
+            for folder in (source, base, source / 'child'):
+                with self.assertRaises(ValueError):
+                    move(folder)
+            (target / relative).parent.mkdir(parents=True)
+            (target / relative).write_bytes(b'existing')
+            with self.assertRaises(ValueError):
+                move(target)
+            self.assertEqual((target / relative).read_bytes(), b'existing')
+            empty = base / 'new'
+            with patch('app.local_library_migration.shutil.disk_usage', return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(ValueError, '空间不足'):
+                    move(empty)
+            activate.assert_not_called()
+            with self.assertRaisesRegex(PermissionError, 'cannot save'):
+                move(empty)
+            self.assertFalse((empty / relative).exists())
+            self.assertEqual((source / relative).read_bytes(), b'original')
+            self.assertFalse(list(empty.glob('.umeko-migration-*')))
+
     def test_both_speech_providers_prepare_during_work_and_activate_when_idle(self):
         app = QCoreApplication.instance() or QCoreApplication([])
 
@@ -71,7 +205,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             finally:
                 host._closing = True
 
-    def test_catalog_completes_with_its_output_still_open_in_another_process(self):
+    def test_catalog_and_download_complete_with_output_still_open_in_another_process(self):
         child = dedent("""
             from pathlib import Path
             import sys
@@ -81,7 +215,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             deadline = time.monotonic() + 12
             while not release.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            release.with_suffix('.closed').touch()
+            release.with_suffix('.' + sys.argv[2]).touch()
         """)
         helper = dedent("""
             import json
@@ -89,26 +223,32 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             import sys
 
             request = json.load(sys.stdin)
-            subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],
+            subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], request['operation']],
                              stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)
             print(json.dumps({'ok': True, 'result': request['operation']}))
         """)
         with TemporaryDirectory() as directory:
             root = Path(directory)
             release = root / 'release'
-            closed = release.with_suffix('.closed')
+            closed = [release.with_suffix('.list'), release.with_suffix('.download')]
             command = [sys.executable, '-c', helper, child, str(release)]
             try:
                 with patch('app.local_capabilities.run_managed',
                            side_effect=lambda _command, **kwargs: run_managed(command, **kwargs)):
                     self.assertEqual(request_assets(root, root, 'list', binary=Path(sys.executable), timeout=5), 'list')
-                self.assertFalse(closed.exists())
+                self.assertFalse(closed[0].exists())
+                popen = subprocess.Popen
+                with patch('app.local_capabilities.subprocess.Popen',
+                           side_effect=lambda _command, **kwargs: popen(command, **kwargs)):
+                    self.assertEqual(request_assets(root, root, 'download', binary=Path(sys.executable), timeout=5,
+                                                    on_progress=Mock()), 'download')
+                self.assertFalse(closed[1].exists())
             finally:
                 release.touch()
                 deadline = monotonic() + 3
-                while not closed.exists() and monotonic() < deadline:
+                while not all(path.exists() for path in closed) and monotonic() < deadline:
                     sleep(0.02)
-            self.assertTrue(closed.exists())
+            self.assertTrue(all(path.exists() for path in closed))
 
     def test_blocked_legacy_scan_does_not_block_catalog_or_later_refresh(self):
         app = QCoreApplication.instance() or QCoreApplication([])

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from .legacy_local_assets import scan_generation_assets
+from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
@@ -22,6 +23,7 @@ from .windows_job import assign_subprocess, run_managed
 OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
 DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
+REMOVALS = ('remove', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
 DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
 
@@ -77,8 +79,9 @@ def _read_download(executable, request, timeout, progress):
                 if isinstance(message, dict):
                     if 'progress' in message:
                         progress(message['progress'])
-                    else:
+                    elif 'ok' in message:
                         response.update(message)
+                        return
 
         reader = Thread(target=read_output, daemon=True)
         reader.start()
@@ -169,21 +172,29 @@ def local_path(path):
     return local.resolve()
 
 
-def library_root(profile):
+def _library_settings(profile):
     try:
-        selected = json.loads((profile / 'local-capabilities.json').read_text(encoding='utf-8')).get('root', '')
-        if selected:
-            return local_path(selected)
+        settings = json.loads((profile / 'local-capabilities.json').read_text(encoding='utf-8'))
+        selected = settings.get('root')
+        disabled = settings.get('disabledStartup', [])
+        return (local_path(selected) if selected else profile.resolve() / 'local-capabilities',
+                {key for key in STARTUP_SPEECH if isinstance(disabled, list) and key in disabled})
     except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    return profile.resolve() / 'local-capabilities'
+        return profile.resolve() / 'local-capabilities', set()
+
+
+def library_root(profile):
+    return _library_settings(profile)[0]
 
 
 class LocalCapabilities(QObject):
     changed = Signal()
+    activityChanged = Signal()
     assetsChanged = Signal()
     downloadsChanged = Signal()
     downloadEvents = Signal(str, object)
+    migrationChanged = Signal()
+    migrationProgress = Signal(str, float)
     refreshRequested = Signal()
     operationFinished = Signal(str, object)
     _legacyScanDone = Signal(object)
@@ -193,11 +204,12 @@ class LocalCapabilities(QObject):
         self.b = backend
         self.config_file = backend.store.directory / 'local-capabilities.json'
         self.default_root = backend.store.directory.resolve() / 'local-capabilities'
-        self._root = library_root(backend.store.directory)
+        self._root, self._disabled_startup = _library_settings(backend.store.directory)
         self._rows = {}
         self._platform = ''
         self._error = ''
         self._pending = None
+        self._paused_accounts = ()
         self._pending_login = None
         self._pending_automatic = False
         self._startup_speech = []
@@ -209,6 +221,12 @@ class LocalCapabilities(QObject):
         self._download_queue = {}
         self._download_progress = {}
         self._download_failed = {}
+        self._migration = {}
+        self._migration_cleanup = None
+        self._migration_timer = QTimer(self)
+        self._migration_timer.setSingleShot(True)
+        self._migration_timer.timeout.connect(self._advance_migration)
+        self.migrationProgress.connect(self._migration_progress)
         self.downloadEvents.connect(self._on_download_events)
         self._deployment = LocalProviderDeployment(self)
         self._lock = Lock()
@@ -228,15 +246,29 @@ class LocalCapabilities(QObject):
         return str(self._root)
 
     @Property(bool, notify=changed)
+    def defaultLocation(self):
+        return self._root == self.default_root
+
+    @Property(bool, notify=changed)
     def busy(self):
         return self._pending is not None or bool(self._download_queue)
 
     @Property('QVariantMap', notify=downloadsChanged)
     def downloads(self):
         return {'active': self._download_active, 'queued': list(self._download_queue),
+                'removing': [key for key, action in self._download_queue.items() if action in REMOVALS],
                 'waiting': list(self._waiting_speech),
                 'deploying': self.activeAsset if self._pending_automatic and not self._download_active else '',
                 'progress': self._download_progress, 'failed': self._download_failed}
+
+    @Property('QVariantMap', notify=migrationChanged)
+    def migration(self):
+        return self._migration
+
+    @Slot(str, float)
+    def _migration_progress(self, state, fraction):
+        self._migration = {**self._migration, 'state': state, 'fraction': fraction}
+        self.migrationChanged.emit()
 
     @Slot(str, object)
     def _on_download_events(self, token, changes):
@@ -247,6 +279,12 @@ class LocalCapabilities(QObject):
     @Property(str, notify=changed)
     def activeAsset(self):
         return self._pending[1] if self._pending else ''
+
+    @Property(str, notify=changed)
+    def activeOperation(self):
+        if self._pending_login:
+            return 'installProvider'
+        return self._pending[2] if self._pending else ''
 
     @Property(str, notify=changed)
     def error(self):
@@ -269,8 +307,34 @@ class LocalCapabilities(QObject):
 
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
+        plugins.packageActivityChanged.connect(self.activityChanged)
         plugins.finished.connect(self._provider_finished)
         plugins.finished.connect(lambda *_: self.refreshRequested.emit())
+
+    def _managed_accounts(self):
+        accounts = {}
+        for row in self.b.store.data['providers']:
+            capability = row.get('localCapability')
+            if capability in PROVIDERS and row.get('pluginId') == PROVIDERS[capability].plugin:
+                accounts.setdefault(capability, row['id'])
+        return accounts
+
+    def _activity(self, identifier):
+        if self.b.voiceInput.active_provider == identifier:
+            return 'running'
+        return self.b.providerPlugins.local_activity(identifier)
+
+    @Property('QVariantMap', notify=activityChanged)
+    def activity(self):
+        pool = self.b._pool
+        return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
+                'tasks': any(pool.protected(record) for record in pool.records.values()),
+                'modelsBusy': self.b._models_busy()}
+
+    def _interrupt(self, identifiers):
+        if self.b.voiceInput.active_provider in identifiers:
+            self.b.voiceInput.cancel()
+        self.b.providerPlugins.interrupt_local(identifiers)
 
     def paths(self, identifier, *, version=None):
         row = self._rows.get(identifier, {})
@@ -358,8 +422,10 @@ class LocalCapabilities(QObject):
 
     def prepare(self, selector, root=None, route=None, *, publish=True, report=None):
         """Prepare one capability for the existing synchronous Study tool or the job worker."""
-        root = root or self._root
         with self._lock:
+            if root is None and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating'):
+                raise ValueError('正在迁移本地能力，请稍后重试')
+            root = root or self._root
             catalog = self._request(root, 'list')
             rows = [row for row in catalog['assets'] if selector in (row['capability'], row['id'])]
             if not rows:
@@ -403,12 +469,16 @@ class LocalCapabilities(QObject):
             self.refreshRequested.emit()
         return {'assets': prepared}
 
-    def _start(self, selector, action, *, root=None, download=False, automatic=False):
+    def _start(self, selector, action, *, operation, automatic=False, pause=()):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
-        root = root or self._root
+        if pause:
+            self.b.providerPlugins.pause_local(pause)
+            self._paused_accounts = pause
+        root = self._root
+        download = operation in DOWNLOAD_OPERATIONS
         token = 'local-capabilities:' + uuid4().hex
-        self._pending = (token, selector)
+        self._pending = (token, selector, operation)
         self._pending_automatic = automatic
         if download:
             self._download_active = selector
@@ -419,10 +489,14 @@ class LocalCapabilities(QObject):
 
         def run():
             try:
+                if pause:
+                    self.b.providerPlugins.close_paused_clients(pause)
                 if download:
                     value = action(root, lambda update: self.downloadEvents.emit(token, update))
                 else:
                     value = action(root)
+                if value and 'snapshot' in value:
+                    return value
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 value = {'state': 'error', 'message': str(exc)}
             try:
@@ -433,17 +507,21 @@ class LocalCapabilities(QObject):
                 snapshot = None
             _diagnostic(f'worker_done token={token}')
             return {'snapshot': snapshot, **(value or {})}
-        self.b._job(token, run)
+        try:
+            self.b._job(token, run)
+        except RuntimeError as exc:
+            self._finish_operation(token, self._completion_error(exc))
+            return False
         return True
 
     def start_automatic_speech(self):
-        self._startup_speech = list(STARTUP_SPEECH)
+        self._startup_speech = [key for key in STARTUP_SPEECH if key not in self._disabled_startup]
         self._startup_speech_timer.start(1500)
 
     def _advance_startup_speech(self):
         if self.b._closing:
             return
-        if self._pending or self._download_queue:
+        if self.busy or self._migration.get('state') == 'waiting':
             self._startup_speech_timer.start(1000)
             return
         if self._waiting_speech and self._speech_deployment_idle():
@@ -466,7 +544,7 @@ class LocalCapabilities(QObject):
             if bundled is None:
                 continue
             self._start(capability, lambda root, report: self._deployment.prepare(
-                capability, root, bundled=bundled, report=report), download=True, automatic=True)
+                capability, root, bundled=bundled, report=report), operation='installProvider', automatic=True)
             return
         if self._waiting_speech:
             self._startup_speech_timer.start(1000)
@@ -479,7 +557,7 @@ class LocalCapabilities(QObject):
 
     def _apply_startup_speech(self, capability, deployment, identifier):
         name = 'local-capabilities:' + uuid4().hex
-        self._pending = (name, capability)
+        self._pending = (name, capability, 'installProvider')
         self._pending_automatic = True
         self.downloadsChanged.emit()
         self.changed.emit()
@@ -514,9 +592,11 @@ class LocalCapabilities(QObject):
     @Slot()
     def refresh(self):
         if not self._pending and not self.b._closing:
-            self._start('', lambda root: None)
+            self._start('', lambda root: None, operation='refresh')
 
     def enqueue(self, operation, identifier, path=''):
+        if self._pending:
+            raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         if operation in ('installProvider', 'uninstallProvider', 'deploy'):
             weight = self._rows.get(identifier, {}) if operation == 'deploy' else {}
             capability = weight.get('capability', '') if operation == 'deploy' else identifier
@@ -524,20 +604,22 @@ class LocalCapabilities(QObject):
                 raise ValueError('未知本地供应商或权重 / Unknown local Provider or weight')
             if self.b._models_busy():
                 raise ValueError('请等待当前任务结束后管理供应商')
-            if self._waiting_speech.pop(capability, None):
-                self.downloadsChanged.emit()
-            if capability in self._startup_speech:
-                self._startup_speech.remove(capability)
             if operation == 'uninstallProvider':
-                return self._start(identifier, lambda root: {'uninstall': capability})
+                account = self._managed_accounts().get(capability)
+                if account and self._activity(account) == 'running':
+                    raise ValueError('本地能力正在使用，请等待当前调用结束')
+                self._cancel_startup_speech(capability)
+                return self._start(identifier, lambda root: {'uninstall': capability}, operation=operation,
+                                   pause=(account,) if account else ())
             provider = next((row for row in self.providerRows if row['id'] == capability), {})
             if not provider.get('available'):
                 raise ValueError('当前平台没有可安装的本地供应商')
             spec = PROVIDERS[capability]
             bundled = self._deployment.bundled_source(spec.plugin) if not spec.package else None
+            self._cancel_startup_speech(capability)
             return self._start(identifier, lambda root, report: self._deployment.prepare(
                 capability, root, weight_id=identifier if weight else '', bundled=bundled, report=report),
-                download=True)
+                operation=operation)
         if operation == 'migrate':
             row = self._rows.get(identifier, {})
             paths = row.get('legacyPaths', {})
@@ -551,12 +633,12 @@ class LocalCapabilities(QObject):
                     raise ValueError('找不到旧版文件，请刷新后重试')
                 return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
 
-            return self._start(identifier, migrate)
+            return self._start(identifier, migrate, operation=operation)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
         if operation == 'download':
             return self._start(identifier, lambda root, report: self.prepare(
-                identifier, root, publish=False, report=report), download=True)
+                identifier, root, publish=False, report=report), operation=operation)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
             if not row.get('removable') or row['capability'] == 'provider-package':
@@ -567,15 +649,35 @@ class LocalCapabilities(QObject):
                 for account in self.b.store.data['providers']
             )):
                 raise ValueError('请等待当前任务结束后删除本地组件')
+            account = self._managed_accounts().get(row['capability'])
+            if account and self._activity(account) == 'running':
+                raise ValueError('本地能力正在使用，请等待当前调用结束')
+            if identifier in STARTUP_SPEECH.get(row['capability'], ()):
+                self._cancel_startup_speech(row['capability'])
             return self._start(identifier, lambda root: {
-                'asset': self._request(root, 'remove', id=identifier), 'removed': identifier})
+                'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}, operation=operation,
+                pause=(account,) if account else ())
         arguments = {'id': identifier}
         if operation == 'import':
             local = local_path(path)
             if not local.is_file():
                 raise ValueError('请选择要加载的资产文件 / Select a local asset file')
             arguments['path'] = str(local)
-        return self._start(identifier, lambda root: {'asset': self._request(root, operation, **arguments)})
+        return self._start(identifier, lambda root: {'asset': self._request(root, operation, **arguments)},
+                           operation=operation)
+
+    def _cancel_startup_speech(self, capability):
+        if self._waiting_speech.pop(capability, None):
+            self.downloadsChanged.emit()
+        if capability in self._startup_speech:
+            self._startup_speech.remove(capability)
+
+    def _set_startup_speech(self, capability, enabled):
+        if capability not in STARTUP_SPEECH or enabled == (capability not in self._disabled_startup):
+            return
+        disabled = self._disabled_startup - {capability} if enabled else self._disabled_startup | {capability}
+        self._write_settings(self._root, disabled)
+        self._disabled_startup = disabled
 
     @Slot(str)
     def openAssetDirectory(self, identifier):
@@ -595,38 +697,138 @@ class LocalCapabilities(QObject):
                 continue
         self.b.toast.emit('文件已移动或不存在')
 
+    @Slot(str, str)
+    def stopCapability(self, capability, identifier):
+        if not identifier or self._managed_accounts().get(capability) != identifier:
+            self._error = '供应商已变更，请重新选择'
+        else:
+            self._error = ''
+            self._interrupt((identifier,))
+        self.changed.emit()
+
     @Slot(str, str, str)
     def perform(self, operation, identifier, url=''):
         try:
-            if operation in DOWNLOAD_OPERATIONS and self.busy:
+            if operation in REMOVALS and self.busy and not self._download_active:
+                raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            if self.busy and operation in (*DOWNLOAD_OPERATIONS, *REMOVALS):
                 if identifier != self._download_active and identifier not in self._download_queue:
                     self._download_queue[identifier] = operation
                     self._download_failed.pop(identifier, None)
                     self.downloadsChanged.emit()
                 return
             self.enqueue(operation, identifier, QUrl(url).toLocalFile() if url else '')
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self._error = str(exc)
             self.changed.emit()
 
-    def change_root(self, path):
-        root = local_path(path) if path else self.default_root
+    def _save_root(self, snapshot, target):
+        if snapshot['root'] != str(target) or not snapshot['platform'] or not snapshot['assets']:
+            raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
+        self._write_settings(target, self._disabled_startup)
 
-        def select(target):
-            target.mkdir(parents=True, exist_ok=True)
+    def _write_settings(self, target, disabled):
+        temporary = NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.config_file.parent,
+                                      prefix='.local-capabilities-', delete=False)
+        staged = Path(temporary.name)
+        try:
+            with temporary:
+                selected = '' if target == self.default_root else str(target)
+                json.dump({'root': selected, 'disabledStartup': sorted(disabled)}, temporary, ensure_ascii=False)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            staged.replace(self.config_file)
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def change_root(self, path):
+        if self.busy or self._migration.get('state') == 'waiting':
+            raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+        target = local_path(path) if path else self.default_root
+        self._migration = {}
+        self.migrationChanged.emit()
+
+        def select(_source):
             with self._lock:
-                # Validate the library before recording the new preference.
-                self._request(target, 'initialize')
-                with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.config_file.parent,
-                                        prefix='.local-capabilities-', delete=False) as temporary:
-                    staged = Path(temporary.name)
-                    json.dump({'root': str(target)}, temporary, ensure_ascii=False)
-                try:
-                    staged.replace(self.config_file)
-                finally:
-                    staged.unlink(missing_ok=True)
-            return {'selectedRoot': str(target)}
-        return self._start('', select, root=root)
+                snapshot = self._request(target, 'initialize')
+                self._save_root(snapshot, target)
+            return {'selectedRoot': str(target), 'snapshot': snapshot}
+        return self._start('', select, operation='setRoot')
+
+    @Slot(str, result=str)
+    def migrationDestination(self, url):
+        path = QUrl(url).toLocalFile()
+        if not path:
+            return ''
+        target = Path(path)
+        return str(target if target.name else target / 'Umeko-LocalCapabilities')
+
+    @Slot(str)
+    @Slot(str, bool)
+    def moveRoot(self, path, interrupt=False):
+        try:
+            if self._migration.get('state') == 'waiting' or (self.busy and not self._download_active):
+                raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            target = local_path(path)
+            self._error = ''
+            if interrupt:
+                validate_library_target(self._root, target)
+                self._interrupt(tuple(key for key in self._managed_accounts().values()
+                                      if self._activity(key) == 'running'))
+            self._migration = {'target': str(target), 'source': self.root}
+            self._migration_progress('waiting', 0)
+            self._advance_migration()
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._error = str(exc)
+            self.changed.emit()
+
+    @Slot()
+    def cancelPendingMove(self):
+        if self._migration.get('state') == 'waiting':
+            self._migration_timer.stop()
+            self._migration = {}
+            self.migrationChanged.emit()
+
+    def _advance_migration(self):
+        if self.b._closing:
+            return
+        if self._migration_cleanup:
+            if not self._speech_deployment_idle():
+                self._migration_progress('waiting-cleanup', .97)
+                self._migration_timer.start(1000)
+                return
+            source, entries = self._migration_cleanup
+            self._migration_cleanup = None
+            self._migration_progress('cleaning', .98)
+
+            def clean():
+                active = library_root(self.b.store.directory) == self._root and self._root.is_dir()
+                return {'snapshot': None, 'cleaned': active and clean_source(source, entries)}
+
+            self.b._job(self._pending[0], clean)
+            return
+        if self._migration.get('state') != 'waiting':
+            return
+        if self.busy or not self._speech_deployment_idle():
+            self._migration_timer.start(1000)
+            return
+        accounts = tuple(self._managed_accounts().values())
+        if any(self._activity(key) == 'stopping' for key in accounts):
+            self._migration_timer.start(250)
+            return
+        target = Path(self._migration['target'])
+
+        def move(source):
+            with self._lock:
+                return move_library(source, target, self._catalog_snapshot(source), self._request,
+                                    self._save_root, self.migrationProgress.emit)
+        try:
+            if self._start('', move, operation='moveRoot', pause=accounts):
+                self._migration_progress('scanning', 0)
+            else:
+                self._migration_progress('failed', 0)
+        except RuntimeError:
+            self._migration_timer.start(500)
 
     @Slot(str)
     def chooseRoot(self, url):
@@ -651,6 +853,15 @@ class LocalCapabilities(QObject):
                 value = dict(result['value'])
                 snapshot = value.pop('snapshot')
                 self._apply_catalog(snapshot, value.get('selectedRoot'))
+                self._resume_accounts()
+                if cleanup := value.pop('cleanup', None):
+                    self._migration_cleanup = cleanup
+                    self.changed.emit()
+                    self._scan_legacy_assets(snapshot)
+                    self._advance_migration()
+                    return
+                if 'cleaned' in value:
+                    self._migration_progress('done' if value['cleaned'] else 'incomplete', 1)
                 result = {'ok': True, 'value': value}
                 if deployment := value.get('deployment'):
                     if self._pending_automatic:
@@ -662,8 +873,12 @@ class LocalCapabilities(QObject):
                     return
                 if capability := value.get('uninstall'):
                     result['value'] = self._deployment.uninstall(capability)
+                    self._set_startup_speech(capability, False)
                 if identifier := value.get('removed'):
-                    self._deployment.unregister_removed_voice(self._rows[identifier])
+                    row = self._rows[identifier]
+                    if identifier in STARTUP_SPEECH.get(row['capability'], ()):
+                        self._set_startup_speech(row['capability'], False)
+                    self._deployment.unregister_removed_voice(row)
         except Exception as exc:
             result = self._completion_error(exc)
         self._finish_operation(name, result)
@@ -687,6 +902,10 @@ class LocalCapabilities(QObject):
         self._rows = rows
         if selected_root:
             self._root = root
+            for capability in self._waiting_speech:
+                if capability not in self._startup_speech:
+                    self._startup_speech.append(capability)
+            self._waiting_speech.clear()
             self._download_failed.clear()
             self.downloadsChanged.emit()
         if rows != old:
@@ -715,17 +934,26 @@ class LocalCapabilities(QObject):
                 self._defer_startup_speech(name, deployment, identifier)
                 return
             result = {'ok': True, 'value': self._deployment.finish(identifier, deployment)}
+            self._set_startup_speech(deployment['capability'], True)
         except Exception as error:
             result = self._completion_error(error)
         self._finish_operation(name, result)
 
+    def _resume_accounts(self):
+        if self._paused_accounts:
+            self.b.providerPlugins.resume_local(self._paused_accounts)
+            self._paused_accounts = ()
+
     def _finish_operation(self, name, result):
+        self._resume_accounts()
         active = self.activeAsset
         automatic = self._pending_automatic
         self._pending = None
         self._pending_automatic = False
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)
+        if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
+            self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
         if self._download_active:
             if self._error:
@@ -750,14 +978,19 @@ class LocalCapabilities(QObject):
         if self._pending or self.b._closing:
             return
         while self._download_queue:
-            identifier = next(iter(self._download_queue))
+            identifier = next((key for key, action in self._download_queue.items() if action in REMOVALS),
+                              next(iter(self._download_queue)))
             operation = self._download_queue.pop(identifier)
             self.downloadsChanged.emit()
             try:
                 self.enqueue(operation, identifier)
                 return
-            except (ValueError, OSError) as error:
-                self._download_failed[identifier] = self._error = str(error)
+            except (ValueError, OSError, RuntimeError) as error:
+                self._error = str(error)
+                if operation in REMOVALS:
+                    self.b.toast.emit(self._error)
+                else:
+                    self._download_failed[identifier] = self._error
                 self.downloadsChanged.emit()
                 self.changed.emit()
         if self._refresh_again:
