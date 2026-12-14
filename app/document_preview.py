@@ -306,16 +306,20 @@ class DocumentPreview(QObject):
         # edits by the agent's tools or other programs reload it instead of leaving
         # a stale copy beside the chat.
         self._shown = None
-        self._shown_stamp = None
+        self._shown_stamp = self._refresh_stamp = None
         self._refresh_generation = -1
         self._retries = 0
         self._change_since = None
         self._watcher = QFileSystemWatcher(self)
         self._watcher.fileChanged.connect(self._file_changed)
-        self._watcher.directoryChanged.connect(self._file_changed)
         self._reload = QTimer(self)
         self._reload.setSingleShot(True)
         self._reload.timeout.connect(self._refresh)
+        # While the shown file is missing (deleted, or between an editor's delete and
+        # rename), check for it twice a second and keep the old view.
+        self._missing = QTimer(self)
+        self._missing.setInterval(500)
+        self._missing.timeout.connect(self._check_missing)
 
     @Property(QObject, constant=True)
     def blocks(self):
@@ -417,26 +421,16 @@ class DocumentPreview(QObject):
             self.changed.emit()
 
     def _watch(self, path):
-        """Watch the shown file; while it is missing, watch its folder until it is back."""
-        wanted = []
-        if path:
-            wanted = [path] if os.path.isfile(path) else [os.path.dirname(path)]
-        stale = [p for p in self._watcher.files() + self._watcher.directories() if p not in wanted]
-        if stale:
-            self._watcher.removePaths(stale)
-        missing = [p for p in wanted if p not in self._watcher.files() + self._watcher.directories()]
-        if missing:
-            self._watcher.addPaths(missing)
+        watched = self._watcher.files()
+        if watched and watched != [path]:
+            self._watcher.removePaths(watched)
+        if path and path not in self._watcher.files() and os.path.isfile(path):
+            self._watcher.addPath(path)
 
     @Slot(str)
     def _file_changed(self, changed):
-        if not self._shown:
+        if not self._shown or changed != self._shown[0]:
             return
-        path = self._shown[0]
-        if changed not in (path, os.path.dirname(path)):
-            return
-        if changed != path and not os.path.isfile(path):
-            return  # another file in the folder changed; ours is still missing
         # Wait for writes to settle (250 ms), but refresh at least once a second
         # while a program keeps writing.
         now = time.monotonic()
@@ -444,17 +438,27 @@ class DocumentPreview(QObject):
             self._change_since = now
         self._reload.start(int(max(0, min(250, 1000 - (now - self._change_since) * 1000))))
 
+    def _check_missing(self):
+        if not self._shown:
+            self._missing.stop()
+        elif os.path.isfile(self._shown[0]):
+            self._missing.stop()
+            self._refresh()
+
     def _refresh(self):
         """Read the shown file again and swap it in when ready, keeping the current view."""
         self._change_since = None
         if not self._shown:
             return
         path, kind = self._shown
+        if not os.path.isfile(path):
+            self._missing.start()
+            return
         self._watch(path)  # editors and the write tool may replace the file, which drops the watch
         stamp = _stamp(path)
-        if stamp is not None and stamp == self._shown_stamp:
+        if stamp == self._shown_stamp:
             return  # already showing this version (e.g. a change reported while it was loading)
-        self._shown_stamp = stamp
+        self._refresh_stamp = stamp
         self._generation += 1
         self._refresh_generation = self._generation
         self._pending = (self._generation, path, kind)
@@ -464,6 +468,7 @@ class DocumentPreview(QObject):
     def cancel(self):
         self._shown = None
         self._reload.stop()
+        self._missing.stop()
         self._change_since = None
         self._watch('')
         self._generation += 1
@@ -538,17 +543,15 @@ class DocumentPreview(QObject):
         self._reading = False
         refresh = generation == self._refresh_generation
         if generation == self._generation and refresh and result.get('error'):
-            # Mid-save, locked or briefly missing: keep the current view, try again
-            # shortly, then wait for the next change (the folder is watched while
-            # the file is missing).
+            # Mid-save, locked or briefly missing: keep the current view and try
+            # again shortly; after that, wait for the next change.
             if self._retries < 2:
                 self._retries += 1
                 self._reload.start(300)
-            elif self._shown:
-                self._watch(self._shown[0])
         elif generation == self._generation:
             if refresh:
                 self._retries = 0
+                self._shown_stamp = self._refresh_stamp
                 self.refreshing.emit()
             self._text = result.get('text', '')
             self._blocks.load(result.pop('_blocks', []), result.pop('_source', []))
