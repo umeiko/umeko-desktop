@@ -5,7 +5,7 @@
 // SSH owns authentication and host identity; Umeko never handles private keys.
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -227,6 +227,23 @@ export const ASSET_STALL_TIMEOUT_MS = 60_000;
 // cadence as the updater's download progress (update-engine.mjs).
 export const ASSET_PROGRESS_INTERVAL_MS = 1_000;
 const assetDownloads = new Map();
+
+// fs.access(W_OK) does not read Windows ACLs (Node.js fs.access docs), so a
+// folder whose ACL denies writing passes it. Creating and removing a file is
+// the check that matches the final write of the downloaded asset.
+async function ensureWritableFolder(folder) {
+  await mkdir(folder, { recursive: true });
+  const probe = join(folder, `.write-check-${randomBytes(6).toString("hex")}`);
+  await writeFile(probe, "", { flag: "wx" });
+  await unlink(probe).catch(() => {});
+}
+
+async function fileSha256(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 export async function remoteExecAsset(platform, arch, options = {}) {
   const asset = manifest.assets[`${platform}-${arch}`];
   if (!asset) throw new Error("Unsupported remote architecture");
@@ -245,7 +262,15 @@ export async function remoteExecAsset(platform, arch, options = {}) {
   }
   const listeners = new Set(options.onProgress ? [options.onProgress] : []);
   const promise = (async () => {
-    await mkdir(cache, { recursive: true });
+    // Check before a download that can take many minutes on a slow link,
+    // not when its result is written at the end.
+    try { await ensureWritableFolder(cache); }
+    catch (error) {
+      throw Object.assign(new Error(`本机缓存目录 ${cache} 无法写入（${error.code || error.message}），无法下载远程组件 ${asset.name}。请检查该目录的写入权限后重新连接。`), {
+        code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, unwritable: true,
+      });
+    }
+    const sha256 = options.assetSha256 ?? asset.sha256;
     const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
     const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
     const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
@@ -278,16 +303,27 @@ export async function remoteExecAsset(platform, arch, options = {}) {
     // The failure text tells the user to place the file in the cache folder.
     // A file placed there while a slow download is still running is used at
     // once instead of after the download ends.
-    let placed = false;
-    const watch = setInterval(() => {
-      exists(target).then(found => { if (found && !placed) { placed = true; step.abort(abortError()); } }, () => {});
+    // It is used only once its size has stayed the same for one interval and
+    // its digest matches, so a copy still in progress is not taken.
+    let placed = false, checking = false, seen = "", rejected = "";
+    const watch = setInterval(async () => {
+      if (placed || checking) return;
+      checking = true;
+      try {
+        const info = await stat(target).catch(() => null);
+        const key = info ? `${info.size}:${info.mtimeMs}` : "";
+        if (!info || key !== seen) { seen = key; return; }
+        if (key === rejected) return;
+        if (await fileSha256(target) === sha256) { placed = true; step.abort(abortError()); }
+        else rejected = key;
+      } catch {} finally { checking = false; }
     }, progressMs);
     restart();
     try {
       for (let attempt = 0; ; attempt++) {
         const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
         try {
-          await fetchAsset(url, { ...asset, temporary }, { signal: step.signal, onData, onStart });
+          await fetchAsset(url, { ...asset, sha256, temporary }, { signal: step.signal, onData, onStart });
           await rename(temporary, target);
           return target;
         } catch (error) {
@@ -790,6 +826,13 @@ rm -f ${quoteSh(temporary)}`;
     };
   }
 
+  // A retry before the first successful connection is still part of
+  // connecting (uploading and starting the remote executor); only a
+  // connection that had a session can be reconnecting.
+  _retryState() {
+    return this.sessionId ? "reconnecting" : "connecting";
+  }
+
   _clearOutage() {
     this.outageStartedAt = this.nextRetryAt = this.reconnectSshError = undefined;
   }
@@ -802,13 +845,13 @@ rm -f ${quoteSh(temporary)}`;
       if (attempt) {
         const retryAfterMs = delays[Math.min(attempt - 1, delays.length - 1)];
         this.nextRetryAt = Date.now() + retryAfterMs;
-        this._state("reconnecting", { ...this._outageDetails(), retryAfterMs });
+        this._state(this._retryState(), { ...this._outageDetails(), retryAfterMs });
         await (this.options.reconnectSleep ?? sleep)(retryAfterMs, this.controller.signal);
         if (this.closed) throw abortError();
       }
       this.nextRetryAt = undefined;
       if (this.outageStartedAt === undefined) this._state("connecting");
-      else this._state("reconnecting", this._outageDetails());
+      else this._state(this._retryState(), this._outageDetails());
       try {
         this._drop();
         this.tunnelDiagnostics = "";

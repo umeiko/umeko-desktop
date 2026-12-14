@@ -53,6 +53,9 @@ QtObject {
              English.strings["正在连接服务器：{host}，已下载远程组件 {progress}"].replace("{host}", "$1").replace("{progress}", "$2")],
             [/^也可将 (\S+) 放到本机缓存目录 ([\s\S]+)，放好后自动继续。$/,
              English.strings["也可将 {asset} 放到本机缓存目录 {cache}，放好后自动继续。"].replace("{asset}", "$1").replace("{cache}", "$2")],
+            [/^本机缓存目录 ([\s\S]+) 无法写入（([^）]*)），无法下载远程组件 (\S+)。请检查该目录的写入权限后重新连接。$/,
+             English.strings["本机缓存目录 {cache} 无法写入（{reason}），无法下载远程组件 {asset}。请检查该目录的写入权限后重新连接。"]
+                 .replace("{cache}", "$1").replace("{reason}", "$2").replace("{asset}", "$3")],
             [/^正在连接服务器：(\S+)$/, English.strings["正在连接服务器：{host}"].replace("{host}", "$1")],
             [/^下载远程组件 (\S+) 失败：([\s\S]*)。可将该文件放到本机缓存目录 ([\s\S]+) 后重新连接。$/,
              English.strings["下载远程组件 {asset} 失败：{reason}。可将该文件放到本机缓存目录 {cache} 后重新连接。"]

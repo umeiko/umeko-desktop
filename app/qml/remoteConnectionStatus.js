@@ -18,6 +18,8 @@ function describe(row, ensuring) {
 
 // "已下载 2.1 MB / 28.8 MB": the received count keeps moving while data
 // arrives, so a slow download reads differently from a stalled one.
+// Same unit and rounding as the client update download progress
+// (AboutPage.qml bytes(): value / 1048576, one decimal, labelled MB).
 function megabytes(bytes) {
     return (Math.max(0, Number(bytes) || 0) / 1048576).toFixed(1) + " MB"
 }

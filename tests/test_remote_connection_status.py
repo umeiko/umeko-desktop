@@ -90,6 +90,10 @@ class RemoteConnectionStatusTests(unittest.TestCase):
         self.assertEqual(status['hint'], '也可将 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 放到本机缓存目录 '
                                          'C:\\cache\\rust-v0.172.0，放好后自动继续。')
         self.assertEqual(self.describe({**row, 'download': {'asset': 'a.tar.gz', 'received': 0, 'total': 0}})['detail'], '已下载 0.0 MB')
+        # Same unit as the client update download (AboutPage.qml: bytes / 1048576 + " MB"):
+        # the packaged 28,807,304-byte Linux asset reads 27.5 MB.
+        self.assertEqual(self.describe({**row, 'download': {'asset': 'a.tar.gz', 'received': 28807304, 'total': 28807304}})['detail'],
+                         '已下载 27.5 MB / 27.5 MB')
         self.assertEqual(self.describe({**row, 'state': 'reconnecting'})['text'], '正在下载远程组件…')
         self.assertEqual(self.describe({'state': 'connected', 'download': row['download']})['text'], '')
 
@@ -102,6 +106,8 @@ class RemoteConnectionStatusTests(unittest.TestCase):
             '也可将 a.tar.gz 放到本机缓存目录 C:\\cache\\v1，放好后自动继续。':
                 'You can also place a.tar.gz in the local cache folder C:\\cache\\v1; connecting continues once it is there.',
             '正在下载远程组件…': 'Downloading the remote component…',
+            '本机缓存目录 C:\\Users\\me\\AppData\\Local\\Umeko\\remote-exec\\rust-v0.172.0 无法写入（EPERM），无法下载远程组件 a.tar.gz。请检查该目录的写入权限后重新连接。':
+                'The local cache folder C:\\Users\\me\\AppData\\Local\\Umeko\\remote-exec\\rust-v0.172.0 cannot be written (EPERM), so the remote component a.tar.gz cannot be downloaded. Check write permission for that folder, then connect again.',
         }
         for source, english in cases.items():
             with self.subTest(source=source):

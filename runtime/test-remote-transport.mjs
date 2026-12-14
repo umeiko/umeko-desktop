@@ -336,7 +336,8 @@ test("a tool wait ends with SSH stderr while background recovery and other waite
       code: "REMOTE_RECONNECT_TIMEOUT", state: "reconnecting", attempt: 1, sshError: diagnostic,
     });
     assert.equal(connection.waiters.size, 0);
-    assert.equal(connection.state, "reconnecting");
+    // Never connected yet: the retry is still part of the first connection.
+    assert.equal(connection.state, "connecting");
     assert.ok(connection.connecting);
     const next = connection.waitForReady();
     release();
@@ -500,5 +501,29 @@ test("requesting local network sharing during an SSH session leaves the connecti
     assert.equal(route.message, "服务器拒绝 SSH 反向转发，无法使用本机网络");
     assert.equal(connection.socket, socket);
     assert.equal(connection.networkRevision, 0);
+  } finally { connection.close(); }
+});
+
+test("a retry during the first connection reports connecting; after a session it reports reconnecting", async () => {
+  const connection = new FakeConnection();
+  const states = [];
+  connection.options.onState = state => states.push(state);
+  connection.options.reconnectSleep = async () => {};
+  let failures = 1;
+  connection._bootstrap = async () => {
+    if (failures-- > 0) throw Object.assign(new Error("SSH command failed (exit 255)"), { transport: true });
+    return { port: 41000, token: "x".repeat(48) };
+  };
+  try {
+    await connection.ready();
+    assert.deepEqual(states, ["connecting", "connecting", "connecting", "connected"]);
+    states.length = 0;
+    failures = 1;
+    connection._drop();
+    connection._lost();
+    await connection.ready();
+    assert.ok(states.includes("reconnecting"), states.join(","));
+    assert.ok(!states.includes("connecting"), states.join(","));
+    assert.equal(states.at(-1), "connected");
   } finally { connection.close(); }
 });

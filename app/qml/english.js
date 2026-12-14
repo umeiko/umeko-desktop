@@ -711,6 +711,7 @@ var strings = {
   "正在连接并准备远程组件…": "Connecting and preparing the remote component…",
   "正在下载远程组件…": "Downloading the remote component…",
   "已下载 {progress}": "Downloaded {progress}",
+  "本机缓存目录 {cache} 无法写入（{reason}），无法下载远程组件 {asset}。请检查该目录的写入权限后重新连接。": "The local cache folder {cache} cannot be written ({reason}), so the remote component {asset} cannot be downloaded. Check write permission for that folder, then connect again.",
   "也可将 {asset} 放到本机缓存目录 {cache}，放好后自动继续。": "You can also place {asset} in the local cache folder {cache}; connecting continues once it is there.",
   "正在连接服务器：{host}": "Connecting to the server: {host}",
   "正在连接服务器：{host}，已下载远程组件 {progress}": "Connecting to the server: {host}. Downloaded the remote component: {progress}",

@@ -136,6 +136,7 @@ def connecting_message(host: str, row: dict) -> str:
         return '服务器暂未连接，正在自动重连'
     download = row.get('download') if state == 'connecting' else None
     if isinstance(download, dict) and download.get('asset'):
+        # Same unit as the client update download (AboutPage.qml bytes(): / 1048576, "MB").
         received = f"{max(0, int(download.get('received') or 0)) / 1048576:.1f} MB"
         total = int(download.get('total') or 0)
         progress = received + (f" / {total / 1048576:.1f} MB" if total > 0 else '')

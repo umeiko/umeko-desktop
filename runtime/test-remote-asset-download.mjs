@@ -290,25 +290,78 @@ test("progress reaches the state at most once per interval", async () => {
   }
 });
 
-test("a file placed in the cache folder during a slow download is used at once", async () => {
+function slowDownload(state) {
+  return (_url, _target, { signal, onData }) => new Promise((_resolve, reject) => {
+    const timer = setInterval(() => onData(1), 20);
+    signal.addEventListener("abort", () => { state.aborted = true; clearInterval(timer); reject(signal.reason); }, { once: true });
+  });
+}
+const sha = text => createHash("sha256").update(text).digest("hex");
+
+test("a complete file placed in the cache folder during a slow download is used at once", async () => {
   const { root, assetsDir, cacheDir } = await folders();
-  const started = Date.now();
-  let aborted = false;
+  const started = Date.now(), state = {};
   try {
     const pending = remoteExecAsset("linux", "x64", {
-      assetsDir, cacheDir, assetProgressIntervalMs: 50,
-      downloadAsset: (_url, _target, { signal, onData }) => new Promise((_resolve, reject) => {
-        const timer = setInterval(() => onData(1), 20);
-        signal.addEventListener("abort", () => { aborted = true; clearInterval(timer); reject(signal.reason); }, { once: true });
-      }),
+      assetsDir, cacheDir, assetProgressIntervalMs: 50, assetSha256: sha("placed by hand"), downloadAsset: slowDownload(state),
     });
     await new Promise(resolve => setTimeout(resolve, 150));
     await writeFile(join(cacheDir, linuxAsset.name), "placed by hand");
     const path = await pending;
     assert.equal(path, join(cacheDir, linuxAsset.name));
     assert.equal(await readFile(path, "utf8"), "placed by hand");
-    assert.ok(aborted, "the running download was stopped");
+    assert.ok(state.aborted, "the running download was stopped");
     assert.ok(Date.now() - started < 1_500);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a copy still being written, or a different file, is not taken", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const state = {};
+  const target = join(cacheDir, linuxAsset.name);
+  try {
+    const pending = remoteExecAsset("linux", "x64", {
+      assetsDir, cacheDir, assetProgressIntervalMs: 50, assetSha256: sha("complete payload"), downloadAsset: slowDownload(state),
+    });
+    let settled = false;
+    pending.then(() => { settled = true; }, () => { settled = true; });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // Partial copy: grows every 30 ms, digest does not match yet.
+    for (const part of ["comp", "complete", "complete pay"]) {
+      await writeFile(target, part);
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(settled, false, "a partial file was used");
+    assert.equal(state.aborted, undefined);
+    await writeFile(target, "complete payload");
+    assert.equal(await pending, target);
+    assert.ok(state.aborted);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a cache folder that cannot be written ends at once, before any download", async t => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const calls = [];
+  try {
+    // A plain file where the cache folder should be makes the folder unusable
+    // on every platform, like a folder whose ACL denies writing.
+    await mkdir(root, { recursive: true });
+    await writeFile(cacheDir, "not a folder");
+    const started = Date.now();
+    const error = await remoteExecAsset("linux", "x64", { assetsDir, cacheDir, downloadAsset: silent(calls) }).then(() => null, failure => failure);
+    assert.ok(error);
+    assert.equal(error.code, "REMOTE_ASSET_DOWNLOAD");
+    assert.equal(error.unwritable, true);
+    assert.equal(error.transport, false);
+    assert.equal(calls.length, 0, "no download was started");
+    assert.ok(error.message.startsWith(`本机缓存目录 ${cacheDir} 无法写入（`), error.message);
+    assert.ok(error.message.includes(linuxAsset.name));
+    assert.ok(Date.now() - started < 1_000);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
