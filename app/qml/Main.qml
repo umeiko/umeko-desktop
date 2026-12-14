@@ -526,6 +526,11 @@ ApplicationWindow {
     }
     Connections {
         target: backend.remoteFiles
+        // The "reading" toast belongs to the request: hide it once the request ends
+        // instead of leaving it for the full toast interval over the opened preview.
+        function onLoadingChanged() {
+            if (!backend.remoteFiles.loading && window.notification === "正在读取服务器文件…") { window.notification = ""; toastTimer.stop() }
+        }
         function onOpened(requestId, info) {
             if (requestId !== window.remoteOpenRequest) return
             window.remoteOpenRequest = ""
