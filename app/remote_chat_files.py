@@ -21,7 +21,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from . import remote_paths, transcripts
+from . import remote_paths
 from .chatbox import AUDIO_SUFFIXES, media_view
 from .document_preview import document_kind
 from .remote_requests import RemoteRequests
@@ -54,18 +54,10 @@ class RemoteChatFiles(QObject):
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
         self._loading = ''
-        transcripts.set_remote_lookup(self._lookup)
 
     # ----- session helpers ---------------------------------------------------
     def _executor(self):
         return self.c._workspace_executor
-
-    def _lookup(self, cwd):
-        remote = self.c._remote_project_for_workspace(cwd)
-        if not remote:
-            return None
-        home = self._executor().cached_home(remote)
-        return {**remote, 'home': home} if home else remote
 
     def _current(self):
         view = self.c._view

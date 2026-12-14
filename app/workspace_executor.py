@@ -49,10 +49,24 @@ def _replace_cache_file(target: Path, raw: bytes, *, read_only: bool = False) ->
 
 
 class WorkspaceExecutor:
-    def __init__(self, controller):
+    def __init__(self, controller, *, transcript_lookup: bool = True):
         self._controller = controller
         self._home_cache: dict = {}
         self._home_lock = threading.Lock()
+        if transcript_lookup and callable(getattr(controller, '_remote_project_for_workspace', None)):
+            # Tool rows of remote sessions are presented with server paths
+            # (transcripts.tool_view); the desktop's executor answers which
+            # remote project a session folder belongs to.
+            from . import transcripts
+            transcripts.set_remote_lookup(self.transcript_remote)
+
+    def transcript_remote(self, cwd: str) -> dict | None:
+        """Remote project of a session folder plus the server home if already known."""
+        remote = self._controller._remote_project_for_workspace(cwd)
+        if not remote:
+            return None
+        home = self.cached_home(remote)
+        return {**remote, 'home': home} if home else remote
 
     def _remote_info(self, session: dict | None) -> dict | None:
         if not isinstance(session, dict):

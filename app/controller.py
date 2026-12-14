@@ -417,8 +417,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._remoteStateArrived.connect(lambda event: self._remote_environments.observe('desktop', event) if not self._closing else None)
         self._remoteOpCompleted.connect(self._on_remote_op_completed)
         self._workspace_executor = WorkspaceExecutor(self)
-        from .remote_chat_files import RemoteChatFiles
-        self._remote_files = RemoteChatFiles(self)
         self._ssh_config_hosts = []
         # Provider changes and externally merged settings still refresh these
         # small views. A local switch only emits its own section's notification.
@@ -591,7 +589,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def remoteFiles(self):
-        return self._remote_files
+        return self._remote_chat_files()
+
+    def _remote_chat_files(self):
+        # Created on first use (QML reads it when a chat with file rows loads).
+        files = getattr(self, '_remote_files', None)
+        if files is None:
+            from .remote_chat_files import RemoteChatFiles
+            files = self._remote_files = RemoteChatFiles(self)
+        return files
 
     @Property(QObject, constant=True)
     def loginStartup(self):

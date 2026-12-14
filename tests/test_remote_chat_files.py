@@ -254,6 +254,20 @@ class RemoteChatFilesTests(unittest.TestCase):
         self.assertEqual({call['path'] for call in self.server.calls if call.get('op') in ('stat', 'readFile')}, {server_path})
         self.assertEqual(info['display'], 'win-host:' + server_path)
 
+    def test_executor_registers_transcript_lookup(self):
+        transcripts.set_remote_lookup(None)
+        WorkspaceExecutor(self.controller)
+        row = transcripts.tool_view('1', 'read', {'path': 'src/main.py'}, self.mirror)
+        self.assertEqual((row['path'], row['source']), ('/home/umeko-dev/app/src/main.py', 'remote'))
+
+    def test_controller_creates_remote_files_on_first_use(self):
+        from app.controller import Controller
+        owner = _Parent(self.controller)
+        first = Controller._remote_chat_files(owner)
+        self.assertIsInstance(first, RemoteChatFiles)
+        self.assertIs(Controller._remote_chat_files(owner), first)
+        self.assertIs(first.parent(), owner)
+
     def test_attach_and_reveal_use_server_path(self):
         self.assertTrue(self.files.attach(self.tool_item('/home/umeko-dev/app/src/main.py')))
         self.assertTrue(self.files.attach(self.tool_item('/home/umeko-dev/app/src/main.py')))
