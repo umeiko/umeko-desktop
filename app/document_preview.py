@@ -214,8 +214,15 @@ def read_preview(path, kind='', cancelled=lambda: False):
         # The read tool refuses UTF-32 (runtime/read-text.mjs); do not show it as UTF-16.
         return fail('UTF-32 文本无法预览，请用其他程序打开')
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
-        decoder = codecs.getincrementaldecoder('utf-16-le' if raw.startswith(b'\xff\xfe') else 'utf-16-be')(errors='replace')
-        text = decoder.decode(raw[2:], final=not truncated)
+        # Same rules as the read tool (read-text.mjs): invalid UTF-16 or control
+        # characters after a byte-order mark are refused, not shown with replacements.
+        decoder = codecs.getincrementaldecoder('utf-16-le' if raw.startswith(b'\xff\xfe') else 'utf-16-be')()
+        try:
+            text = decoder.decode(raw[2:], final=not truncated)
+        except UnicodeDecodeError:
+            return fail('UTF-16 文本含无效字符，无法预览')
+        if _CONTROL.search(text):
+            return fail('这是二进制文件，无法作为文本预览')
     else:
         if b'\0' in raw:
             return fail('这是二进制文件，无法作为文本预览')

@@ -256,6 +256,11 @@ class DocumentPreviewTests(unittest.TestCase):
             # UTF-32 is refused by the read tool; do not show it as UTF-16 with NULs.
             path.write_bytes(b'\xff\xfe\x00\x00' + '中文'.encode('utf-32-le'))
             self.assertIn('error', read_preview(str(path)))
+            # Invalid UTF-16 after a byte-order mark is refused by the read tool as well.
+            path.write_bytes(b'\xff\xfe' + 'ab'.encode('utf-16-le') + b'\x00\xd8' + 'cd'.encode('utf-16-le'))
+            self.assertIn('error', read_preview(str(path)))
+            path.write_bytes(b'\xff\xfe' + '中文'.encode('utf-16-le'))
+            self.assertEqual(read_preview(str(path))['text'], '中文')
 
     def test_code_page_936_euro_sign_decodes_like_the_read_tool(self):
         with tempfile.TemporaryDirectory() as directory:
