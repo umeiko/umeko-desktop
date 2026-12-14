@@ -330,6 +330,7 @@ ApplicationWindow {
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
     function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
         capabilitiesDialog.packageId = packageId
         if (capabilitiesDialog.item) {
@@ -531,7 +532,15 @@ ApplicationWindow {
         function onWidgetDocumentRequested(path, title, kind, widget) {
             // Task records keep a remote project's files by server path; preview them from the server.
             if (widget === "task-records" && backend.remoteProjectConfig.previewRecordedFile(path, title)) return
-            window.previewChatDocument({path:path, title:title, kind:kind}, widget) } }
+            const info = backend.chatboxFileInfo(path)
+            if (info.kind === "image") {
+                if (info.preview) window.previewChatImage(info)
+                else backend.toast(info.previewNote)
+                return
+            }
+            window.previewChatDocument({path, title, kind}, widget)
+        }
+    }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
     Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
     RequestDetails { id: requestInspector }

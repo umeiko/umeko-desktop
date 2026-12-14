@@ -40,7 +40,58 @@ PidPopup {
     }
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
+    readonly property var activity: visible ? manager.activity : ({ providers: {} })
+    readonly property string providerActivity: activity.providers[packageId] || ""
+    readonly property bool canStop: providerActivity === "running" || providerActivity === "loaded"
     readonly property var components: currentPackage ? currentPackage.required.concat(currentPackage.extras) : []
+    readonly property var move: manager.migration
+    readonly property bool moving: !!move.state && !["done", "incomplete", "failed"].includes(move.state)
+    readonly property var activeGroup: packages.find(group => belongsTo(group, manager.activeAsset))
+    readonly property string removalReason: {
+        if (move.state === "waiting") return I18n.t("已安排目录迁移，取消或完成迁移后可操作。")
+        if (moving) return I18n.t("正在迁移资产，完成后可操作。")
+        if (providerActivity === "managing") return I18n.t("供应商正在登录或刷新，请稍后操作。")
+        if (providerActivity === "stopping") return I18n.t("正在释放本地能力，请稍后操作。")
+        if (providerActivity === "running") return I18n.t("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
+        if (activity.modelsBusy) return I18n.t("会话任务进行中，结束后可删除或卸载。")
+        if (!manager.busy) return ""
+        const downloads = manager.downloads
+        const includes = id => belongsTo(currentPackage, id)
+        if (downloads.removing.some(includes)) return I18n.t("删除或卸载已排队，当前下载结束后执行。")
+        if (downloads.queued.some(includes)) return I18n.t("此能力包有下载排队，完成后可操作。")
+        if (downloads.active && !includes(downloads.active)) return ""
+        const name = packageNames[activeGroup?.id] || manager.activeAsset
+        const reason = ({
+            refresh: "正在刷新资产列表，请稍后操作。",
+            setRoot: "正在切换存储位置，请稍后操作。",
+            download: "正在下载并安装 %1，完成后可操作。",
+            installProvider: "正在安装或启用 %1 供应商，完成后可操作。",
+            deploy: "正在部署 %1 权重，完成后可操作。",
+            verify: "正在校验 %1，完成后可操作。",
+            import: "正在导入 %1，完成后可操作。",
+            migrate: "正在迁移 %1 的旧版文件，完成后可操作。",
+            remove: "正在删除 %1 的组件，请稍后操作。",
+            uninstallProvider: "正在卸载 %1 供应商，请稍后操作。"
+        })[manager.activeOperation] || "正在切换队列任务，请稍后操作。"
+        return I18n.t(reason).replace("%1", name)
+    }
+
+    function activityLabel(state) {
+        return I18n.t(({ running: "运行中", loaded: "已加载", stopping: "正在停用", managing: "登录或刷新中" })[state] || "")
+    }
+
+    component RemovalHint: Text {
+        required property ActionButton button
+        Layout.fillWidth: true
+        visible: button.visible && text.length > 0
+        text: button.hint
+        textFormat: Text.PlainText
+        horizontalAlignment: Text.AlignRight
+        wrapMode: Text.Wrap
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.font(12)
+    }
 
     onOpened: if (manager.rows.length === 0) manager.refresh()
     onClosed: packageId = ""
@@ -48,16 +99,22 @@ PidPopup {
 
     function ready(asset) { return asset.state === "installed" || asset.state === "bundled" }
 
+    function belongsTo(group, id) {
+        return !!group && !!id && (id === group.id || group.required.some(asset => asset.id === id)
+            || group.extras.some(asset => asset.id === id))
+    }
+
     function downloadPending(id) {
         const downloads = manager.downloads
-        return downloads.active === id || downloads.deploying === id || downloads.queued.includes(id) || downloads.waiting.includes(id)
+        return moving || downloads.active === id || downloads.deploying === id || downloads.queued.includes(id)
+            || downloads.waiting.includes(id) || downloads.removing.some(key => belongsTo(currentPackage, key))
     }
 
     function transferLabel(transfer, details) {
         const state = transfer.state
         const route = transfer.route === "direct" ? I18n.t("直连") : I18n.t("系统代理")
         const label = state === "switching-route" ? I18n.t("正在切换到%1…").replace("%1", route) : I18n.t(({
-            queued: "排队中", preparing: "正在准备下载…", connecting: "正在连接…",
+            queued: "排队中", removing: "等待删除或卸载", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
             installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
             "waiting-idle": "等待当前任务结束后部署", deploying: "正在部署…",
@@ -74,8 +131,8 @@ PidPopup {
     function packageTransfer(group) {
         if (!group?.required) return null
         const downloads = manager.downloads
-        const includes = id => id === group.id || group.required.some(asset => asset.id === id)
-            || group.extras.some(asset => asset.id === id)
+        const includes = id => belongsTo(group, id)
+        if (downloads.removing.some(includes)) return { state: "removing" }
         if (includes(downloads.deploying)) return { state: "deploying" }
         if (downloads.waiting.some(includes)) return { state: "waiting-idle" }
         if (includes(downloads.active)) {
@@ -130,8 +187,218 @@ PidPopup {
 
     FolderDialog {
         id: folderDialog
-        title: I18n.t("选择本地能力目录")
-        onAccepted: root.manager.chooseRoot(selectedFolder.toString())
+        property bool relocating: false
+        title: I18n.t(relocating ? "选择迁移目标文件夹" : "选择本地能力目录")
+        onAccepted: {
+            if (relocating) {
+                confirmMove.target = root.manager.migrationDestination(selectedFolder.toString())
+                if (confirmMove.target) confirmMove.open()
+            } else {
+                root.manager.chooseRoot(selectedFolder.toString())
+            }
+        }
+    }
+
+    PidPopup {
+        id: confirmMove
+        objectName: "confirmLocalLibraryMove"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(520, parent.width - 32)
+        height: moveContent.implicitHeight + padding * 2
+        property string target: ""
+        readonly property var providers: Object.keys(root.activity.providers).filter(key => !!root.activity.providers[key])
+        readonly property bool running: providers.some(key => root.activity.providers[key] === "running")
+        readonly property bool loaded: providers.some(key => root.activity.providers[key] === "loaded")
+
+        contentItem: ColumnLayout {
+            id: moveContent
+            spacing: 12
+            Text {
+                text: I18n.t(confirmMove.running || confirmMove.loaded ? "停用本地能力并迁移？" : "迁移本地能力？")
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(16)
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: [root.manager.root, confirmMove.target]
+                delegate: ColumnLayout {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: I18n.t(index === 0 ? "当前位置" : "新位置")
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        color: Theme.ink
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(13)
+                    }
+                }
+            }
+            SectionCard {
+                visible: confirmMove.providers.length > 0
+                Layout.fillWidth: true
+                padding: 12
+                contentItem: ColumnLayout {
+                    spacing: 6
+                    Repeater {
+                        model: confirmMove.providers
+                        delegate: RowLayout {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.packageNames[modelData] || modelData
+                                color: Theme.ink
+                                elide: Text.ElideRight
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                            }
+                            Text {
+                                objectName: "moveActivity_" + modelData
+                                text: root.activityLabel(root.activity.providers[modelData])
+                                color: root.activity.providers[modelData] === "running" ? Theme.accent : Theme.muted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(12)
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                objectName: "moveInterruptionNotice"
+                Layout.fillWidth: true
+                visible: confirmMove.running
+                text: I18n.t("立即停用会中断上方正在运行的调用，未完成的结果可能丢失。也可以等待调用结束。")
+                color: Theme.danger
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: (root.activity.tasks || root.manager.busy ? I18n.t("当前还有任务或下载，结束后自动迁移。") + " " : "")
+                    + (confirmMove.running || confirmMove.loaded ? I18n.t("迁移时临时释放已加载的供应商，保留设置，下次调用时自动加载。") + " " : "")
+                    + I18n.t("复制并校验引擎、权重和未完成的下载后，自动切换目录并清理原文件。")
+                color: Theme.muted
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: confirmMove.close() }
+                ActionButton {
+                    objectName: "waitLocalLibraryMove"
+                    visible: confirmMove.running
+                    text: I18n.t("空闲后迁移")
+                    onClicked: {
+                        root.manager.moveRoot(confirmMove.target, false)
+                        confirmMove.close()
+                    }
+                }
+                ActionButton {
+                    objectName: "startLocalLibraryMove"
+                    text: I18n.t(confirmMove.running || confirmMove.loaded ? "停用并迁移" : "开始迁移")
+                    primary: true
+                    onClicked: {
+                        root.manager.moveRoot(confirmMove.target, confirmMove.running)
+                        confirmMove.close()
+                    }
+                }
+            }
+        }
+    }
+
+    PidPopup {
+        id: confirmProvider
+        objectName: "confirmLocalProviderAction"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(460, parent.width - 32)
+        height: providerContent.implicitHeight + padding * 2
+        property string account: ""
+        property bool stopping: false
+        function show(stop) {
+            stopping = stop
+            account = root.currentProvider.providerId
+            open()
+        }
+        contentItem: ColumnLayout {
+            id: providerContent
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t(confirmProvider.stopping ? "停止 %1 的占用？" : "卸载 %1 供应商？")
+                    .replace("%1", root.packageNames[root.packageId] || "")
+                color: Theme.ink
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(16)
+                font.weight: Font.DemiBold
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: confirmProvider.stopping && root.providerActivity === "running"
+                text: I18n.t("此能力正在运行。停止会中断当前调用，未完成的结果可能丢失。")
+                color: Theme.danger
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(13)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: confirmProvider.stopping
+                    ? I18n.t("将释放已加载的资源。账号、设置和已下载的文件都会保留，下次调用时自动加载。")
+                    : I18n.t("将移除本地供应商账号并关闭关联功能。已下载的引擎和权重会保留。")
+                color: Theme.muted
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(13)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: confirmProvider.close() }
+                ActionButton {
+                    id: confirmAction
+                    objectName: "confirmLocalProviderButton"
+                    text: I18n.t(confirmProvider.stopping ? "停止能力占用" : "卸载供应商")
+                    destructive: !confirmProvider.stopping
+                    primary: confirmProvider.stopping
+                    hint: {
+                        if (confirmProvider.account !== root.currentProvider?.providerId)
+                            return I18n.t("供应商已变更，请重新选择")
+                        if (confirmProvider.stopping)
+                            return root.canStop ? "" : I18n.t("此能力当前无需停止。")
+                        return root.removalReason
+                    }
+                    enabled: !hint
+                    Accessible.description: hint
+                    onClicked: {
+                        if (confirmProvider.stopping)
+                            root.manager.stopCapability(root.packageId, confirmProvider.account)
+                        else
+                            root.manager.perform("uninstallProvider", root.packageId, "")
+                        confirmProvider.close()
+                    }
+                }
+            }
+            RemovalHint { button: confirmAction; objectName: "confirmProviderReason" }
+        }
     }
 
     PidPopup {
@@ -177,16 +444,21 @@ PidPopup {
                 Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: confirmRemoval.close() }
                 ActionButton {
+                    id: confirmDelete
                     objectName: "confirmDeleteLocalAsset"
                     text: I18n.t("删除")
                     destructive: true
-                    enabled: !root.manager.busy && confirmRemoval.assetRoot === root.manager.root
+                    hint: confirmRemoval.assetRoot !== root.manager.root
+                        ? I18n.t("存储位置已改变，请取消并重新选择组件。") : root.removalReason
+                    Accessible.description: hint
+                    enabled: !hint
                     onClicked: {
                         root.manager.perform("remove", confirmRemoval.asset.id, "")
                         confirmRemoval.close()
                     }
                 }
             }
+            RemovalHint { button: confirmDelete; objectName: "confirmDeleteReason" }
         }
     }
 
@@ -215,45 +487,118 @@ PidPopup {
                 glyph: "refresh"
                 hint: I18n.t("刷新")
                 quiet: true
-                enabled: !root.manager.busy
+                enabled: !root.manager.busy && !root.moving
                 onClicked: root.manager.refresh()
             }
             ActionButton { glyph: "x"; hint: I18n.t("关闭"); quiet: true; onClicked: root.close() }
         }
-        ColumnLayout {
-            visible: root.packageId === ""
+        SectionCard {
+            visible: !root.packageId || root.moving
             Layout.fillWidth: true
-            spacing: 6
-            Text {
-                text: I18n.t("资产目录")
-                color: Theme.muted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                TextField {
+            padding: 14
+            contentItem: ColumnLayout {
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Glyph {
+                        name: "folder"; color: Theme.muted
+                        Layout.preferredWidth: Theme.icon(17); Layout.preferredHeight: width
+                    }
+                    Text {
+                        text: I18n.t("存储位置")
+                        color: Theme.ink
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(14)
+                        font.weight: Font.DemiBold
+                    }
+                    Item { Layout.fillWidth: true }
+                    ActionButton {
+                        objectName: "chooseLocalCapabilitiesRoot"
+                        text: I18n.t("切换已有目录")
+                        hint: I18n.t("使用其他目录中的资产，保留当前目录的文件")
+                        quiet: true
+                        visible: !root.moving
+                        enabled: !root.manager.busy
+                        onClicked: { folderDialog.relocating = false; folderDialog.open() }
+                    }
+                    ActionButton {
+                        text: I18n.t("恢复默认")
+                        quiet: true
+                        visible: !root.moving && !root.manager.defaultLocation
+                        enabled: !root.manager.busy
+                        onClicked: root.manager.chooseRoot("")
+                    }
+                    ActionButton {
+                        objectName: "moveLocalCapabilitiesRoot"
+                        text: I18n.t("迁移目录")
+                        primary: true
+                        visible: !root.moving
+                        enabled: !root.manager.busy || !!root.manager.downloads.active
+                        onClicked: { folderDialog.relocating = true; folderDialog.open() }
+                    }
+                    ActionButton {
+                        text: I18n.t("取消")
+                        visible: root.move.state === "waiting"
+                        onClicked: root.manager.cancelPendingMove()
+                    }
+                }
+                Text {
                     objectName: "localCapabilitiesRoot"
                     Layout.fillWidth: true
-                    text: root.manager.root
-                    readOnly: true
-                    selectByMouse: true
-                    color: Theme.ink
+                    text: root.moving ? root.move.target : root.manager.root
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    color: Theme.muted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12)
-                    background: Rectangle { radius: 7; color: Theme.bg; border.color: Theme.line }
+                    HoverHandler { id: pathHover }
+                    HoverTip { active: pathHover.hovered; text: parent.text }
                 }
-                ActionButton {
-                    objectName: "chooseLocalCapabilitiesRoot"
-                    text: I18n.t("选择目录")
-                    enabled: !root.manager.busy
-                    onClicked: folderDialog.open()
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.moving || ["done", "incomplete"].includes(root.move.state)
+                    Text {
+                        objectName: "localLibraryMoveStatus"
+                        Layout.fillWidth: true
+                        text: I18n.t(({
+                            waiting: "等待下载和当前任务结束…", scanning: "正在统计资产…",
+                            copying: "正在复制并校验文件…", verifying: "正在检查新目录…",
+                            activating: "正在切换存储位置…", "waiting-cleanup": "等待当前任务结束后清理旧文件…",
+                            cleaning: "正在清理旧文件…", done: "迁移完成",
+                            incomplete: "已切换到新目录，部分旧文件被占用或已更改，请检查原目录。"
+                        })[root.move.state] || "") + (root.move.state === "incomplete" ? " " + root.move.source : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: root.move.state === "incomplete" ? Theme.danger : Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                    }
+                    Text {
+                        visible: root.move.state !== "incomplete"
+                        text: Math.floor(100 * (root.move.fraction || 0)) + "%"
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                    }
                 }
-                ActionButton {
-                    text: I18n.t("恢复默认")
-                    quiet: true
-                    enabled: !root.manager.busy
-                    onClicked: root.manager.chooseRoot("")
+                ProgressBar {
+                    objectName: "localLibraryMoveProgress"
+                    Layout.fillWidth: true
+                    visible: root.moving || root.move.state === "done"
+                    value: root.move.fraction || 0
+                    padding: 0
+                    background: Rectangle { implicitHeight: 5; radius: 3; color: Theme.accentBg }
+                    contentItem: Item {
+                        implicitHeight: 5
+                        Rectangle {
+                            width: parent.width * (root.move.fraction || 0)
+                            height: parent.height
+                            radius: 3
+                            color: Theme.accent
+                            Behavior on width { NumberAnimation { duration: 100 } }
+                        }
+                    }
                 }
             }
         }
@@ -264,6 +609,7 @@ PidPopup {
                 Layout.fillWidth: true
                 text: !root.currentPackage ? "" : root.currentProvider
                     ? root.packageStatus(root.currentPackage) + "  ·  " + root.statusLabel(root.currentProvider.state)
+                        + (root.providerActivity ? "  ·  " + root.activityLabel(root.providerActivity) : "")
                     : root.packageStatus(root.currentPackage)
                 color: Theme.muted
                 elide: Text.ElideRight
@@ -289,13 +635,23 @@ PidPopup {
                 onClicked: root.manager.perform("installProvider", root.packageId, "")
             }
             ActionButton {
+                objectName: "stopLocalCapability"
+                text: I18n.t("停止能力占用")
+                visible: root.canStop && !!root.currentProvider?.removable
+                onClicked: confirmProvider.show(true)
+            }
+            ActionButton {
+                id: uninstallProvider
                 objectName: "uninstallLocalCapabilityProvider"
                 text: I18n.t("卸载供应商")
                 visible: !!root.currentProvider?.removable
-                enabled: !root.manager.busy
-                onClicked: root.manager.perform("uninstallProvider", root.packageId, "")
+                hint: root.removalReason
+                Accessible.description: hint
+                enabled: !hint
+                onClicked: confirmProvider.show(false)
             }
         }
+        RemovalHint { button: uninstallProvider; objectName: "uninstallProviderReason" }
         ListView {
             id: listing
             objectName: "localCapabilityAssets"
@@ -309,8 +665,19 @@ PidPopup {
         }
         Text {
             Layout.fillWidth: true
-            visible: root.manager.error.length > 0 || (root.manager.busy && !root.manager.downloads.active)
-            text: I18n.t(root.manager.error || "正在处理本地资产…")
+            visible: root.manager.error.length > 0 || (root.manager.busy && (!root.moving || root.move.state === "waiting")
+                && !(root.packageId && root.removalReason && (uninstallProvider.visible || root.components.some(item => item.removable))))
+            text: {
+                if (root.manager.error) return I18n.t(root.manager.error)
+                const downloads = root.manager.downloads
+                if (downloads.removing.length) return I18n.t("删除或卸载已排队，当前下载结束后执行。")
+                if (!root.activeGroup) return I18n.t("正在处理本地资产…")
+                const name = root.packageNames[root.activeGroup.id] || root.activeGroup.id
+                const transfer = root.packageTransfer(root.activeGroup)
+                const status = transfer ? root.transferLabel(transfer, true) : I18n.t("处理中…")
+                return name + "  ·  " + status
+            }
+            textFormat: Text.PlainText
             color: Theme.muted
             wrapMode: Text.WrapAnywhere
             font.family: Theme.fontFamily
@@ -504,11 +871,14 @@ PidPopup {
                             onClicked: root.manager.perform("verify", row.asset.id, "")
                         }
                         ActionButton {
+                            id: deleteAsset
                             objectName: "deleteLocalAsset_" + row.asset.id
                             text: I18n.t("删除")
                             destructive: true
                             visible: row.asset.removable === true
-                            enabled: !root.manager.busy
+                            hint: root.removalReason
+                            Accessible.description: hint
+                            enabled: !hint
                             onClicked: {
                                 confirmRemoval.asset = row.asset
                                 confirmRemoval.assetRoot = root.manager.root
@@ -516,6 +886,7 @@ PidPopup {
                             }
                         }
                     }
+                    RemovalHint { button: deleteAsset; objectName: "deleteAssetReason_" + row.asset.id }
                 }
             }
         }
