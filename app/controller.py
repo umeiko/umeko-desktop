@@ -100,6 +100,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
+    modelSelectionChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -423,6 +424,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
         self.changed.connect(self.workspaceChanged)
+        self.changed.connect(self.modelSelectionChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -2900,9 +2902,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return bool(self.store.data.get("modelGroup", {}).get("enabled") and any(
             model for _, _, model in configured_members(self.store.data, internal_ready=getattr(self.adapter, "ready", True))))
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=modelSelectionChanged)
     def modelGroupSelected(self):
         return self._view.provider == GROUP_PROVIDER
+
+    @Property("QVariantMap", notify=modelSelectionChanged)
+    def modelSelection(self):
+        """The composer's provider and model, as `config` exposes them.
+
+        A model switch notifies only this view: re-reading `config` copies and
+        normalizes every provider and model once per QML binding."""
+        provider, model = self.store.data["selectedProvider"], self.store.data["selectedModel"]
+        if provider == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
+            provider = model = ""
+        return {"provider": provider, "model": model}
 
     def _remember_model_selection(self, provider, model):
         group = provider == GROUP_PROVIDER
@@ -3014,9 +3027,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self._index_record(record)
                 self.store.save_sessions(self._sessions)
             self._reconcile_reasoning(record)
-        self.store.save()
+        # The last choice is kept in memory at once and written with the
+        # viewport debounce; closing the window saves any pending change.
+        self._viewport_save.start()
         self.reasoningDetectionChanged.emit()
-        self.changed.emit()
+        self.modelSelectionChanged.emit()
         self.chatChanged.emit()
         self.contextUsageChanged.emit()
 

@@ -147,6 +147,35 @@ class ModelSelectionTests(unittest.TestCase):
         self.assert_selected("choice-b")
         self.assert_next_send("choice-b")
 
+    def test_switch_notifies_selection_only_and_saves_last_choice_once(self):
+        """A switch must not re-read the whole configuration or write settings per click."""
+        counts = {"changed": 0, "selection": 0, "saves": 0}
+        self.controller.changed.connect(lambda: counts.__setitem__("changed", counts["changed"] + 1))
+        selection_signal = getattr(self.controller, "modelSelectionChanged", None)
+        if selection_signal is not None:
+            selection_signal.connect(lambda: counts.__setitem__("selection", counts["selection"] + 1))
+        save = self.controller.store.save
+
+        def counted_save():
+            counts["saves"] += 1
+            save()
+        replacement = patch.object(self.controller.store, "save", side_effect=counted_save)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        self.controller._viewport_save.timeout.disconnect()
+        self.controller._viewport_save.timeout.connect(self.controller.store.save)
+        for name in ("choice-b", "choice-c", "choice-b"):
+            self.select(name)
+        self.assertEqual(counts, {"changed": 0, "selection": 3, "saves": 0})
+        self.assert_selected("choice-b")
+        deadline = time.monotonic() + 5
+        while counts["saves"] == 0 and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        self.assertEqual(counts["saves"], 1)
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
+
     def test_background_done_preserves_both_session_selections(self):
         self.session_switch(return_before_done=False)
 
