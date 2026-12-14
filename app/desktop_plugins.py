@@ -17,6 +17,7 @@ class DesktopPlugins(QObject):
     changed=Signal()
     sessionChanged=Signal()
     pageChanged=Signal()
+    reviewCardsChanged=Signal()
     requested=Signal()
     importRequested=Signal()
     dismissed=Signal()
@@ -38,6 +39,11 @@ class DesktopPlugins(QObject):
             m=read(folder/'manifest.json',{}) or {}
             if m.get('kind')=='umeko-plugin' and m.get('apiVersion')==1 and m.get('id')==folder.name:self.entries[folder.name]={**m,'builtin':True}
         self._review_loops={};self._review_requests={}
+        self._review_cards = {}
+        self._cards_request = ''
+        self._cards_refresh = QTimer(self)
+        self._cards_refresh.setSingleShot(True)
+        self._cards_refresh.timeout.connect(self._load_review_cards)
         self.response.connect(self.review_response)
         self.workers={};self._failed_services=set();self.application_token='application:'+uuid.uuid4().hex;self._page='';self._selection='';self._error='';self._session={};self.storage_key='';self._busy=False;self._status='';self.closed=False
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
@@ -124,7 +130,46 @@ class DesktopPlugins(QObject):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})
 
+    @Property('QVariantMap', notify=reviewCardsChanged)
+    def reviewCards(self):
+        return self._review_cards
+
+    def _set_review_cards(self, cards):
+        if cards != self._review_cards:
+            self._review_cards = cards
+            self.reviewCardsChanged.emit()
+
+    def _load_review_cards(self):
+        if not self.closed and self.enabled('change-review') and self._session.get('workspace'):
+            self._cards_request = self.call_for('change-review', 'cards', '{}')
+
+    @Slot(str, str)
+    def openReview(self, loop, path):
+        card = next((row for row in self._review_cards.values() if row['loopId'] == loop), None)
+        if not card or not self.openPage('change-review'):
+            return
+        # The page may still be loading or already displaying another turn.
+        self._selection = json.dumps({'loopId': loop, 'checkpointId': card['checkpointId'],
+                                      'path': path, 'request': uuid.uuid4().hex})
+        self.pageChanged.emit()
+
+    @staticmethod
+    def _review_time(record):
+        # The final assistant timestamp survives Pi history reloads, grouping
+        # of adjacent tool steps, and the transition from draft to session.
+        for row in reversed(getattr(record, 'messages', ())):
+            if row.get('role') == 'user':
+                break
+            if row.get('role') == 'assistant' and not row.get('customType') and row.get('timestamp'):
+                return row['timestamp']
+        return None
+
     def review_response(self,request,value):
+        if request and request == self._cards_request:
+            self._cards_request = ''
+            if value.get('ok'):
+                self._set_review_cards(value['result'])
+            return
         target=self._review_requests.pop(request,None)
         if target:self.b._pool.write(target[0],{'type':'loop_review_response','id':target[1]})
     def review_event(self,record,event):
@@ -134,7 +179,7 @@ class DesktopPlugins(QObject):
             if loop and self.enabled(identifier):
                 snap = self.bridge.snapshot(record)
                 t_ms = 30000 if snap.get('remoteWorkspace') else 10000
-                self.call_for(identifier,'finish',json.dumps({'loopId':loop,'reason':'exited'}),timeout_ms=t_ms,session=snap)
+                self.call_for(identifier,'finish',json.dumps({'loopId':loop,'reason':'exited','messageTime':self._review_time(record)}),timeout_ms=t_ms,session=snap)
             return
         if kind!='loop_review':return
         phase=event.get('phase')
@@ -145,7 +190,10 @@ class DesktopPlugins(QObject):
         if identifier in self.entries and self.enabled(identifier):
             snap = self.bridge.snapshot(record)
             t_ms = 30000 if snap.get('remoteWorkspace') else 10000
-            request=self.call_for(identifier,phase,json.dumps({'loopId':event['loopId'],'reason':event.get('reason','completed'),'title':event.get('title','')}),timeout_ms=t_ms,session=snap)
+            args = {'loopId': event['loopId'], 'reason': event.get('reason', 'completed'), 'title': event.get('title', '')}
+            if phase == 'finish':
+                args['messageTime'] = self._review_time(record)
+            request = self.call_for(identifier, phase, json.dumps(args), timeout_ms=t_ms, session=snap)
         if request:self._review_requests[request]=(record,event.get('id'))
         else:self.b._pool.write(record,{'type':'loop_review_response','id':event.get('id')})
     def checkpoint_locked(self,workspace):
@@ -157,7 +205,7 @@ class DesktopPlugins(QObject):
     def enabled(self,identifier):
         if identifier not in self.entries:return False
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
-            or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal') and self.entries[identifier].get('builtin',False))
+            or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal','change-review') and self.entries[identifier].get('builtin',False))
         return self.settings.get('enabled',{}).get(identifier,default)
     @Property(QObject,constant=True)
     def pet(self):return self._pet
@@ -317,7 +365,12 @@ class DesktopPlugins(QObject):
                'leafId':getattr(view,'search_leaf',''), **({'remoteWorkspace':remote_ws} if remote_ws else {})}
         if value==self._session:return
         self._session=value;self.sessionChanged.emit()
-        if switched:self.changed.emit()
+        if switched:
+            self._cards_request = ''
+            self._set_review_cards({})
+            if view.id and self.enabled('change-review'):
+                self._cards_refresh.start(60)
+            self.changed.emit()
         for identifier in list(self.workers):self.send(identifier,{'id':uuid.uuid4().hex,'operation':'session','arguments':{'session':self.worker_session(identifier,value)}})
         for identifier,e in self.entries.items():
             if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):self.start(identifier)
@@ -336,6 +389,8 @@ class DesktopPlugins(QObject):
             if identifier == 'task-records':
                 self._clear_prepared_tasks(self.b._pool.records.values())
         elif self.session_enabled(identifier) and (self.application(identifier) or not self.entries[identifier].get('page')):self.start(identifier)
+        if identifier == 'change-review' and value:
+            self._cards_refresh.start(0)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
         if was_enabled != value and self.has_session_tools(identifier):
             self.widget_tools.session_tools_changed()
@@ -452,6 +507,10 @@ class DesktopPlugins(QObject):
             return
         w['process'].write(self.frame(request))
     def stop(self,identifier):
+        if identifier == 'change-review':
+            self._cards_refresh.stop()
+            self._cards_request = ''
+            self._set_review_cards({})
         self._host_services.stop(identifier)
         self.bridge.stop_notifications(identifier)
         w=self.workers.pop(identifier,None)
@@ -585,6 +644,10 @@ class DesktopPlugins(QObject):
             if 'session.write' in perms:self.bridge.notify(identifier,args)
             return
         if kind=='widget.event':
+            if (identifier == 'change-review' and args.get('topic') == 'review.changed'
+                    and isinstance(args.get('data'), dict) and not args['data'].get('active')):
+                # A background turn can evict an old temporary review.
+                self._cards_refresh.start(0)
             target=args.get('session')
             if target is not None and (not isinstance(target,dict) or target.get('token')!=self._session.get('token') or target.get('workspace')!=self._session.get('workspace')):return
             if identifier==self._page and isinstance(args.get('topic'),str) and 0<len(args['topic'])<=80 and isinstance(args.get('data'),dict) and len(json.dumps(args['data'],ensure_ascii=False).encode('utf-8'))<=65536:
@@ -633,6 +696,29 @@ class DesktopPlugins(QObject):
             return
         if kind=='notification':self.b.toast.emit(str(args.get('message',''))[:1000]);return
         if kind in ('session.send','session.attach') and 'session.write' not in perms:return
+        if kind == 'session.attach' and args.get('kind') == 'terminal':
+            target = args.get('session')
+            view = self.b._view
+            if (identifier != 'terminal' or not self.entries[identifier].get('builtin')
+                    or not isinstance(target, dict) or target.get('token') != view.key
+                    or target.get('workspace') != view.workspace):
+                return
+            from .message_attachments import terminal_attachment
+            item = terminal_attachment(args)
+            if not item:
+                return
+            existing = next((row for row in view.attachments if row.get('kind') == 'terminal'
+                             and row['path'] == item['path']), None)
+            if existing is not None:
+                existing.update(item)
+            elif len(view.attachments) >= 20:
+                self.b.toast.emit('一次最多添加 20 个附件')
+                return
+            else:
+                view.attachments.append({**item, 'id': uuid.uuid4().hex})
+            self.b.attachmentsChanged.emit()
+            self.inputRequested.emit()
+            return
         if kind=='session.send':
             text=args.get('text','')
             if isinstance(text,str) and text.strip() and len(text)<=32000:(self.b.steer if args.get('steering') else self.b.send)(text)

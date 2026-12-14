@@ -56,12 +56,12 @@ class PetAssistantTests(unittest.TestCase):
         namesake = 'a' * 32
         self.bus.agents[namesake] = {'name': record.title}
         self.bus.records[namesake] = SessionState(global_agent=namesake, title=record.title)
-        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'send_to_user', 'reminder'])
-        self.assertEqual(self.bus.automatic_tools(namesake), ['umeko_desktop', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'send_to_user', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(namesake), ['umeko_desktop', 'super_agent', 'reminder'])
         self.pet.configure({'visible': False})
-        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'reminder'])
         self.manager.setEnabled('desktop-pet', False)
-        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'reminder'])
+        self.assertEqual(self.bus.automatic_tools(record.global_agent), ['umeko_desktop', 'super_agent', 'reminder'])
 
     def test_binding_is_idempotent_durable_and_never_claims_a_user_namesake(self):
         namesake = 'a'*32
@@ -75,7 +75,7 @@ class PetAssistantTests(unittest.TestCase):
         self.assertEqual(json.loads(self.bus.registry.read_text())['petAssistantId'], identifier)
         self.pet.configure({'visible':False}); self.assertFalse(self.helper.binding)
         self.pet.configure({'visible':True}); self.assertEqual(self.helper.identifier, identifier)
-        self.assertFalse(self.bus.bridges, 'Creating a companion must not connect any project')
+        self.assertNotIn('bridges', json.loads(self.bus.registry.read_text()))
         self.manager.close()
         restored = DesktopPlugins(self.host); self.addCleanup(restored.close)
         restored.pet.assistant.reconcile()

@@ -67,7 +67,20 @@ try:
     assert not backend.desktopPlugins.enabled('widget-market')
     assert 'scheduled-tasks' in backend.desktopPlugins.workers
     assert not backend.desktopPlugins.enabled('system-prompt')
-    assert find('desktopPluginInstalledList').property('count')==len(backend.desktopPlugins.rows)
+    listing = find('desktopPluginInstalledList')
+    assert listing.property('count') == len(backend.desktopPlugins.rows)
+    # Exercise both ends of the virtualized list, including disabled widgets.
+    pending = {row['id'] for row in backend.desktopPlugins.rows}
+    top = listing.property('originY')
+    for y in (top, top + max(0, listing.property('contentHeight') - listing.height())):
+        listing.setProperty('contentY', y)
+        QTest.qWait(100)
+        for identifier in pending.copy():
+            icon = find('widgetListIcon_' + identifier)
+            if icon and icon.findChild(QObject, 'widgetCustomImage').isVisible():
+                pending.remove(identifier)
+    assert not pending, f'Missing built-in Widget artwork: {pending}'
+    listing.setProperty('contentY', top)
     search=find('desktopPluginSearch');search.setProperty('text','版本管理');QTest.qWait(50);assert find('desktopPluginInstalledList').property('count')==1
     backend.setLanguage('en')
     search.setProperty('text','Version Control')
@@ -120,11 +133,11 @@ try:
     check_launcher_boundary()
     click('desktopPluginMenuButton')
     wait(lambda:find('desktopPluginSessionMenu').property('desiredOpen') and not find('desktopPluginSessionMenu').property('animating'),'Plugin menu did not open')
-    assert find('desktopPluginQuickList').property('count')==8
+    assert find('desktopPluginQuickList').property('count')==9
     assert not manager.enabled('task-records')
     window.grabWindow().save(str(out/'quick-menu.png'))
     backend.setLanguage('en')
-    widget_names = {'global-agents':'Global Agents', 'pi-manager':'Tools & MCP',
+    widget_names = {'change-review':'Turn review', 'global-agents':'Super Agent', 'pi-manager':'Tools & MCP',
                     'file-tree':'File Manager', 'git-viewer':'Version Control', 'terminal':'Terminal', 'side-chat':'Side chat'}
     for widget, expected in widget_names.items():
         entry = find('openDesktopPlugin_' + widget)
@@ -142,7 +155,7 @@ try:
     manager.setSessionEnabled('git-viewer',False)
     click('desktopPluginMenuButton')
     wait(lambda:not find('desktopPluginSessionMenu').property('animating'),'Filtered menu did not settle')
-    assert find('desktopPluginQuickList').property('count')==7
+    assert find('desktopPluginQuickList').property('count')==8
     click('openDesktopPlugin_file-tree')
     wait(lambda:find('fileTreeEntries') is not None and find('fileTreeEntries').property('count')>=3,'Tree did not load')
     assert window.property('page')=='chat';assert find('webPane').property('mode')=='plugin'
@@ -245,7 +258,7 @@ try:
     source_worker=manager.workers['file-tree'];source_page=find('fileTreePluginPage')
     click('fileTreeRow_renamed.md',Qt.RightButton);click('fileManagerPreview')
     wait(lambda:find('webPane').property('mode')=='document','File did not open in document preview')
-    assert manager.page.get('id')=='file-tree' and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','file-tree'}
+    assert manager.page.get('id')=='file-tree' and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','file-tree'}
     assert manager.workers['file-tree'] is source_worker
     click('backDocumentPreviewButton')
     wait(lambda:find('webPane').property('mode')=='plugin' and find('fileTreeEntries') is not None,'Preview Back did not return to its Widget')
@@ -290,18 +303,19 @@ try:
     assert find('webPaneTitle').property('text') == 'Version Control'
     assert manager.openPage('global-agents')
     wait(lambda:(heading := find('globalSubagentsHeading')) and heading.isVisible()
-         and heading.property('text') == 'Global Agents','Global Agents heading did not localize')
+         and heading.property('text') == 'Super Agent','Super Agent heading did not localize')
     assert find('agentBusRequestsTabButton') is None
     wait(lambda:(button := find('groupChatTabButton')) and button.property('text') == 'Group chat',
          'Group chat tab did not localize')
     backend.setLanguage('zh')
-    wait(lambda:find('globalSubagentsHeading').property('text') == '全局子智能体',
-         'Global Agents heading did not follow the language switch')
+    wait(lambda:find('globalSubagentsHeading').property('text') == '全局智能体',
+         'Super Agent heading did not follow the language switch')
     window.setProperty('page','settings');QTest.qWait(200);assert not manager.page;assert not find('webPane').property('opened')
-    window.setProperty('page','chat');assert manager.openPage('file-tree');QTest.qWait(200);backend.newSession();QTest.qWait(250);assert not manager.page and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal'}
+    window.setProperty('page','chat');assert manager.openPage('file-tree');QTest.qWait(200);backend.newSession();QTest.qWait(250);assert not manager.page and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'}
     manager.setSessionEnabled('file-tree',False);manager.setSessionEnabled('git-viewer',False);manager.setEnabled('global-agents',False);manager.setSessionEnabled('pi-manager',False);manager.setSessionEnabled('skill-manager',False);manager.setSessionEnabled('widget-market',False);manager.setSessionEnabled('task-records',False)
     manager.setEnabled('scheduled-tasks',False)
     manager.setEnabled('terminal',False)
+    manager.setEnabled('change-review',False)
     manager.setSessionEnabled('side-chat',False)
     click('desktopPluginMenuButton')
     wait(lambda:find('desktopPluginSessionMenu').property('desiredOpen') and not find('desktopPluginSessionMenu').property('animating'),'Empty plugin menu did not open')

@@ -1,4 +1,4 @@
-"""Route built-in timer messages through existing native Widget / Agent Bus paths."""
+"""Route built-in timer messages through existing native Widget / super_agent paths."""
 from collections import OrderedDict
 import re
 import time
@@ -24,9 +24,9 @@ class ScheduledTaskHost:
                 record = self.m.global_agents.record('session:' + identifier)
         pet_id = source.get('timerAgentId')
         if record is None and pet_id:
-            bus = self.m.global_agents
-            if pet_id != bus.pet_assistant_id:raise ValueError('Pet timer binding changed')
-            record = bus.ensure(pet_id)
+            agents = self.m.global_agents
+            if pet_id != agents.pet_assistant_id:raise ValueError('Pet timer binding changed')
+            record = agents.ensure(pet_id)
         helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
         if record is None or (record.global_agent and (not helper or not helper.owns(record))) or record.workspace != source.get('workspace'):
             raise ValueError('原会话已不存在或工作目录已改变 / Original conversation is unavailable or changed')
@@ -39,10 +39,10 @@ class ScheduledTaskHost:
         if record.global_agent:
             return [{'id': 'agent:' + record.global_agent, 'name': '悬浮小助手'}]
         rows = [{'id': 'main', 'name': '主 Agent / Main Agent'}]
-        bus = self.m.global_agents
-        if bus.active:
+        agents = self.m.global_agents
+        if agents.active:
             rows += [{'id': 'agent:' + key, 'name': value['name']}
-                     for key, value in bus.agents.items() if bus.allowed(record, 'agent:' + key)]
+                     for key, value in agents.agents.items()]
         return rows
 
     def metadata(self, record=None):
@@ -79,10 +79,10 @@ class ScheduledTaskHost:
                     raise ValueError('Timer run does not belong to this conversation')
                 job['owner'] = self.identity(caller)
                 if job['state'] == 'queued':
-                    bus = self.m.global_agents
-                    if job.get('bus'):
-                        row = bus.requests.get(job['bus'])
-                        if not row:job.update(state='failed', detail='Agent Bus request is no longer available')
+                    agents = self.m.global_agents
+                    if job.get('requestId'):
+                        row = agents.requests.get(job['requestId'])
+                        if not row:job.update(state='failed', detail='super_agent request is no longer available')
                         elif row['status'] in ('running', 'completed'):job.update(state='delivered', detail='')
                         elif row['status'] in ('failed', 'cancelled', 'interrupted'):job.update(state='failed', detail=row.get('result', row['status']))
                     if job['state'] == 'queued' and time.monotonic() - job['created'] > 60:
@@ -97,7 +97,7 @@ class ScheduledTaskHost:
             if not isinstance(key, str) or not re.fullmatch('[a-f0-9]{32}', key):raise ValueError('Invalid timer run ID')
             if not isinstance(text, str) or not text.strip() or len(text) > 8000:raise ValueError('Message must contain 1–8000 characters')
             if target not in {row['id'] for row in self.targets(caller)}:
-                raise ValueError('目标未与本会话建立 Agent Bus / Target is not connected to this conversation')
+                raise ValueError('目标智能体不可用 / Target is unavailable')
             previous = self.jobs.get(key)
             if previous:
                 if previous['record']() is not caller or previous['target'] != target or previous['text'] != text:
@@ -119,9 +119,9 @@ class ScheduledTaskHost:
                 elif not self.b._command_pi('widget-notify', caller, notification=notification):
                     raise ValueError('目标内核暂不可用 / Target kernel is unavailable')
             else:
-                accepted = self.m.global_agents.execute('agent_bus.dispatch', {'targetId': target, 'text': text}, caller,
+                accepted = self.m.global_agents.execute('chat', {'targetId': target, 'text': text}, caller,
                                                         timer_run_id=key)
-                job['bus'] = accepted['requestId']
+                job['requestId'] = accepted['requestId']
                 target_record = self.m.global_agents.records.get(target.removeprefix('agent:'))
                 if target_record:job['target_record'] = weakref.ref(target_record)
             self.jobs[key] = job

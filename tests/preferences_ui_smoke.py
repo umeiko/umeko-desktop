@@ -34,7 +34,11 @@ def click(name):
     item=find(name);reveal(item);QTest.qWait(100)
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint());QTest.qWait(150)
 try:
-    assert backend.saveProvider('','Fixture','openai','http://127.0.0.1:1/v1','fixture-key',json.dumps([{'upstream':'fixture','alias':'fixture'}]))
+    # The offline fixture cannot advertise reasoning levels via discovery.
+    model = {'upstream': 'fixture', 'alias': 'fixture',
+             'reasoningLevelsAuto': False, 'reasoningLevels': ['low', 'high', 'max'],
+             'reasoningFormatAuto': False, 'reasoningFormat': 'openai'}
+    assert backend.saveProvider('','Fixture','openai','http://127.0.0.1:1/v1','fixture-key',json.dumps([model]))
     identifier=backend.store.data['providers'][0]['id']
     window.setProperty('page','settings');window.setProperty('settingsTab',0);QTest.qWait(200)
     click('editProvider_'+identifier)
@@ -93,6 +97,19 @@ try:
     language.forceActiveFocus();QTest.keyClick(window,Qt.Key_End);QTest.qWait(200)
     assert backend.language=='en','Language control did not apply English'
     assert find('addProviderButton').property('text')=='Add provider'
+    click('interfaceFontFamily')
+    search = find('interfaceFontSearch')
+    assert search.hasActiveFocus()
+    for key in (Qt.Key_S, Qt.Key_E, Qt.Key_R, Qt.Key_I, Qt.Key_F):
+        QTest.keyClick(window, key)
+    QTest.qWait(80)
+    matches = find('interfaceFontResults')
+    assert matches.property('count') >= 2 and matches.property('currentIndex') == 0
+    QTest.keyClick(window, Qt.Key_Down)
+    assert matches.property('currentIndex') == 1 and not backend.config['fontFamily']
+    QTest.keyClick(window, Qt.Key_Escape)
+    QTest.qWait(100)
+    assert not search.isVisible() and not backend.config['fontFamily']
     slider=find('fontScaleSlider');reveal(slider)
     def drag_slider(x):
         QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,slider.mapToScene(QPointF(slider.width()/2,slider.height()/2)).toPoint())

@@ -9,7 +9,7 @@ Rectangle {
     objectName: "globalAgentsPage"
     required property var sdk
     readonly property var c: sdk.colors
-    property var state: ({agents:[],targets:[],projects:[],appearances:[],models:[],messages:[],queue:[]})
+    property var state: ({agents:[],appearances:[],models:[],messages:[],queue:[]})
     property string selected: ""
     readonly property var chatModel: state.selectedId === selected && state.modelSelection
         ? state.modelSelection : ({provider:"", alias:"", effort:"off", levels:[]})
@@ -53,7 +53,6 @@ Rectangle {
     }
     property string section: "agents"
     readonly property bool groupChatVisible: visible && sdk.active && !selected && section === "group"
-    readonly property bool busTreeVisible: visible && sdk.active && !selected && section === "bridge" && !busSessionId
     property string error: ""
     property string snapshotSelection: ""
     property bool polling: false
@@ -63,13 +62,10 @@ Rectangle {
     property bool switchOnly: false
     property string chosenCharacter: ""
     property string deleteId: ""
-    property string proposalId: ""
-    property string proposalSource: ""
-    property string dismissedProposalId: ""
     property bool formSubmitting: false
     property var chosenSkills: []
     property var chosenTools: []
-    readonly property var desktopTools: ["umeko_desktop", "reminder"]
+    readonly property var desktopTools: ["umeko_desktop", "super_agent", "reminder"]
     property var activeAutomaticTools: desktopTools
     property var widgetToolCatalog: []
     readonly property var nativeToolCatalog: [
@@ -79,7 +75,8 @@ Rectangle {
         {id:"find",description:Umeko.I18n.t("查找文件")}, {id:"ls",description:Umeko.I18n.t("列出目录")}
     ]
     readonly property var automaticToolCatalog: [
-        {id:"umeko_desktop",automatic:true,description:Umeko.I18n.t("使用智能体总线和宿主提供的桌面能力。")},
+        {id:"umeko_desktop",automatic:true,description:Umeko.I18n.t("访问宿主提供的桌面能力。")},
+        {id:"super_agent",automatic:true,description:Umeko.I18n.t("与普通会话和全局智能体直接通信。")},
         {id:"reply_to_groupchat",automatic:true,description:Umeko.I18n.t("由 Umeko 群聊触发的回合可用，用于回复该群聊。")},
         {id:"send_to_user",automatic:true,description:Umeko.I18n.t("桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。")},
         {id:"reminder",automatic:true,description:Umeko.I18n.t("管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。")}
@@ -95,12 +92,9 @@ Rectangle {
     function toggleSkill(id,enabled) {let next=chosenSkills.filter(value=>value!==id);if(enabled)next.push(id);chosenSkills=next}
     function skillDescription(row) {return (row.descriptions || {})[sdk.language] || row.description || ""}
     Timer {interval:120;repeat:true;running:root.sdk.active && !!root.skillJob;onTriggered:if(!root.skillPolling)root.skillPolling=!!root.call("skillsJob",{id:root.skillJob})}
-    property var collapsedProjects: ({})
-    property string busSessionId: ""
-    readonly property var busSession: state.targets.find(row=>row.id===busSessionId) || ({})
     property var queuePreview: ({})
     QtObject {
-        id:busQueueController
+        id:agentQueueController
         readonly property var queuedMessages:root.state.queue || []
         function steerQueued(id){root.call("prioritizeRequest",{id:id})}
         function removeQueued(id){root.call("cancelRequest",{id:id})}
@@ -115,62 +109,9 @@ Rectangle {
     }
     Timer {interval:1000;repeat:true;running:root.sdk.active;onTriggered:root.clock=Date.now()}
     readonly property var current: state.agents.find(row => row.id===selected) || ({})
-    readonly property string helpTitle: selected?Umeko.I18n.t("与子智能体对话"):section==="bridge"?Umeko.I18n.t("Agent Bus（智能体总线）"):section==="group"?Umeko.I18n.t("群聊"):Umeko.I18n.t("全局子智能体")
-    readonly property string helpText: selected?Umeko.I18n.t("连接的会话可双向发送任务和回复。总线消息按到达顺序排队，聊天上方可删除待处理消息或移到队首，优先处理不打断当前任务。输入框可手动 steering；停止会取消其未完成请求。历史保留最近一个完整压缩区间和本轮对话。点击上下文圈环查看用量或压缩，通过右侧问题目录跳转。"):section==="bridge"?Umeko.I18n.t("展开项目并点击会话，进入二级列表。勾选对应的全局子智能体，建立与该会话的一条双向链路；双方均可发送任务并接收回复。关闭会取消这条链路上的未完成请求。"):section==="group"?Umeko.I18n.t("用 @ 点名成员。点击头像进入单聊，右键可以点名或拍一拍。"):Umeko.I18n.t("创建拥有独立上下文的子智能体，向已授权的对话分派任务。开启‘允许自动被创建’后，模型请求直接创建；关闭时需要你在预填表单中确认。模型未指定形象时随机分配，创建成功后自动连接来源对话。")
+    readonly property string helpTitle: selected?Umeko.I18n.t("与全局智能体对话"):section==="group"?Umeko.I18n.t("群聊"):Umeko.I18n.t("全局智能体")
+    readonly property string helpText: selected?Umeko.I18n.t("会话消息按到达顺序排队。可删除待处理的消息或移到队首，优先处理不会打断当前任务。"):section==="group"?Umeko.I18n.t("用 @ 点名成员。点击头像进入单聊，右键可以点名或拍一拍。"):Umeko.I18n.t("全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。")
     color: c.surface
-    function bridgeTree(projects, targets, query, collapsed) {
-        // Pi returns native paths; saved projects may use forward slashes.
-        const pathKey=path=>{
-            let value=String(path || "").replace(/\\/g,"/")
-            if(value.length>1)value=value.replace(/\/+$/,"")
-            return Qt.platform.os==="windows"?value.toLowerCase():value
-        }
-        const names=Object.create(null), groups=Object.create(null)
-        for(const project of projects)if(project.path)names[pathKey(project.path)]=project.name || ""
-        for(const target of targets) {
-            if(target.kind!=="session")continue
-            const key=pathKey(target.workspace)
-            if(!groups[key]) {
-                const parts=key.replace(/\\/g,"/").split("/").filter(Boolean)
-                groups[key]={key:key,name:names[key] || parts[parts.length-1] || (key?key:Umeko.I18n.t("未选择项目")),path:key,chats:[]}
-            }
-            groups[key].chats.push(target)
-        }
-        const needle=(query || "").trim().toLowerCase(), rows=[]
-        const ordered=Object.values(groups).sort((a,b)=>a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
-        for(const group of ordered) {
-            const projectMatches=!needle || (group.name+" "+group.path).toLowerCase().includes(needle)
-            const chats=group.chats.filter(row=>projectMatches || (row.title || Umeko.I18n.t("新会话")).toLowerCase().includes(needle))
-            if(!chats.length)continue
-            const closed=!needle && !!collapsed[group.key]
-            rows.push({kind:"project",key:group.key,title:group.name,path:group.path,count:chats.length,collapsed:closed})
-            if(!closed)for(const chat of chats)rows.push(Object.assign({},chat,{kind:"session",key:chat.id}))
-        }
-        return rows
-    }
-    function toggleProject(key) {
-        const next=Object.assign({},collapsedProjects);next[key]=!next[key];collapsedProjects=next
-    }
-    ListModel {id:busRows;dynamicRoles:true}
-    function updateBusTree() {
-        if (!busTreeVisible) return
-        const rows=bridgeTree(state.projects || [],state.targets,bridgeSearch.text,collapsedProjects)
-        // Keep delegates and the visible project anchored while a background
-        // snapshot changes status or the user expands/collapses a long tree.
-        for(let i=0;i<rows.length;i++) {
-            let existing=i
-            while(existing<busRows.count && busRows.get(existing).rowData.key!==rows[i].key)existing++
-            if(existing===busRows.count)busRows.insert(i,{rowData:rows[i]})
-            else {
-                if(existing!==i)busRows.move(existing,i,1)
-                if(JSON.stringify(busRows.get(i).rowData)!==JSON.stringify(rows[i]))busRows.setProperty(i,"rowData",rows[i])
-            }
-        }
-        if(busRows.count>rows.length)busRows.remove(rows.length,busRows.count-rows.length)
-    }
-    onStateChanged: updateBusTree()
-    onBusTreeVisibleChanged: if (busTreeVisible) updateBusTree()
-    onCollapsedProjectsChanged:updateBusTree()
     function call(method,args) {
         const id=sdk.call(method,args || {})
         if(!id){error=Umeko.I18n.t("服务忙，请稍后重试");return}
@@ -207,7 +148,7 @@ Rectangle {
             formModelPopup.open()
     }
     function form(id) {
-        proposalId="";proposalSource="";formSubmitting=false
+        formSubmitting=false
         editing=id || ""
         editingPetAssistant = false
         const row=state.agents.find(value=>value.id===editing) || ({})
@@ -222,25 +163,13 @@ Rectangle {
         formError.text="";createDialog.open()
         Qt.callLater(() => formScroll.contentItem.contentY = formScroll.contentItem.originY)
     }
-    function showCreationDraft() {
-        const draft=state.creationDraft || ({})
-        if(proposalId && proposalId!==draft.requestId && !formSubmitting){proposalId="";proposalSource="";createDialog.close()}
-        if(!draft.requestId || draft.requestId===dismissedProposalId || createDialog.opened || formSubmitting)return
-        form("")
-        proposalId=draft.requestId;proposalSource=draft.sourceTitle || Umeko.I18n.t("会话")
-        nameInput.text=draft.name || "";instructions.text=draft.instructions || "";chosenCharacter=draft.character
-        selectFormModel(state.models.find(row => row.id === draft.model), "off")
-    }
-    function abandonCreation() {
-        if(proposalId && !formSubmitting){const request=proposalId;dismissedProposalId=request;proposalId="";proposalSource="";call("cancelCreation",{requestId:request})}
-    }
     function submitForm() {
         if(formSubmitting)return
         if (!formRoute) { formError.text=Umeko.I18n.t("请先在设置中添加模型供应商"); return }
         const selection = {id:editing, model:formModelAlias, reasoningEffort:formEffort}
         formSubmitting = !!(switchOnly ? call("setModel", selection)
-            : call(editing ? "update" : proposalId ? "confirmCreation" : "create", Object.assign(selection, {
-                requestId:proposalId, name:nameInput.text, character:chosenCharacter,
+            : call(editing ? "update" : "create", Object.assign(selection, {
+                name:nameInput.text, character:chosenCharacter,
                 instructions:instructions.text, skills:chosenSkills, tools:chosenTools
             })))
     }
@@ -263,7 +192,7 @@ Rectangle {
         function onResponse(id,value) {
             if(!root.pending[id])return
             const method=root.pending[id];const next=Object.assign({},root.pending);delete next[id];root.pending=next
-            if(["create","update","confirmCreation","setModel"].includes(method))root.formSubmitting=false
+            if(["create","update","setModel"].includes(method))root.formSubmitting=false
             if(method==="snapshot")root.polling=false
             if(method==="listSkills" || method==="importSkills")root.skillStarting=false
             if(method==="skillsJob")root.skillPolling=false
@@ -299,13 +228,14 @@ Rectangle {
                         ({id: tool.name, automatic: true, description: tool.description}))
                 }
                 if(data.unchanged){root.showPetAssistantSettings();return}
-                if(root.state.revision!==data.revision || root.state.currentTarget!==data.currentTarget || JSON.stringify(root.state.messages)!==JSON.stringify(data.messages) || JSON.stringify(root.state.targets)!==JSON.stringify(data.targets) || JSON.stringify(root.state.projects)!==JSON.stringify(data.projects) || root.state.defaultCharacter!==data.defaultCharacter || JSON.stringify(root.state.appearances)!==JSON.stringify(data.appearances) || JSON.stringify(root.state.models)!==JSON.stringify(data.models) || JSON.stringify(root.state.approval)!==JSON.stringify(data.approval))root.state=data
-                // The first snapshot initializes defaults even at revision zero.
-                if(!root.state.defaultCharacter)root.state=data
+                root.state = data
+                if (root.selected && !data.agents.some(agent => agent.id === root.selected)) {
+                    if (createDialog.opened && root.editing === root.selected) createDialog.close()
+                    root.openAgent("")
+                }
                 root.showPetAssistantSettings()
-                Qt.callLater(root.showCreationDraft)
             } else {
-                if(method==="create" || method==="confirmCreation"){root.dismissedProposalId=root.proposalId;root.proposalId="";root.proposalSource="";root.openAgent(value.result.id);root.section="agents";createDialog.close()}
+                if(method==="create"){root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
                 if (sent) {
                     if (root.selected === sent.agent && input.text === sent.value) input.text = ""
@@ -336,12 +266,6 @@ Rectangle {
         placeholderTextColor:root.c.muted;implicitHeight:42;leftPadding:12;rightPadding:12
         background:Rectangle {radius:10;color:root.c.bg;border.color:parent.activeFocus?root.c.accent:root.c.line}
     }
-    component TreeIcon: IconImage {
-        property string iconName
-        source: iconName === "chat" ? "../../../app/icons/chat.svg" : "../assets/" + iconName + ".svg"
-        color: root.c.muted
-        sourceSize:Qt.size(32,32);Layout.preferredWidth:16*root.sdk.scale;Layout.preferredHeight:16*root.sdk.scale
-    }
     component CompactCheckBox: CheckBox {
         id:check
         implicitHeight:28*root.sdk.scale;spacing:8*root.sdk.scale;padding:0
@@ -358,7 +282,7 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth:true;spacing:3
                 RowLayout {Layout.fillWidth:true;spacing:6
-                    LabelText {objectName:"globalSubagentsHeading";text:root.selected?(root.current.name || Umeko.I18n.t("全局子智能体")):Umeko.I18n.t("全局子智能体");font.pixelSize:19*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
+                    LabelText {objectName:"globalSubagentsHeading";text:root.selected?(root.current.name || Umeko.I18n.t("全局智能体")):Umeko.I18n.t("全局智能体");font.pixelSize:19*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                     ToolButton {
                         id:helpButton;objectName:"globalSubagentsHelpButton";Layout.preferredWidth:28;Layout.preferredHeight:28
                         Accessible.name:Umeko.I18n.t("使用说明")
@@ -387,19 +311,17 @@ Rectangle {
             Layout.fillWidth: true
             visible: !root.selected
             spacing: 6
-            SmallButton {objectName:"globalSubagentsTabButton";text:Umeko.I18n.t("子智能体  %1").arg(root.state.agents.length);primary:root.section==="agents";onClicked:root.section="agents"}
-            SmallButton {objectName:"agentBusTabButton";text:Umeko.I18n.t("智能体总线");primary:root.section==="bridge";onClicked:root.section="bridge"}
+            SmallButton {objectName:"globalSubagentsTabButton";text:Umeko.I18n.t("全局智能体  %1").arg(root.state.agents.length);primary:root.section==="agents";onClicked:root.section="agents"}
             SmallButton {objectName:"groupChatTabButton";text:Umeko.I18n.t("群聊");primary:root.section==="group";onClicked:root.section="group"}
         }
-        CompactCheckBox {objectName:"allowAutomaticGlobalCreation";visible:!root.selected && root.section==="agents";text:Umeko.I18n.t("允许自动被创建");checked:!!root.state.allowAutomaticCreation;onToggled:root.call("setAutomaticCreation",{enabled:checked})}
         LabelText {visible:!!root.error || !!root.state.error;text:root.error || root.state.error || "";color:root.c.danger;wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
         StackLayout {
             Layout.fillWidth:true;Layout.fillHeight:true
-            currentIndex:root.selected?2:root.section==="agents"?0:root.section==="bridge"?1:3
+            currentIndex:root.selected?1:root.section==="agents"?0:2
             Item {
                 ColumnLayout {anchors.centerIn:parent;spacing:12;visible:!root.state.agents.length
-                    LabelText {text:Umeko.I18n.t("暂无全局子智能体");color:root.c.muted;Layout.alignment:Qt.AlignHCenter}
-                    SmallButton {objectName:"createFirstGlobalAgentButton";text:Umeko.I18n.t("创建第一个全局子智能体");primary:true;Layout.alignment:Qt.AlignHCenter;onClicked:root.form("")}
+                    LabelText {text:Umeko.I18n.t("暂无全局智能体");color:root.c.muted;Layout.alignment:Qt.AlignHCenter}
+                    SmallButton {objectName:"createFirstGlobalAgentButton";text:Umeko.I18n.t("创建第一个全局智能体");primary:true;Layout.alignment:Qt.AlignHCenter;onClicked:root.form("")}
                 }
                 ListView {
                     objectName:"globalAgentsList"
@@ -423,67 +345,6 @@ Rectangle {
                 }
             }
             ColumnLayout {
-                spacing:8
-                RowLayout {
-                    visible:!!root.busSessionId;Layout.fillWidth:true;spacing:8
-                    SmallButton {objectName:"agentBusBackButton";text:"‹";onClicked:root.busSessionId=""}
-                    LabelText {objectName:"agentBusConnectionHeading";text:root.busSession.title || Umeko.I18n.t("新会话");font.pixelSize:13*root.sdk.scale;Layout.fillWidth:true}
-                    TreeIcon {iconName:"link"}
-                    LabelText {text:Umeko.I18n.t("全局子智能体");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
-                }
-                Field {id:bridgeSearch;objectName:"agentBusSearch";visible:!root.busSessionId;Layout.fillWidth:true;implicitHeight:32*root.sdk.scale;font.pixelSize:13*root.sdk.scale;placeholderText:Umeko.I18n.t("搜索项目或对话");onTextChanged:root.updateBusTree()}
-                ListView {
-                    objectName:"agentBusProjectTree";visible:!root.busSessionId
-                    Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
-                    boundsBehavior:Flickable.StopAtBounds;ScrollBar.vertical:ScrollBar{}
-                    model:busRows
-                    delegate:Item {
-                        id:treeRow
-                        required property var rowData
-                        readonly property var modelData:rowData
-                        readonly property bool project:modelData.kind==="project"
-                        objectName:project?"agentBusProject_"+modelData.key:"agentBusConversation_"+modelData.id
-                        width:ListView.view.width;height:28*root.sdk.scale
-                        Rectangle {anchors.fill:parent;radius:3;color:treeHover.hovered?root.c.hover:"transparent"}
-                        Rectangle {visible:!treeRow.project;x:12*root.sdk.scale;width:1;height:parent.height;color:root.c.line;opacity:0.6}
-                        HoverHandler {id:treeHover}
-                        TapHandler {onTapped:{if(treeRow.project)root.toggleProject(modelData.key);else root.busSessionId=modelData.id}}
-                        ToolTip.visible:treeHover.hovered && treeRow.project && !!modelData.path
-                        ToolTip.delay:600;ToolTip.timeout:5000;ToolTip.text:modelData.path || ""
-                        RowLayout {
-                            anchors.fill:parent;anchors.leftMargin:(treeRow.project?2:26)*root.sdk.scale;anchors.rightMargin:4*root.sdk.scale;spacing:5*root.sdk.scale
-                            TreeIcon {visible:treeRow.project;iconName:modelData.collapsed?"chevron-right":"chevron-down"}
-                            TreeIcon {iconName:treeRow.project?"folder":"chat";color:!treeRow.project && !!modelData.busy?root.c.accent:root.c.muted}
-                            LabelText {text:modelData.title || Umeko.I18n.t("新会话");font.pixelSize:13*root.sdk.scale;font.weight:treeRow.project?Font.Medium:Font.Normal;Layout.fillWidth:true}
-                            LabelText {text:treeRow.project?String(modelData.count):String((modelData.bridgeAgents || []).length);color:root.c.muted;font.pixelSize:12*root.sdk.scale}
-                            LabelText {visible:!treeRow.project;text:"›";color:root.c.muted}
-                        }
-                    }
-                    LabelText {anchors.centerIn:parent;visible:parent.count===0;text:bridgeSearch.text?Umeko.I18n.t("没有匹配的项目或对话"):Umeko.I18n.t("暂无对话");color:root.c.muted}
-                }
-                ListView {
-                    objectName:"agentBusConnectionsList";visible:!!root.busSessionId
-                    Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:2
-                    model:root.state.agents
-                    delegate:RowLayout {
-                        required property var modelData
-                        width:ListView.view.width;height:40*root.sdk.scale;spacing:8
-                        Image {source:modelData.portrait;Layout.preferredWidth:26*root.sdk.scale;Layout.preferredHeight:26*root.sdk.scale;fillMode:Image.PreserveAspectFit;sourceSize.width:52;sourceSize.height:52}
-                        TreeIcon {iconName:"link";color:root.c.muted}
-                        LabelText {text:modelData.name;Layout.fillWidth:true;font.pixelSize:13*root.sdk.scale}
-                        LabelText {text:root.activityText(modelData);color:root.c.muted;font.pixelSize:11*root.sdk.scale}
-                        CompactCheckBox {
-                            objectName:"agentBusCheckbox_"+root.busSessionId+"_"+modelData.id
-                            checked:!!root.busSession.bridgeAll || (root.busSession.bridgeAgents || []).includes(modelData.id)
-                            text:"";Layout.preferredWidth:24*root.sdk.scale
-                            Accessible.name:Umeko.I18n.t("%1 与 %2的双向连接").arg(root.busSession.title || Umeko.I18n.t("会话")).arg(modelData.name)
-                            onToggled:root.call("setBridge",{id:root.busSessionId,agentId:modelData.id,enabled:checked})
-                        }
-                    }
-                    LabelText {anchors.centerIn:parent;visible:!root.state.agents.length;text:Umeko.I18n.t("暂无全局子智能体");color:root.c.muted}
-                }
-            }
-            ColumnLayout {
                 spacing:12
                 Loader {
                     id:conversation
@@ -494,7 +355,7 @@ Rectangle {
                         item.controller=root.sdk.conversation
                         item.viewName="globalAgentConversation"
                         item.messagePrefix="widget"
-                        item.assistantName=Qt.binding(()=>root.current.name || Umeko.I18n.t("子智能体"))
+                        item.assistantName=Qt.binding(()=>root.current.name || Umeko.I18n.t("全局智能体"))
                         item.portrait=Qt.binding(()=>root.current.portrait || "")
                         item.replyPortrait=Qt.binding(()=>root.current.replyPortrait || root.current.portrait || "")
                     }
@@ -522,7 +383,7 @@ Rectangle {
                         Layout.fillWidth:true;Layout.preferredHeight:item?item.implicitHeight:0
                         visible:Layout.preferredHeight>0
                         sourceComponent:root.sdk.queuedMessagesComponent
-                        onLoaded:{item.controller=busQueueController;item.objectPrefix="global_bus_";item.primaryActionText=Umeko.I18n.t("优先");item.showSourceNames=true;item.editEnabled=false;item.heightLimit=170*root.sdk.scale}
+                        onLoaded:{item.controller=agentQueueController;item.objectPrefix="global_agent_";item.primaryActionText=Umeko.I18n.t("优先");item.showSourceNames=true;item.editEnabled=false;item.heightLimit=170*root.sdk.scale}
                         Connections {target:busQueue.item;function onInspected(message){root.queuePreview=message;queueMessageDialog.open()}}
                     }
                     Umeko.PaneChatComposer {
@@ -601,13 +462,13 @@ Rectangle {
         onConfigure: root.sdk.openAgentProviderSettings()
     }
     Dialog {
-        id:queueMessageDialog;objectName:"globalBusQueueMessageDialog";anchors.centerIn:parent
+        id:queueMessageDialog;objectName:"globalAgentQueueMessageDialog";anchors.centerIn:parent
         width:Math.min(460,root.width-28);height:Math.min(420,root.height-28);modal:true;padding:16
         background:Rectangle {radius:14;color:root.c.surface;border.color:root.c.line}
         contentItem:ColumnLayout {spacing:10
             LabelText {text:root.queuePreview.sourceTitle || Umeko.I18n.t("待处理消息");font.weight:Font.Medium;Layout.fillWidth:true}
             ScrollView {Layout.fillWidth:true;Layout.fillHeight:true;clip:true
-                TextArea {objectName:"globalBusQueuePreviewText";text:root.queuePreview.text || "";readOnly:true;selectByMouse:true;wrapMode:TextArea.Wrap;color:root.c.ink;font.pixelSize:13*root.sdk.scale;background:null}
+                TextArea {objectName:"globalAgentQueuePreviewText";text:root.queuePreview.text || "";readOnly:true;selectByMouse:true;wrapMode:TextArea.Wrap;color:root.c.ink;font.pixelSize:13*root.sdk.scale;background:null}
             }
             SmallButton {text:Umeko.I18n.t("关闭");Layout.alignment:Qt.AlignRight;onClicked:queueMessageDialog.close()}
         }
@@ -628,11 +489,11 @@ Rectangle {
         height:Math.min(root.height-28,formBody.implicitHeight+formHeader.implicitHeight+formFooter.implicitHeight+2*padding+28)
         padding:20;background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
         onOpened: if (root.editingPetAssistant) Qt.callLater(root.openPetModelChooser)
-        onClosed: { formModelPopup.close(); root.abandonCreation(); Qt.callLater(root.showCreationDraft) }
+        onClosed: formModelPopup.close()
         contentItem:ColumnLayout {
             spacing:14
             RowLayout {id:formHeader;Layout.fillWidth:true
-                LabelText {text:root.editingPetAssistant?Umeko.I18n.t("悬浮小助手设置"):root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("子智能体设置"):Umeko.I18n.t("创建全局子智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
+                LabelText {text:root.editingPetAssistant?Umeko.I18n.t("悬浮小助手设置"):root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("全局智能体设置"):Umeko.I18n.t("创建全局智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                 ToolButton {
                     id:closeForm;objectName:"cancelGlobalCreation";Layout.preferredWidth:28;Layout.preferredHeight:28
                     background:Rectangle {radius:6;color:closeForm.hovered?root.c.hover:"transparent"}
@@ -646,7 +507,6 @@ Rectangle {
                 contentHeight: formBody.implicitHeight
                 ColumnLayout {
                     id:formBody;width:formScroll.availableWidth;height:implicitHeight;spacing:14
-            LabelText {objectName:"globalCreationSource";visible:!!root.proposalId;text:root.proposalSource?Umeko.I18n.t("来自 %1").arg(root.proposalSource):"";color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
             Field {id:nameInput;objectName:"globalAgentName";visible:!root.switchOnly;Layout.fillWidth:true;placeholderText:Umeko.I18n.t("名称（可选，留空使用人物名）");maximumLength:60}
             LabelText {visible:!root.switchOnly;text:Umeko.I18n.t("形象");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
             ScrollView {
@@ -735,7 +595,7 @@ Rectangle {
                 LabelText {text:"Skills";font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                 SmallButton {objectName:"importGlobalAgentSkill";text:Umeko.I18n.t("导入");enabled:!root.skillWorking;onClicked:skillImportMenu.popup()}
             }
-            LabelText {text:Umeko.I18n.t("仅对这个子智能体启用");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
+            LabelText {text:Umeko.I18n.t("仅对这个全局智能体启用");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
             Field {id:skillSearch;objectName:"globalAgentSkillSearch";Layout.fillWidth:true;placeholderText:Umeko.I18n.t("搜索 Skills")}
             ListView {
                 objectName:"globalAgentSkillsList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:4
@@ -836,7 +696,7 @@ Rectangle {
         contentItem: ColumnLayout {
             spacing: 18
             LabelText {
-                text: Umeko.I18n.t("清空该全局子智能体的聊天记录？")
+                text: Umeko.I18n.t("清空该全局智能体的聊天记录？")
                 wrapMode: Text.Wrap; elide: Text.ElideNone; Layout.fillWidth: true
             }
             LabelText {
@@ -865,7 +725,7 @@ Rectangle {
         id:deleteDialog;anchors.centerIn:parent;width:Math.min(380,root.width-28);modal:true;padding:20
         background:Rectangle {radius:16;color:root.c.surface;border.color:root.c.line}
         contentItem:ColumnLayout {spacing:18
-            LabelText {text:Umeko.I18n.t("删除这个全局子智能体？\n正在运行的任务会停止，原始上下文文件会保留。");wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
+            LabelText {text:Umeko.I18n.t("删除这个全局智能体？\n正在运行的任务会停止，原始上下文文件会保留。");wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
             RowLayout {Item {Layout.fillWidth:true}
                 SmallButton {text:Umeko.I18n.t("取消");onClicked:deleteDialog.close()}
                 SmallButton {text:Umeko.I18n.t("删除");dangerous:true;onClicked:{createDialog.close();root.call("delete",{id:root.deleteId})}}

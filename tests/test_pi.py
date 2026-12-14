@@ -153,22 +153,25 @@ class PiTests(unittest.TestCase):
         self.node_args = ['--import', (ROOT / 'tests/retry-clock.mjs').as_uri()]
         self.start()
 
-    def test_global_coordinator_has_one_tool_and_blocks_bypass(self):
+    def test_global_coordinator_allows_chat_and_blocks_bypass(self):
         requests=[]
         self.desktop_control=lambda event: requests.append(event) or {'ok':True,'requestId':'fixture-request'}
         calls=iter([
             {'operation':'batch','arguments':{'operations':[{'operation':'sessions.list'}]}},
-            {'operation':'agent_bus.create','arguments':{'requestKey':'recursive-global'}},
-            {'operation':'agent_bus.dispatch','arguments':{'targetId':'session:fixture','text':'native coordinator boundary'}},
+            {'action':'create','requestKey':'recursive-global'},
+            {'action':'chat','targetId':'session:fixture','text':'native coordinator boundary'},
         ])
         def response(_model,messages,tools,_tokens):
-            self.assertEqual({tool['name'] for tool in tools},{'umeko_desktop'})
+            self.assertEqual({tool['name'] for tool in tools},{'super_agent','umeko_desktop'})
             self.assertNotIn('EXTENSION_MARKER_NATIVE',str(messages))
             command=next(calls,None)
-            return Completion(tool_calls=[{'id':'gate-'+command['operation'],'name':'umeko_desktop','arguments':command}]) if command else Completion('Coordinator boundary passed')
+            if not command: return Completion('Coordinator boundary passed')
+            return Completion(tool_calls=[{'id':'gate-'+command.get('action','batch'),
+                'name':'super_agent' if 'action' in command else 'umeko_desktop','arguments':command}])
         self.response_fn=response
         events=self.command({**self.payload,'type':'prompt','text':'Exercise the coordinator tool boundary','globalCoordinator':True,'agent':{'safeMode':True}})
-        self.assertEqual([e['operation'] for e in requests],['agent_bus.dispatch'])
+        self.assertEqual([e['operation'] for e in requests],['super_agent'])
+        self.assertEqual(requests[0]['arguments']['action'],'chat')
         self.assertTrue(any('Coordinator boundary passed' in e.get('text','') for e in events))
 
     def test_global_coordinator_executes_only_enabled_native_tools(self):
@@ -178,7 +181,7 @@ class PiTests(unittest.TestCase):
             ('bash',{'command':'echo bypass > coordinator-denied.txt'}),
         ])
         def response(_model,messages,tools,_tokens):
-            self.assertEqual({tool['name'] for tool in tools},{'umeko_desktop','write','read'})
+            self.assertEqual({tool['name'] for tool in tools},{'super_agent','umeko_desktop','write','read'})
             command=next(commands,None)
             if command:
                 name,args=command
@@ -212,7 +215,7 @@ class PiTests(unittest.TestCase):
         requests = []
         self.desktop_control = lambda event: requests.append(event) or {'ok':True,'status':'shown'}
         def response(_model, messages, tools, _tokens):
-            self.assertEqual({tool['name'] for tool in tools}, {'umeko_desktop','send_to_user'})
+            self.assertEqual({tool['name'] for tool in tools}, {'super_agent','umeko_desktop','send_to_user'})
             if messages[-1]['role'] == 'tool': return Completion('已通知用户。')
             return Completion(tool_calls=[{'id':'pet-speech','name':'send_to_user','arguments':{'text':'任务完成啦。'}}])
         self.response_fn = response
