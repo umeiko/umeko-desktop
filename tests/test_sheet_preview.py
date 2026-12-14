@@ -30,6 +30,7 @@ class SheetPreviewTests(unittest.TestCase):
             self.assertEqual(state['sheetRows'], [['华东', '5'], ['', '<b>plain</b>']])
             self.assertEqual(state['sheetName'], '区域')
             self.assertTrue(state['truncated'])
+            self.assertTrue(state['sheetTruncated'])
             self.assertEqual(p.read_bytes(), before)
             self.assertEqual(document_kind(str(p)), '')  # No new auto-open path.
 
@@ -47,7 +48,8 @@ class SheetPreviewTests(unittest.TestCase):
                     z.writestr(f'xl/worksheets/sheet{i}.xml', f'<worksheet xmlns="{SHEET}"><sheetData><row><c r="A1"><v>{i}</v></c></row></sheetData></worksheet>')
             state = read_preview(str(p), 'xlsx')
             self.assertEqual((state['sheetName'], state['sheetRows'], state['sheetCount']), ('第1季度', [['1']], 3))
-            self.assertTrue(state['truncated'])
+            self.assertTrue(state['truncated'])  # the sheet count note; the first sheet itself is whole
+            self.assertFalse(state['sheetTruncated'])
 
     def test_ignores_external_parts_and_rejects_xml_entities(self):
         with tempfile.TemporaryDirectory() as root:

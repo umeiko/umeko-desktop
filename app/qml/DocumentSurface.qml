@@ -28,6 +28,12 @@ Item {
         if (!root.state.refreshed) {
             scroll.contentX = 0
             scroll.contentY = 0
+        } else {
+            // The file may have become shorter.
+            Qt.callLater(() => {
+                scroll.contentY = Math.max(0, Math.min(scroll.contentY, scroll.contentHeight - scroll.height))
+                scroll.contentX = Math.max(0, Math.min(scroll.contentX, scroll.contentWidth - scroll.width))
+            })
         }
     }
     Timer { id: syncTimer; interval: 0; onTriggered: root.syncDocument() }

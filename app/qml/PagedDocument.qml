@@ -118,17 +118,23 @@ Item {
         property int topIndex: -1
         property real topOffset: 0
         function onRefreshing() {
-            topIndex = documentList.indexAt(0, documentList.contentY + 1)
+            // The top edge can fall in the spacing between blocks; then use the block
+            // below it, with a negative offset.
+            const y = documentList.contentY
+            topIndex = documentList.indexAt(0, y + 1)
+            if (topIndex < 0) topIndex = documentList.indexAt(0, y + documentList.spacing + 2)
             const item = topIndex >= 0 ? documentList.itemAtIndex(topIndex) : null
-            topOffset = item ? documentList.contentY - item.y : 0
+            topOffset = item ? y - item.y : 0
         }
         function onRefreshed() {
-            if (topIndex < 0) return
+            if (topIndex < 0 || documentList.count === 0) return
             const index = Math.min(topIndex, documentList.count - 1), offset = topOffset
             Qt.callLater(() => {
                 documentList.positionViewAtIndex(index, ListView.Beginning)
                 const item = documentList.itemAtIndex(index)
                 if (item) documentList.contentY = item.y + offset
+                // The file may have become shorter.
+                documentList.scrollBy(0)
             })
         }
     }

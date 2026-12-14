@@ -1592,6 +1592,8 @@ var strings = {
   "Markdown 渲染暂不可用，已显示完整源码": "Markdown rendering is unavailable; showing the full source",
   "仅显示部分内容，打开可查看完整文件": "Partial preview. Open the file to view it in full.",
   "文档较复杂，已使用纯文本预览": "Complex document shown as plain text.",
+  "UTF-32 文本无法预览，请用其他程序打开": "UTF-32 text cannot be previewed. Open it in another app.",
+  "UTF-16 文本含无效字符，无法预览": "This UTF-16 text has invalid characters and cannot be previewed.",
   "仅显示第一个工作表，此工作簿共 %1 个工作表": "Showing the first sheet only. This workbook has %1 sheets.",
   "仅显示第一个工作表的部分内容，此工作簿共 %1 个工作表": "Showing part of the first sheet only. This workbook has %1 sheets.",
   "预览中图片以文字标出，公式显示为源码": "Images are marked as text and formulas shown as source in this preview.",
