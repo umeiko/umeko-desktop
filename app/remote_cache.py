@@ -34,6 +34,9 @@ MAX_NUMBERED = 99
 
 _lock = threading.Lock()
 _in_use: set[str] = set()
+# Installs run one at a time: on Windows a replace over a copy another thread
+# has just made read-only fails, which would look like a locked copy.
+_install_lock = threading.Lock()
 
 
 def _key(path) -> str:
@@ -85,12 +88,13 @@ def _try_replace(temp: Path, dest: Path) -> bool:
 def install(temp: Path, target: Path, *, read_only: bool = False) -> Path:
     """Move the finished ``temp`` file into place; returns the path actually used."""
     try:
-        for number in range(1, MAX_NUMBERED + 1):
-            dest = target if number == 1 else numbered(target, number)
-            if _try_replace(temp, dest):
-                if read_only:
-                    os.chmod(dest, stat.S_IREAD)
-                return dest
+        with _install_lock:
+            for number in range(1, MAX_NUMBERED + 1):
+                dest = target if number == 1 else numbered(target, number)
+                if _try_replace(temp, dest):
+                    if read_only:
+                        os.chmod(dest, stat.S_IREAD)
+                    return dest
         raise PermissionError(f'Every copy of {target.name} is in use')
     finally:
         if temp.exists():
