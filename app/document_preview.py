@@ -6,7 +6,7 @@ import stat
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Property, Signal, Slot
 from PySide6.QtGui import QTextDocument, QGuiApplication
 from .document_blocks import DocumentBlocks, parse_markdown, source_blocks
 
@@ -39,6 +39,22 @@ class LocalDocument(QTextDocument):
         return None
 
 
+def _whatwg_gb18030_euro(error):
+    """Decode a lone 0x80 lead byte as U+20AC, as the WHATWG gb18030 decoder does.
+
+    Windows code page 936 (Notepad "ANSI" on Chinese Windows) stores the euro sign
+    as the single byte 0x80. The `read` tool decodes with Node's WHATWG
+    `TextDecoder('gb18030')`, which maps it to U+20AC; Python's codec rejects it,
+    which used to send the whole preview to the replacement-character fallback.
+    """
+    if isinstance(error, UnicodeDecodeError) and error.object[error.start:error.start + 1] == b'\x80':
+        return '\u20ac', error.start + 1
+    raise error
+
+
+codecs.register_error('umeko-whatwg-gb18030', _whatwg_gb18030_euro)
+
+
 def _decode_preview_text(raw, truncated):
     """Decode preview bytes with the same rule as the `read` tool.
 
@@ -51,9 +67,9 @@ def _decode_preview_text(raw, truncated):
     the final-chunk flag stays False and the partial trailing bytes are dropped.
     """
     if not raw.startswith(codecs.BOM_UTF8):
-        for encoding in ('utf-8', 'gb18030'):
+        for encoding, errors in (('utf-8', 'strict'), ('gb18030', 'umeko-whatwg-gb18030')):
             try:
-                return codecs.getincrementaldecoder(encoding)(errors='strict').decode(raw, final=not truncated)
+                return codecs.getincrementaldecoder(encoding)(errors=errors).decode(raw, final=not truncated)
             except UnicodeDecodeError:
                 continue
     return codecs.getincrementaldecoder('utf-8-sig')(errors='replace').decode(raw, final=not truncated)
@@ -163,6 +179,16 @@ class DocumentPreview(QObject):
         self._cache_lock = threading.Lock()
         self.completed.connect(self._completed)
         self.copyReady.connect(self._copy_ready)
+        # An open preview follows the file on disk, like VS Code's Markdown preview:
+        # edits by the agent's tools or other programs reload it instead of leaving
+        # a stale copy beside the chat.
+        self._shown = None
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.fileChanged.connect(self._file_changed)
+        self._reload = QTimer(self)
+        self._reload.setSingleShot(True)
+        self._reload.setInterval(250)
+        self._reload.timeout.connect(self._reload_changed)
 
     @Property(QObject, constant=True)
     def blocks(self):
@@ -263,8 +289,31 @@ class DocumentPreview(QObject):
             self._presentation()
             self.changed.emit()
 
+    def _watch(self, path):
+        watched = self._watcher.files()
+        if watched and watched != [path]:
+            self._watcher.removePaths(watched)
+        if path and path not in self._watcher.files() and os.path.isfile(path):
+            self._watcher.addPath(path)
+
+    @Slot(str)
+    def _file_changed(self, path):
+        if self._shown and path == self._shown[0]:
+            # Editors and the write tool may replace the file, which drops the watch.
+            self._reload.start()
+
+    def _reload_changed(self):
+        if not self._shown:
+            return
+        path, kind = self._shown
+        self._watch(path)
+        self.load(path, kind)
+
     @Slot()
     def cancel(self):
+        self._shown = None
+        self._reload.stop()
+        self._watch('')
         self._generation += 1
         self._copy_serial += 1
         self._state, self._pending = {}, None
@@ -286,6 +335,8 @@ class DocumentPreview(QObject):
         self._text = ''
         self._blocks.load([], [])
         self._state = {'path': path, 'busy': True}
+        self._shown = (path, kind)
+        self._watch(path)
         self.changed.emit()
         self._start()
 

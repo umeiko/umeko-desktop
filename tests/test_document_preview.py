@@ -1,4 +1,5 @@
 import codecs
+import os
 import tempfile
 import threading
 import time
@@ -169,6 +170,51 @@ class DocumentPreviewTests(unittest.TestCase):
             result = read_preview(str(path))
             self.assertNotIn('error', result)
             self.assertIn('\ufffd', result['text'])
+
+    def test_open_preview_follows_changes_on_disk(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        reader = DocumentPreview()
+        def shown(expected):
+            for _ in range(300):
+                QTest.qWait(10)
+                if not reader.state.get('busy') and reader._text == expected:
+                    return True
+            return False
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'notes.txt'
+            path.write_text('第一版\n', encoding='utf-8')
+            reader.load(str(path), 'file')
+            self.assertTrue(shown('第一版\n'))
+            # In-place write, as the edit tool does.
+            path.write_text('第二版\n', encoding='utf-8')
+            self.assertTrue(shown('第二版\n'), reader._text)
+            # Atomic replace, as many editors save; the watch must survive it.
+            temporary = Path(directory) / 'notes.tmp'
+            temporary.write_text('第三版\n', encoding='utf-8')
+            os.replace(temporary, path)
+            self.assertTrue(shown('第三版\n'), reader._text)
+            path.write_text('第四版\n', encoding='utf-8')
+            self.assertTrue(shown('第四版\n'), reader._text)
+            # A closed preview stops following the file.
+            reader.cancel()
+            path.write_text('第五版\n', encoding='utf-8')
+            QTest.qWait(600)
+            self.assertEqual(reader.state, {})
+        reader.close()
+
+    def test_code_page_936_euro_sign_decodes_like_the_read_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'prices.txt'
+            # Notepad "ANSI" on Chinese Windows (code page 936) stores the euro sign as
+            # the single byte 0x80. The read tool's WHATWG gb18030 decoder returns
+            # U+20AC; the preview must show the same text, not replacement characters.
+            path.write_bytes('价格：'.encode('gbk') + b'\x8012.50\n' + '备注'.encode('gbk'))
+            result = read_preview(str(path))
+            self.assertNotIn('error', result)
+            self.assertEqual(result['text'], '价格：\u20ac12.50\n备注')
+            # 0x80 as the trail byte of a two-byte character is still that character.
+            path.write_bytes(b'\x81\x80' + 'ab'.encode('gbk') + b'\x80')
+            self.assertEqual(read_preview(str(path))['text'], '\u4e90ab\u20ac')
 
     def test_utf8_bom_keeps_utf8_even_with_invalid_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
