@@ -177,33 +177,37 @@ if __name__ == '__main__':
     log_dir = root / 'build/test-logs'
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    def run_suite(command, name):
+    def run_suite(command, name, *, stream_output=True):
         # Windows no-console children need explicit output handles. Keep the
         # complete output in uploaded diagnostics even when a suite fails.
         output = log_dir / f'native-{name}.log'
         output.write_text('', encoding='utf-8')
         stopped = threading.Event()
+        reporter = None
 
-        def report():
-            # Tail a regular file rather than a pipe: descendants retaining
-            # stdout must not prevent the checked process from finishing.
-            with output.open(encoding='utf-8', errors='replace') as stream:
-                while not stopped.is_set():
+        if stream_output:
+            def report():
+                # Tail a regular file rather than a pipe: descendants retaining
+                # stdout must not prevent the checked process from finishing.
+                with output.open(encoding='utf-8', errors='replace') as stream:
+                    while not stopped.is_set():
+                        print(stream.read(), end='', flush=True)
+                        stopped.wait(1)
                     print(stream.read(), end='', flush=True)
-                    stopped.wait(1)
-                print(stream.read(), end='', flush=True)
 
-        reporter = threading.Thread(target=report, daemon=True)
-        reporter.start()
+            reporter = threading.Thread(target=report, daemon=True)
+            reporter.start()
         try:
             result = run_logged(command, output, timeout=900, cwd=root)
         finally:
-            stopped.set()
-            reporter.join()
-        result.check_returncode()
+            if reporter is not None:
+                stopped.set()
+                reporter.join()
+        return result, output
 
     if os.name == 'nt':
-        run_suite([sys.executable, '-u', 'tests/desktop_settings_ui_smoke.py'], 'desktop-settings-ui')
+        res, _ = run_suite([sys.executable, '-u', 'tests/desktop_settings_ui_smoke.py'], 'desktop-settings-ui')
+        res.check_returncode()
 
     suites = COMMON + (WINDOWS if os.name == 'nt' else UNIX)
     # Keep unittest's module loader and its load_tests isolation hooks while
@@ -216,15 +220,35 @@ try:
 finally:
     faulthandler.cancel_dump_traceback_later()
 '''
-    run_suite([sys.executable, '-u', '-c', diagnostic_runner, *suites, '-v'], 'python')
+    python_cmd = [sys.executable, '-u', '-c', diagnostic_runner, *suites, '-v']
     # Linux discovery/Node checks already run all Linux branches. Other hosts
     # retain actual process/filesystem/tool branches, not the shared Node suite.
+    # Run the independent Python and Node suites in parallel to cut wall time.
     if sys.platform in ('win32', 'darwin'):
         if os.name == 'nt':
             os.environ['UMEKO_TEST_PYTHON'] = getattr(sys, '_base_executable', sys.executable)
         cases = NODE_HOST + (NODE_WINDOWS if os.name == 'nt' else NODE_MAC)
         pattern = '^(?:' + '|'.join(re.escape(name) for _, name in cases) + ')$'
         files = list(dict.fromkeys(f'tests/{module}.test.mjs' for module, _ in cases))
-        run_suite(['node', '--test', '--test-name-pattern=' + pattern, *files], 'node')
-    if os.name == 'nt':
-        run_suite(['node', '--test', 'tests/read-tool.test.mjs'], 'read-tool')
+        node_cmd = ['node', '--test', '--test-name-pattern=' + pattern, *files]
+        node_results = []
+
+        def run_node_suites():
+            node_results.append(('node', *run_suite(node_cmd, 'node', stream_output=False)))
+            if os.name == 'nt':
+                node_results.append(('read-tool', *run_suite(
+                    ['node', '--test', 'tests/read-tool.test.mjs'], 'read-tool', stream_output=False)))
+
+        node_worker = threading.Thread(target=run_node_suites, daemon=True)
+        node_worker.start()
+        py_result, _ = run_suite(python_cmd, 'python', stream_output=True)
+        node_worker.join()
+        for label, result, log_path in node_results:
+            print(f'\n--- native-{label} (exit={result.returncode}) ---', flush=True)
+            print(log_path.read_text(encoding='utf-8', errors='replace'), end='', flush=True)
+        py_result.check_returncode()
+        for _, result, _ in node_results:
+            result.check_returncode()
+    else:
+        py_result, _ = run_suite(python_cmd, 'python', stream_output=True)
+        py_result.check_returncode()

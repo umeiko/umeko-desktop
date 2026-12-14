@@ -2,11 +2,36 @@
 
 from .pi_capabilities import CORE
 
+# Shared Coding tools enabled by default. Optional and managed Coding tools
+# (auxiliary vision, subagents, etc.) have their own enablement rules.
 PUBLIC_TOOLS = (*CORE, 'background_job', 'submit_to_chatbox', 'umeko_desktop',
                 'scheduled_task', 'codemode', 'tool_search', 'apply_patch',
-                'web_search', 'web_fetch', 'web_tools_config', 'image_gen', 'voice_gen', 'video_gen')
+                'web_tools_config', 'image_gen', 'voice_gen', 'video_gen')
 DELEGATION_TOOLS = ('subagent', 'get_subagent_result', 'steer_subagent')
-STUDY_ONLY_TOOLS = frozenset(('study_images', 'study_install_skill', 'web_download_pdf'))
+FRONTEND_SLIDES_TOOLS = ('mcp__study_frontend_slides__validate_slide_html',
+                         'mcp__study_frontend_slides__extract_pptx_offline')
+# These require the topic scope, reference folder or worker from CoworkStudy.
+STUDY_ONLY_TOOLS = frozenset(('study_images', 'study_install_skill', 'web_download_pdf', 'ocr_pdf',
+                              *FRONTEND_SLIDES_TOOLS))
+# Registered by cowork-tools.mjs, cowork-local.mjs and the bundled Slides
+# server. web_tools_config also has a registration in ordinary Coding sessions.
+COWORK_TOOLS = frozenset(('web_search', 'web_fetch', 'ocr_image', 'read_pdf_text', *STUDY_ONLY_TOOLS))
+
+# The bridge can wrap shared tools (e.g. read) in inline Cowork extensions.
+# Keep the same owners before discovery and after inspecting either session.
+TOOL_OWNERS = {
+    **dict.fromkeys(CORE, 'native'),
+    **dict.fromkeys(COWORK_TOOLS, 'builtin:cowork-tools'),
+    **dict.fromkeys(DELEGATION_TOOLS, 'builtin:subagents'),
+    **dict.fromkeys(('image_gen', 'voice_gen', 'video_gen', 'audio_recognition'), 'builtin:generation'),
+    **dict.fromkeys(('umeko_desktop', 'web_tools_config', 'analyze_image'), 'builtin:umeko-control'),
+    'submit_to_chatbox': 'builtin:chatbox',
+    'background_job': 'builtin:background-jobs',
+    'scheduled_task': 'builtin:widget-tools',
+    'codemode': 'builtin:codemode',
+    'tool_search': 'builtin:tool-search',
+    'apply_patch': 'builtin:apply-patch',
+}
 
 # The IDs are part of saved role configuration and the Pi tool allowlist.
 TOOL_LABELS = {
@@ -31,6 +56,7 @@ TOOL_LABELS = {
     'analyze_image': ('辅助视觉', 'Auxiliary vision'),
     'image_gen': ('图像生成', 'Image generation'),
     'voice_gen': ('语音合成', 'Speech generation'),
+    'audio_recognition': ('音频识别', 'Audio recognition'),
     'umeko_desktop': ('管理 Umeko', 'Manage Umeko'),
     'video_gen': ('视频生成', 'Video generation'),
     'submit_to_chatbox': ('提交成品', 'Deliver files'),
@@ -44,6 +70,7 @@ TOOL_LABELS = {
 }
 
 SKILL_LABELS = {
+    'frontend-slides': ('HTML 演示', 'HTML presentations', 'Umeko Desktop'),
     'study-buddy-artifacts': ('学习助手产物', 'Study Buddy artifacts', 'Umeko Desktop'),
     'study-buddy-mindmap': ('学习助手思维导图', 'Study Buddy mind maps', 'Umeko Desktop'),
     'study-buddy-research': ('学习助手深度研究', 'Study Buddy deep research', 'Umeko Desktop'),
@@ -156,3 +183,7 @@ BUILTINS = [
            [('分析这份表格的趋势和异常', 'Find trends and outliers in this spreadsheet'), ('按类别汇总数据并画图', 'Summarize the data by category and make a chart')],
            ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
 ]
+
+# Every built-in role has an instance-local reference and output sidebar.
+# This is independent of document-role tool inheritance or Study Buddy tools.
+WORKSPACE_ROLES = frozenset(row['id'] for row in BUILTINS)

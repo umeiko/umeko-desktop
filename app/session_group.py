@@ -301,6 +301,8 @@ class SessionGroup(QObject):
                     'author': message['author'], 'text': message['text'], 'sequence': message['id'],
                     'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
                     'members': self.runtime_config(record)['sessionGroup']}
+            if message.get('recipients'):
+                data['recipients'] = list(message['recipients'])
             if 'quote' in message:
                 data['quote'] = message['quote']
             update = {'id': key, 'widgetId': 'session-group', 'name': 'Workspace group chat',

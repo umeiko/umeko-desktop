@@ -62,7 +62,7 @@ Popup {
                 ActionButton { objectName: "closeMcpInstallButton"; text: I18n.t("关闭"); quiet: true; onClicked: root.close() }
                 ActionButton {
                     objectName: "confirmMcpInstallButton"; text: root.manager.installState === "installing" ? I18n.t("正在添加…") : I18n.t("添加"); primary: true
-                    enabled: command.text.trim().length > 0 && !root.manager.busy && !backend.kernelBusy && (scope.currentIndex === 0 || backend.config.workspace !== "") && (!root.nameRequired || serverName.text.trim().length > 0)
+                    enabled: command.text.trim().length > 0 && !root.manager.busy && !backend.kernelBusy && (scope.currentIndex === 0 || backend.workspacePath !== "") && (!root.nameRequired || serverName.text.trim().length > 0)
                     onClicked: { root.submitted = true; root.manager.addMcp(command.text, scope.currentIndex === 1, serverName.text) }
                 }
             }

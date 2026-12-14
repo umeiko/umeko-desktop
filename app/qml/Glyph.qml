@@ -12,7 +12,8 @@ Item {
         anchors.fill: parent
         readonly property string assetName: root.sourceName !== "" ? root.sourceName : root.name
         source: assetName === "" ? "" : "../icons/" + assetName + ".svg"
-        sourceSize: Qt.size(64, 64)
+        // Rasterize full-color SVGs at their display size to keep small details sharp.
+        sourceSize: root.color.a === 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
         color: root.color
         fillMode: Image.PreserveAspectFit
     }

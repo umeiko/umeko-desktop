@@ -26,7 +26,7 @@ Popup {
 
     modal: true; focus: true; padding: 21
     width: Math.min(910, parent.width - 42)
-    height: Math.min(570, parent.height - 54)
+    height: Math.min(640, parent.height - 54)
     x: (parent.width - width) / 2; y: (parent.height - height) / 2
     closePolicy: service.importingSkill ? Popup.NoAutoClose : Popup.CloseOnEscape
     background: Rectangle { radius: 15; color: Theme.surface; border.color: Theme.line }
@@ -220,16 +220,42 @@ Popup {
         property string groupKind: ""
         property bool manageLibrary: false
         property bool delegationEnabled: false
+        // Office and translation inherit Coding tools. Cowork tools are
+        // opt-in for these roles too, and never belong in the exclusion list.
+        function inherits(row) {
+            return inheritedTools && row.sourceGroup !== "builtin"
+        }
+        function isSelected(row) {
+            if (row.roleRestricted) return false
+            if (row.managed) return delegationEnabled
+            return inherits(row) ? !root.disabledInheritedTools.includes(row.id) : selection.includes(row.id)
+        }
+        function toggle(row, checked) {
+            if (inherits(row)) {
+                root.disabledInheritedTools = checked ? root.disabledInheritedTools.filter(id => id !== row.id)
+                                                     : root.disabledInheritedTools.concat([row.id])
+            } else {
+                selectionUpdated(checked ? selection.concat([row.id]) : selection.filter(id => id !== row.id))
+            }
+        }
+        function details(row) {
+            if (row.roleRestricted || row.valid === false || row.managed) return row.description
+            const builtin = row.sourceGroup === "builtin"
+            const id = builtin && row.label !== row.id && !row.id.startsWith("mcp__") ? row.id : ""
+            const source = row.source === row.label || row.source === "Cowork" ? "" : row.source
+            return [id, source, row.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
+        }
         readonly property var filtered: {
             if (!root.visible || !picker.visible) return []
             const query = filter.text.trim().toLowerCase()
             const known = new Set(options.map(row => row.id))
-            const missing = selection.filter(id => !known.has(id)).map(id => ({
+            const saved = inheritedTools ? root.disabledInheritedTools : selection
+            const missing = saved.filter(id => !known.has(id)).map(id => ({
                 id:id, label:id.split(/[\\/]/).slice(-2).join("/"),
                 source:"", description:root.tr("当前不可用", "Unavailable"),
                 sourceGroup:id.startsWith("mcp__") || id.endsWith("SKILL.md") ? "custom"
                     : groupKind === "skills" && !id.startsWith("bundled:") ? "builtin" : "public",
-                unavailable:true
+                valid:false
             }))
             return options.concat(missing).filter(row =>
                 (row.id + " " + row.label + " " + row.source + " " + row.description).toLowerCase().includes(query))
@@ -238,7 +264,16 @@ Popup {
         spacing: 8
         RowLayout {
             Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
+            InputField {
+                id: filter
+                objectName: "coworkCapabilityFilter_" + picker.groupKind
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                placeholderText: root.tr("按名称或来源搜索…", "Search by name or source…")
+                Connections {
+                    target: root
+                    function onAboutToShow() { filter.clear() }
+                }
+            }
             ActionButton {
                 objectName: "coworkRefreshTools"
                 visible: picker.groupKind === "tools"
@@ -287,18 +322,11 @@ Popup {
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
             wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText
             text: root.service.mcpBusy ? root.tr("正在读取 MCP 工具…", "Reading MCP tools…")
-                : root.service.mcpError || root.service.mcpServers.map(server => server.name + " · " +
+                : root.service.mcpError || root.service.mcpServers.filter(server => server.state !== "builtin").map(server => server.name + " · " +
                     (server.state === "connected" ? server.count + root.tr(" 个工具", " tools")
-                    : server.state === "builtin" ? root.tr("学习助手内置", "Bundled with Study Buddy")
                     : server.state === "disabled" ? root.tr("已停用", "Disabled")
                     : server.state === "needs-auth" ? root.tr("需要认证", "Authentication required")
                     : root.tr("暂时无法连接", "Unavailable"))).join("  •  ")
-        }
-        InputField {
-            id: filter
-            objectName: "coworkCapabilityFilter_" + picker.groupKind
-            Layout.fillWidth: true
-            placeholderText: root.tr("按名称或来源搜索…", "Search by name or source…")
         }
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -306,23 +334,32 @@ Popup {
             Repeater {
                 model: [
                     {id:"public", label:root.tr("Umeko 公共能力", "Umeko shared")},
-                    {id:"builtin", label:root.tr("CoWork 内置能力", "CoWork built-in")},
-                    {id:"custom", label:root.tr("用户自定义上传", "User uploads")}
+                    {id:"builtin", label:root.tr("Cowork 内置能力", "Cowork built-in")},
+                    {id:"custom", label:root.tr("用户自定义", "User added")}
                 ]
                 delegate: Rectangle {
                     id: column
                     required property var modelData
+                    readonly property var rows: picker.filtered.filter(row => row.sourceGroup === modelData.id)
                     Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
                     radius: 9; color: Theme.bg; border.color: Theme.line
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 7
                         spacing: 5
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true; Layout.preferredHeight: 30
-                            verticalAlignment: Text.AlignVCenter
-                            text: column.modelData.label
-                            color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                            font.weight: Font.DemiBold; elide: Text.ElideRight; leftPadding: 5
+                            Text {
+                                Layout.fillWidth: true
+                                text: column.modelData.label
+                                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                font.weight: Font.DemiBold; elide: Text.ElideRight; leftPadding: 5
+                            }
+                            Text {
+                                visible: column.rows.length > 0
+                                text: column.rows.filter(row => picker.isSelected(row)).length + " / " + column.rows.length
+                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                rightPadding: 6
+                            }
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
                         Item {
@@ -331,7 +368,7 @@ Popup {
                                 id: sourceList
                                 objectName: "coworkCapabilityList_" + picker.groupKind + "_" + column.modelData.id
                                 anchors.fill: parent; clip: true; spacing: 2
-                                model: picker.filtered.filter(row => row.sourceGroup === column.modelData.id)
+                                model: column.rows
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                                 delegate: Item {
                                     id: entry
@@ -344,13 +381,13 @@ Popup {
                                             id: option
                                             objectName: "coworkOption_" + entry.modelData.id
                                             Layout.fillWidth: true
-                                            enabled: !entry.modelData.managed && (entry.modelData.valid !== false || checked)
+                                            enabled: !entry.modelData.managed && !entry.modelData.roleRestricted
+                                                && (entry.modelData.valid !== false || checked)
                                             implicitHeight: Math.max(44, optionText.implicitHeight + 14)
-                                            checked: entry.modelData.managed ? picker.delegationEnabled
-                                                : picker.selection.includes(entry.modelData.id) !== picker.inheritedTools
-                                            onClicked: picker.selectionUpdated(checked !== picker.inheritedTools
-                                                ? picker.selection.concat([entry.modelData.id]) : picker.selection.filter(id => id !== entry.modelData.id))
+                                            checked: picker.isSelected(entry.modelData)
+                                            onClicked: picker.toggle(entry.modelData, checked)
                                             Accessible.name: entry.modelData.label
+                                            Accessible.description: entry.modelData.description || ""
                                             indicator: UmekoStyle.SelectionIndicator {
                                                 checkState: option.checkState
                                                 pressed: option.down
@@ -367,14 +404,14 @@ Popup {
                                                 Text {
                                                     width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
                                                     text: entry.modelData.label
-                                                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                                                    color: option.enabled || option.checked ? Theme.ink : Theme.muted
+                                                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
                                                     textFormat: Text.PlainText; elide: Text.ElideRight
                                                 }
                                                 Text {
                                                     objectName: "coworkOptionDescription"
                                                     width: Math.max(0, optionText.width - optionText.leftPadding - optionText.rightPadding)
-                                                    text: [picker.inheritedTools && entry.modelData.id !== entry.modelData.label ? entry.modelData.id : "",
-                                                        entry.modelData.source, entry.modelData.description].filter(Boolean).join(" · ").replace(/\s+/g, " ").trim()
+                                                    text: picker.details(entry.modelData)
                                                     visible: !!text
                                                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
                                                     wrapMode: Text.Wrap; maximumLineCount: 2
@@ -579,7 +616,9 @@ Popup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: root.typeId ? root.tr("配置 Coworker", "Configure Coworker") : root.tr("新建 Coworker", "New Coworker")
+                text: root.typeId ? root.tr("配置 Coworker", "Configure Coworker") + " · " + nameField.text
+                                  : root.tr("新建 Coworker", "New Coworker")
+                textFormat: Text.PlainText; elide: Text.ElideRight
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(20); font.weight: Font.DemiBold
             }
             ExperimentalBadge {}
@@ -593,7 +632,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true; spacing: 7
             Repeater {
-                model: [root.tr("角色", "Role"), root.followsMainTools ? "Tools" : "Tools (" + root.selectedTools.length + ")",
+                model: [root.tr("角色", "Role"), root.followsMainTools ? "Tools" : "Tools (" + toolPicker.selectedCount + ")",
                         "Skills (" + root.selectedSkills.length + ")", root.tr("子智能体", "Subagents") + " (" + root.subagentPool.filter(row => row.enabled).length + ")"]
                 delegate: ActionButton {
                     required property int index
@@ -685,21 +724,20 @@ Popup {
                 Text {
                     visible: root.followsMainTools
                     Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: root.tr("默认启用主智能体可用的工具。此处的开关应用到所有实例，执行审批沿用主智能体设置。",
-                                  "Available main-agent tools are enabled by default. Changes apply to all instances. Approvals follow the main agent settings.")
+                    text: root.tr("默认继承主智能体工具，Cowork 内置工具可单独选择。更改应用到该角色的所有实例。",
+                                  "Main agent tools are inherited by default. Choose Cowork tools separately. Changes apply to every instance of this role.")
                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
                 }
                 CapabilityPicker {
+                    id: toolPicker
+                    readonly property int selectedCount: options.filter(row => isSelected(row)).length
                     Layout.fillWidth: true; Layout.fillHeight: true
                     inheritedTools: root.followsMainTools
                     options: inheritedTools ? root.service.toolOptions.filter(row => !row.scopedMcp) : root.service.toolOptions
                     delegationEnabled: root.subagentPool.some(row => row.enabled)
-                    selection: inheritedTools ? root.disabledInheritedTools : root.selectedTools
+                    selection: root.selectedTools
                     groupKind: "tools"
-                    onSelectionUpdated: values => {
-                        if (inheritedTools) root.disabledInheritedTools = values
-                        else root.selectedTools = values
-                    }
+                    onSelectionUpdated: values => root.selectedTools = values
                 }
             }
 

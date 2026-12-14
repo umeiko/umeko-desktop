@@ -208,7 +208,16 @@ class SessionPreview(QObject):
             return False
         self.busy_until = time.monotonic() + OPENING_SECONDS
         record = self.controller._pool.find(saved['id'])
-        if not record or not record.loaded or 'snapshot' in result or 'messages' in result:
+        if record and record.busy:
+            snapshot = result.get('snapshot')
+            if not record.loaded and snapshot is not None:
+                covered = snapshot.covered_ids([row.get('entryId') for row in record.messages])
+                if covered:
+                    record.messages = [row for row in record.messages if row.get('entryId') not in covered]
+                record.transcript, record.loaded = snapshot, True
+                record.body_dirty = True
+                record.history_pending, record.history_wanted = None, False
+        elif not record or not record.loaded or 'snapshot' in result or 'messages' in result:
             fresh = record is None
             record = record or self.controller._new_view(saved.get('workspace', ''))
             record.cowork = saved.get('cowork', '')

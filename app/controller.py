@@ -83,6 +83,7 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    workspaceChanged = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
@@ -421,6 +422,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # small views. A local switch only emits its own section's notification.
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
+        self.changed.connect(self.workspaceChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -666,7 +668,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             voice.cancel()
         self.viewAboutToChange.emit()
         previous_approval = self._dangerous_allowed(self._view)
-        previous_configuration = {key: self.store.data.get(key) for key in ("workspace", "activeProject", "selectedProvider", "selectedModel", "selectedModelGroup")}
+        settings = self.store.data
+        model_keys = ("selectedProvider", "selectedModel", "selectedModelGroup")
+        previous_model = tuple(settings.get(key) for key in model_keys)
+        previous_workspace = (settings["workspace"], settings["activeProject"])
+        previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
         record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
@@ -676,7 +682,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
-        if not record.cowork:
+        # The Cowork landing page has no instance or folder. Visiting it
+        # must not clear the active coding project (or persist an empty one).
+        if not self._cowork.active:
             if record.workspace:
                 project = self._ensure_project(record.workspace, reopen=True)
                 self.store.data.update(workspace=project["path"], activeProject=project["id"])
@@ -704,13 +712,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery.sync_active()
         self._mark_read(record)
         self._viewport_save.start()
-        # Rebinding every hidden settings page is expensive. Session-specific
-        # signals below update the chat; refresh settings only when they changed.
-        if (previous.cowork or record.cowork) and (previous.workspace, previous.cowork) != (record.workspace, record.cowork):
-            previous_configuration["workspace"] = None
         self._cowork.view_changed(previous)
-        if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
+        # Switching between existing projects only changes the active workspace.
+        workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
+        projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
+        model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
+        cowork_changed = previous.cowork != record.cowork or (
+            record.cowork and previous.workspace != record.workspace)
+        if (model_changed or projects_changed
+                or (workspace_changed and (not record.id or not record.workspace))
+                or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
+        elif workspace_changed or cowork_changed:
+            self.workspaceChanged.emit()
         self.chatChanged.emit()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
@@ -731,7 +745,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
-        if self._view.cowork:
+        if self._cowork.active:
             self._cowork.refresh_rows()
             return
         rows = self._project_rows()
@@ -2047,7 +2061,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def latestVersion(self):
         return self._latest
 
-    @Property(str, notify=changed)
+    @Property(str, notify=workspaceChanged)
+    def workspacePath(self):
+        return self._view.workspace if self._view.cowork else self.store.data["workspace"]
+
+    @Property(str, notify=workspaceChanged)
     def workspaceName(self):
         if self._view.cowork:
             return Path(self._view.workspace).name or self._view.workspace
@@ -2314,9 +2332,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return '{\n  "mcpServers": {}\n}'
 
     @Slot(str, result=str)
-    def mcpConfigPath(self, scope):
+    @Slot(str, str, result=str)
+    def mcpConfigPath(self, scope, workspace=None):
         try:
-            return str(self._mcp_path(scope))
+            return str(self._mcp_path(scope, workspace))
         except ValueError:
             return "请先打开项目"
 
@@ -3309,6 +3328,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.messages, record.tree = preview(record.file)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+        elif record.file and not read_transcript:
+            record.loaded = False
         return record
 
     @Slot(str)
