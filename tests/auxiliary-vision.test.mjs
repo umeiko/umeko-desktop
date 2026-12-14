@@ -87,7 +87,7 @@ test('Quick OCR asks before enabling a vision model and sending the latest attac
   t.after(() => rmSync(cwd, {recursive:true, force:true}));
   const path = join(cwd, 'attachment.png');
   writeFileSync(path, Buffer.from(image.data, 'base64'));
-  const branch = [{type:'message', message:{role:'user', content:`Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: ${path}`}},
+  const branch = [{type:'message', message:{role:'user', content:`Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: ${path}\n- terminal: {"widget":"terminal","terminalId":"terminal-ID-9e044c7f3f58","name":"zsh","initialFolder":"app"}`}},
     {type:'message', message:{role:'user', content:'Please continue.'}}];
   const configured = [], prompts = [];
   const f = fixture(branch, async value => { configured.push(value); return {ok:true}; });

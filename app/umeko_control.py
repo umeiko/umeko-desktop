@@ -290,7 +290,7 @@ class UmekoControl(QObject):
             args = request.get('arguments', {})
             if not isinstance(operation, str) or not isinstance(args, dict): raise ValueError('Invalid desktop request')
             if len(json.dumps(args)) > 2 * 1024 * 1024: raise ValueError('Desktop arguments exceed 2 MiB')
-            if operation == 'agent_bus.reply_to_groupchat' and reply is not None:
+            if operation == 'group_chat.reply' and reply is not None:
                 result = self.b.desktopPlugins.global_agents.execute(
                     operation, args, caller, reply=lambda value: reply({'operation': operation, **value}))
                 if result is None:
@@ -324,10 +324,10 @@ class UmekoControl(QObject):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
             return b.desktopPlugins.pet.assistant.send(caller, args)
-        if operation.startswith('agent_bus.'):
+        if operation == 'group_chat.reply':
             return b.desktopPlugins.global_agents.execute(operation,args,caller)
         if caller and getattr(caller,'global_agent','') and operation not in ('help','models.list') and not b.desktopPlugins.pet.assistant.allows_timer(caller, operation, args):
-            raise ValueError('全局协调子智能体只能使用 agent_bus.* 和 models.list；其他任务请委派给已开启桥的工作区代理')
+            raise ValueError('请通过 super_agent 联系其他智能体或会话')
         if operation.startswith('remote-environments.'):
             spec = self.operations.get(operation)
             fields = tuple(field[0] for field in spec['args']) if spec else ()

@@ -25,6 +25,8 @@ Item {
     property bool busy: false
     property bool running: false
     property string toolStatus: ""
+    readonly property var reviewCards: controller === backend && viewKey === backend.conversationToken && !officeMode
+        ? backend.desktopPlugins.reviewCards : ({})
     property var turnStatus: ({})
     property var turnStatusOverride: null
     property alias view: conversation
@@ -1204,7 +1206,7 @@ Item {
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || !!(compactionLoader.item && compactionLoader.item.expanded)
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || !!(reviewLoader.item && reviewLoader.item.expanded) || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
                         rowShell.applyHeight(implicitHeight, expandedLayout)
                     onImplicitHeightChanged: if (rowShell.laidOut)
@@ -1560,6 +1562,21 @@ Item {
                                 }
                             })
                             onFoldChanged: messageRow.backgroundJobExpanded = Object.values(expansionState.details).some(Boolean)
+                        }
+                    }
+                    Loader {
+                        id: reviewLoader
+                        readonly property var card: !modelData._loading && modelData.role === "assistant"
+                            && !messageRow.statusNotice && modelData.segmentLast !== false && modelData.timestamp
+                            ? pane.reviewCards[String(modelData.timestamp)] : null
+                        active: !!card
+                        visible: active
+                        x: 33
+                        width: Math.max(0, parent.width - x)
+                        sourceComponent: TurnChanges {
+                            review: reviewLoader.card || ({})
+                            onToggling: if (messageRow.index < conversation.count - 1) conversation.beginBrowsing()
+                            selectionController: chatSelection
                         }
                     }
                     Item {

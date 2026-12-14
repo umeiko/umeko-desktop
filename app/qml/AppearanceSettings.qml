@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 Column {
     id: root; objectName: "appearanceSettings"; spacing: 18
@@ -70,16 +71,32 @@ Column {
                 Picker { objectName: "interfaceLanguage"; Layout.preferredWidth: 210; model: ["简体中文", "English"]; currentIndex: backend.language === "zh" ? 0 : 1; onActivated: backend.setLanguage(currentIndex === 0 ? "zh" : "en") }
             }
             RowLayout {
+                Layout.fillWidth: true; spacing: 14
+                Text { font.family: Theme.fontFamily; text: I18n.t("界面字体"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+                InterfaceFontPicker {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 40
+                }
+                ActionButton {
+                    objectName: "loadInterfaceFont"
+                    glyph: "folder"
+                    text: I18n.t("从文件加载…")
+                    onClicked: fontDialog.open()
+                }
+                FileDialog {
+                    id: fontDialog
+                    objectName: "interfaceFontDialog"
+                    title: I18n.t("选择字体文件")
+                    nameFilters: ["Fonts (*.ttf *.otf *.ttc *.otc *.TTF *.OTF *.TTC *.OTC)"]
+                    onAccepted: backend.loadInterfaceFont(selectedFile)
+                }
+            }
+            RowLayout {
                 Layout.fillWidth: true
                 Text { font.family: Theme.fontFamily; text: I18n.t("字体大小"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Item { Layout.fillWidth: true }
                 Text { font.family: Theme.fontFamily; objectName: "fontScaleLabel"; text: Math.round(backend.fontScale * 100) + "%"; color: Theme.accent; font.pixelSize: Theme.font(13, visible) }
                 ActionButton { text: I18n.t("恢复默认"); quiet: true; onClicked: backend.setFontScale(1) }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 14
-                Text { font.family: Theme.fontFamily; text: I18n.t("界面字体"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-                Picker { objectName: "interfaceFontFamily"; Layout.fillWidth: true; model: backend.availableFonts; currentIndex: Math.max(0, model.indexOf(backend.config.fontFamily || "系统默认")); onActivated: index => backend.setFontFamily(model[index]) }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
@@ -188,18 +205,5 @@ Column {
             Text { font.family: Theme.fontFamily; text: I18n.t("调整聊天正文、列表和思考内容的行距，代码块和终端保持不变。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
     }
-    SectionCard {
-        width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 12
-            RowLayout {
-                Layout.fillWidth: true
-                Text { font.family: Theme.fontFamily; text: I18n.t("用户数据目录"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
-                Item { Layout.fillWidth: true }
-                ActionButton { objectName: "openUserDataDirectory"; text: I18n.t("打开目录"); glyph: "folder"; onClicked: backend.openChatboxPath(backend.userDataDirectory, false) }
-            }
-            TextEdit { font.family: Theme.fontFamily; text: backend.userDataDirectory; color: Theme.muted; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; Layout.fillWidth: true }
-            Text { font.family: Theme.fontFamily; text: I18n.t("供应商、插件、主题和聊天记录保存在此目录，升级应用会保留。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
-        }
-    }
+    DataDirectorySettings { width: parent.width; quickAccess: true }
 }
