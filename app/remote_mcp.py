@@ -27,15 +27,16 @@ def run_on_server_copy(controller, context, remote, action, run_local):
             return result
         updated = target.read_text(encoding='utf-8') if target.is_file() else None
         if updated == original:
-            return result
+            return {**result, 'remoteText': original}
         current = (config.resources(remote, force=True).get('mcp') or {}).get('text')
         if current != original:
             return {'ok': False, 'issue': {'code': 'changed'}}
         written = controller._workspace_executor.execute({'workspace': context['workspace']}, 'workspace.writeFile',
                                                           {'path': '.pi/mcp.json', 'content': updated or ''})
-        config.invalidate(remote)
         if not written.get('ok'):
+            config.invalidate(remote)
             return {'ok': False, 'issue': {'code': 'unavailable'}}
-        return result
+        config.remember_mcp(remote, updated or '')
+        return {**result, 'remoteText': updated or ''}
     finally:
         shutil.rmtree(staged, ignore_errors=True)

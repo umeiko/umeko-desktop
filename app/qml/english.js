@@ -2205,6 +2205,7 @@ var strings = {
   "无法读取服务器上的 MCP 配置：": "Could not read the MCP configuration on the server: ",
   "服务器项目里配置的 MCP 服务器不会在这台电脑上启动；保存会写入服务器上的文件。": "MCP servers configured in a server project are not started on this computer. Saving writes the file on the server.",
   "服务器项目配置，不在本机启动": "Configured in the server project; not started on this computer",
+  "正在读取技能…": "Reading Skills…",
   "下载 Git for Windows": "Download Git for Windows",
   "检查 Git Bash": "Check Git Bash",
   "正在检查 Git Bash…": "Checking Git Bash…",

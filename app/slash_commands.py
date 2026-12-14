@@ -29,6 +29,7 @@ def _menu_description(value):
 
 class SlashCommands(QObject):
     changed = Signal()
+    loadingChanged = Signal()
     CACHE_SECONDS = 30
 
     def __init__(self, backend):
@@ -51,17 +52,23 @@ class SlashCommands(QObject):
 
     @Slot()
     def _prefetch_remote_project(self):
-        """Start reading a remote project's server configuration as soon as it is shown."""
+        """Start reading a remote project's server configuration as soon as it is shown.
+
+        The menu's own Skill list is prepared too, so the first "/" does not wait
+        for the server and the Skill parser.
+        """
         lookup = getattr(self.b, '_remote_project_for_workspace', None)
         record = self.b._view
         if lookup and not getattr(record, 'cowork', '') and record.workspace and lookup(record.workspace):
             self.b.remoteProjectConfig.prefetch(record)
+            self.refresh()
 
     @Slot()
     def invalidate(self):
         self._context = None
         self._skills = []
         self._publish()
+        self.loadingChanged.emit()
 
     def _widgets_changed(self):
         if self._context is not None and self._context != self.key():
@@ -77,6 +84,11 @@ class SlashCommands(QObject):
     @Property('QVariantList', notify=changed)
     def entries(self):
         return self._entries
+
+    @Property(bool, notify=loadingChanged)
+    def loading(self):
+        """The Skill list of the current chat is still being read (for example from the server)."""
+        return self._pending is not None and self._context is None
 
     def _build_entries(self):
         english = self.b.language == 'en'
@@ -120,12 +132,14 @@ class SlashCommands(QObject):
                 options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
             return skill_command(release, cwd, agent_dir, agent, action='list', **options)
         self._pending = key
+        self.loadingChanged.emit()
         self.b._job('slash-skills', load)
 
     def finished(self, name, result):
         if name != 'slash-skills':
             return
         key, self._pending = self._pending, None
+        self.loadingChanged.emit()
         if self.b._closing:
             return
         if key != self.key():

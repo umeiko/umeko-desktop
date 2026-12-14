@@ -133,6 +133,30 @@ class SlashMenuRemoteSkillTests(unittest.TestCase):
         self.assertFalse(any(row['group'] == '技能' for row in self.commands.entries))
         self.assertEqual(len(self.b.jobs), 2, 'the new chat asks again with its own key')
 
+    def test_the_menu_reports_loading_until_the_list_arrives(self):
+        self.assertFalse(self.commands.loading)
+        self.commands.refresh()
+        self.assertTrue(self.commands.loading)
+        name, value, _ = self.run_job()
+        self.commands.finished(name, {'ok': True, 'value': value})
+        self.assertFalse(self.commands.loading)
+
+    def test_opening_a_remote_project_prepares_the_list_before_the_menu_opens(self):
+        prefetched = []
+        self.b.remoteProjectConfig.prefetch = lambda record: prefetched.append(record.key)
+        self.b._remote_project_for_workspace = lambda workspace: dict(REMOTE) if workspace == 'mirror' else None
+        self.b.viewChanged.emit()
+        self.assertEqual(prefetched, ['remote-chat'])
+        self.assertEqual([name for name, _ in self.b.jobs], ['slash-skills'])
+        self.assertTrue(self.commands.loading)
+        # A local project does neither.
+        self.b._view = SimpleNamespace(key='local-chat', workspace='local', skill_modes={}, known_skills={},
+                                       cowork='', attachments=[])
+        name, value, _ = self.run_job()
+        self.commands.finished(name, {'ok': True, 'value': value})
+        self.b.viewChanged.emit()
+        self.assertEqual(prefetched, ['remote-chat'])
+
     def test_choosing_a_server_skill_attaches_the_server_folder(self):
         self.commands.refresh()
         name, value, _ = self.run_job()
@@ -271,12 +295,16 @@ ApplicationWindow {
         new_text = json.dumps({'mcpServers': {'server-tools': {'command': 'node', 'args': ['v2.mjs']}}})
         saved = []
         c.remoteProjectConfig.mcpSaved.connect(lambda *row: saved.append(row))
+        # The running Pi of this chat keeps running: no retire, no new inspect process.
+        retire = self.enterContext(patch.object(c._pool, 'retire'))
+        writes = []
+        self.enterContext(patch.object(c._pool, 'write', side_effect=lambda record, payload: writes.append((record, payload))))
         with patch('app.windows_job.run_managed', return_value=SimpleNamespace(stdout='{"ok": true}')) as check:
             c.saveMcp('project', new_text)
             self.assertTrue(self.record.operation)
             self.assertTrue(wait_until(lambda: saved))
         self.assertTrue(saved[0][2]['ok'], saved)
-        self.assertIn('--check-mcp', check.call_args.args[0])
+        self.assertTrue(any('--check-mcp' in call.args[0] for call in check.call_args_list), check.call_args_list)
         write = [row for row in self.writes if row[1] == 'workspace.writeFile']
         self.assertEqual(len(write), 1)
         self.assertEqual(write[0][0], str(self.mirror))
@@ -289,6 +317,29 @@ ApplicationWindow {
         self.assertFalse(any(call.args and call.args[0] == 'mcp-command' for call in self.command.call_args_list))
         self.assertEqual([(row['name'], row.get('state'), row.get('remote')) for row in self.record.resources.get('mcp', [])],
                          [('server-tools', 'remote', True)])
+        retire.assert_not_called()
+        self.assertFalse(any(call.args and call.args[0] == 'inspect' for call in self.command.call_args_list),
+                         self.command.call_args_list)
+        self.assertFalse(self.record.stale)
+        # The running Pi gets the new list as data only.
+        self.assertEqual([(record, payload['type'], json.loads(payload['remoteProjectMcp'])) for record, payload in writes],
+                         [(self.record, 'resources', json.loads(new_text))])
+
+    def test_saving_unchanged_content_leaves_the_server_file_alone(self):
+        c = self.controller
+        self.gate.set()
+        saved = []
+        c.remoteProjectConfig.mcpSaved.connect(lambda *row: saved.append(row))
+        retire = self.enterContext(patch.object(c._pool, 'retire'))
+        with patch('app.windows_job.run_managed', return_value=SimpleNamespace(stdout='{"ok": true}')):
+            # Same JSON value, different layout.
+            c.saveMcp('project', json.dumps(json.loads(SERVER_MCP)))
+            self.assertTrue(wait_until(lambda: saved))
+        self.assertTrue(saved[0][2]['ok'] and saved[0][2]['unchanged'], saved)
+        self.assertEqual([row for row in self.writes if row[1] == 'workspace.writeFile'], [])
+        self.assertTrue(any('没有重写' in text for text in self.toasts), self.toasts)
+        self.assertFalse(self.record.operation)
+        retire.assert_not_called()
 
     def test_task_record_preview_of_a_server_file_downloads_it_first(self):
         from app.task_records import versions_of
@@ -313,12 +364,63 @@ ApplicationWindow {
         # A local file of a task record is previewed as before.
         self.assertFalse(c.remoteProjectConfig.previewRecordedFile(str(cached), 'report.md'))
 
+    def test_the_slash_menu_says_loading_instead_of_no_matches(self):
+        self.engine = QQmlApplicationEngine()
+        self.addCleanup(lambda: shiboken6.delete(self.engine))
+        self.warnings = []
+        self.engine.warnings.connect(lambda errors: self.warnings.extend(error.toString() for error in errors))
+        self.engine.rootContext().setContextProperty('backend', self.controller)
+        source = '''import QtQuick
+import QtQuick.Controls
+import "QML_DIRECTORY" as Umeko
+ApplicationWindow {
+    id: window
+    width: 600; height: 400; visible: true
+    property bool busy: true
+    Umeko.CompactCommandMenu { objectName: "menu"; width: 500; entries: []; query: "/devcheck"; loading: window.busy }
+}'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
+        self.engine.loadData(source.encode('utf-8'))
+        self.assertTrue(self.engine.rootObjects(), '\n'.join(self.warnings))
+        self.window = self.engine.rootObjects()[0]
+        empty = self.find('compactCommandMenuEmpty')
+        self.assertEqual(empty.property('text'), '正在读取技能…')
+        self.window.setProperty('busy', False)
+        self.assertEqual(empty.property('text'), '没有匹配项')
+        self.assertEqual(self.warnings, [])
+
     def test_reconnect_of_a_server_entry_is_refused_with_the_reason(self):
         c = self.controller
         self.record.resources['mcp'] = [{'name': 'server-tools', 'scope': 'project', 'state': 'remote', 'remote': True}]
         c.reconnectMcp('server-tools')
         self.assertFalse(any(call.args and call.args[0] == 'mcp-command' for call in self.command.call_args_list))
         self.assertTrue(any('不会在这台电脑上启动' in text for text in self.toasts), self.toasts)
+
+
+class SharedServerReadTests(unittest.TestCase):
+    def test_a_read_already_running_is_shared(self):
+        from app.remote_project_config import RemoteProjectConfig
+        qt_application()
+        gate, calls = threading.Event(), []
+        def call(method, params=None, *, timeout=0):
+            calls.append(method)
+            gate.wait(5)
+            return {'ok': True, 'skills': [SERVER_SKILL]}
+        class Backend(QObject):
+            viewChanged = Signal()
+        backend = Backend()
+        backend._remote_service = SimpleNamespace(call=call)
+        config = RemoteProjectConfig(backend)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(config.resources(dict(REMOTE)))) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(wait_until(lambda: len(calls) >= 1))
+        gate.set()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(calls, ['projectResources'])
+        self.assertEqual([row['skills'] for row in results], [[SERVER_SKILL]] * 3)
+        config.close()
 
 
 # ----- 「工具与 MCP」 add/remove in a remote project ----------------------------------------
@@ -333,6 +435,8 @@ class ToolsPageServerFileTests(unittest.TestCase):
             def resources(self, remote, force=False):
                 return {'mcp': {'path': '/srv/app/.pi/mcp.json', 'text': test.server['text']}}
             def invalidate(self, remote):
+                pass
+            def remember_mcp(self, remote, text):
                 pass
         class Executor:
             def execute(self, session, operation, args):
@@ -359,6 +463,7 @@ class ToolsPageServerFileTests(unittest.TestCase):
         result, seen = self.run_copy('mcp-remove', lambda target: target.write_text(updated, encoding='utf-8'))
         self.assertEqual(seen['before'], SERVER_MCP)
         self.assertTrue(result['ok'])
+        self.assertEqual(result['remoteText'], updated, 'the new text is shown without restarting Pi')
         self.assertEqual(self.writes, [({'workspace': 'mirror'}, 'workspace.writeFile',
                                         {'path': '.pi/mcp.json', 'content': updated})])
 

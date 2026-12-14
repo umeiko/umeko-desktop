@@ -173,7 +173,7 @@ export async function manageSkills(Pi, input) {
       row.enabled = row.valid && input.skillsEnabled !== false && selected.has(row.selectionId);
       row.canToggle = row.valid && input.skillsEnabled !== false;
     }
-    return value;
+    return unreadableNotice(value);
   }
   if (input.action === "browse") {
     const value = await browseSkillFolders(input.remoteProject ? { ...input, includeProject: false } : input);
@@ -210,7 +210,7 @@ export async function manageSkills(Pi, input) {
       value.stateError=String(error.message || error).slice(0,500);
       for(const row of value.skills)Object.assign(row,{enabled:override(input,row.path) ?? false,canToggle:false});
     }
-    return value;
+    return unreadableNotice(value);
   }
   const settings = await prepareNativeSettings(Pi, input);
   let rows = await discoverSkills(Pi, input, settings);
@@ -235,11 +235,20 @@ export async function manageSkills(Pi, input) {
 // bounded and inert, including when a user drops a huge or malformed document.
 export async function browseSkillFolders(input, roots = { project: input.includeProject ? resolve(input.cwd, ".pi/skills") : "",
     global: resolve(input.agentDir, "skills") }) {
-  const skills = [], documents = [];
+  const skills = [], documents = [], unreadable = [];
   let entries = 0, bytes = 0, truncated = false;
   for (const [scope, root] of Object.entries(roots)) {
     if (!root || !existsSync(root)) continue;
+    // A folder this account cannot list (EPERM/EACCES on Windows ACLs) is
+    // skipped and reported; it must not hide every other Skill.
     const walk = async (directory, depth) => {
+      try { await walkFolder(directory, depth); }
+      catch (error) {
+        if (!error?.code) throw error;
+        unreadable.push({ path: directory, code: error.code });
+      }
+    };
+    const walkFolder = async (directory, depth) => {
       if (depth > 24 || entries >= 20000 || skills.length >= 5000 || bytes >= 128 * 1024 * 1024) { truncated = true; return; }
       if (lstatSync(directory).isSymbolicLink()) return;
       const path = join(directory, "SKILL.md");
@@ -278,7 +287,17 @@ export async function browseSkillFolders(input, roots = { project: input.include
     const document = parsed.documents[index];
     Object.assign(skills[index], { skillName: document.name, description: document.description, valid: document.valid });
   }
-  return { ok: true, roots, skills, truncated };
+  return { ok: true, roots, skills, truncated, unreadable };
+}
+
+// Node's opendir error text has no path; name the folders for the Skill manager notice.
+function unreadableNotice(value) {
+  const rows = value.unreadable || [];
+  if (!rows.length) return value;
+  const listed = rows.slice(0, 3).map(row => `${row.path}（${row.code}）`).join("；");
+  const notice = `无法读取 ${rows.length} 个 Skill 文件夹，已跳过：${listed}${rows.length > 3 ? "…" : ""}`;
+  value.stateError = value.stateError ? `${value.stateError}\n${notice}` : notice;
+  return value;
 }
 
 // Folder rows of the Skill manager for Skills read from a remote project's server.

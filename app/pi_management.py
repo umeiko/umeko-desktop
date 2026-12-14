@@ -636,7 +636,11 @@ class PiManagement(QObject):
                 c = self.controller
                 scope = 'project' if context['local'] else 'global'
                 deferred = c._pool.protected(context['record'])
-                c._reload_mcp_scope(scope, context['workspace'], prepared['loading'])
+                if context['remote']:
+                    # Server project entries never connect here: update the list, keep Pi running.
+                    c.remoteProjectConfig.apply_saved_mcp(context['workspace'], result.get('remoteText'))
+                else:
+                    c._reload_mcp_scope(scope, context['workspace'], prepared['loading'])
                 callback({'ok': True, 'result': {'deferred': deferred}})
             else:
                 issue = result.get('issue') or {'code': 'unavailable'}
@@ -678,7 +682,10 @@ class PiManagement(QObject):
             if result.get('ok'):
                 c = self.controller
                 deferred = c._pool.protected(context['record'])
-                c._reload_mcp_scope(prepared['scope'], context['workspace'], removed=prepared['name'])
+                if context['remote']:
+                    c.remoteProjectConfig.apply_saved_mcp(context['workspace'], result.get('remoteText'))
+                else:
+                    c._reload_mcp_scope(prepared['scope'], context['workspace'], removed=prepared['name'])
                 callback({'ok': True, 'result': {'deferred': deferred}})
             else:
                 issue = result.get('issue') or {'code': 'unavailable'}

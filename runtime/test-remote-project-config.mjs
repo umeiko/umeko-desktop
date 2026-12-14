@@ -2,7 +2,8 @@
 // folder or local folders above it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Pi from "@earendil-works/pi-coding-agent";
@@ -220,6 +221,50 @@ test("a session started while the server is unreachable picks the files up later
   fail = false;
   await holder.refresh();
   assert.equal(holder.resources.contextFiles.length, 2);
+  holder.close();
+});
+
+// Deny listing of one folder the way an ACL or another account's folder does.
+function lockFolder(path) {
+  if (process.platform === "win32") {
+    execFileSync("icacls", [path, "/deny", `${process.env.USERNAME}:(RD)`], { stdio: "ignore" });
+    return () => execFileSync("icacls", [path, "/remove:d", process.env.USERNAME], { stdio: "ignore" });
+  }
+  chmodSync(path, 0o000);
+  return () => chmodSync(path, 0o755);
+}
+
+test("an unreadable local Skill folder does not hide the server's Skills in the Skill manager", async (t) => {
+  if (process.platform !== "win32" && process.getuid?.() === 0) return t.skip("root can list any folder");
+  const local = localLayout();
+  const server = linuxServer();
+  const locked = join(local.agentDir, "skills", "locked");
+  mkdirSync(join(local.agentDir, "skills", "mine"), { recursive: true });
+  writeFileSync(join(local.agentDir, "skills", "mine", "SKILL.md"), "---\nname: mine\ndescription: Global skill.\n---\n");
+  mkdirSync(locked, { recursive: true });
+  const unlock = lockFolder(locked);
+  try {
+    const resources = await readRemoteProjectResources({ fs: connectionFs(server.entry, "linux"), remotePath: "/home/umeko-dev/proj", platform: "linux" });
+    // The bridge's widget_catalog request for the Skill manager page.
+    const browsed = await manageSkills(Pi, { cwd: local.mirror, agentDir: local.agentDir, agent: {}, action: "browse", includeProject: true, remoteProject: resources });
+    assert.deepEqual(browsed.skills.map(row => [row.name, row.scope, !!row.remote]).sort(), [
+      ["mine", "global", false], ["p-skill", "project", true], ["team", "project", true]]);
+    assert.deepEqual(browsed.unreadable.map(row => row.path), [locked]);
+    assert.ok(browsed.stateError.includes(locked), browsed.stateError);
+  } finally { unlock(); rmSync(local.root, { recursive: true, force: true }); }
+});
+
+test("a saved server MCP file updates the running session's list without a reload", async () => {
+  const server = linuxServer();
+  const holder = createRemoteProjectSession({
+    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
+    getEntry: async () => server.entry, mirrorDir: "C:\\mirror-mcp", timeoutMs: 1000,
+  });
+  await holder.load();
+  assert.deepEqual(holder.mcpEntries().map(row => row.name), ["server-tools"]);
+  holder.setMcpText(JSON.stringify({ mcpServers: { "new-tools": { command: "x" } } }));
+  assert.deepEqual(holder.mcpEntries().map(row => [row.name, row.remote]), [["new-tools", true]]);
+  assert.equal(holder.takeReloadPending(), false);
   holder.close();
 });
 

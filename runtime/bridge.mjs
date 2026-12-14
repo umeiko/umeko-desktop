@@ -1717,6 +1717,8 @@ async function execute(input) {
     return;
   }
   if (input.type === "resources") {
+    // Saving a remote project's MCP file updates the list only; nothing reloads or connects.
+    if (typeof input.remoteProjectMcp === "string") remoteProject?.setMcpText(input.remoteProjectMcp);
     if (runtime && !executing && !pollingResources && runtime.session.isIdle) {
       pollingResources = true;
       try { emit({ type: "resources", resources: await capabilities() }); } catch (error) { emit({ type: "notice", message: error.message }); }

@@ -29,6 +29,14 @@ def remote_project(backend, record):
     return config.remote_for(record) if config is not None and not getattr(record, 'cowork', '') else None
 
 
+def same_mcp(text, data) -> bool:
+    """The server file already holds ``data`` (same JSON value, whatever its layout)."""
+    try:
+        return json.loads(text) == data
+    except ValueError:
+        return False
+
+
 class RemoteProjectConfig(QObject):
     changed = Signal()
     #: requestId, sessionKey, {ok, text, path, display, error}
@@ -44,6 +52,7 @@ class RemoteProjectConfig(QObject):
         super().__init__(backend)
         self.b = backend
         self._cache: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._inflight: dict[tuple[str, str], tuple[threading.Event, dict]] = {}
         self._lock = threading.Lock()
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
@@ -68,19 +77,46 @@ class RemoteProjectConfig(QObject):
 
     def resources(self, remote, *, force=False) -> dict:
         """Server resources of ``remote``. Blocking: call from a worker thread only."""
-        if not force:
-            value = self.cached(remote)
-            if value is not None:
-                return value
-        result = self.b._remote_service.call('projectResources', {
-            'name': remote['environment'], 'remotePath': remote['remotePath'],
-            'platform': remote.get('platform') or 'linux'}, timeout=self.TIMEOUT)
-        if not result.get('ok'):
-            raise ValueError(result.get('error') or 'Could not read the server project')
-        value = {key: item for key, item in result.items() if key != 'ok'}
+        key = self._key(remote)
         with self._lock:
-            self._cache[self._key(remote)] = (time.monotonic(), value)
-        return value
+            value = self._cache.get(key)
+            if not force and value and time.monotonic() - value[0] < self.CACHE_SECONDS:
+                return value[1]
+            # A read of the same project already running (for example the prefetch
+            # started when the project was opened) is shared instead of repeated.
+            waiting = self._inflight.get(key) if not force else None
+            if waiting is None:
+                waiting = (threading.Event(), {})
+                if not force:
+                    self._inflight[key] = waiting
+                owner = True
+            else:
+                owner = False
+        done, box = waiting
+        if not owner:
+            done.wait(self.TIMEOUT)
+            if 'value' in box:
+                return box['value']
+            raise ValueError(box.get('error') or 'Could not read the server project')
+        try:
+            result = self.b._remote_service.call('projectResources', {
+                'name': remote['environment'], 'remotePath': remote['remotePath'],
+                'platform': remote.get('platform') or 'linux'}, timeout=self.TIMEOUT)
+            if not result.get('ok'):
+                raise ValueError(result.get('error') or 'Could not read the server project')
+            value = {name: item for name, item in result.items() if name != 'ok'}
+            with self._lock:
+                self._cache[key] = (time.monotonic(), value)
+            box['value'] = value
+            return value
+        except Exception as error:
+            box['error'] = str(error)
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is waiting:
+                    self._inflight.pop(key)
+            done.set()
 
     def invalidate(self, remote):
         with self._lock:
@@ -149,14 +185,51 @@ class RemoteProjectConfig(QObject):
             checked = json.loads(result.stdout)
             if not checked.get('ok'):
                 return {'ok': False, 'error': checked.get('error', 'Pi did not accept this MCP configuration')}
+            saved = {'ok': True, 'display': display, 'workspace': record.workspace, 'text': text}
+            current = (self.resources(remote, force=True).get('mcp') or {}).get('text')
+            if current is not None and same_mcp(current, data):
+                # Nothing changed: leave the server file (and its modification time) alone.
+                return {**saved, 'text': current, 'unchanged': True}
             written = self.b._workspace_executor.execute({'workspace': record.workspace}, 'workspace.writeFile',
                                                          {'path': '.pi/mcp.json', 'content': text})
             if not written.get('ok'):
                 return {'ok': False, 'error': written.get('error') or 'Could not write the server file'}
-            self.invalidate(remote)
-            return {'ok': True, 'display': display, 'workspace': record.workspace,
-                    'servers': sorted(data.get('mcpServers') or {})}
+            self.remember_mcp(remote, text)
+            return saved
         return self._requests.submit('mcpSave', record.key, save)
+
+    def remember_mcp(self, remote, text):
+        """Keep the text just written to the server as the cached project MCP file."""
+        with self._lock:
+            value = self._cache.get(self._key(remote))
+            if value:
+                self._cache[self._key(remote)] = (value[0], {**value[1], 'mcp': {**(value[1].get('mcp') or {}), 'text': text}})
+
+    def apply_saved_mcp(self, workspace, text):
+        """Show a saved server MCP file in every chat of that project without restarting Pi.
+
+        Local project MCP saves retire the Pi process so it reconnects
+        (controller._reload_mcp_scope). Server project entries never connect
+        here, so the running Pi only needs the new list.
+        """
+        try:
+            servers = sorted((json.loads(text or '{}') or {}).get('mcpServers') or {})
+        except (ValueError, AttributeError):
+            servers = []
+        entries = [{'name': name, 'scope': 'project', 'state': 'remote', 'remote': True} for name in servers]
+        records = list(self.b._pool.records.values())
+        if all(record is not self.b._view for record in records):
+            records.append(self.b._view)
+        for record in records:
+            if record.workspace != workspace or getattr(record, 'cowork', ''):
+                continue
+            # A remote session never loads the mirror's project MCP file, so every
+            # project entry it shows is a server entry.
+            record.resources['mcp'] = [row for row in record.resources.get('mcp', [])
+                                       if row.get('scope') != 'project'] + [dict(row) for row in entries]
+            if isinstance(text, str):
+                self.b._pool.write(record, {'type': 'resources', 'remoteProjectMcp': text})
+        self.b.chatChanged.emit()
 
     # ----- task records ----------------------------------------------------------
     @Slot(str, str, result=bool)
@@ -204,14 +277,14 @@ class RemoteProjectConfig(QObject):
                 self.b.chatChanged.emit()
             self.mcpSaved.emit(request_id, session_key, dict(result))
             english = self.b.language == 'en'
-            if result.get('ok'):
+            if result.get('ok') and result.get('unchanged'):
+                self.b.toast.emit(('The server file already has this content: {}. It was not rewritten.'
+                                   if english else '服务器上的文件内容相同，没有重写：{}').format(result.get('display', '')))
+            elif result.get('ok'):
                 self.b.toast.emit((
                     'Saved to the server: {}. MCP servers configured in a server project are not started on this computer.'
                     if english else '已保存到服务器：{}。服务器项目里配置的 MCP 服务器不会在这台电脑上启动。').format(result.get('display', '')))
-                # The same refresh as a local save (controller._reload_mcp_scope); the
-                # entries are shown as server configuration and nothing connects here.
-                self.b._reload_mcp_scope('project', result['workspace'], loading=[
-                    {'name': name, 'scope': 'project', 'state': 'remote', 'remote': True} for name in result['servers']])
+                self.apply_saved_mcp(result['workspace'], result['text'])
             else:
                 self.b.toast.emit(str(result.get('error', ''))[:300])
 

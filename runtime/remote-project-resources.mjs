@@ -457,6 +457,11 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       return state.resources;
     },
     takeReloadPending() { const pending = state.reloadPending; state.reloadPending = false; return pending; },
+    /** The desktop just wrote the server's .pi/mcp.json; show it without reloading the session. */
+    setMcpText(text) {
+      if (!state.resources || typeof text !== "string") return;
+      store({ ...state.resources, mcp: { ...(state.resources.mcp || {}), text } });
+    },
     loaderOptions(options) { return remoteResourceLoaderOptions(() => state.resources, options); },
     mcpEntries() { return remoteMcpEntries(state.resources); },
     close() { state.closed = true; rememberRemoteProject(mirrorDir, null); },
