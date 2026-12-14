@@ -208,6 +208,7 @@ smokes=(
   tests/provider_login_cancel_ui_smoke.py
   tests/pid_thread_ui_smoke.py
   tests/reasoning_auto_ui_smoke.py
+  tests/composer_attachments_ui_smoke.py
 )
 
 selected=()
