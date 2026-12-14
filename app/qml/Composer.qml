@@ -9,6 +9,7 @@ Item {
     readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
+    signal setupVoiceInput()
     readonly property Item modelAnchor: modelButton
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
@@ -64,13 +65,6 @@ Item {
     function focusInput() { prompt.forceActiveFocus() }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
-    function draftVoiceSetup() {
-        resetHistory()
-        setText([
-            I18n.t("请帮我在本机部署 HAIDASS ASR，并在 Umeko Desktop 开启语音输入。"),
-            I18n.t("请用 umeko_desktop 的 localCapabilities.installProvider 安装并启用 speech-input。通过 jobs.get 确认安装结果，可用 generation.get 核对语音输入开关。")
-        ].join("\n"))
-    }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
         if (launchMode) {
@@ -127,7 +121,7 @@ Item {
                 placeholderText: root.suggestedQuestion ? root.suggestedQuestion
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
-                    : backend.config.workspace ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
+                    : backend.workspacePath ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
                 wrapMode: TextArea.Wrap; selectByMouse: true
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
@@ -284,7 +278,7 @@ Item {
                     id: voiceButton
                     composerEnabled: !root.launchMode
                     editor: prompt
-                    onSetupRequested: root.draftVoiceSetup()
+                    onSetupRequested: root.setupVoiceInput()
                 }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"

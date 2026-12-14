@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Window
 
 Column {
     id: root
@@ -25,21 +26,11 @@ Column {
         backend.loginStartup.refresh()
         if (remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     }
-    Loader {
-        id: capabilitiesDialog
-        active: false
-        sourceComponent: LocalCapabilitiesDialog {}
-        onLoaded: item.open()
-    }
     SectionCard {
         width: parent.width
         contentItem: RowLayout {
             spacing: 12
-            Glyph {
-                name: "layers"
-                Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20)
-                color: Theme.accent
-            }
+            SettingsIcon { name: "settings-local" }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 5
                 Text {
@@ -56,10 +47,7 @@ Column {
             ActionButton {
                 objectName: "openLocalCapabilities"
                 text: I18n.t("管理")
-                onClicked: {
-                    if (capabilitiesDialog.active) capabilitiesDialog.item.open()
-                    else capabilitiesDialog.active = true
-                }
+                onClicked: root.Window.window.openLocalCapabilities("")
             }
         }
     }
@@ -75,7 +63,7 @@ Column {
             width: parent.width; spacing: 9
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
-            Glyph { name: "spark"; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20); color: Theme.accent }
+            SettingsIcon { name: "cowork-mode" }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 5
                 RowLayout {
@@ -107,7 +95,7 @@ Column {
         visible: !!root.webNetwork
         RowLayout {
             width: parent.width; spacing: 12
-            Glyph { name: "globe"; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20); color: Theme.accent }
+            SettingsIcon { name: "settings-network" }
             Text {
                 Layout.fillWidth: true; text: I18n.t("联网工具")
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold

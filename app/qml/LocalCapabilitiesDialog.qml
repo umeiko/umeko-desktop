@@ -49,7 +49,8 @@ PidPopup {
     function ready(asset) { return asset.state === "installed" || asset.state === "bundled" }
 
     function downloadPending(id) {
-        return manager.downloads.active === id || manager.downloads.queued.includes(id)
+        const downloads = manager.downloads
+        return downloads.active === id || downloads.deploying === id || downloads.queued.includes(id) || downloads.waiting.includes(id)
     }
 
     function transferLabel(transfer, details) {
@@ -59,6 +60,7 @@ PidPopup {
             queued: "排队中", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
             installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
+            "waiting-idle": "等待当前任务结束后部署", deploying: "正在部署…",
             interrupted: "下载中断", failed: "下载失败", done: "已安装"
         })[state] || "")
         if (!details || !transfer.total || state === "done" || (state === "queued" && !transfer.bytes)) return label
@@ -70,9 +72,12 @@ PidPopup {
     }
 
     function packageTransfer(group) {
+        if (!group?.required) return null
         const downloads = manager.downloads
         const includes = id => id === group.id || group.required.some(asset => asset.id === id)
             || group.extras.some(asset => asset.id === id)
+        if (includes(downloads.deploying)) return { state: "deploying" }
+        if (downloads.waiting.some(includes)) return { state: "waiting-idle" }
         if (includes(downloads.active)) {
             const running = Object.values(downloads.progress).find(item => item.state !== "queued" && item.state !== "done")
             return running || { state: "preparing" }
@@ -98,6 +103,7 @@ PidPopup {
     }
 
     function packageStatus(group) {
+        if (!group?.required) return ""
         const transfer = packageTransfer(group)
         if (transfer) return transferLabel(transfer, false)
         if (group.required.some(asset => asset.state === "unsupported")) return I18n.t("当前平台不支持")

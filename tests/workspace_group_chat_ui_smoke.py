@@ -197,8 +197,8 @@ def run(folder):
         composer.setProperty('cursorPosition', len(text) + 1)
         wait(lambda: find('groupChatMentionPopup').property('opened'), 'Mention choices did not open')
         QTest.keyClick(window, Qt.Key_Return)
-        wait(lambda: pane.property('recipient') == recipient and not composer.property('text'),
-             'Mention did not select the expected stable recipient')
+        wait(lambda: pane.property('recipient') == recipient and composer.property('text').startswith('@'),
+             'Mention did not insert the expected inline recipient')
 
     try:
         click('workspaceGroupChatButton')
@@ -270,7 +270,7 @@ def run(folder):
         assert panel.property('recipient') == 'all'
         mention_name = evaluate(panel, 'mentionChoices.find(choice => choice.id === ' + json.dumps(direct) + ').name')
         choose_mention(mention_name, direct)
-        composer.setProperty('text', '请更新进度')
+        composer.setProperty('text', composer.property('text') + '请更新进度')
         # The release runs on the GUI thread. A blocking SQLite busy wait
         # would prevent the timer from running and discard this send.
         with closing(sqlite3.connect(group.database)) as writer:
@@ -283,7 +283,7 @@ def run(folder):
                    for names, rows in requests)
         reported = next(row for row in messages() if row['author'] == 'agent:' + first)
         assert reported['recipient'] == 'user' and reported['files'][0]['name'] == artifact.name
-        first_sent = next(row for row in messages() if row['author'] == 'user' and row['text'] == '请更新进度')
+        first_sent = next(row for row in messages() if row['author'] == 'user' and '请更新进度' in row['text'])
         assert first_sent['recipient'] == direct and panel.property('recipient') == direct
         if not PREVIEW:
             wait(lambda: not backend._pool.find(first).busy and not group.outbox, 'First named turn did not settle')
@@ -303,9 +303,9 @@ def run(folder):
             assert Path(sent['files'][0]['path']).read_bytes() == second_note.read_bytes()
             assert panel.property('recipient') == direct
             wait(lambda: evaluate(panel, '!sending') and not composer.property('text')
-                 and find('groupChatMentionChip').isVisible()
+                 and find('groupChatDefaultMentionHint').isVisible()
                  and (card := find(f"groupChatFile_{sent['id']}_0")) and card.isVisible(),
-                 'Second attachment and still-selected mention did not render')
+                 'Second attachment and inherited default mention did not render')
             screenshot = os.environ.get('UMEKO_GROUP_RECIPIENT_SCREENSHOT')
             if screenshot:
                 QTest.qWait(160)
@@ -350,7 +350,7 @@ def run(folder):
             previous = messages()[-1]['id']
             composer = find('groupChatComposer')
             choose_mention('所有人', 'all')
-            composer.setProperty('text', 'Broadcast dispatch')
+            composer.setProperty('text', composer.property('text') + 'Broadcast dispatch')
             note = workspace / 'acceptance-note.txt'
             note.write_text('Attachment sent with SQLite contention.\n', encoding='utf-8')
             assert find('workspaceGroupChat').acceptChatFiles([QUrl.fromLocalFile(str(note)).toString()])
@@ -390,7 +390,7 @@ def run(folder):
             assert first in group.aliases and second in group.aliases
             panel = find('workspaceGroupChat')
             choose_mention(mention_name, direct)
-            blocked = '移除收件人后保留这条草稿'
+            blocked = composer.property('text') + '移除收件人后保留这条草稿'
             composer.setProperty('text', blocked)
             click('groupChatDetailsButton')
             click('groupChatMember_agent:' + first, Qt.RightButton)
@@ -400,7 +400,7 @@ def run(folder):
             if details.property('opened'):
                 click('groupChatDetailsButton')
             request_start = len(requests)
-            assert composer.property('text') == blocked and panel.property('recipient') == direct
+            assert composer.property('text') == blocked and evaluate(panel, 'removedDraftMentions.length') == 1
             assert evaluate(panel, 'selectedMention === null')
             composer.forceActiveFocus()
             QTest.keyClick(window, Qt.Key_Return)

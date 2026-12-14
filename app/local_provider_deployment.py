@@ -23,6 +23,10 @@ PROVIDERS = {
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
 DEFAULT_VOICE = 'tts-narrator-female'
+STARTUP_SPEECH = {
+    'speech-input': ('asr-engine', 'asr-weights'),
+    'speech-output': ('tts-engine', 'tts-shared', DEFAULT_VOICE),
+}
 
 
 class LocalProviderDeployment:
@@ -70,6 +74,32 @@ class LocalProviderDeployment:
         if path.is_symlink() or not path.is_file():
             return None
         return entry['version'], path
+
+    def startup_source(self, capability):
+        spec = PROVIDERS[capability]
+        rows = self.manager._rows
+        required = [rows.get(asset, {}) for asset in STARTUP_SPEECH[capability]]
+        if any(row.get('state') not in ('installed', 'missing', 'incomplete') for row in required):
+            return None
+        account = self.account(capability)
+        if not account and self.legacy_account(capability, None):
+            return None
+        selected = self.b.store.data['multimodal'][spec.kind]['providerId']
+        if (selected and account and account.get('accountLabel') and spec.model in provider_models(account, spec.kind)
+                and all(row['state'] == 'installed' for row in required)
+                and (spec.kind != 'speech' or self.weight_deployed(rows[DEFAULT_VOICE]))):
+            return None
+        if spec.package:
+            return () if spec.package in rows else None
+        return self.bundled_source(spec.plugin)
+
+    def startup_assets_ready(self, capability, deployment):
+        spec = PROVIDERS[capability]
+        if not all(self.manager.paths(asset) for asset in STARTUP_SPEECH[capability]):
+            return False
+        if spec.package:
+            return self.manager.paths(spec.package).get('package') == deployment['packagePath']
+        return Path(deployment['packagePath']).is_file()
 
     def provider_rows(self, rows):
         output = []
@@ -147,7 +177,7 @@ class LocalProviderDeployment:
             version, path = bundled
         return {'deployment': {'capability': capability, 'version': version, 'packagePath': str(path), 'voice': voice}}
 
-    def begin(self, deployment):
+    def begin(self, deployment, *, automatic=False):
         capability = deployment['capability']
         spec = PROVIDERS[capability]
         if self.b._models_busy():
@@ -159,7 +189,7 @@ class LocalProviderDeployment:
             identifier = self.plugins._import_zip(
                 Path(deployment['packagePath']).as_uri(), spec.kind,
                 expected=(spec.plugin, deployment['version']), local_capability=capability,
-                display_name=spec.title if spec.kind == 'image' else '',
+                display_name=spec.title if spec.kind == 'image' else '', background=automatic,
                 **({'upgrade_account': previous['id']} if upgrade else {}))
             if not identifier:
                 raise ValueError(self.plugins.importError.get('message') or '本地供应商安装失败')
@@ -170,19 +200,20 @@ class LocalProviderDeployment:
             started = self.plugins.refreshModels(identifier)
         else:
             credentials = (self.plugins._secrets(identifier).get('credentials', {})
-                           if spec.kind == 'image' and existing else {})
-            started = self.plugins.login(identifier, json.dumps(credentials))
+                           if existing and (spec.kind == 'image' or automatic) else {})
+            started = self.plugins.login(identifier, json.dumps(credentials), background=automatic)
         if not started:
             raise ValueError('本地供应商登录或模型刷新无法启动')
         return identifier
 
-    def finish(self, identifier, deployment):
+    def finish(self, identifier, deployment, *, automatic=False):
         capability = deployment['capability']
         spec = PROVIDERS[capability]
         account = self.plugins._record(identifier)
         models = list(provider_models(account, spec.kind))
         if spec.model not in models:
             raise ValueError('本地供应商未返回预期的模型 ID')
+        current = self.b.store.data['multimodal'][spec.kind]
         settings = {'providerId': identifier, 'model': spec.model, 'toolEnabled': True}
         if spec.kind == 'transcription':
             settings['voiceInputEnabled'] = True
@@ -191,13 +222,17 @@ class LocalProviderDeployment:
                       if self.is_voice(row) and row['state'] == 'installed']
             if not any(row['id'] == deployment['voice'] for row in voices):
                 raise ValueError('请选择已部署的音色')
-            current = self.b.store.data['multimodal']['speech']
+            if automatic:
+                entries = {voice['id']: voice for voice in voices}
+                entries.update({voice['id']: voice for voice in speech_voices(account).get(spec.model, [])})
+                voices = list(entries.values())
             choices = {'models': models, 'speechVoiceLists': {spec.model: voices}}
-            if not self.plugins.saveGenerationModels(identifier, spec.kind, json.dumps(choices)):
+            if not self.plugins.saveGenerationModels(identifier, spec.kind, json.dumps(choices), background=automatic):
                 raise ValueError('无法登记已部署音色')
             selected = current['voice'] if current['providerId'] == identifier else ''
             settings.update(format='wav', voice=selected if selected in {row['id'] for row in voices} else deployment['voice'])
-        if not self.b.saveMultimodalSettings(json.dumps({spec.kind: settings})):
+        if (not automatic or not current['providerId']) and not self.b.saveMultimodalSettings(
+                json.dumps({spec.kind: settings}), background=automatic):
             raise ValueError('无法启用本地供应商，请在当前任务结束后重新安装')
         return {'providerId': identifier, 'capability': capability, 'model': spec.model,
                 **({'voice': settings['voice'], 'registeredVoices': [row['id'] for row in voices]} if spec.kind == 'speech' else {})}

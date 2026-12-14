@@ -664,9 +664,9 @@ export async function windowsProcessGuard(job, jobFile) {
     pending = {resolve,reject};
     timer = setTimeout(() => failure(Error('Windows process helper did not respond')), timeout);
   });
-  const request = (command, timeout = 30000) => {
+  const request = (command, timeout = 30000, extra = {}) => {
     const result = response(timeout + 1000);
-    child.stdin.write(JSON.stringify({command,timeout})+'\n');
+    child.stdin.write(JSON.stringify({command,timeout,...extra})+'\n');
     return result;
   };
   const close = () => closing ??= (async () => {
@@ -688,6 +688,21 @@ export async function windowsProcessGuard(job, jobFile) {
       if (result.state !== 'blockers' || !Array.isArray(result.names)) throw Error('Invalid Windows process query result');
       return [...new Set(result.names.filter(name => typeof name === 'string').map(name => path.win32.basename(name)))];
     },
+    async stopBlockers({elevate = true, timeout = 65000} = {}) {
+      const result = await request('stop_blockers', timeout, {elevate: Boolean(elevate)});
+      if (result.state !== 'stopped') throw Error('Invalid Windows process stop result');
+      const normalize = list => [...new Set((Array.isArray(list) ? list : []).filter(name => typeof name === 'string').map(name => path.win32.basename(name)))];
+      return {
+        stopped: normalize(result.stopped),
+        denied: normalize(result.denied),
+        failed: normalize(result.failed),
+        remaining: normalize(result.remaining),
+        accessDenied: Boolean(result.accessDenied),
+        elevated: Boolean(result.elevated),
+        cancelled: Boolean(result.cancelled),
+        error: typeof result.error === 'string' ? result.error : '',
+      };
+    },
     close,
   };
 }
@@ -703,25 +718,67 @@ export async function renameRetry(source, target, {guard, language, onBlocked} =
       }
       if (guard || onBlocked) {
         const names = guard ? await guard.blockers().catch(() => []) : [];
+        error.blockers = names;
         error.message = language === 'en' ? (names.length ?
           `The installation folder is being used by: ${names.join(', ')}. Close them and try again.` :
           'The installation folder is being used by another program. Close it and try again.') : (names.length ?
           `安装目录正被这些程序使用：${names.join('、')}。请关闭它们后重试。` :
           '安装目录正被其他程序使用，请关闭占用程序后重试。');
       }
-      if (!await onBlocked?.(error)) throw error;
+      if (!await onBlocked?.(error, {guard, language})) throw error;
       attempt = -1;
     }
   }
 }
-async function waitForInstallRetry(error) {
+export async function waitForInstallRetry(error, {guard, language} = {}) {
+  const canStopBlockers = Boolean(guard && typeof guard.stopBlockers === 'function');
+  const english = language === 'en';
+  const emitBlocked = (message, blockers = error.blockers || []) =>
+    status('blocked', message, -1, {canStopBlockers, blockers});
   const input = createInterface({input:process.stdin});
   try {
-    status('blocked',error.message);
-    for await (const line of input) {
-      if (line !== 'retry') continue;
-      status('installing','正在安装新版本…',0.9);
-      return true;
+    emitBlocked(error.message);
+    for await (const rawLine of input) {
+      const line = rawLine.trim();
+      if (line === 'retry') {
+        status('installing', english ? 'Installing update…' : '正在安装新版本…', 0.9);
+        return true;
+      }
+      if (line === 'stop-blockers' && canStopBlockers) {
+        status('stopping', english ? 'Stopping programs using the installation folder…' : '正在停止占用安装目录的程序…', -1);
+        let result;
+        try {
+          result = await guard.stopBlockers({elevate: true});
+        } catch (stopError) {
+          emitBlocked(english
+            ? `Could not stop those programs (${stopError.message}). Close them manually and try again.`
+            : `未能停止占用程序（${stopError.message}）。请手动关闭后重试。`);
+          continue;
+        }
+        if (result.error) {
+          emitBlocked(english
+            ? `Could not stop those programs (${result.error}). Close them manually and try again.`
+            : `未能停止占用程序（${result.error}）。请手动关闭后重试。`, result.remaining);
+          continue;
+        }
+        if (result.cancelled) {
+          const names = result.remaining.length ? result.remaining : (error.blockers || []);
+          emitBlocked(english
+            ? (names.length ? `Administrator permission was cancelled. Close ${names.join(', ')} manually and try again.`
+                            : 'Administrator permission was cancelled. Close the programs manually and try again.')
+            : (names.length ? `已取消管理员授权。请手动关闭 ${names.join('、')} 后重试，或再次点击「停止这些程序」。`
+                            : '已取消管理员授权。请手动关闭占用程序后重试，或再次点击「停止这些程序」。'), names);
+          continue;
+        }
+        if (result.remaining.length) {
+          emitBlocked(english
+            ? `Still unable to stop: ${result.remaining.join(', ')}. Close them manually and try again.`
+            : `仍无法停止这些程序：${result.remaining.join('、')}。请手动关闭它们后重试。`, result.remaining);
+          continue;
+        }
+        status('installing', english ? 'Installing update…' : '正在安装新版本…', 0.9);
+        return true;
+      }
     }
     return false;
   } finally {

@@ -8,10 +8,24 @@ Item {
     property var target: ({})
     property string exportId: ""
     signal coworkInstanceRequested(string id, string action)
+    signal featureSessionRequested(string typeId, point point)
+    signal instanceSessionRequested(string id)
+    signal featureInstanceRequested(string typeId)
+    signal featureConfigureRequested(string typeId)
+    // The feature whose menu or instance chooser is open keeps its row actions visible.
+    readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId
+                                       : instanceChooser.visible ? instanceChooser.typeId : ""
+    readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {
         target = item
+        if (item.kind === "coworkType") {
+            coworkTypeMenu.typeId = item.typeId
+            coworkTypeMenu.instances = backend.cowork.featureInstances(item.typeId)
+            coworkTypeMenu.openAt(point)
+            return
+        }
         const menu = item.kind === "project" ? projectMenu : sessionMenu
         // The first implicit size still contains unpolished, wrapped labels.
         // Keep the actual click as Popup's requested position; Qt and
@@ -36,16 +50,38 @@ Item {
         deleteProjectPopup.summary = backend.sessionFiles.projectSummary(target.id)
         deleteProjectPopup.open()
     }
-    function rename(instance) {
-        renamePopup.instance = !!instance
+    function chooseInstance(typeId, point) {
+        instanceChooser.typeId = typeId
+        instanceChooser.instances = backend.cowork.featureInstances(typeId)
+        instanceChooser.openAt(point)
+    }
+    function rename() {
+        renamePopup.instance = false
         renamePopup.errorText = ""
-        renameField.text = renamePopup.instance ? target.instanceName : target.title
+        renameField.text = target.title
         renamePopup.open()
+    }
+    // Instance actions always name their instance: on a feature row the
+    // menu target is the feature, not a conversation of the instance.
+    function renameInstance(instanceId, name) {
+        renamePopup.instance = true
+        renamePopup.instanceId = instanceId
+        renamePopup.errorText = ""
+        renameField.text = name
+        renamePopup.open()
+    }
+    function confirmDeleteInstance(instanceId, name) {
+        deleteProjectPopup.cowork = true
+        deleteProjectPopup.clearOnly = false
+        deleteProjectPopup.instanceId = instanceId
+        deleteProjectPopup.instanceName = name
+        deleteProjectPopup.summary = backend.sessionFiles.coworkSummary(instanceId)
+        deleteProjectPopup.open()
     }
     function saveRename() {
         if (!renameField.text.trim()) return
         if (renamePopup.instance) {
-            renamePopup.errorText = backend.cowork.renameInstance(target.instanceId, renameField.text)
+            renamePopup.errorText = backend.cowork.renameInstance(renamePopup.instanceId, renameField.text)
             if (renamePopup.errorText) return
         } else if (target.kind === "project") backend.renameProject(target.id, renameField.text)
         else backend.renameSession(target.id, renameField.text)
@@ -58,6 +94,7 @@ Item {
         readonly property bool savedSession: root.target.kind === "session"
         readonly property bool editableSession: savedSession && !root.target.historyOnly
         readonly property bool instance: !!root.target.instanceId
+        // Conversation actions only; instance actions live in the feature menu.
         ContextAction { objectName: "contextFork"; visible: sessionMenu.editableSession; text: I18n.t("分支会话"); glyph: "chat-fork"; enabled: !root.target.busy; onTriggered: backend.forkSessionById(root.target.id) }
         ContextAction { objectName: "contextPinSession"; visible: sessionMenu.savedSession; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("session", root.target.id) }
         ContextAction { objectName: "contextArchiveSession"; visible: sessionMenu.savedSession; text: root.target.archived ? I18n.t("取消归档") : I18n.t("归档"); glyph: "archive"; enabled: !backend.sessionFiles.busy; onTriggered: backend.archiveSession(root.target.id, !root.target.archived) }
@@ -67,16 +104,83 @@ Item {
         ContextAction { objectName: "contextExportSession"; visible: sessionMenu.editableSession; text: I18n.t("导出会话"); glyph: "download"; enabled: !root.target.busy; onTriggered: { root.exportId = root.target.id; exportDialog.open() } }
         MenuSeparator { visible: sessionMenu.savedSession; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         ContextAction { objectName: "contextDeleteSession"; visible: sessionMenu.savedSession; text: sessionMenu.instance ? root.tr("删除会话", "Delete conversation") : I18n.t("删除"); glyph: "trash"; destructive: true; enabled: !root.target.busy && !backend.sessionFiles.busy; onTriggered: deletePopup.open() }
-        MenuSeparator { visible: sessionMenu.savedSession && sessionMenu.instance; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
-        ContextAction { objectName: "coworkContextNewSession"; visible: sessionMenu.instance && !backend.showArchived; text: I18n.t("新增会话"); glyph: "plus"; onTriggered: backend.cowork.requestTask(root.target.instanceId) }
-        ContextAction { objectName: "coworkContextClone"; visible: sessionMenu.instance; text: root.tr("克隆实例", "Clone instance"); glyph: "copy"; enabled: !backend.sessionFiles.busy; onTriggered: root.coworkInstanceRequested(root.target.instanceId, "clone") }
-        ContextAction { objectName: "coworkContextRename"; visible: sessionMenu.instance; text: root.tr("重命名实例", "Rename instance"); glyph: "edit"; enabled: !backend.sessionFiles.busy; onTriggered: root.rename(true) }
-        ContextAction { objectName: "coworkContextFolder"; visible: sessionMenu.instance; text: root.tr("更换工作目录", "Change working folder"); glyph: "folder"; enabled: !backend.sessionFiles.busy; onTriggered: root.coworkInstanceRequested(root.target.instanceId, "folder") }
-        ContextAction { objectName: "coworkContextDelete"; visible: sessionMenu.instance; text: root.tr("删除实例", "Delete instance"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy; onTriggered: {
-            deleteProjectPopup.cowork = true
-            deleteProjectPopup.summary = backend.sessionFiles.coworkSummary(root.target.instanceId)
-            deleteProjectPopup.open()
-        } }
+    }
+    RowMenu {
+        // Feature row menu, from right-click or the row's more button. The
+        // archive view keeps configuration, rename and folder changes only.
+        id: coworkTypeMenu; objectName: "coworkTypeContextMenu"
+        property string typeId: ""
+        property var instances: []
+        readonly property bool archive: backend.showArchived
+        readonly property int instanceStart: 5
+        delegate: ContextAction { glyph: "folder"; objectName: subMenu ? "coworkInstanceItem_" + subMenu.objectName.slice("coworkInstanceMenu_".length) : "" }
+        ContextAction { objectName: "coworkTypeNewSession"; visible: !coworkTypeMenu.archive; text: I18n.t("新增会话"); glyph: "plus"
+            onTriggered: root.featureSessionRequested(coworkTypeMenu.typeId, Qt.point(coworkTypeMenu.x, coworkTypeMenu.y)) }
+        ContextAction { objectName: "coworkTypeNewInstance"; visible: !coworkTypeMenu.archive; text: I18n.t("新建实例…"); glyph: "folder"
+            enabled: !backend.sessionFiles.busy; onTriggered: root.featureInstanceRequested(coworkTypeMenu.typeId) }
+        ContextAction { objectName: "coworkTypeConfigure"; text: I18n.t("配置 Coworker"); glyph: "settings"
+            onTriggered: root.featureConfigureRequested(coworkTypeMenu.typeId) }
+        MenuSeparator { visible: coworkTypeMenu.instances.length > 0; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
+        MenuItem {
+            objectName: "coworkTypeInstancesHeader"
+            visible: coworkTypeMenu.instances.length > 0; height: visible ? implicitHeight : 0
+            enabled: false; leftPadding: 11; topPadding: 4; bottomPadding: 2
+            background: null
+            contentItem: Text { text: I18n.t("实例"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
+        }
+        Instantiator {
+            model: coworkTypeMenu.instances
+            delegate: RowMenu {
+                id: instanceMenu
+                required property var modelData
+                objectName: "coworkInstanceMenu_" + modelData.id
+                title: modelData.label
+                ContextAction { objectName: "coworkInstanceNew_" + instanceMenu.modelData.id; visible: !coworkTypeMenu.archive
+                    text: I18n.t("在此实例新增会话"); glyph: "plus"
+                    onTriggered: { coworkTypeMenu.close(); backend.cowork.requestTask(instanceMenu.modelData.id) } }
+                ContextAction { objectName: "coworkInstanceRename_" + instanceMenu.modelData.id
+                    text: root.tr("重命名实例", "Rename instance"); glyph: "edit"; enabled: !backend.sessionFiles.busy
+                    onTriggered: { coworkTypeMenu.close(); root.renameInstance(instanceMenu.modelData.id, instanceMenu.modelData.name) } }
+                ContextAction { objectName: "coworkInstanceClone_" + instanceMenu.modelData.id; visible: !coworkTypeMenu.archive
+                    text: root.tr("克隆实例", "Clone instance"); glyph: "copy"; enabled: !backend.sessionFiles.busy
+                    onTriggered: { coworkTypeMenu.close(); root.coworkInstanceRequested(instanceMenu.modelData.id, "clone") } }
+                ContextAction { objectName: "coworkInstanceFolder_" + instanceMenu.modelData.id
+                    text: root.tr("更换工作目录", "Change working folder"); glyph: "folder"; enabled: !backend.sessionFiles.busy
+                    onTriggered: { coworkTypeMenu.close(); root.coworkInstanceRequested(instanceMenu.modelData.id, "folder") } }
+                MenuSeparator { visible: !coworkTypeMenu.archive; height: visible ? implicitHeight : 0; contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
+                ContextAction { objectName: "coworkInstanceDelete_" + instanceMenu.modelData.id; visible: !coworkTypeMenu.archive
+                    text: root.tr("删除实例", "Delete instance"); glyph: "trash"; destructive: true; enabled: !backend.sessionFiles.busy
+                    onTriggered: { coworkTypeMenu.close(); root.confirmDeleteInstance(instanceMenu.modelData.id, instanceMenu.modelData.name) } }
+            }
+            onObjectAdded: (index, object) => coworkTypeMenu.insertMenu(coworkTypeMenu.instanceStart + index, object)
+            onObjectRemoved: (index, object) => coworkTypeMenu.removeMenu(object)
+        }
+    }
+    RowMenu {
+        // The plus button of a feature with several instances asks where to
+        // start; the most recently used instance comes first.
+        id: instanceChooser; objectName: "coworkInstanceChooser"
+        property string typeId: ""
+        property var instances: []
+        MenuItem {
+            enabled: false; leftPadding: 11; topPadding: 4; bottomPadding: 2
+            background: null
+            contentItem: Text { text: I18n.t("在哪个实例新增会话"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
+        }
+        Instantiator {
+            model: instanceChooser.instances
+            delegate: ContextAction {
+                required property var modelData
+                objectName: "coworkChooseInstance_" + modelData.id
+                text: modelData.label; glyph: "folder"
+                onTriggered: root.instanceSessionRequested(modelData.id)
+            }
+            onObjectAdded: (index, object) => instanceChooser.insertItem(1 + index, object)
+            onObjectRemoved: (index, object) => instanceChooser.removeItem(object)
+        }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
+        ContextAction { objectName: "coworkChooseNewInstance"; text: I18n.t("新建实例…"); glyph: "plus"
+            enabled: !backend.sessionFiles.busy; onTriggered: root.featureInstanceRequested(instanceChooser.typeId) }
     }
     RowMenu {
         id: projectMenu; objectName: "projectContextMenu"
@@ -92,6 +196,7 @@ Item {
         id: renamePopup; objectName: "renamePopup"; parent: Overlay.overlay
         property string errorText: ""
         property bool instance: false
+        property string instanceId: ""
         width: 420; height: 188 + (errorText ? 36 : 0); padding: 22; modal: true; focus: true
         x: (parent.width-width)/2; y: (parent.height-height)/2
         background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
@@ -210,6 +315,8 @@ Item {
         id: deleteProjectPopup; objectName: "deleteProjectPopup"; parent: Overlay.overlay
         property var summary: ({})
         property bool cowork: false
+        property string instanceId: ""
+        property string instanceName: ""
         property bool clearOnly: false
         width: Math.min(460, parent.width - 40); height: Math.min(parent.height - 40, deleteProjectContent.implicitHeight + 44); padding: 22; modal: true; focus: true
         x: (parent.width-width)/2; y: (parent.height-height)/2
@@ -220,14 +327,14 @@ Item {
                     : deleteProjectPopup.clearOnly ? I18n.t("清空此目录的会话？") : I18n.t("删除项目及其会话？")
                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.Medium
             }
-            Text { Layout.fillWidth: true; text: (deleteProjectPopup.cowork ? root.target.instanceName : root.target.title) || ""; elide: Text.ElideRight; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible) }
+            Text { Layout.fillWidth: true; text: (deleteProjectPopup.cowork ? deleteProjectPopup.instanceName : root.target.title) || ""; elide: Text.ElideRight; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible) }
             Text { Layout.fillWidth: true; text: deleteProjectPopup.cowork ? root.tr("将永久删除此实例的全部会话和归档。工作目录中的文件会保留。", "This permanently deletes this instance’s conversations and archives. Files in the working folder are kept.") : I18n.t("将永久删除项目下的全部会话（含归档），以及会话历史、附件副本、子智能体记录和缓存。项目文件夹和源文件会保留。此操作无法撤销。"); wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             Text { Layout.fillWidth: true; visible: deleteProjectPopup.summary.busy === true; text: I18n.t("项目仍有任务运行，请先停止任务。"); wrapMode: Text.Wrap; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             Item { Layout.fillHeight: true }
             RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); quiet: true; onClicked: deleteProjectPopup.close() }
                 ActionButton { objectName: "confirmDeleteProjectButton"; text: I18n.t("永久删除"); destructive: true; enabled: !deleteProjectPopup.summary.busy && !backend.sessionFiles.busy; onClicked: {
-                    if (deleteProjectPopup.cowork) backend.sessionFiles.deleteCoworker(root.target.instanceId)
+                    if (deleteProjectPopup.cowork) backend.sessionFiles.deleteCoworker(deleteProjectPopup.instanceId)
                     else if (deleteProjectPopup.clearOnly) backend.sessionFiles.clearProjectSessions(root.target.id)
                     else backend.removeProject(root.target.id)
                     deleteProjectPopup.close()

@@ -14,11 +14,21 @@ class ChatModelTests(unittest.TestCase):
         rejected = {**posted, 'id': 'b', 'state': 'error'}
         broadcast = {**posted, 'id': 'c', 'result': json.dumps({**receipt, 'showInConversation': False})}
         ordinary = {'role': 'assistant', 'text': '保留正常回复'}
-        native = [{'role': 'assistant', 'tools': [rejected, posted, posted, broadcast]}, ordinary]
+        launch = {'name': 'subagent', 'id': 'launch', 'state': 'done', 'subagent': {'id': 'child'}}
+        resumes = [{**launch, 'id': f'resume-{number}',
+                    'subagent': {'id': 'child', 'resumeCall': True},
+                    'arguments': {'resume': 'child', 'prompt': f'Follow-up {number}'},
+                    'result': 'Continued work'} for number in (1, 2)]
+        native = [{'role': 'assistant', 'tools': [rejected, launch, posted, resumes[0],
+                                                 posted, broadcast, resumes[1]]}, ordinary]
         original = copy.deepcopy(native)
         row, = ChatModel.project(native)
         replies = [step for step in row['activity'] if step.get('groupReply')]
         self.assertEqual([step['text'] for step in replies], ['定向回复正文'])
+        self.assertEqual([child['id'] for step in row['activity'] if step['kind'] == 'subagents'
+                          for child in step['agents']], ['child'])
+        self.assertEqual([tool for step in row['activity'] if step['kind'] == 'tools'
+                          for tool in step['tools'] if tool['id'].startswith('resume-')], resumes)
         self.assertEqual(row['activity'][-1]['text'], ordinary['text'])
         self.assertEqual(native, original)
 

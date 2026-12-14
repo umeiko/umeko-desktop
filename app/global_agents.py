@@ -1137,6 +1137,8 @@ class GlobalAgents(QObject):
                 'sender': sender, 'recipient': member['name'], 'kind': 'group_chat',
                 'text': message['text'], 'groupChat': True, 'poke': message['poke'],
                 'files': context['files'], 'members': context['members']}
+        if message.get('recipients'):
+            data['recipients'] = list(message['recipients'])
         if 'quote' in message:
             data['quote'] = message['quote']
         self.outbox[identifier] = {

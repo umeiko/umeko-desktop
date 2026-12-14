@@ -12,30 +12,46 @@ from pathlib import Path
 
 def normalize_projects(data):
     """Keep path-derived identities consistent after a move and merge duplicates."""
+    if not isinstance(data, dict):
+        return False
     previous = data.get('projects', [])
+    if not isinstance(previous, list):
+        previous = []
     projects, positions, identifiers = [], {}, {}
     for value in previous:
+        if not isinstance(value, dict):
+            continue
         project = dict(value)
-        if not project.get('path'):
+        raw_path = project.get('path')
+        if not isinstance(raw_path, str) or not raw_path or '\0' in raw_path:
+            if 'path' in project and not isinstance(raw_path, str):
+                project['path'] = ''
             projects.append(project)
             continue
-        path = str(Path(project['path']).expanduser().resolve())
-        identifier = hashlib.sha256(os.path.normcase(path).encode()).hexdigest()[:16]
-        if project.get('id'): identifiers[project['id']] = identifier
+        try:
+            path = str(Path(raw_path).expanduser().resolve())
+        except (OSError, ValueError, RuntimeError):
+            path = raw_path
+        identifier = hashlib.sha256(os.path.normcase(path).encode('utf-8', errors='replace')).hexdigest()[:16]
+        if isinstance(project.get('id'), str) and project.get('id'):
+            identifiers[project['id']] = identifier
         project.update(path=path, id=identifier)
         if identifier not in positions:
             positions[identifier] = len(projects)
             projects.append(project)
         else:
             merged = projects[positions[identifier]]
-            for key, value in project.items(): merged.setdefault(key, value)
+            for key, item in project.items(): merged.setdefault(key, item)
             for key in ('environment', 'remotePath', 'remoteHost', 'remotePlatform'):
                 if project.get(key): merged[key] = project[key]
             if project.get('pinned'): merged['pinned'] = True
             if not merged.get('name'): merged['name'] = project.get('name', '')
-    active = identifiers.get(data.get('activeProject', ''), data.get('activeProject', ''))
-    removed = list(dict.fromkeys(identifiers.get(value, value) for value in data.get('removedProjects', [])))
-    changed = projects != previous or active != data.get('activeProject', '') or removed != data.get('removedProjects', [])
+    raw_active = data.get('activeProject', '')
+    active = identifiers.get(raw_active, raw_active) if isinstance(raw_active, str) else ''
+    raw_removed = data.get('removedProjects', [])
+    removed_list = [v for v in raw_removed if isinstance(v, str)] if isinstance(raw_removed, list) else []
+    removed = list(dict.fromkeys(identifiers.get(value, value) for value in removed_list))
+    changed = projects != data.get('projects', []) or active != data.get('activeProject', '') or removed != data.get('removedProjects', [])
     if changed: data.update(projects=projects, activeProject=active, removedProjects=removed)
     return changed
 
@@ -116,8 +132,12 @@ def rewrite_profile_paths(previous, target, staging, *, full=False):
     for name in ('settings.json', 'sessions.json'):
         path = staging / name
         if path.is_file() and not path.is_symlink():
-            data = rewrite_fields(json.loads(path.read_text(encoding='utf-8')))
-            if name == 'settings.json':
+            try:
+                loaded = json.loads(path.read_text(encoding='utf-8', errors='replace'))
+            except (OSError, ValueError):
+                continue
+            data = rewrite_fields(loaded)
+            if name == 'settings.json' and isinstance(data, dict):
                 normalize_projects(data)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 

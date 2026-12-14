@@ -23,7 +23,7 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
-import { loadMcpForContext, mcpEntriesForTools, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -885,6 +885,15 @@ function scopedMcpFactory(tools, loadConfig, registeredServers) {
   return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers));
 }
 
+function childMcpFactory(input, tools) {
+  const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
+  return scopedMcpFactory(tools, ctx => {
+    if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
+    const loaded = loadSessionMcpConfig(input, ctx, true);
+    return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
+  }, registeredServers);
+}
+
 function coworkMcpFactory(input, tools, owners, onLoad) {
   return scopedMcpFactory(tools, ctx => {
     const ordinary = loadSessionMcpConfig(input, ctx, !onLoad);
@@ -1007,10 +1016,33 @@ async function restoreSubagentSession(child, context, customTools) {
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
+  // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
+  let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls"] : undefined);
+  const blockedTools = [...blockedToolNames(config.blockedTools), ...desktopBlockedTools()];
+  let restoredMcpTools = [];
+  if (!profile) {
+    const candidates = new Set([...(context?.tools || []), ...(context?.mcpTools || [])].filter(isMcpTool));
+    if (!context?.mcpTools && !candidates.size) {
+      // 早期会话在 MCP 工具注册前保存权限。用当前配置核对曾成功调用的工具。
+      for (const entry of manager.getBranch()) {
+        if (entry.type === "message" && entry.message?.role === "toolResult" &&
+            !entry.message.isError && isMcpTool(entry.message.toolName)) {
+          candidates.add(entry.message.toolName);
+        }
+      }
+    }
+    restoredMcpTools = subagents.allowedMcpTools(child.type, cwd, [...candidates])
+      .filter(name => !blockedTools.includes(name));
+    // 未保存工具列表时，Pi 按子会话记录恢复内置工具，并启用扩展注册的直接工具。
+    if (restoredMcpTools.length && tools !== undefined) tools = [...tools, ...restoredMcpTools];
+  }
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
     extensionFactories: [
       ...(scoped?.extensionFactories || []),
+      ...(restoredMcpTools.length ? [{
+        name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
+      }] : []),
       { name: "recent-images", hidden: true, replaceable: false, factory: createRecentImagesExtension({ getLimit: () => config.agent?.maxContextImages, resizeImage: Pi.resizeImage }) },
       { name: "auxiliary-vision", hidden: true, replaceable: false, factory: auxiliaryVision.contextExtension },
       { name: "tool-permissions", hidden: true, replaceable: false,
@@ -1035,12 +1067,11 @@ async function restoreSubagentSession(child, context, customTools) {
     appendSystemPrompt:!scoped && storedPrompt?.includes(SUBAGENT_COMPLETION_HINT) ? [] : [SUBAGENT_COMPLETION_HINT],
     extensionsOverride:base=>({...base,extensions:base.extensions.filter(extension=>!String(extension.path || "").includes("pi-subagents"))})});
   await loader.reload();
-  const tools = context?.tools || (readonly ? ["read","grep","find","ls"] : undefined);
   const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
   const {session} = await Pi.createAgentSession({cwd:manager.getCwd(),agentDir:config.agentDir,sessionManager:manager,
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
     customTools,excludeTools:["subagent","get_subagent_result","steer_subagent",
-      ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedToolNames(config.blockedTools),...desktopBlockedTools()],
+      ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedTools],
     tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
   const id = manager.getSessionId();
@@ -1053,6 +1084,8 @@ async function restoreSubagentSession(child, context, customTools) {
     await session.dispose();
     throw error;
   }
+  // 挂接记录写回本次核对后的 MCP 工具，供下次恢复使用。
+  if (!profile) session[restoredMcpToolsKey] = restoredMcpTools;
   return session;
 }
 
@@ -1065,14 +1098,7 @@ async function init(input) {
     emit({type:"notice", message:"This pi-web-access version could not load Umeko's shared web network settings"})) : undefined;
   mcpEntries = [];
   mcpTools.clear();
-  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => {
-    const registeredServers = new Map(tools.map(name => [name, mcpTools.get(name)?.server]));
-    return scopedMcpFactory(tools, ctx => {
-      if (input.agent?.safeMode || input.terminalOwned) return { servers: [], errors: [], autoEnableCodemode: false };
-      const loaded = loadSessionMcpConfig(input, ctx, true);
-      return { ...loaded, servers: mcpEntriesForTools(loaded, tools, registeredServers), autoEnableCodemode: false };
-    }, registeredServers);
-  };
+  globalThis[Symbol.for("umeko:child-mcp-factory")] = tools => childMcpFactory(input, tools);
   windowsSandbox = input.windowsSandbox;
   const remoteWorkspaceEnabled = input.remoteWorkspaceEnabled === true;
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,

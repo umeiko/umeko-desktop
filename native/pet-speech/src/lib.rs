@@ -3,6 +3,7 @@
 //! See app/qml/sounds/bibibobo-LICENSE.txt.
 
 use std::f64::consts::{PI, TAU};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ffi::c_void, slice, str};
 
 const VOWELS: [(f64, f64); 5] = [
@@ -314,53 +315,58 @@ pub unsafe extern "C" fn umeko_pet_speech_render(
     encoding: u32,
     view: *mut SpeechView,
 ) -> bool {
-    if text.is_null()
-        || text_len > 4096
-        || view.is_null()
-        || !(50..=200).contains(&interval_ms)
-        || !(-12..=12).contains(&pitch)
-        || !(8000..=192000).contains(&rate)
-        || !(1..=8).contains(&channels)
-    {
-        return false;
-    }
-    let Ok(text) = str::from_utf8(slice::from_raw_parts(text, text_len)) else {
-        return false;
-    };
-    let voice = match voice {
-        0 => &FISH,
-        1 => &LUMO,
-        _ => return false,
-    };
-    let encoding = match encoding {
-        0 => Encoding::I16,
-        1 => Encoding::I32,
-        2 => Encoding::F32,
-        3 => Encoding::U8,
-        _ => return false,
-    };
-    let (samples, cues) = synth(text, voice, interval_ms as f64 / 1000., rate as f64, pitch);
-    let output = Box::new(Output {
-        audio: pcm(&samples, encoding, channels as usize),
-        cues,
-    });
-    view.write(SpeechView {
-        audio: output.audio.as_ptr(),
-        audio_len: output.audio.len(),
-        cues: output.cues.as_ptr(),
-        cue_count: output.cues.len(),
-        handle: Box::into_raw(output).cast(),
-    });
-    true
+    catch_unwind(AssertUnwindSafe(|| {
+        if text.is_null()
+            || text_len > 4096
+            || view.is_null()
+            || !(50..=200).contains(&interval_ms)
+            || !(-12..=12).contains(&pitch)
+            || !(8000..=192000).contains(&rate)
+            || !(1..=8).contains(&channels)
+        {
+            return false;
+        }
+        let Ok(text) = str::from_utf8(slice::from_raw_parts(text, text_len)) else {
+            return false;
+        };
+        let voice = match voice {
+            0 => &FISH,
+            1 => &LUMO,
+            _ => return false,
+        };
+        let encoding = match encoding {
+            0 => Encoding::I16,
+            1 => Encoding::I32,
+            2 => Encoding::F32,
+            3 => Encoding::U8,
+            _ => return false,
+        };
+        let (samples, cues) = synth(text, voice, interval_ms as f64 / 1000., rate as f64, pitch);
+        let output = Box::new(Output {
+            audio: pcm(&samples, encoding, channels as usize),
+            cues,
+        });
+        view.write(SpeechView {
+            audio: output.audio.as_ptr(),
+            audio_len: output.audio.len(),
+            cues: output.cues.as_ptr(),
+            cue_count: output.cues.len(),
+            handle: Box::into_raw(output).cast(),
+        });
+        true
+    }))
+    .unwrap_or(false)
 }
 
 #[no_mangle]
 /// # Safety
 /// A non-null handle must come from a successful render and be freed only once.
 pub unsafe extern "C" fn umeko_pet_speech_free(handle: *mut c_void) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle.cast::<Output>()));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !handle.is_null() {
+            drop(Box::from_raw(handle.cast::<Output>()));
+        }
+    }));
 }
 
 #[cfg(test)]

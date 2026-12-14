@@ -19,6 +19,58 @@ from app.windows_job import run_managed
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_both_speech_providers_prepare_during_work_and_activate_when_idle(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = False
+
+            def _job(self, name, run):
+                self.jobDone.emit(name, {'ok': True, 'value': run()})
+
+        with TemporaryDirectory() as directory:
+            host = Host()
+            host.store = SimpleNamespace(directory=Path(directory))
+            record = SimpleNamespace(busy=True)
+            host._pool = SimpleNamespace(records={'chat': record}, protected=lambda record: record.busy)
+            host.voiceInput = SimpleNamespace(active=False)
+            host.providerPlugins = SimpleNamespace(busy=set(), leases={})
+            manager = LocalCapabilities(host)
+            manager._catalog_snapshot = lambda root: None
+            deployment = manager._deployment = Mock()
+            deployment.prepare.side_effect = lambda capability, *_args, **_options: {
+                'deployment': {'capability': capability}
+            }
+            deployment.begin.side_effect = lambda details, **_options: details['capability']
+            deployment.finish.return_value = {}
+            try:
+                manager.start_automatic_speech()
+                for capability in ('speech-input', 'speech-output'):
+                    manager._advance_startup_speech()
+                    app.processEvents()
+                    self.assertIn(capability, manager.downloads['waiting'])
+                deployment.begin.assert_not_called()
+                self.assertFalse(manager.busy)
+
+                for capability in ('speech-input', 'speech-output'):
+                    details = {'capability': capability}
+                    record.busy = False
+                    manager._advance_startup_speech()
+                    deployment.begin.assert_called_with(details, automatic=True)
+                    record.busy = True
+                    manager._provider_finished(capability, {})
+                    manager._advance_startup_speech()
+                    self.assertIn(capability, manager.downloads['waiting'])
+                    self.assertFalse(manager.busy)
+                    record.busy = False
+                    manager._advance_startup_speech()
+                    deployment.finish.assert_called_with(capability, details, automatic=True)
+                self.assertFalse(manager.downloads['waiting'])
+                self.assertFalse(manager.downloads['failed'])
+            finally:
+                host._closing = True
+
     def test_catalog_completes_with_its_output_still_open_in_another_process(self):
         child = dedent("""
             from pathlib import Path

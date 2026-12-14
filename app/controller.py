@@ -83,6 +83,7 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    workspaceChanged = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
     characterCatalogChanged = Signal()
@@ -421,6 +422,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # small views. A local switch only emits its own section's notification.
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
+        self.changed.connect(self.workspaceChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -537,8 +539,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._collapsed_projects = set()
         self._show_archived = False
         for session in self._sessions:
-            if session.get("workspace") and not session.get("cowork"):
-                self._ensure_project(session["workspace"])
+            if not isinstance(session, dict):
+                continue
+            workspace = session.get("workspace")
+            if isinstance(workspace, str) and workspace and not session.get("cowork"):
+                self._ensure_project(workspace)
         self._kernel_busy = False
         self._last_send_error = ""
         self._latest = ""
@@ -663,7 +668,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             voice.cancel()
         self.viewAboutToChange.emit()
         previous_approval = self._dangerous_allowed(self._view)
-        previous_configuration = {key: self.store.data.get(key) for key in ("workspace", "activeProject", "selectedProvider", "selectedModel", "selectedModelGroup")}
+        settings = self.store.data
+        model_keys = ("selectedProvider", "selectedModel", "selectedModelGroup")
+        previous_model = tuple(settings.get(key) for key in model_keys)
+        previous_workspace = (settings["workspace"], settings["activeProject"])
+        previous_projects = (len(settings["projects"]), len(settings["removedProjects"]))
         self._view = record
         record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
@@ -673,7 +682,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
-        if not record.cowork:
+        # The Cowork landing page has no instance or folder. Visiting it
+        # must not clear the active coding project (or persist an empty one).
+        if not self._cowork.active:
             if record.workspace:
                 project = self._ensure_project(record.workspace, reopen=True)
                 self.store.data.update(workspace=project["path"], activeProject=project["id"])
@@ -701,13 +712,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._reasoning_discovery.sync_active()
         self._mark_read(record)
         self._viewport_save.start()
-        # Rebinding every hidden settings page is expensive. Session-specific
-        # signals below update the chat; refresh settings only when they changed.
-        if (previous.cowork or record.cowork) and (previous.workspace, previous.cowork) != (record.workspace, record.cowork):
-            previous_configuration["workspace"] = None
         self._cowork.view_changed(previous)
-        if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
+        # Switching between existing projects only changes the active workspace.
+        workspace_changed = previous_workspace != (settings["workspace"], settings["activeProject"])
+        projects_changed = previous_projects != (len(settings["projects"]), len(settings["removedProjects"]))
+        model_changed = previous_model != tuple(settings.get(key) for key in model_keys)
+        cowork_changed = previous.cowork != record.cowork or (
+            record.cowork and previous.workspace != record.workspace)
+        if (model_changed or projects_changed
+                or (workspace_changed and (not record.id or not record.workspace))
+                or previous_approval != self._dangerous_allowed(record)):
             self.changed.emit()
+        elif workspace_changed or cowork_changed:
+            self.workspaceChanged.emit()
         self.chatChanged.emit()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
@@ -728,7 +745,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
-        if self._view.cowork:
+        if self._cowork.active:
             self._cowork.refresh_rows()
             return
         rows = self._project_rows()
@@ -1252,19 +1269,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=chatChanged)
     def sessions(self):
-        return [{"id": s["id"], "title": s["title"]} for s in self._sessions]
+        return [{"id": s["id"], "title": s.get("title", "")} for s in self._sessions if isinstance(s, dict) and s.get("id")]
 
     def _ensure_project(self, path, reopen=False):
-        resolved = str(Path(path).expanduser().resolve())
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path or "\0" in path:
+            return None
+        try:
+            resolved = str(Path(path).expanduser().resolve())
+        except (OSError, ValueError, RuntimeError):
+            resolved = path
         key = os.path.normcase(resolved)
         self._project_workspace_keys[path] = key
         self._project_workspace_keys[resolved] = key
-        project_id = hashlib.sha256(key.encode()).hexdigest()[:16]
+        project_id = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16]
         if project_id in self.store.data["removedProjects"]:
             if not reopen:
                 return None
             self.store.data["removedProjects"].remove(project_id)
-        project = next((p for p in self.store.data["projects"] if os.path.normcase(p["path"]) == key), None)
+        project = next(
+            (p for p in self.store.data["projects"]
+             if isinstance(p, dict) and isinstance(p.get("path"), str) and os.path.normcase(p["path"]) == key),
+            None,
+        )
         if not project:
             project = {"id": project_id, "name": Path(resolved).name or resolved, "path": resolved}
             self.store.data["projects"].append(project)
@@ -1288,9 +1316,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._project_model
 
     def _project_workspace_key(self, path):
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        if not isinstance(path, str) or not path:
+            return ''
         key = self._project_workspace_keys.get(path)
         if key is None:
-            key = os.path.normcase(str(Path(path).expanduser().resolve()))
+            try:
+                resolved = str(Path(path).expanduser().resolve())
+            except (OSError, ValueError, RuntimeError):
+                resolved = path
+            key = os.path.normcase(resolved)
             if len(self._project_workspace_keys) >= 1024:
                 self._project_workspace_keys.clear()
             self._project_workspace_keys[path] = key
@@ -1298,21 +1334,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _project_rows(self):
         rows, grouped = [], set()
-        metadata = self.store.data["sessionMeta"]
+        raw_metadata = self.store.data.get("sessionMeta")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         visible_sessions = []
         by_workspace = {}
-        projects_by_key = {os.path.normcase(p['path']): p for p in self.store.data['projects']}
+        valid_projects = [p for p in self.store.data.get("projects", []) if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]]
+        projects_by_key = {os.path.normcase(p['path']): p for p in valid_projects}
         for session in self._sessions:
+            if not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"]:
+                continue
             if session.get("cowork"):
                 continue
             workspace = session.get("workspace", "")
-            if workspace:
+            if isinstance(workspace, str) and workspace:
                 key = self._project_workspace_key(workspace)
             else:
+                workspace = ''
                 key = ''
-            meta = metadata.get(session["id"], {})
+            raw_meta = metadata.get(session["id"])
+            meta = raw_meta if isinstance(raw_meta, dict) else {}
             project = projects_by_key.get(key, {})
-            removed = bool(key and hashlib.sha256(key.encode()).hexdigest()[:16] in self.store.data['removedProjects'])
+            removed = bool(key and hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16] in self.store.data['removedProjects'])
             archived = bool(meta.get('archived') or project.get('archived') or removed)
             if archived == self._show_archived:
                 item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', '')}
@@ -1320,11 +1362,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if workspace:
                     by_workspace.setdefault(key, []).append(item)
         visible_sessions.sort(key=lambda s: not s["pinned"])
+        def _sidebar_order(session_id):
+            entry = metadata.get(session_id)
+            order = entry.get("sidebarOrder", -1) if isinstance(entry, dict) else -1
+            return order if type(order) in (int, float) else -1
         for children in by_workspace.values():
             # Unranked (including newly created) sessions retain catalog order
             # above manually ordered peers within their pin group.
-            children.sort(key=lambda s: (not s["pinned"], metadata.get(s["id"], {}).get("sidebarOrder", -1)))
-        for project in sorted(self.store.data["projects"], key=lambda p: not p.get("pinned", False)):
+            children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
+        for project in sorted(valid_projects, key=lambda p: not p.get("pinned", False)):
             if project.get('archived') and not self._show_archived:
                 continue
             children = by_workspace.get(os.path.normcase(project["path"]), [])
@@ -2015,7 +2061,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def latestVersion(self):
         return self._latest
 
-    @Property(str, notify=changed)
+    @Property(str, notify=workspaceChanged)
+    def workspacePath(self):
+        return self._view.workspace if self._view.cowork else self.store.data["workspace"]
+
+    @Property(str, notify=workspaceChanged)
     def workspaceName(self):
         if self._view.cowork:
             return Path(self._view.workspace).name or self._view.workspace
@@ -2282,9 +2332,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return '{\n  "mcpServers": {}\n}'
 
     @Slot(str, result=str)
-    def mcpConfigPath(self, scope):
+    @Slot(str, str, result=str)
+    def mcpConfigPath(self, scope, workspace=None):
         try:
-            return str(self._mcp_path(scope))
+            return str(self._mcp_path(scope, workspace))
         except ValueError:
             return "请先打开项目"
 
@@ -3277,6 +3328,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.messages, record.tree = preview(record.file)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
+        elif record.file and not read_transcript:
+            record.loaded = False
         return record
 
     @Slot(str)

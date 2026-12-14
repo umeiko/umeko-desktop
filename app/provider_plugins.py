@@ -835,7 +835,7 @@ class ProviderPlugins(QObject):
             row["status"] = "包或凭据不可用，请检查系统密钥环或重新登录"
         return row
 
-    def _submit(self, provider_id, action, function, sensitive=None):
+    def _submit(self, provider_id, action, function, sensitive=None, *, background=False):
         cancel = threading.Event() if action == "login" else None
         with self.lock:
             self._idle(provider_id)
@@ -875,6 +875,8 @@ class ProviderPlugins(QObject):
                     payload["message"] = self._public_error(provider_id, exc, sensitive)
             except Exception:
                 payload = {"cancelled": True} if cancelled() else {"error": "供应商操作失败，请检查插件配置、依赖与网络"}
+            if background:
+                payload['background'] = True
             if not self.closed: self.finished.emit(provider_id, payload)
         threading.Thread(target=work, daemon=True).start()
 
@@ -907,7 +909,7 @@ class ProviderPlugins(QObject):
         return self._import_zip(url, kind)
 
     def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True,
-                    expected=None, local_capability='', display_name='', upgrade_account=''):
+                    expected=None, local_capability='', display_name='', upgrade_account='', background=False):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
@@ -987,14 +989,14 @@ class ProviderPlugins(QObject):
             if isinstance(exc, PackageValidationError):
                 self._import_error.update(entry=exc.entry, rule=exc.rule, detail=exc.detail, conflict=exc.conflict)
             self.changed.emit()
-            self.c.toast.emit("供应商导入失败，请查看错误详情")
+            if not background: self.c.toast.emit("供应商导入失败，请查看错误详情")
             return ""
         finally:
             if not staging.is_symlink() and staging.resolve().parent == (self.root / "staging").resolve():
                 shutil.rmtree(staging, ignore_errors=True)
 
     @Slot(str, str, result=bool)
-    def login(self, provider_id, raw):
+    def login(self, provider_id, raw, *, background=False):
         try:
             manifest = self._manifest(self._record(provider_id))
             submitted = json.loads(raw)
@@ -1015,10 +1017,11 @@ class ProviderPlugins(QObject):
                 if client.context.request_cancelled.is_set() or client.context.cancelled.is_set(): return {}
                 self._secrets(provider_id).set("credentials", credentials)
                 return {"models": models, "label": details.get("label", "已登录")}
-            self._submit(provider_id, "login", authenticate, {f["key"]: credentials[f["key"]] for f in fields if f.get("secret")})
+            self._submit(provider_id, "login", authenticate,
+                         {f["key"]: credentials[f["key"]] for f in fields if f.get("secret")}, background=background)
             return True
         except (ValueError, RuntimeError, OSError) as exc:
-            self.c.toast.emit(str(exc))
+            if not background: self.c.toast.emit(str(exc))
             return False
 
     @Slot(str, result=bool)
@@ -1119,6 +1122,7 @@ class ProviderPlugins(QObject):
     @Slot(str, object)
     def _finished(self, provider_id, payload):
         if self.closed: return
+        background = payload.get('background', False)
         with self.lock: self.busy.discard(provider_id)
         cancel = self._login_cancels.pop(provider_id, None)
         if payload.get("cancelled") or (cancel is not None and cancel.is_set()):
@@ -1130,7 +1134,7 @@ class ProviderPlugins(QObject):
         if "error" in payload:
             self.status[provider_id] = payload["error"]
             self.changed.emit()
-            self.c.toast.emit(payload["error"])
+            if not background: self.c.toast.emit(payload["error"])
             self._drain_refresh(provider_id)
             return
         try:
@@ -1150,18 +1154,19 @@ class ProviderPlugins(QObject):
             self.status[provider_id] = result.get("message") or record.get("accountLabel", "已连接")
             if "models" in result:
                 self.repair_selection(provider_id)
-                self._notify()
+                self._notify(restart=not background)
                 if (not is_generation_plugin(record) and self.c.store.data.get("selectedProvider") == provider_id
                         and hasattr(self.c, '_reasoning_discovery')):
                     self.c._reasoning_discovery.ensure(provider_id, self.c.store.data["selectedModel"])
             else: self.changed.emit()
             if result.get("url"): QDesktopServices.openUrl(QUrl(self._public_url(provider_id, result["url"])))
-            self.c.toast.emit(result.get("message") or ("供应商操作已完成" if payload["action"] == "card-action" else "可用模型已更新"))
+            if not background:
+                self.c.toast.emit(result.get("message") or ("供应商操作已完成" if payload["action"] == "card-action" else "可用模型已更新"))
         except (ProviderError, ValueError, OSError) as exc:
             payload["error"] = str(exc)
             self.status[provider_id] = str(exc)
             self.changed.emit()
-            self.c.toast.emit(str(exc))
+            if not background: self.c.toast.emit(str(exc))
         self._drain_refresh(provider_id)
 
     def repair_selection(self, preferred=""):
@@ -1237,7 +1242,7 @@ class ProviderPlugins(QObject):
             return False
 
     @Slot(str, str, str, result=bool)
-    def saveGenerationModels(self, provider_id, kind, raw):
+    def saveGenerationModels(self, provider_id, kind, raw, *, background=False):
         try:
             value = json.loads(raw)
             models = model_ids(value.get('models') if isinstance(value, dict) else value)
@@ -1268,11 +1273,11 @@ class ProviderPlugins(QObject):
                     data['providers'] = previous
                     data['multimodal'] = previous_settings
                     raise
-                self._notify(save=False)
-            self.c.toast.emit('模型设置已保存')
+                self._notify(save=False, restart=not background)
+            if not background: self.c.toast.emit('模型设置已保存')
             return True
         except (ValueError, RuntimeError, OSError) as error:
-            self.c.toast.emit(str(error))
+            if not background: self.c.toast.emit(str(error))
             return False
 
     @Slot(str)

@@ -1,0 +1,192 @@
+"""Cowork capability provenance, role boundaries and persisted selections."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QCoreApplication
+
+from app.controller import Controller
+from app.cowork_catalog import COWORK_TOOLS, DELEGATION_TOOLS, FRONTEND_SLIDES_TOOLS, STUDY_ONLY_TOOLS
+from app.cowork_documents import TRANSLATOR_NAME
+from app.storage import Store
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CoworkCapabilitiesTests(unittest.TestCase):
+    def setUp(self):
+        self.application = QCoreApplication.instance() or QCoreApplication([])
+        directory = tempfile.TemporaryDirectory(prefix='umeko-cowork-capabilities-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        agent = self.root / 'agent'
+        environment = patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.root), 'PI_CODING_AGENT_DIR': str(agent),
+                                               'PI_OFFLINE': '1', 'UMEKO_LANGUAGE': 'zh'})
+        environment.start()
+        self.addCleanup(environment.stop)
+        store = Store()
+        store.data['agent']['agentDir'] = str(agent)
+        store.data['desktop']['coworkEnabled'] = True
+        store.data['ui']['language'] = 'zh'
+        store.save()
+        self.backend = Controller(ROOT)
+        self.addCleanup(self.backend.close)
+        self.cowork = self.backend.cowork
+
+    def config(self, role):
+        record = self.backend._view
+        record.cowork = role
+        record.workspace = str(self.root)
+        self.cowork.profiles[role] = self.cowork._instance(role, role, (role, role), record.workspace)
+        try:
+            return self.cowork.runtime_config(record, self.backend.store.data['agent'])
+        finally:
+            record.cowork = ''
+
+    def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
+        folders = set()
+        for role in ('ocr', 'knowledge', 'media', 'data'):
+            config = self.config(role)
+            runtime = config['cowork']
+            folder = self.root / runtime['artifactFolder']
+            self.assertTrue(folder.name and folder.parent == self.root and folder not in folders)
+            folders.add(folder)
+            self.assertTrue((folder / 'reference').is_dir() and (folder / 'output').is_dir())
+            self.assertIn(str(folder / 'output'), config['agent']['instructions'])
+            self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
+            self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
+        custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
+        self.assertTrue(custom)
+        self.assertFalse(self.config(custom)['cowork']['artifactFolder'])
+        self.assertNotIn('studyFolder', self.cowork.profiles[custom])
+
+    def test_sources_are_independent_of_recipe_and_active_session(self):
+        cowork = self.cowork
+        self.backend._view.resources = {'toolCatalog': [
+            {'name': 'read', 'owner': '<inline:cowork-skills>'},
+            {'name': 'web_tools_config', 'owner': '<inline:cowork-tools>'},
+            {'name': 'web_search', 'owner': '<inline:cowork-tools>'},
+            {'name': 'helper', 'owner': str(self.root / 'helper.mjs')},
+            {'name': 'mcp__calendar__lookup', 'owner': 'mcp:calendar'},
+            {'name': 'mcp__other__private', 'owner': 'cowork:mcp:other'},
+            {'name': 'submit_to_chatgroup', 'owner': '<inline:session-group>'},
+        ]}
+        expected = {'web_search', 'web_fetch', 'read_pdf_text', 'ocr_image', 'ocr_pdf', 'web_download_pdf',
+                    'study_images', 'study_install_skill', *FRONTEND_SLIDES_TOOLS}
+        self.assertEqual(COWORK_TOOLS, expected)
+        for role in (*cowork.defaults, cowork.newRoleId()):
+            with self.subTest(role=role):
+                cowork.selectMcpScope(role)
+                options = {row['id']: row for row in cowork.toolOptions}
+                self.assertEqual({key for key, row in options.items() if row['sourceGroup'] == 'builtin'}, expected)
+                for key in ('read', 'web_tools_config', 'scheduled_task', 'analyze_image', *DELEGATION_TOOLS):
+                    self.assertEqual(options[key]['sourceGroup'], 'public')
+                for key in ('helper', 'mcp__calendar__lookup'):
+                    self.assertEqual(options[key]['sourceGroup'], 'custom')
+                self.assertNotIn('mcp__other__private', options)
+                self.assertNotIn('submit_to_chatgroup', options)
+                for key in STUDY_ONLY_TOOLS:
+                    self.assertEqual(options[key]['roleRestricted'], role != 'study')
+                    self.assertEqual(options[key]['valid'], role == 'study')
+                selected = set(cowork.typeDetails(role)['tools']) & expected
+                self.assertEqual(selected, expected - {'ocr_image'} if role == 'study' else
+                                 {'read_pdf_text'} if role == 'knowledge' else set())
+                children = {row['id']: row for row in cowork.subagentToolOptions}
+                self.assertTrue(all(not children[key]['valid'] for key in FRONTEND_SLIDES_TOOLS))
+                self.assertFalse(children.keys() & set(DELEGATION_TOOLS))
+
+    def test_scoped_mcp_and_user_widget_are_custom(self):
+        cowork = self.cowork
+        plugins = self.backend.desktopPlugins
+        widget = {'name': 'widget_note', 'scope': 'session', 'widget': 'notes'}
+        cowork.selectMcpScope('study')
+        cowork._mcp_catalog = {'mcp__notes__add': {'name': 'mcp__notes__add', 'owner': 'cowork:mcp:notes'}}
+        with patch.dict(plugins.entries, {'notes': {'name': 'Notes', 'builtin': False}}), \
+                patch.object(plugins.widget_tools, 'catalog', return_value=[widget]):
+            options = {row['id']: row for row in cowork.toolOptions}
+            self.assertEqual(options['widget_note']['sourceGroup'], 'custom')
+            self.assertEqual(options['mcp__notes__add']['sourceGroup'], 'custom')
+            self.assertTrue(options['mcp__notes__add']['scopedMcp'])
+            cowork.selectMcpScope('media')
+            self.assertNotIn('mcp__notes__add', {row['id'] for row in cowork.toolOptions})
+
+    def test_skill_source_uses_root_and_selection_survives_role_change(self):
+        cowork = self.cowork
+        cowork._managed_asset_skills['study'] = (self.root / 'hyperframes' / 'SKILL.md',)
+        imported = str(cowork.root / 'skill-library' / 'my-guide' / 'SKILL.md')
+        rows = [{'selectionId': key, 'scope': scope, 'name': key, 'description': 'Guide', 'valid': True}
+                for scope, key in [('builtin', 'office-artifacts'), ('builtin', 'frontend-slides'),
+                                   ('builtin', 'study-buddy-artifacts'), ('bundled', 'bundled:microsoft-office'),
+                                   ('project', imported)]]
+
+        def complete(name, work):
+            cowork._complete_resource_job(name, {'ok': True, 'value': work()})
+
+        with patch.object(self.backend, '_job', complete), patch('app.skill_management.skill_command', return_value={'skills': rows}):
+            for role in ('study', 'office', 'papers', 'data'):
+                cowork.loadSkills(role, '')
+                options = {row['id']: row for row in cowork.skillOptions}
+                self.assertEqual(len(cowork.skillOptions), len(options))
+                self.assertEqual(options['bundled:microsoft-office']['sourceGroup'], 'public')
+                self.assertEqual(options[imported]['sourceGroup'], 'custom')
+                self.assertTrue(options[imported]['removable'])
+                self.assertEqual(options['study-buddy-artifacts']['label'], '学习助手产物')
+                self.assertEqual(options[TRANSLATOR_NAME]['valid'], role == 'papers')
+                self.assertEqual(options['study-shared:hyperframes']['valid'], role == 'study')
+                self.assertEqual([key for key, row in options.items() if row['sourceGroup'] == 'builtin'],
+                                 ['frontend-slides', 'study-buddy-artifacts', 'office-artifacts',
+                                  'study-shared:hyperframes', TRANSLATOR_NAME])
+        role = cowork.typeDetails('data')
+        self.assertNotIn('frontend-slides', role['skills'])
+        role['skills'].append('frontend-slides')
+        self.assertEqual(cowork.saveType(json.dumps(role)), 'data')
+        self.assertIn(str(ROOT / 'cowork-skills/frontend-slides/SKILL.md'), self.config('data')['cowork']['skillPaths'])
+        role['skills'].append(TRANSLATOR_NAME)
+        self.assertFalse(cowork.saveType(json.dumps(role)))
+
+    def test_document_inheritance_and_legacy_opt_out(self):
+        cowork = self.cowork
+        role = cowork.typeDetails('office')
+        role['tools'].extend(['web_search', 'web_fetch'])
+        role['disabledInheritedTools'] = ['grep', 'web_search']
+        legacy = cowork._category_profile('office', role, loading=True)
+        cowork.categories['office'] = legacy
+        self.assertEqual(legacy['disabledInheritedTools'], ['grep'])
+        self.assertEqual(set(self.config('office')['cowork']['allowedTools']) & COWORK_TOOLS, {'web_fetch'})
+        updated = cowork.typeDetails('office')
+        updated['tools'].remove('web_fetch')
+        updated['tools'].extend(['web_search', 'read_pdf_text', 'ocr_image', *STUDY_ONLY_TOOLS])
+        self.assertEqual(cowork.saveType(json.dumps(updated)), 'office')
+        cowork._load()
+        config = self.config('office')
+        self.assertTrue(config['cowork']['fullTools'])
+        self.assertEqual(config['blockedTools'], ['grep'])
+        self.assertEqual(set(config['cowork']['allowedTools']) & COWORK_TOOLS, {'read_pdf_text', 'web_search', 'ocr_image'})
+
+    def test_unavailable_custom_tools_and_child_boundaries(self):
+        cowork = self.cowork
+        cowork.selectMcpScope('knowledge')
+        role = deepcopy(cowork.typeDetails('knowledge'))
+        role['tools'] += ['helper', 'mcp__old__fixture']
+        role['toolOwners'] = {'helper': str(self.root / 'helper.mjs'), 'mcp__old__fixture': 'cowork:mcp:old'}
+        role['subagents'][0]['tools'].extend(STUDY_ONLY_TOOLS)
+        cowork.categories['knowledge'] = cowork._category_profile('knowledge', role, loading=True)
+        options = {row['id']: row for row in cowork.toolOptions}
+        for key in role['toolOwners']:
+            self.assertEqual(options[key]['sourceGroup'], 'custom')
+            self.assertFalse(options[key]['valid'])
+        self.assertTrue(options['mcp__old__fixture']['scopedMcp'])
+        self.assertFalse(set(self.config('knowledge')['cowork']['subagents'][0]['tools']) & STUDY_ONLY_TOOLS)
+
+        def count():
+            return next(row['toolCount'] for row in cowork.catalog if row['id'] == 'knowledge')
+
+        self.assertEqual(count(), len(role['tools']) + len(DELEGATION_TOOLS))
+        role['subagents'] = []
+        self.assertEqual(cowork.saveType(json.dumps(role)), 'knowledge')
+        self.assertEqual(count(), len(role['tools']))
+        self.assertEqual(cowork.categories['knowledge']['toolOwners'], role['toolOwners'])

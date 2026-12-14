@@ -157,5 +157,44 @@ class InstallerArchiveTests(unittest.TestCase):
             self.assertTrue(installer.prepareClose())
             self.assertFalse(archive.exists())
 
+    def test_stop_blockers_sends_command_and_updates_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installer = UpdateInstaller(root, root / 'job.json')
+            installer.job = dict(language='zh')
+            installer._status = dict(state='blocked', message='安装目录正被这些程序使用：node.exe。请关闭它们后重试。', canStopBlockers=True)
+            with patch.object(installer.process, 'state', return_value=QProcess.Running), patch.object(installer.process, 'write', return_value=14) as write:
+                installer.stopBlockers()
+                write.assert_called_once_with(b'stop-blockers\n')
+            self.assertEqual(installer.status['state'], 'stopping')
+
+    def test_delete_archive_preference_is_persisted_and_restored(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            profile = root / 'profile'
+            profile.mkdir()
+            settings_path = profile / 'settings.json'
+            settings_path.write_text(json.dumps({'theme': 'yanami', 'update': {'channel': 'release'}}), encoding='utf-8')
+            job_file = root / 'job.json'
+            job_file.write_text(json.dumps({'profileDir': str(profile), 'language': 'zh'}), encoding='utf-8')
+
+            first = UpdateInstaller(root, job_file)
+            first.job = json.loads(job_file.read_text(encoding='utf-8'))
+            self.assertFalse(first._load_delete_archive_preference())
+            first.setDeleteArchiveOnExit(True)
+            self.assertTrue(first.deleteArchiveOnExit)
+            saved = json.loads(settings_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['theme'], 'yanami')
+            self.assertEqual(saved['update']['channel'], 'release')
+            self.assertTrue(saved['update']['deletePackageAfterInstall'])
+
+            second = UpdateInstaller(root, job_file)
+            second.job = json.loads(job_file.read_text(encoding='utf-8'))
+            self.assertTrue(second._load_delete_archive_preference())
+
+            second.setDeleteArchiveOnExit(False)
+            self.assertFalse(second.deleteArchiveOnExit)
+            self.assertFalse(json.loads(settings_path.read_text(encoding='utf-8'))['update']['deletePackageAfterInstall'])
+
 
 if __name__ == '__main__': unittest.main()
