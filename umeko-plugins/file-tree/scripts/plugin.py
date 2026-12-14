@@ -118,9 +118,11 @@ class Explorer(Plugin):
             rows.sort(key=lambda row: (not row['directory'], row['name'].casefold()))
             return {'path': args.get('path', '.'), 'entries': rows, 'truncated': truncated, 'root': self._remote_root_label()}
         if method == 'preview':
+            # The host reads the server file in the background and opens the
+            # preview; reading here would hold this plugin call, which ends
+            # after 20 s, while a large file is still on its way.
             rel = self._remote_rel(args['path'])
-            res = self.context.workspace_preview_file(rel)
-            self.context.emit({'event': 'preview.file', 'arguments': {'path': res['localPath'], 'session': self.context.capture_session()}})
+            self.context.emit({'event': 'remote.preview', 'arguments': {'relative': rel, 'session': self.context.capture_session()}})
             return {'opened': True}
         if method in ('openDefault', 'openWith'):
             # The host downloads the whole file into a read-only local copy and

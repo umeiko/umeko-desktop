@@ -161,7 +161,7 @@ Rectangle {
             id: truncatedNote; objectName: "documentPreviewTruncated"
             anchors.right: fileActions.left; anchors.rightMargin: visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter
             visible: !!pane.documentSource.truncated; width: visible ? implicitWidth : 0
-            text: I18n.t("预览只显示了文件的前 10 MiB"); textFormat: Text.PlainText; color: Theme.danger
+            text: I18n.t("预览只显示了文件的前 %1").arg(pane.documentSource.shown || ""); textFormat: Text.PlainText; color: Theme.danger
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
         }
         Row {

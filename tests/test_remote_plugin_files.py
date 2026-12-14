@@ -102,11 +102,14 @@ class FileTreeScriptTests(unittest.TestCase):
         self.assertEqual([(event['event'], event['arguments']['relative'], event['arguments']['mode']) for event in context.events],
                          [('remote.open', 'docs/report.docx', 'default'), ('remote.open', 'docs/report.docx', 'openWith')])
 
-    def test_preview_still_uses_the_preview_copy(self):
+    def test_preview_returns_at_once_and_leaves_the_read_to_the_host(self):
+        # A read inside the plugin call ends with the 20 s plugin timeout on a
+        # slow connection; the host reads in the background instead.
         plugin, context = self.plugin(LINUX)
-        plugin.handle('preview', {'path': 'src/main.py'})
-        self.assertEqual(context.previews, ['src/main.py'])
-        self.assertEqual(context.events[0]['event'], 'preview.file')
+        self.assertEqual(plugin.handle('preview', {'path': 'logs/big 15mib.log'}), {'opened': True})
+        self.assertEqual(context.previews, [])
+        self.assertEqual(context.events, [{'event': 'remote.preview', 'arguments': {
+            'relative': 'logs/big 15mib.log', 'session': context.capture_session()}}])
 
     def test_reveal_selects_in_the_tree_and_copy_path_uses_server_separators(self):
         plugin, context = self.plugin(WINDOWS)
@@ -265,6 +268,35 @@ ApplicationWindow {
                 expected_tip = {None: 'C:/mirror/proj', id(LINUX): 'dev-linux:/home/umeko-dev/proj', id(WINDOWS): 'dev-win:D:\\work\\proj'}
                 self.assertEqual(page.property('rootTooltip'), expected_tip[id(remote) if remote else None])
                 self.assertEqual([line for line in warnings if 'file-tree' in line], [])
+
+    def test_file_tree_root_tooltip_appears_on_mouse_hover(self):
+        # The header MouseArea needs hoverEnabled: without it containsMouse is
+        # only true while a button is pressed, so hovering showed no tooltip.
+        import time
+        from PySide6.QtCore import QObject, QPoint, QPointF
+        from PySide6.QtQuick import QQuickItem
+        from PySide6.QtTest import QTest
+        for remote, expected in ((LINUX, 'dev-linux:/home/umeko-dev/proj'), (WINDOWS, 'dev-win:D:\\work\\proj'), (None, 'C:/mirror/proj')):
+            with self.subTest(remote=remote and remote['environment']):
+                window, page, _ = self.page('umeko-plugins/file-tree/qml/Main.qml', remote)
+                header = page.findChild(QQuickItem, 'fileTreeRootHeader')
+                self.assertIsNotNone(header)
+                self.assertTrue(header.property('hoverEnabled'))
+                point = header.mapToScene(QPointF(header.width() / 2, header.height() / 2)).toPoint()
+                QTest.mouseMove(window, QPoint(point.x() - 1, point.y()))
+                QTest.mouseMove(window, point)
+                deadline = time.monotonic() + 3
+                tips = []
+                while time.monotonic() < deadline and not tips:
+                    self.app.processEvents()
+                    tips = [item for item in window.findChildren(QObject)
+                            if 'ToolTip' in item.metaObject().className() and item.property('visible')]
+                    time.sleep(0.02)
+                self.assertTrue(header.property('containsMouse'))
+                self.assertEqual([tip.property('text') for tip in tips], [expected])
+                QTest.mouseMove(window, QPoint(2, window.height() - 2))
+                for _ in range(5):
+                    self.app.processEvents()
 
     def test_version_control_menu_hides_reveal_for_remote_items_only(self):
         for remote in (None, LINUX):

@@ -134,9 +134,11 @@ class WorkspaceExecutor:
             return {'ok': False, 'error': str(error)}
         env_name, platform = remote['environment'], remote.get('platform', 'linux')
         max_bytes = max(1, min(int(max_bytes), MAX_PREVIEW_BYTES))
+        # A slow server uplink needs about 6 s per MiB (measured: a 12 MiB
+        # file took about 75 s); allow 10 s per MiB on top of a fixed minute.
         res = self._service().call('workspaceOp', {
             'name': env_name, 'op': 'readFile', 'cwd': remote['remotePath'], 'path': target, 'maxBytes': max_bytes,
-        }, timeout=60.0)
+        }, timeout=60.0 + 10.0 * (max_bytes // (1024 * 1024) + 1))
         if not res.get('ok'):
             return res
         raw = base64.b64decode(res.get('dataBase64', ''))

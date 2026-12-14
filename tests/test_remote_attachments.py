@@ -69,6 +69,7 @@ class FakeService:
 class FakeController(QObject):
     toast = Signal(str)
     attachmentsChanged = Signal()
+    widgetDocumentRequested = Signal(str, str, str, str)
 
     def __init__(self, directory, remote):
         super().__init__()
@@ -351,6 +352,68 @@ class PreviewSourceTests(Base):
         self.assertEqual((info['display'], info['serverPath'], info['truncated']), ('dev-linux:' + server, server, True))
         self.assertIsNone(remote_previews.lookup(str(self.folder / 'local.txt')))
 
+    def test_preview_size_follows_what_the_preview_pane_reads(self):
+        from app.document_preview import READ_LIMIT
+        for name in ('big-15mib.log', 'main.py', 'table.csv', 'notes.txt'):
+            self.assertEqual(remote_previews.preview_limit(name), READ_LIMIT, name)
+        for name in ('README.md', 'page.html', 'icon.svg', 'large-12mib.pdf', 'sheet.xlsx', 'photo.png', 'data.bin'):
+            self.assertEqual(remote_previews.preview_limit(name), 10 * 1024 * 1024, name)
+        self.assertEqual([remote_previews.size_text(value) for value in (262144, 10 << 20, 1536 * 1024, 100)],
+                         ['256 KiB', '10 MiB', '1.5 MiB', '0.1 KiB'])
+
+
+class RemotePreviewTests(Base):
+    """File-tree preview of a server file: read by the host, outside the plugin call."""
+
+    def setUp(self):
+        super().setUp()
+        self.controller_ = self.controller()
+        self.controller_._desktop_plugins = SimpleNamespace(_session={'token': 't1'})
+        self.documents = []
+        self.controller_.widgetDocumentRequested.connect(lambda *values: self.documents.append(values))
+        self.service = remote_open.service(self.controller_)
+        self.addCleanup(self.service.close)
+
+    def reads(self):
+        return [call for call in self.controller_._remote_service.calls if call['op'] == 'readFile']
+
+    def test_large_log_preview_reads_only_what_the_pane_shows(self):
+        server = '/home/umeko-dev/proj/logs/big-15mib.log'
+        self.controller_._remote_service.files[server] = b'line\n' * (3 * 1024 * 1024)  # 15 MiB
+        self.service.preview(LINUX, server, 'file-tree', 't1')
+        self.assertTrue(wait_until(self.app, lambda: len(self.documents) == 1))
+        path, name, kind, plugin = self.documents[0]
+        self.assertEqual((name, kind, plugin), ('big-15mib.log', 'file', 'file-tree'))
+        self.assertEqual(Path(path).stat().st_size, 256 * 1024)
+        self.assertEqual([call['maxBytes'] for call in self.reads()], [256 * 1024])
+        self.assertGreaterEqual(self.reads()[0]['timeout'], 60.0)
+        info = remote_previews.lookup(path)
+        self.assertEqual((info['truncated'], info['shown'], info['display']), (True, '256 KiB', 'dev-linux:' + server))
+        self.assertIn(remote_open.READING_TEXT, self.controller_.toasts)
+
+    def test_whole_file_previews_may_wait_longer_than_one_minute(self):
+        server = '/home/umeko-dev/proj/docs/big.md'
+        self.controller_._remote_service.files[server] = b'# a\n' * (3 * 1024 * 1024)  # 12 MiB
+        self.service.preview(LINUX, server, 'file-tree', 't1')
+        self.assertTrue(wait_until(self.app, lambda: len(self.documents) == 1))
+        self.assertEqual([(call['maxBytes'], call['timeout']) for call in self.reads()], [(10 * 1024 * 1024, 60.0 + 10.0 * 11)])
+        self.assertEqual(remote_previews.lookup(self.documents[0][0])['shown'], '10 MiB')
+
+    def test_result_after_a_session_switch_or_a_failure_opens_nothing(self):
+        server = '/home/umeko-dev/proj/a.log'
+        self.controller_._remote_service.files[server] = b'abc'
+        gate = self.controller_._remote_service.gate
+        gate.clear()
+        self.service.preview(LINUX, server, 'file-tree', 't1')
+        self.controller_._desktop_plugins._session = {'token': 't2'}
+        gate.set()
+        self.assertTrue(wait_until(self.app, lambda: not self.service._jobs))
+        self.controller_._desktop_plugins._session = {'token': 't1'}
+        self.controller_._remote_service.fail['readFile'] = 'No such file'
+        self.service.preview(LINUX, server, 'file-tree', 't1')
+        self.assertTrue(wait_until(self.app, lambda: '无法下载服务器文件：No such file' in self.controller_.toasts))
+        self.assertEqual(self.documents, [])
+
 
 class _HostFake:
     """The attributes ``DesktopPlugins.host_event`` uses for these events."""
@@ -365,8 +428,8 @@ class _HostFake:
     def application(self, identifier):
         return False
 
-    def _open_remote(self, args):
-        return DesktopPlugins._open_remote(self, args)
+    def _open_remote(self, args, preview=''):
+        return DesktopPlugins._open_remote(self, args, preview=preview)
 
 
 class HostEventTests(Base):
@@ -391,6 +454,14 @@ class HostEventTests(Base):
         self.event('remote.open', relative='../../etc/passwd', mode='default')
         self.assertEqual(self.requests, [('/home/umeko-dev/proj/docs/a.docx', 'default'), ('/home/umeko-dev/proj/docs/a.docx', 'openWith')])
 
+    def test_remote_preview_event_runs_on_the_host_for_the_current_session_only(self):
+        previews = []
+        self.controller_._remote_open_service.preview = lambda remote, path, plugin, token: previews.append((path, plugin, token))
+        self.event('remote.preview', relative='logs/big-15mib.log', session={'token': 't'})
+        self.event('remote.preview', relative='logs/big-15mib.log', session={'token': 'other'})
+        self.event('remote.preview', relative='../outside.log', session={'token': 't'})
+        self.assertEqual(previews, [('/home/umeko-dev/proj/logs/big-15mib.log', 'file-tree', 't')])
+
     def test_remote_session_never_opens_or_reveals_the_local_mirror(self):
         target = str(self.mirror / 'src' / 'main.py')
         self.event('file.open', path=target)
@@ -410,7 +481,7 @@ class HostEventTests(Base):
                                  display='dev-linux:/home/umeko-dev/proj/a.txt', truncated=True, size=11 << 20)
         self.assertEqual(DesktopPlugins.remotePreview(self.fake, str(self.folder / 'cache.txt')),
                          {'display': 'dev-linux:/home/umeko-dev/proj/a.txt', 'serverPath': '/home/umeko-dev/proj/a.txt',
-                          'truncated': True, 'size': 11 << 20})
+                          'truncated': True, 'size': 11 << 20, 'shown': '0 KiB'})
         DesktopPlugins.openPreviewFile(self.fake, str(self.folder / 'cache.txt'))
         DesktopPlugins.openPreviewFile(self.fake, str(self.folder / 'plain.txt'))
         self.assertEqual(self.requests, [('/home/umeko-dev/proj/a.txt', 'default')])

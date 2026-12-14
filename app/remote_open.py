@@ -16,6 +16,7 @@ from .remote_requests import RemoteRequests
 
 COPY_NOTICE = '这是服务器文件的副本，在这里的修改不会写回服务器'
 DOWNLOADING_TEXT = '正在从服务器下载完整文件…'
+READING_TEXT = '正在读取服务器文件…'
 TOO_LARGE_TEXT = '文件超过 512 MiB，无法完整下载，未打开'
 FAILED_TEXT = '无法下载服务器文件：'
 OPEN_FAILED_TEXT = '无法打开，请检查文件关联'
@@ -27,7 +28,8 @@ class RemoteOpen(QObject):
         self.b = controller
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
-        self._jobs: dict[str, str] = {}
+        # request id -> 'default' / 'openWith', or ('preview', plugin id)
+        self._jobs: dict[str, object] = {}
 
     def open(self, remote: dict, server_path: str, mode: str = 'default') -> str:
         """Download ``server_path`` on a worker thread, then open the copy. Returns the request id."""
@@ -40,9 +42,39 @@ class RemoteOpen(QObject):
         self._jobs[request] = 'openWith' if mode == 'openWith' else 'default'
         return request
 
+    def preview(self, remote: dict, server_path: str, plugin: str, session_token: str) -> str:
+        """Copy the part of ``server_path`` the preview pane shows, then open it there.
+
+        Runs on a worker thread like :meth:`open`, so it is not bound to the
+        plugin operation timeout. Text, logs and code fetch only what the pane
+        reads of a local file (``remote_previews.preview_limit``). A newer
+        preview in the same session replaces an older one; a result that
+        arrives after the user switched sessions is dropped.
+        """
+        from . import remote_paths
+        from .remote_previews import preview_limit
+        executor = self.b._workspace_executor
+        snapshot = dict(remote)
+        limit = preview_limit(remote_paths.base_name(server_path))
+        self.b.toast.emit(READING_TEXT)
+        request = self._requests.submit('remote-preview', session_token,
+                                        lambda: executor.preview_server_file(snapshot, server_path, max_bytes=limit))
+        self._jobs[request] = ('preview', plugin)
+        return request
+
     def _finished(self, kind, request_id, session_key, result):
         mode = self._jobs.pop(request_id, None)
         if mode is None:
+            return
+        if isinstance(mode, tuple):
+            plugins = getattr(self.b, '_desktop_plugins', None)
+            if plugins is None or plugins._session.get('token', '') != session_key:
+                return  # the user moved to another session
+            if not result.get('ok'):
+                self.b.toast.emit(FAILED_TEXT + str(result.get('error') or '')[:240])
+                return
+            path = Path(result['localPath'])
+            self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', mode[1])
             return
         if not result.get('ok'):
             self.b.toast.emit(TOO_LARGE_TEXT if result.get('tooLarge') else FAILED_TEXT + str(result.get('error') or '')[:240])

@@ -186,7 +186,7 @@ Rectangle {
             Layout.fillWidth:true;implicitHeight:22*root.sdk.scale;color:root.c.surface
             VsIcon {x:3*root.sdk.scale;anchors.verticalCenter:parent.verticalCenter;name:root.workspaceOpen?"chevron-down":"chevron-right";size:16*root.sdk.scale;color:root.c.ink}
             Text {anchors.verticalCenter:parent.verticalCenter;x:22*root.sdk.scale;width:parent.width-x-8*root.sdk.scale;text:(root.rootName || root.sdk.session.workspace.split(/[\\/]/).pop() || Umeko.I18n.t("工作目录")).toUpperCase();elide:Text.ElideRight;color:root.c.ink;font.family:"Segoe UI";font.pixelSize:11*root.sdk.scale;font.weight:Font.DemiBold;textFormat:Text.PlainText}
-            MouseArea {anchors.fill:parent;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse;ToolTip.text:root.rootTooltip}
+            MouseArea {objectName:"fileTreeRootHeader";anchors.fill:parent;hoverEnabled:true;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse && !!root.rootTooltip;ToolTip.delay:600;ToolTip.text:root.rootTooltip}
         }
         Text {visible:!!root.error;Layout.fillWidth:true;Layout.margins:14;text:root.error;textFormat:Text.PlainText;color:root.c.danger;wrapMode:Text.Wrap;font.pixelSize:12*root.sdk.scale}
         ListView {

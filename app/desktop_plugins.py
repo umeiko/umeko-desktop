@@ -611,6 +611,9 @@ class DesktopPlugins(QObject):
         if kind=='remote.open':
             if 'workspace.read' in perms:self._open_remote(args)
             return
+        if kind=='remote.preview':
+            if 'workspace.read' in perms:self._open_remote(args,preview=identifier)
+            return
         if kind in ('files.copy','file.openWith'):
             if 'workspace.read' not in perms or not self._session.get('workspace'):return
             from . import plugin_file_actions
@@ -657,7 +660,7 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
-    def _open_remote(self,args):
+    def _open_remote(self,args,preview=''):
         remote=self._session.get('remoteWorkspace');relative=args.get('relative')
         if not remote or not isinstance(relative,str):return
         from . import remote_paths
@@ -665,13 +668,20 @@ class DesktopPlugins(QObject):
         try:server=remote_paths.resolve_in_workspace(remote['remotePath'],relative,remote.get('platform','linux'))
         except ValueError:return
         if not remote_paths.rel_path_under(remote['remotePath'],server):return
+        if preview:
+            # Read on the host, not inside the plugin call: a slow connection
+            # must not run into the 20 s plugin operation timeout.
+            target=args.get('session')
+            if isinstance(target,dict) and target.get('token')==self._session.get('token'):
+                remote_open(self.b).preview(remote,server,preview,self._session.get('token',''))
+            return
         remote_open(self.b).open(remote,server,'openWith' if args.get('mode')=='openWith' else 'default')
     @Slot(str,result='QVariantMap')
     def remotePreview(self,path):
         """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""
         from . import remote_previews
         info=remote_previews.lookup(path)
-        return {key:info[key] for key in ('display','serverPath','truncated','size')} if info else {}
+        return {key:info[key] for key in ('display','serverPath','truncated','size','shown')} if info else {}
     @Slot(str)
     def openPreviewFile(self,path):
         """Open the full file behind a preview: a remote copy downloads the whole server file first."""

@@ -248,8 +248,9 @@ class RemotePluginsBehaviorTests(unittest.TestCase):
 
         opened = plugin.handle('preview', {'path': 'README.md'})
         self.assertTrue(opened.get('opened'))
-        self.assertIn(('previewFile', 'README.md'), calls)
-        self.assertTrue(any(c[0] == 'emit' and c[1].get('event') == 'preview.file' and c[1]['arguments']['path'] == '/cache/README.md' for c in calls))
+        # The host reads the server file after the plugin call has returned.
+        self.assertNotIn(('previewFile', 'README.md'), calls)
+        self.assertTrue(any(c[0] == 'emit' and c[1].get('event') == 'remote.preview' and c[1]['arguments']['relative'] == 'README.md' for c in calls))
 
         copied = plugin.handle('copyPath', {'path': 'README.md'})
         self.assertEqual(copied['path'], '/home/dev/repo/README.md')
