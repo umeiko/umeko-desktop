@@ -202,10 +202,11 @@ printf '%s\\n' "$port" "$(cat "$root/listener.token")"
 `;
 }
 
-export async function downloadReleaseAsset(url, target, { signal, onData, request = updateRequest } = {}) {
+export async function downloadReleaseAsset(url, target, { signal, onData, onStart, request = updateRequest } = {}) {
   // Reuse Umeko's maintained proxy/TLS routing; never touch proxy services.
   const response = await request(url, { signal });
   if (response.statusCode !== 200) { response.resume(); throw new Error(`Release download failed (${response.statusCode})`); }
+  onStart?.(Number(response.headers?.["content-length"]) || 0);
   const digest = createHash("sha256"), chunks = [];
   for await (const chunk of response) { digest.update(chunk); chunks.push(chunk); onData?.(chunk.length); }
   // Authorized product hash; only download admission checks bytes once.
@@ -222,6 +223,9 @@ export async function downloadReleaseAsset(url, target, { signal, onData, reques
 // clear error instead of repeated per-hop timeouts.
 export const ASSET_DOWNLOAD_RETRY_DELAYS_MS = retryDelays.slice(0, 1);
 export const ASSET_STALL_TIMEOUT_MS = 60_000;
+// Progress reaches the connection state at most once per interval, the same
+// cadence as the updater's download progress (update-engine.mjs).
+export const ASSET_PROGRESS_INTERVAL_MS = 1_000;
 const assetDownloads = new Map();
 export async function remoteExecAsset(platform, arch, options = {}) {
   const asset = manifest.assets[`${platform}-${arch}`];
@@ -231,7 +235,16 @@ export async function remoteExecAsset(platform, arch, options = {}) {
   const cache = options.cacheDir || join(process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "Umeko", "remote-exec", manifest.version);
   const target = join(cache, asset.name);
   if (await exists(target)) return target;
-  if (!assetDownloads.has(target)) assetDownloads.set(target, (async () => {
+  // Every caller waiting on the same file sees its progress; the download
+  // itself runs once.
+  const joined = assetDownloads.get(target);
+  if (joined) {
+    if (options.onProgress) joined.listeners.add(options.onProgress);
+    try { return await joined.promise; }
+    finally { joined.listeners.delete(options.onProgress); }
+  }
+  const listeners = new Set(options.onProgress ? [options.onProgress] : []);
+  const promise = (async () => {
     await mkdir(cache, { recursive: true });
     const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
     const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
@@ -251,34 +264,56 @@ export async function remoteExecAsset(platform, arch, options = {}) {
         code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, stalled,
       });
     };
+    const progressMs = options.assetProgressIntervalMs ?? ASSET_PROGRESS_INTERVAL_MS;
+    let received = 0, total = 0, reportedAt = 0;
+    const report = force => {
+      const now = Date.now();
+      if (!force && now - reportedAt < progressMs) return;
+      reportedAt = now;
+      const progress = { asset: asset.name, cacheDir: cache, received, total };
+      for (const listener of listeners) { try { listener(progress); } catch {} }
+    };
+    const onStart = size => { received = 0; total = size; report(true); };
+    const onData = size => { received += size; restart(); report(false); };
+    // The failure text tells the user to place the file in the cache folder.
+    // A file placed there while a slow download is still running is used at
+    // once instead of after the download ends.
+    let placed = false;
+    const watch = setInterval(() => {
+      exists(target).then(found => { if (found && !placed) { placed = true; step.abort(abortError()); } }, () => {});
+    }, progressMs);
     restart();
     try {
       for (let attempt = 0; ; attempt++) {
         const temporary = `${target}.${randomBytes(6).toString("hex")}.download`;
         try {
-          await fetchAsset(url, { ...asset, temporary }, { signal: step.signal, onData: restart });
+          await fetchAsset(url, { ...asset, temporary }, { signal: step.signal, onData, onStart });
           await rename(temporary, target);
           return target;
         } catch (error) {
           // Never wait on cleanup before reporting: fs calls share libuv's
           // thread pool with DNS lookups that may still be pending.
           unlink(temporary).catch(() => {});
+          if (placed) return target;
           if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
           if (error.fatal || error.name === "AbortError" || options.signal?.aborted) throw error;
           if (attempt >= delays.length) throw Object.assign(failure(error), { attempts: attempt + 1 });
         }
         try { await (options.reconnectSleep ?? sleep)(delays[attempt], step.signal); }
         catch (error) {
+          if (placed) return target;
           if (stalled) throw Object.assign(failure(error), { attempts: attempt + 1 });
           throw error;
         }
       }
     } finally {
       clearTimeout(timer);
+      clearInterval(watch);
       options.signal?.removeEventListener("abort", cancel);
     }
-  })().finally(() => assetDownloads.delete(target)));
-  return assetDownloads.get(target);
+  })().finally(() => assetDownloads.delete(target));
+  assetDownloads.set(target, { promise, listeners });
+  return promise;
 }
 
 export class RemoteRpcError extends Error {
@@ -580,7 +615,8 @@ export class RemoteConnection {
       info = { arch, root, binary, present: present === "true", staged: staged === "true" };
     }
     if (!info.present) {
-      const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal });
+      const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
+        onProgress: download => this._state(this.state, { ...(this.outageStartedAt === undefined ? {} : this._outageDetails()), download }) });
       const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
       // First deployment can take minutes over a jump host. This is a single
       // scoped transfer, not a background retry or a server-wide operation.

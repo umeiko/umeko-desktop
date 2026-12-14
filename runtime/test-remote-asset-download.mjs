@@ -252,3 +252,112 @@ test("an unreachable host ends within the idle limit through the connection's er
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("download progress names the asset, cache folder, bytes received and total", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const progress = [];
+  try {
+    await remoteExecAsset("linux", "x64", {
+      assetsDir, cacheDir, assetProgressIntervalMs: 0, onProgress: row => progress.push(row),
+      downloadAsset: async (_url, target, { onStart, onData }) => {
+        onStart(3072);
+        for (let i = 0; i < 3; i++) onData(1024);
+        await writeFile(target.temporary, "payload");
+      },
+    });
+    assert.deepEqual(progress.map(row => row.received), [0, 1024, 2048, 3072]);
+    assert.deepEqual(progress[3], { asset: linuxAsset.name, cacheDir, received: 3072, total: 3072 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("progress reaches the state at most once per interval", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const progress = [];
+  try {
+    await remoteExecAsset("linux", "x64", {
+      assetsDir, cacheDir, assetProgressIntervalMs: 60_000, onProgress: row => progress.push(row.received),
+      downloadAsset: async (_url, target, { onStart, onData }) => {
+        onStart(0);
+        for (let i = 0; i < 50; i++) onData(10);
+        await writeFile(target.temporary, "payload");
+      },
+    });
+    assert.deepEqual(progress, [0]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a file placed in the cache folder during a slow download is used at once", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const started = Date.now();
+  let aborted = false;
+  try {
+    const pending = remoteExecAsset("linux", "x64", {
+      assetsDir, cacheDir, assetProgressIntervalMs: 50,
+      downloadAsset: (_url, _target, { signal, onData }) => new Promise((_resolve, reject) => {
+        const timer = setInterval(() => onData(1), 20);
+        signal.addEventListener("abort", () => { aborted = true; clearInterval(timer); reject(signal.reason); }, { once: true });
+      }),
+    });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await writeFile(join(cacheDir, linuxAsset.name), "placed by hand");
+    const path = await pending;
+    assert.equal(path, join(cacheDir, linuxAsset.name));
+    assert.equal(await readFile(path, "utf8"), "placed by hand");
+    assert.ok(aborted, "the running download was stopped");
+    assert.ok(Date.now() - started < 1_500);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a second caller of the same download receives its progress too", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const first = [], second = [];
+  let release;
+  try {
+    const download = async (_url, target, { onStart, onData }) => {
+      onStart(2);
+      await new Promise(resolve => { release = resolve; });
+      onData(2);
+      await writeFile(target.temporary, "shared");
+    };
+    const a = remoteExecAsset("linux", "x64", { assetsDir, cacheDir, assetProgressIntervalMs: 0, downloadAsset: download, onProgress: row => first.push(row.received) });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const b = remoteExecAsset("linux", "x64", { assetsDir, cacheDir, assetProgressIntervalMs: 0, downloadAsset: download, onProgress: row => second.push(row.received) });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+    assert.equal(await a, await b);
+    assert.deepEqual(first, [0, 2]);
+    assert.deepEqual(second, [2]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the connection state carries download progress while connecting", async () => {
+  const { root, assetsDir, cacheDir } = await folders();
+  const states = [];
+  const connection = new RemoteConnection({ host: "linux-alias", platform: "linux" }, {
+    sshCommand: process.execPath, assetsDir, cacheDir, assetProgressIntervalMs: 0, assetStallTimeoutMs: 300,
+    downloadAsset: async (_url, _target, { onStart, onData }) => { onStart(4096); onData(1024); throw Object.assign(new Error("boom"), { fatal: true }); },
+    onState: (state, detail) => states.push({ state, ...detail }),
+  });
+  connection._selectSsh = async () => {};
+  connection._ssh = async () => ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false"].join("\n");
+  try {
+    await connection.ready().then(() => null, failure => failure);
+    const downloads = states.filter(row => row.download);
+    assert.ok(downloads.length >= 2);
+    assert.ok(downloads.every(row => row.state === "connecting"));
+    assert.deepEqual(downloads.at(-1).download, { asset: linuxAsset.name, cacheDir, received: 1024, total: 4096 });
+    assert.equal(states.at(-1).state, "error");
+    assert.equal(states.at(-1).download, undefined);
+  } finally {
+    connection.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

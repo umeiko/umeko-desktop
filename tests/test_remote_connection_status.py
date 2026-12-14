@@ -6,8 +6,8 @@ import re
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtQml import QJSEngine
+from PySide6.QtCore import QCoreApplication, QObject, Property, QUrl
+from PySide6.QtQml import QJSEngine, QQmlComponent, QQmlEngine
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -17,6 +17,26 @@ def load(engine, name):
     source = (ROOT / 'app/qml' / name).read_text(encoding='utf-8').replace('.pragma library', '')
     result = engine.evaluate(source, name)
     assert not result.isError(), result.toString()
+
+
+class LanguageBackend(QObject):
+    @Property(str, constant=True)
+    def language(self): return 'en'
+
+
+def translate(text):
+    engine = QQmlEngine()
+    backend = LanguageBackend()
+    engine.rootContext().setContextProperty('backend', backend)
+    component = QQmlComponent(engine)
+    component.setData(('import QtQuick\nimport "%s"\nQtObject { property string out: I18n.t(%s) }'
+                       % (QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString(), json.dumps(text))).encode('utf-8'),
+                      QUrl.fromLocalFile(str(ROOT / 'tests/translate.qml')))
+    item = component.create()
+    assert item is not None, component.errorString()
+    value = item.property('out')
+    del item, component, engine, backend
+    return value
 
 
 class RemoteConnectionStatusTests(unittest.TestCase):
@@ -60,6 +80,32 @@ class RemoteConnectionStatusTests(unittest.TestCase):
             with self.subTest(key=key):
                 value = self.engine.evaluate(f'strings[{json.dumps(key)}]')
                 self.assertTrue(value.isString(), key)
+
+    def test_download_shows_progress_and_the_cache_folder(self):
+        row = {'state': 'connecting', 'download': {'asset': 'codex-exec-server-x86_64-unknown-linux-musl.tar.gz',
+                                                   'cacheDir': 'C:\\cache\\rust-v0.172.0', 'received': 4520355, 'total': 30198989}}
+        status = self.describe(row)
+        self.assertEqual((status['busy'], status['error'], status['text']), (True, False, '正在下载远程组件…'))
+        self.assertEqual(status['detail'], '已下载 4.3 MB / 28.8 MB')
+        self.assertEqual(status['hint'], '也可将 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 放到本机缓存目录 '
+                                         'C:\\cache\\rust-v0.172.0，放好后自动继续。')
+        self.assertEqual(self.describe({**row, 'download': {'asset': 'a.tar.gz', 'received': 0, 'total': 0}})['detail'], '已下载 0.0 MB')
+        self.assertEqual(self.describe({**row, 'state': 'reconnecting'})['text'], '正在下载远程组件…')
+        self.assertEqual(self.describe({'state': 'connected', 'download': row['download']})['text'], '')
+
+    def test_templated_status_texts_translate_to_english(self):
+        cases = {
+            '已下载 4.3 MB / 28.8 MB': 'Downloaded 4.3 MB / 28.8 MB',
+            '正在连接服务器：build-linux': 'Connecting to the server: build-linux',
+            '正在连接服务器：build-linux，已下载远程组件 2.1 MB / 28.8 MB':
+                'Connecting to the server: build-linux. Downloaded the remote component: 2.1 MB / 28.8 MB',
+            '也可将 a.tar.gz 放到本机缓存目录 C:\\cache\\v1，放好后自动继续。':
+                'You can also place a.tar.gz in the local cache folder C:\\cache\\v1; connecting continues once it is there.',
+            '正在下载远程组件…': 'Downloading the remote component…',
+        }
+        for source, english in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(translate(source), english)
 
     def test_picker_uses_the_status_texts(self):
         picker = (ROOT / 'app/qml/WorkspacePicker.qml').read_text(encoding='utf-8')

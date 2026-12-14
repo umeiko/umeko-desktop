@@ -1412,7 +1412,7 @@ Popup {
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: root.isReconnecting ? I18n.t(root.connectionStatus.text)
+                                    text: root.isReconnecting ? [root.connectionStatus.text, root.connectionStatus.detail, root.connectionStatus.hint].filter(Boolean).map(line => I18n.t(line)).join("\n")
                                         : root.browserLoading ? I18n.t("正在加载…")
                                         : root.browserError ? I18n.t(root.browserError)
                                         : root.connectionErrorText ? I18n.t(root.connectionErrorText)

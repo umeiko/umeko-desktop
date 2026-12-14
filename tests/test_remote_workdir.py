@@ -529,6 +529,19 @@ ApplicationWindow {
         self.assertTrue(picker.property('isReconnecting'))
         self.assertEqual(label.property('text'), '正在连接并准备远程组件…')
 
+        # While the component downloads, the list shows how much has arrived
+        # and where a file placed by hand is picked up.
+        backend._envs[0]['download'] = {'asset': 'codex-exec-server-x86_64-unknown-linux-musl.tar.gz', 'cacheDir': 'C:/cache',
+                                         'received': 4520355, 'total': 30198989}
+        backend.remoteEnvironmentsChanged.emit()
+        QTest.qWait(30)
+        self.assertTrue(picker.property('isReconnecting'))
+        self.assertEqual(label.property('text'), '正在下载远程组件…')
+        self.assertEqual(picker.findChild(QObject, 'remoteBrowserStatusText').property('text'),
+                         '正在下载远程组件…\n已下载 4.3 MB / 28.8 MB\n'
+                         '也可将 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 放到本机缓存目录 C:/cache，放好后自动继续。')
+        del backend._envs[0]['download']
+
         # A failure stops the busy state and shows the connection message.
         failure = '下载远程组件 codex-exec-server-x86_64-unknown-linux-musl.tar.gz 失败：下载连接超时。可将该文件放到本机缓存目录 C:/cache 后重新连接。'
         backend._envs[0].update(state='error', message=failure)

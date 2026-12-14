@@ -42,6 +42,23 @@ class FakeExecutor:
         return self.result
 
 
+class SequenceExecutor:
+    def __init__(self, results):
+        self.results, self.calls = list(results), []
+
+    def execute(self, session, operation, args):
+        self.calls.append(operation)
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
+
+
+class FakeEnvironments:
+    def __init__(self, row):
+        self.row = row
+
+    def rows(self):
+        return [self.row]
+
+
 class FakeController(QObject):
     toast = Signal(str)
 
@@ -84,8 +101,58 @@ class FolderCheckTests(unittest.TestCase):
                          ['服务器上的目录不存在：devbox.example:/srv/app'])
 
     def test_waiting_for_the_connection_says_it_reconnects_without_an_action(self):
-        self.assertEqual(self.run_check({'ok': False, 'error': 'Remote request timed out'}),
-                         ['服务器暂未连接，正在自动重连'])
+        with patch.object(remote_projects, 'CHECK_DEADLINE_S', 0):
+            self.assertEqual(self.run_check({'ok': False, 'error': 'Remote request timed out'}),
+                             ['服务器暂未连接，正在自动重连'])
+
+    def test_a_timed_out_check_is_asked_again_until_the_server_answers(self):
+        # The first connection uploads the remote executor and can outlast one
+        # stat call; the answer that follows is the one shown.
+        executor = SequenceExecutor([{'ok': False, 'error': 'Remote request timed out'}, {'ok': True, 'exists': False}])
+        controller = FakeController(executor)
+        with patch.object(remote_projects, 'RETRY_PAUSE_S', 0):
+            remote_projects.check_folder(controller, REMOTE)
+            self.assertTrue(wait_until(lambda: not controller._remote_folder_check._latest))
+        self.assertEqual(len(executor.calls), 2)
+        self.assertEqual(controller.toasts, ['服务器上的目录不存在：devbox.example:/srv/app'])
+
+    def test_connecting_status_shows_at_once_and_follows_the_download(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': False}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connecting'})
+        remote_projects.check_folder(controller, REMOTE)
+        checker = controller._remote_folder_check
+        self.assertEqual(controller.toasts, ['正在连接服务器：devbox.example'])
+        self.assertTrue(checker._status.isActive())
+        self.assertLess(checker._status.interval(), 4200, 'the status must be repeated before the toast clears')
+        controller._remote_environments.row['download'] = {'asset': 'codex-exec-server.tar.gz', 'received': 2202009, 'total': 30198989}
+        checker._show_status()
+        self.assertEqual(controller.toasts[-1], '正在连接服务器：devbox.example，已下载远程组件 2.1 MB / 28.8 MB')
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+        self.assertEqual(controller.toasts[-1], '服务器上的目录不存在：devbox.example:/srv/app')
+        self.assertFalse(checker._status.isActive())
+
+    def test_connecting_status_stops_when_another_project_opens(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': False}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'reconnecting'})
+        remote_projects.check_folder(controller, REMOTE)
+        checker = controller._remote_folder_check
+        self.assertEqual(controller.toasts, ['服务器暂未连接，正在自动重连'])
+        controller.store.data['activeProject'] = 'local1'
+        checker._show_status()
+        self.assertFalse(checker._status.isActive())
+        self.assertEqual(len(controller.toasts), 1)
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+
+    def test_a_connected_server_shows_no_connecting_status(self):
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connected'})
+        remote_projects.check_folder(controller, REMOTE)
+        self.assertTrue(wait_until(lambda: not controller._remote_folder_check._latest))
+        self.assertEqual(controller.toasts, [])
 
     def test_a_connection_error_is_shown(self):
         self.assertEqual(self.run_check({'ok': False, 'error': 'Permission denied (publickey)'}),

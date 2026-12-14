@@ -139,3 +139,18 @@ test("invalid input and connection setup errors still return ordinary error resu
   assert.match((await environments.test({ name: "missing" })).error, /Unknown remote environment/);
   environments.dispose();
 });
+
+test("download progress reaches the desktop state event and is gone once connected", async context => {
+  const download = { asset: "codex-exec-server.tar.gz", cacheDir: "/cache", received: 1024, total: 4096 };
+  context.mock.method(RemoteConnection.prototype, "waitForReady", async function () {
+    this.options.onState("connecting", { download });
+    this.options.onState("connected", {});
+    return { cwd: "file:///work" };
+  });
+  const events = [], environments = registry(events);
+  try {
+    await environments.test({ name: settings.name });
+    assert.deepEqual(events[0], { type: "remote_environment_state", ...settings, state: "connecting", download });
+    assert.equal(events.at(-1).download, undefined);
+  } finally { environments.dispose(); }
+});

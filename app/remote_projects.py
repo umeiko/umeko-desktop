@@ -7,10 +7,20 @@ in a worker thread and its result returns through a queued Qt signal.
 from __future__ import annotations
 
 import threading
+import time
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 STAT_TIMEOUT_ERROR = 'Remote request timed out'
+# A first connection uploads and starts the remote executor before the stat can
+# run (measured 30-50 s for a 78 MB executor), longer than one workspaceOp call
+# waits (WorkspaceExecutor: 30 s). A timed-out stat is asked again until the
+# transport's own outage limit (remote-transport.mjs outageTimeoutMs, 10 min).
+CHECK_DEADLINE_S = 10 * 60
+# The toast clears after 4.2 s (Main.qml toastTimer); repeating the connecting
+# status sooner keeps it on screen until the check has an answer.
+STATUS_REPEAT_MS = 3000
+RETRY_PAUSE_S = 1.0
 
 
 def is_remote_project(project) -> bool:
@@ -35,6 +45,10 @@ class RemoteFolderCheck(QObject):
         self._controller = controller
         self._serial = 0
         self._latest: dict[str, int] = {}
+        self._waiting = None  # (project_id, serial, environment, host) while not connected
+        self._status = QTimer(self)
+        self._status.setInterval(STATUS_REPEAT_MS)
+        self._status.timeout.connect(self._show_status)
         self._finished.connect(self._apply)
 
     def start(self, project) -> int:
@@ -51,17 +65,48 @@ class RemoteFolderCheck(QObject):
         self._latest[project_id] = serial
         session = {'remoteWorkspace': remote, 'workspace': project['path']}
 
+        deadline = time.monotonic() + CHECK_DEADLINE_S
+
         def run():
-            try:
-                result = executor.execute(session, 'workspace.stat', {'path': '.'})
-            except Exception as error:  # a failed call is reported, never raised in the worker
-                result = {'ok': False, 'error': str(error)}
+            while True:
+                try:
+                    result = executor.execute(session, 'workspace.stat', {'path': '.'})
+                except Exception as error:  # a failed call is reported, never raised in the worker
+                    result = {'ok': False, 'error': str(error)}
+                timed_out = not result.get('ok') and str(result.get('error') or '').strip() == STAT_TIMEOUT_ERROR
+                if not timed_out or time.monotonic() >= deadline or self._latest.get(project_id) != serial:
+                    break
+                time.sleep(RETRY_PAUSE_S)
             self._finished.emit(serial, project_id, {'remote': remote, 'result': result})
 
         threading.Thread(target=run, daemon=True, name='umeko-remote-folder-check').start()
+        state = connection_state(controller, remote.get('environment', '')).get('state')
+        if state and state != 'connected':
+            # Opening the project does not wait; say right away that the
+            # server is being connected, before the check has an answer.
+            self._waiting = (project_id, serial, remote.get('environment', ''), remote.get('host') or remote.get('environment', ''))
+            self._show_status()
+            self._status.start()
         return serial
 
+    def _show_status(self):
+        waiting = self._waiting
+        controller = self._controller
+        if (not waiting or self._latest.get(waiting[0]) != waiting[1]
+                or controller.store.data.get('activeProject') != waiting[0]):
+            self._stop_status()
+            return
+        message = connecting_message(waiting[3], connection_state(controller, waiting[2]))
+        if message:
+            controller.toast.emit(message)
+
+    def _stop_status(self):
+        self._waiting = None
+        self._status.stop()
+
     def _apply(self, serial, project_id, payload):
+        if self._waiting and self._waiting[:2] == (project_id, serial):
+            self._stop_status()
         if self._latest.get(project_id) != serial:
             return
         self._latest.pop(project_id, None)
@@ -73,6 +118,29 @@ class RemoteFolderCheck(QObject):
         message = folder_check_message(payload.get('remote') or {}, payload.get('result') or {})
         if message:
             controller.toast.emit(message)
+
+
+def connection_state(controller, environment: str) -> dict:
+    registry = getattr(controller, '_remote_environments', None)
+    if registry is None or not environment:
+        return {}
+    return next((row for row in registry.rows() if row.get('name') == environment), {})
+
+
+def connecting_message(host: str, row: dict) -> str:
+    """Status shown while an opened remote project waits for its server."""
+    state = row.get('state')
+    if state == 'connected':
+        return ''
+    if state == 'reconnecting':
+        return '服务器暂未连接，正在自动重连'
+    download = row.get('download') if state == 'connecting' else None
+    if isinstance(download, dict) and download.get('asset'):
+        received = f"{max(0, int(download.get('received') or 0)) / 1048576:.1f} MB"
+        total = int(download.get('total') or 0)
+        progress = received + (f" / {total / 1048576:.1f} MB" if total > 0 else '')
+        return f'正在连接服务器：{host}，已下载远程组件 {progress}'
+    return f'正在连接服务器：{host}'
 
 
 def folder_check_message(remote: dict, result: dict) -> str:
