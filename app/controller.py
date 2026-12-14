@@ -83,6 +83,7 @@ GREETINGS = (
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
     changed = Signal()
+    availableFontsChanged = Signal()
     workspaceChanged = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
@@ -409,6 +410,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.root = root
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
+        self._imported_fonts = []
+        if isinstance(QGuiApplication.instance(), QGuiApplication):
+            from .interface_fonts import restore_fonts
+            self._imported_fonts = restore_fonts(self.store.directory)
         self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
         self.store.external_change = self._settings_changed_externally
@@ -2817,15 +2822,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             app.setFont(font)
         self.changed.emit()
 
-    @Property('QVariantList', notify=changed)
+    @Slot(QUrl, result=bool)
+    def loadInterfaceFont(self, url):
+        from .interface_fonts import import_font
+        try:
+            names = import_font(self.store.directory, url)
+        except (OSError, ValueError) as error:
+            self.toast.emit(str(error) if isinstance(error, ValueError) else '无法读取或保存字体文件')
+            return False
+        self._imported_fonts = list(dict.fromkeys(names + self._imported_fonts))
+        self.availableFontsChanged.emit()
+        self.setFontFamily(names[0])
+        return True
+
+    @Property(str, constant=True)
+    def systemFontFamily(self):
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return ""
+        return "Microsoft YaHei UI" if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont).family()
+
+    @Property('QVariantList', notify=availableFontsChanged)
     def availableFonts(self):
         if not isinstance(QGuiApplication.instance(), QGuiApplication):
             return ["系统默认"]
-        from PySide6.QtGui import QFontDatabase
-        installed = set(QFontDatabase.families())
-        curated = ["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "WenQuanYi Micro Hei",
-                   "WenQuanYi Zen Hei", "PingFang SC", "SimSun", "sans-serif", "serif"]
-        return ["系统默认"] + [f for f in curated if f in installed or f in ("sans-serif", "serif")]
+        installed = sorted(QFontDatabase.families(), key=str.casefold)
+        return list(dict.fromkeys(["系统默认", *self._imported_fonts, "sans-serif", "serif", *installed]))
 
     @Property('QVariantList', notify=changed)
     def customThemes(self):

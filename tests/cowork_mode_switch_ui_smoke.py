@@ -78,6 +78,25 @@ def run(output):
                 assert not description.property("truncated")
                 assert description.property("paintedWidth") <= description.width() + 1
 
+        def check_hover_corners(role):
+            card = item("coworkCard_" + role)
+            bounds = card.mapRectToScene(card.boundingRect())
+            QTest.mouseMove(window, QPoint(10, 120))
+            QTest.qWait(200)
+            idle = window.grabWindow()
+            QTest.mouseMove(window, bounds.center().toPoint())
+            QTest.qWait(200)
+            assert card.property("cardHovered")
+            hovered = window.grabWindow()
+            assert bounds == card.mapRectToScene(card.boundingRect())
+            scale = hovered.width() / window.width()
+            # A rectangular highlight used to spill into both transparent corners.
+            for x in (bounds.left() + 1, bounds.right() - 2):
+                pt = QPoint(round(x * scale), round((bounds.top() + 1) * scale))
+                assert hovered.pixelColor(pt) == idle.pixelColor(pt), (role, pt)
+            hovered.save(str(output / f"hover-{role}.png"))
+            QTest.mouseMove(window, QPoint(10, 120))
+
         def incoming(text, mark, wrapped):
             wait(lambda: label.property("text") == text and badge.isVisible(), text)
             assert button.property("text") == text and button.property("hint").endswith(mark)
@@ -109,8 +128,13 @@ def run(output):
             assert not badge.isVisible() and button.property("hint") == "返回 Umeko"
             assert glyph.property("source").fileName() == "umeko-mode.svg"
             assert item("newChatButton").property("text") == "工作台"
+            assert item("newChatButton").property("glyph") == "cowork-workspace"
             capture("238-zh-return-umeko.png")
             home = item("coworkHome")
+            check_hover_corners("ocr")
+            backend.setTheme("dark")
+            check_hover_corners("study")
+            backend.setTheme("white")
             window.resize(1150, 800)
             check_cards()
             assert item("coworkCard_office").width() < 270
@@ -129,6 +153,7 @@ def run(output):
             assert study_view.cowork
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
+            assert item("newChatButton").property("glyph") == "plus"
             width(200)
             incoming("协同办公", "实验版", wrapped=False)
             assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
