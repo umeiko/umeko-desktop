@@ -147,6 +147,69 @@ class FolderCheckTests(unittest.TestCase):
         gate.set()
         self.assertTrue(wait_until(lambda: not checker._latest))
 
+    def polling(self, controller, executor):
+        """Starts a check whose stat keeps timing out, as against an offline server."""
+        remote_projects.check_folder(controller, REMOTE)
+        self.assertTrue(wait_until(lambda: len(executor.calls) >= 3))
+        return controller._remote_folder_check
+
+    def assert_polling_ends(self, executor):
+        def settled():
+            calls = len(executor.calls)
+            time.sleep(0.1)
+            return len(executor.calls) == calls
+        self.assertTrue(wait_until(settled, timeout=2.0), 'the stat loop kept asking the server')
+
+    def test_polling_an_offline_server_stops_when_another_project_opens(self):
+        executor = SequenceExecutor([{'ok': False, 'error': 'Remote request timed out'}])
+        controller = FakeController(executor)
+        with patch.object(remote_projects, 'RETRY_PAUSE_S', 0.01):
+            checker = self.polling(controller, executor)
+            controller.store.data['activeProject'] = 'local1'
+            self.assert_polling_ends(executor)
+        self.assertEqual(controller.toasts, [])
+
+    def test_close_stops_polling_and_the_connecting_status(self):
+        executor = SequenceExecutor([{'ok': False, 'error': 'Remote request timed out'}])
+        controller = FakeController(executor)
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'reconnecting'})
+        with patch.object(remote_projects, 'RETRY_PAUSE_S', 0.01):
+            checker = self.polling(controller, executor)
+            self.assertTrue(checker._status.isActive())
+            checker.close()
+            self.assertFalse(checker._status.isActive())
+            self.assert_polling_ends(executor)
+        for _ in range(20):
+            APP.processEvents()
+        self.assertEqual(controller.toasts, ['服务器暂未连接，正在自动重连'])
+
+    def test_application_quit_closes_the_check(self):
+        executor = SequenceExecutor([{'ok': False, 'error': 'Remote request timed out'}])
+        controller = FakeController(executor)
+        with patch.object(remote_projects, 'RETRY_PAUSE_S', 0.01):
+            checker = self.polling(controller, executor)
+            APP.aboutToQuit.emit()
+            self.assert_polling_ends(executor)
+
+    def test_repeating_the_connecting_status_does_not_replace_another_message(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connecting'})
+        checker = remote_projects.folder_check(controller)
+        controller.toast.emit('已复制')
+        remote_projects.check_folder(controller, REMOTE)
+        self.assertEqual(controller.toasts, ['已复制', '正在连接服务器：devbox.example'], 'opening the project answers at once')
+        controller.toasts.clear()
+        controller.toast.emit('已复制')
+        checker._show_status()
+        self.assertEqual(controller.toasts, ['已复制'])
+        # Once the other message has cleared (Main.qml toastTimer), the status returns.
+        with patch.object(remote_projects, 'TOAST_VISIBLE_S', 0):
+            checker._show_status()
+        self.assertEqual(controller.toasts[-1], '正在连接服务器：devbox.example')
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+
     def test_a_connected_server_shows_no_connecting_status(self):
         controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}))
         controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connected'})

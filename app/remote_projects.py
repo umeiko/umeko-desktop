@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 STAT_TIMEOUT_ERROR = 'Remote request timed out'
 # A first connection uploads and starts the remote executor before the stat can
@@ -20,6 +20,10 @@ CHECK_DEADLINE_S = 10 * 60
 # The toast clears after 4.2 s (Main.qml toastTimer); repeating the connecting
 # status sooner keeps it on screen until the check has an answer.
 STATUS_REPEAT_MS = 3000
+# How long another message stays on screen (Main.qml toastTimer: 4200 ms). The
+# repeated connecting status waits this long after another message so it does
+# not replace it.
+TOAST_VISIBLE_S = 4.2
 RETRY_PAUSE_S = 1.0
 
 
@@ -50,6 +54,30 @@ class RemoteFolderCheck(QObject):
         self._status.setInterval(STATUS_REPEAT_MS)
         self._status.timeout.connect(self._show_status)
         self._finished.connect(self._apply)
+        self._closed = False
+        self._emitting = False
+        self._other_toast_at = None
+        controller.toast.connect(self._saw_toast)
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.close)
+
+    def close(self):
+        """Stops every running check and the connecting status (app shutdown)."""
+        self._closed = True
+        self._latest.clear()
+        self._stop_status()
+
+    def _current(self, project_id, serial) -> bool:
+        # Read from the worker thread too: the loop ends as soon as the app
+        # closes, another check of the project starts, or another project is
+        # opened, instead of polling an offline server until the deadline.
+        return (not self._closed and self._latest.get(project_id) == serial
+                and self._controller.store.data.get('activeProject') == project_id)
+
+    def _saw_toast(self, message):
+        if not self._emitting:
+            self._other_toast_at = time.monotonic()
 
     def start(self, project) -> int:
         if not is_remote_project(project):
@@ -57,7 +85,7 @@ class RemoteFolderCheck(QObject):
         controller = self._controller
         remote = controller._remote_project_for_workspace(project['path'])
         executor = getattr(controller, '_workspace_executor', None)
-        if not remote or executor is None:
+        if self._closed or not remote or executor is None:
             return 0
         self._serial += 1
         serial = self._serial
@@ -74,7 +102,7 @@ class RemoteFolderCheck(QObject):
                 except Exception as error:  # a failed call is reported, never raised in the worker
                     result = {'ok': False, 'error': str(error)}
                 timed_out = not result.get('ok') and str(result.get('error') or '').strip() == STAT_TIMEOUT_ERROR
-                if not timed_out or time.monotonic() >= deadline or self._latest.get(project_id) != serial:
+                if not timed_out or time.monotonic() >= deadline or not self._current(project_id, serial):
                     break
                 time.sleep(RETRY_PAUSE_S)
             self._finished.emit(serial, project_id, {'remote': remote, 'result': result})
@@ -85,20 +113,29 @@ class RemoteFolderCheck(QObject):
             # Opening the project does not wait; say right away that the
             # server is being connected, before the check has an answer.
             self._waiting = (project_id, serial, remote.get('environment', ''), remote.get('host') or remote.get('environment', ''))
-            self._show_status()
+            self._show_status(first=True)
             self._status.start()
         return serial
 
-    def _show_status(self):
+    def _show_status(self, first=False):
         waiting = self._waiting
         controller = self._controller
         if (not waiting or self._latest.get(waiting[0]) != waiting[1]
                 or controller.store.data.get('activeProject') != waiting[0]):
             self._stop_status()
             return
+        # The first status answers the user's click on the project; a repeat
+        # leaves another message on screen until that message clears.
+        other = self._other_toast_at
+        if not first and other is not None and time.monotonic() - other < TOAST_VISIBLE_S:
+            return
         message = connecting_message(waiting[3], connection_state(controller, waiting[2]))
         if message:
-            controller.toast.emit(message)
+            self._emitting = True
+            try:
+                controller.toast.emit(message)
+            finally:
+                self._emitting = False
 
     def _stop_status(self):
         self._waiting = None
