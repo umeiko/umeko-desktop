@@ -578,6 +578,7 @@ class DocumentPreview(QObject):
             if refresh:
                 self._retries = 0
                 self._shown_stamp = self._refresh_stamp
+                self._last_refresh = time.monotonic()  # space refreshes by when they are shown
                 self.refreshing.emit()
             self._text = result.get('text', '')
             self._blocks.load(result.pop('_blocks', []), result.pop('_source', []))

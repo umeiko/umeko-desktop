@@ -238,9 +238,11 @@ class DocumentPreviewTests(unittest.TestCase):
                 count += 1
                 path.write_text(f'持续写入 {count}\n', encoding='utf-8')
                 QTest.qWait(300)
-            self.assertTrue(reader._text.startswith('持续写入'), reader._text)
-            self.assertTrue(2 <= len(refreshes) <= 4, refreshes)
-            self.assertTrue(all(b - a > 0.9 for a, b in zip(refreshes, refreshes[1:])), refreshes)
+            during = list(refreshes)
+            # A read can land between the truncate and the write; the last write still shows.
+            self.assertTrue(shown(f'持续写入 {count}\n'), reader._text)
+            self.assertTrue(2 <= len(during) <= 4, during)
+            self.assertTrue(all(b - a > 0.9 for a, b in zip(during, during[1:])), during)
             # A closed preview stops following the file.
             reader.cancel()
             path.write_text('第七版\n', encoding='utf-8')
