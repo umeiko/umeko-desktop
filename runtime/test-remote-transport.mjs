@@ -545,7 +545,7 @@ async function stagedBootstrap({ stagedSize, remoteDigest, failInstallOnce = fal
   const listener = { port: 41000, token: "x".repeat(48) };
   const calls = { uploads: [], digests: 0, installs: 0 };
   let failInstall = failInstallOnce, size = stagedSize;
-  connection._ssh = async source => {
+  connection._ssh = async (source, options = {}) => {
     if (source.includes("uname -m") || source.includes("$arch=")) {
       const staged = size >= 0;
       return platform === "windows"
@@ -553,6 +553,7 @@ async function stagedBootstrap({ stagedSize, remoteDigest, failInstallOnce = fal
         : ["x64", root, binary, "false", String(staged), String(size)].join("\n");
     }
     if (source.includes("Get-FileHash") || source.includes("sha256sum")) { calls.digests++; return `${remoteDigest(payload)}\n`; }
+    if (options.inputFile) { calls.uploads.push("stream"); size = payload.length; return ""; }
     if (source.includes("Move-Item") || source.includes("tar -xzf")) {
       calls.installs++;
       if (failInstall) { failInstall = false; throw Object.assign(new Error("SSH command failed (exit 255)"), { transport: true }); }
@@ -570,17 +571,27 @@ async function stagedBootstrap({ stagedSize, remoteDigest, failInstallOnce = fal
 const sha = text => createHash("sha256").update(text).digest("hex");
 
 test("a retry after a failed install uses the complete staged upload instead of resuming onto it", async () => {
+  // SFTP with a per-connection staging name is used from a Windows client or to
+  // a Windows server (remote-transport.mjs _bootstrap: `sftp`). A Linux client
+  // uploading to a Linux server streams with `cat` to a new name each attempt,
+  // so it has no staging file to reuse and uploads again.
   for (const platform of ["windows", "linux"]) {
+    const sftp = process.platform === "win32" || platform === "windows";
     const run = await stagedBootstrap({ stagedSize: -1, remoteDigest: sha, failInstallOnce: true, platform });
     try {
-      // First attempt: fresh upload completes, then the install command fails.
+      // First attempt: the upload completes, then the install command fails.
       await assert.rejects(run.connection._bootstrap(), /exit 255/);
-      assert.deepEqual(run.calls.uploads, ["fresh"]);
-      // Retry: the staged file is complete and its digest matches, so no
-      // resume (which OpenSSH refuses for a same-size destination).
+      assert.deepEqual(run.calls.uploads, [sftp ? "fresh" : "stream"], platform);
       assert.deepEqual(await run.connection._bootstrap(), run.listener);
-      assert.deepEqual(run.calls.uploads, ["fresh"], platform);
-      assert.equal(run.calls.digests, 1);
+      if (sftp) {
+        // The staged file is complete and its digest matches: no resume
+        // (which OpenSSH refuses for a same-size destination), no new upload.
+        assert.deepEqual(run.calls.uploads, ["fresh"], platform);
+        assert.equal(run.calls.digests, 1);
+      } else {
+        assert.deepEqual(run.calls.uploads, ["stream", "stream"], platform);
+        assert.equal(run.calls.digests, 0);
+      }
       assert.equal(run.calls.installs, 2);
     } finally { await run.cleanup(); }
   }
