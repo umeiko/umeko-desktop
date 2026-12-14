@@ -409,6 +409,38 @@ class ProviderPluginTests(unittest.TestCase):
         self.assertEqual(received, expected)
         self.assertEqual(messages, original)
 
+    def test_local_stop_releases_only_the_requested_client_and_allows_reuse(self):
+        first, other = self.install(), self.install()
+        self.login(first)
+        self.login(other, username="second-user")
+        other_client = self.manager.clients[other]
+        session = self.manager._secrets(first).get("session")
+        self.assertEqual(self.manager.local_activity(first), "loaded")
+        with self.manager._lease(first) as active:
+            self.assertEqual(self.manager.local_activity(first), "running")
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first,))
+            self.manager.interrupt_local((first,))
+            self.assertTrue(active.context.cancelled.is_set())
+            self.assertEqual(self.manager.local_activity(first), "stopping")
+            with self.assertRaises(ProviderError), self.manager._lease(first):
+                self.fail("A stopping provider accepted a new request")
+        self.assertNotIn(first, self.manager.clients)
+        self.assertIs(self.manager.clients[other], other_client)
+        self.assertFalse(other_client.context.cancelled.is_set())
+        with self.manager._lease(first) as reused:
+            self.assertIsNot(reused, active)
+            self.assertFalse(reused.context.cancelled.is_set())
+        self.manager.pause_local((first,))
+        self.manager.close_paused_clients((first,))
+        self.assertTrue(reused.context.cancelled.is_set())
+        with self.assertRaises(ProviderError), self.manager._lease(first):
+            self.fail("A paused provider accepted a new request")
+        self.manager.resume_local((first,))
+        self.assertEqual(self.manager._secrets(first).get("session"), session)
+        with self.manager._lease(first) as reloaded:
+            self.assertIsNot(reloaded, reused)
+
     def test_instance_isolation_busy_guard_and_config_invalidation(self):
         first, second = self.install(), self.install()
         self.login(first)
