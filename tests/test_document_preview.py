@@ -250,6 +250,60 @@ class DocumentPreviewTests(unittest.TestCase):
             self.assertEqual(reader.state, {})
         reader.close()
 
+    def test_slow_parse_shows_while_writes_continue(self):
+        # A Markdown file that takes over a second to parse, written every 300 ms: each
+        # read finishes and shows before the next starts, instead of the next refresh
+        # cancelling it and nothing showing until the writes stop.
+        import app.document_preview as module
+        app = QCoreApplication.instance() or QCoreApplication([])
+        original = module.read_preview
+        def slow(path, kind='', cancelled=lambda: False):
+            end = time.monotonic() + 1.4
+            while time.monotonic() < end:
+                if cancelled():
+                    return {'path': path, 'busy': False}
+                time.sleep(0.02)
+            return original(path, kind, cancelled)
+        from PySide6.QtCore import QEventLoop, QTimer
+        def pump(ms):
+            # QTest.qWait keeps the GIL, which starves the reading thread; an event
+            # loop releases it, as the application's own loop does.
+            loop = QEventLoop()
+            QTimer.singleShot(ms, loop.quit)
+            loop.exec()
+        original(__file__, 'markdown')  # import the parser before timing anything
+        reader = DocumentPreview()
+        with tempfile.TemporaryDirectory() as directory, patch.object(module, 'read_preview', slow):
+            path = Path(directory) / 'notes.md'
+            path.write_text('# 第一版\n', encoding='utf-8')
+            reader.load(str(path), 'markdown')
+            for _ in range(300):
+                pump(10)
+                if not reader.state.get('busy') and reader._text:
+                    break
+            self.assertEqual(reader._text, '# 第一版\n')
+            refreshes = []
+            reader.refreshed.connect(lambda: refreshes.append((time.monotonic(), reader._text)))
+            pump(1100)
+            end = time.monotonic() + 5.0
+            count = 0
+            while time.monotonic() < end:
+                count += 1
+                path.write_text(f'# 持续写入 {count}\n', encoding='utf-8')
+                pump(300)
+            during = list(refreshes)
+            self.assertTrue(len(during) >= 2, during)
+            self.assertTrue(all(text.startswith('# 持续写入') for _, text in during), during)
+            self.assertTrue(all(b - a > 0.9 for (a, _), (b, _) in zip(during, during[1:])), during)
+            # After the writes stop the last version shows.
+            for _ in range(600):
+                pump(10)
+                if reader._text == f'# 持续写入 {count}\n':
+                    break
+            self.assertEqual(reader._text, f'# 持续写入 {count}\n')
+            reader.cancel()
+        reader.close()
+
     def test_reload_state_edges(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         reader = DocumentPreview()

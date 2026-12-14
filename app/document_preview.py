@@ -309,6 +309,7 @@ class DocumentPreview(QObject):
         self._static = None
         self._state, self._pending = {}, None
         self._generation, self._reading = 0, False
+        self._reading_generation, self._refresh_again = -1, False
         self._copy_serial = 0
         self._blocks = DocumentBlocks(self)
         self._text = ''
@@ -476,6 +477,13 @@ class DocumentPreview(QObject):
         stamp = _stamp(path)
         if stamp == self._shown_stamp:
             return  # already showing this version (e.g. a change reported while it was loading)
+        if self._reading and self._reading_generation == self._generation:
+            # Let the read in progress finish and show, then read again. Cancelling it
+            # would show nothing while a program keeps writing a file that takes over a
+            # second to parse.
+            self._refresh_again = True
+            return
+        self._refresh_again = False
         self._refresh_stamp = stamp
         self._last_refresh = time.monotonic()
         self._generation += 1
@@ -489,6 +497,7 @@ class DocumentPreview(QObject):
         self._reload.stop()
         self._missing.stop()
         self._change_since = None
+        self._refresh_again = False
         self._watch('')
         self._generation += 1
         self._copy_serial += 1
@@ -518,6 +527,7 @@ class DocumentPreview(QObject):
         self._change_since = None
         self._refresh_stamp = None
         self._refresh_generation = -1
+        self._refresh_again = False
         self._last_refresh = time.monotonic()
         self._retries = 0
         self._watch(path)
@@ -529,6 +539,7 @@ class DocumentPreview(QObject):
             return
         generation, path, kind = self._pending
         self._pending, self._reading = None, True
+        self._reading_generation = generation
         def read():
             try:
                 try:
@@ -592,6 +603,10 @@ class DocumentPreview(QObject):
             self.changed.emit()
             if refresh:
                 self.refreshed.emit()
+        if self._refresh_again and generation == self._generation and not self._reload.isActive():
+            # Changes arrived while this read ran: read again, a second after this one showed.
+            self._refresh_again = False
+            self._reload.start(int(max(0.0, self._last_refresh + 1.0 - time.monotonic()) * 1000))
         self._start()
 
     def close(self):
