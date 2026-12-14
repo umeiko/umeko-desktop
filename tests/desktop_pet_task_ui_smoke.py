@@ -413,7 +413,7 @@ try:
         main.hide()
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
         wait(lambda: main.isVisible(), 'The settings action did not restore the main window')
-        wait(lambda: backend.desktopPlugins.page.get('id') == 'global-agents', 'Global agents did not open')
+        wait(lambda: backend.desktopPlugins.page.get('id') == 'global-agents', 'Super Agents did not open')
         def settings_open():
             dialog = main.findChild(QObject, 'createGlobalAgentDialog')
             return dialog is not None and dialog.property('opened')

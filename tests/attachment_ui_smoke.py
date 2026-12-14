@@ -16,7 +16,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt, QMetaObject
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from app.storage import Store
-from app.message_attachments import attachment_prompt
+from app.message_attachments import attachment_prompt, terminal_attachment
 from app.transcripts import preview
 from main import create_application
 
@@ -48,6 +48,7 @@ def capture(name):
 
 try:
     backend.setTheme("yanami")
+    window.resize(1280, 800); QTest.qWait(200)
     file = store.directory / "Kimi Code.lnk"
     file.write_text("synthetic shortcut fixture; never executed")
     image = store.directory / "screenshot.png"
@@ -108,6 +109,25 @@ try:
     assert find("userAttachmentName_0_0").property("text") == long_name
     assert backend.displayMessages[0]["text"] == ""
     capture("59-attachment-only-narrow")
+    # A terminal is selectable context, never a file path or prose in the editor.
+    ref = terminal_attachment(dict(terminalId="terminal-ID-aabbccddeeff", name="PowerShell <&> " + "verylong"*10,
+                                   initialFolder="分析"*50))
+    prompt = find("promptInput")
+    prompt.setProperty("text", "keep this")
+    backend._view.attachments = [{**ref, "id":"terminal-fixture"}]
+    backend.attachmentsChanged.emit()
+    QTest.qWait(150)
+    chip, remove = find("terminalAttachment"), find("removeComposerAttachment")
+    assert chip.isVisible() and chip.width() <= prompt.width() + 20
+    assert remove.isVisible() and remove.x() + remove.width() <= chip.width()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, remove.mapToScene(remove.boundingRect().center()).toPoint())
+    QTest.qWait(100)
+    assert not backend.attachments and prompt.property("text") == "keep this"
+    backend._view.messages = [{"role":"user","text":attachment_prompt("inspect", [ref])}]
+    backend.chatChanged.emit(); backend.transcriptChanged.emit(); QTest.qWait(150)
+    assert find("userAttachmentName_0_0").property("text") == ref["name"] + " · " + ref["initialFolder"]
+    assert find("openUserAttachment_0_0").property("enabled") is False
+    assert find("userAttachment_0_0").width() <= find("messageBubble_0").width() - 28
     assert not warnings, "\n".join(warnings)
     print("ATTACHMENT_UI_OK: text-only image fallback, clean inline tags, selection/copy, native-history replay, attachment-only/long names, narrow window")
 finally:

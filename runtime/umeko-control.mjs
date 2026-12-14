@@ -7,6 +7,7 @@ import { prepareDocumentation } from './umeko-documents.mjs';
 import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
 
+export const SUPER_AGENT = 'super_agent';
 export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
 export const REMINDER = 'reminder';
@@ -19,7 +20,7 @@ export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
   topics:{'local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and cross-session replies when available. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],
@@ -85,6 +86,27 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       }
     },
     extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
+      const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
+      const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
+      pi.registerTool({
+        name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
+        description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
+          (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list.'
+            : ' create optionally takes name, instructions, model, character and a stable requestKey for retries. delete removes the specified agent: targetId only when requested by the user.'),
+        parameters: Type.Object({
+          action: Type.String({enum: globalCoordinator ? actions : [...actions, 'create', 'delete']}),
+          targetId: optionalText(80), text: optionalText(8000), requestId: optionalText(40), result: optionalText(8000),
+          status: Type.Optional(Type.String({enum:['progress', 'completed', 'failed', 'cancelled']})),
+          access: Type.Optional(Type.String({enum:['read','write'], description:'Optional Git worktree task mode. Omit for normal chat.'})),
+          model: optionalText(200), reasoningEffort: optionalText(64),
+          ...(globalCoordinator ? {} : {name:optionalText(60), instructions:optionalText(8000),
+            character:optionalText(80), requestKey:optionalText(80)}),
+        }, {additionalProperties:false}),
+        execute: async (_id, args, signal) => {
+          const result = await this.request(SUPER_AGENT, args, signal);
+          return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false};
+        },
+      });
       if (globalCoordinator) pi.registerTool({
         name: REPLY_TO_GROUPCHAT, label: '回复群聊', exposure: 'direct',
         description: 'Post one visible reply to the group chat during a tagged (from group chat) turn. Provide text, local attachments in items, or both. Attach files from your working directory or from the current group message. Images display inline. Address one recipient, default user, or use the listed member ID for a handoff. Never address everyone. Replies to the user end the chain. A teammate already invited to the same user message will not be woken again.',
@@ -97,7 +119,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           messageId: Type.Optional(Type.Integer({minimum: 1, description: 'data.sequence of an earlier delivery in the current turn'})),
         }),
         execute: async (_id, args, signal) => {
-          const result = await this.request('agent_bus.reply_to_groupchat', args, signal);
+          const result = await this.request('group_chat.reply', args, signal);
           return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
         },
       });
@@ -152,6 +174,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
+          if (operations.some(item => [SUPER_AGENT, 'group_chat.reply'].includes(item?.operation))) {
+            return {content:[{type:'text', text:'Call super_agent or reply_to_groupchat directly.'}], isError:true};
+          }
           const weakening = current?.enabled && operations.some(item => item?.operation === 'settings.setWindowsSandbox' &&
             (item.arguments?.enabled === false || (!current.allowNetwork && item.arguments?.allowNetwork === true)));
           if (weakening && !(await ctx?.ui?.confirm('Change Windows sandbox protection?', 'This change would allow future Agent commands to run with fewer restrictions.'))) {
@@ -216,10 +241,8 @@ export function coordinatorToolGate(event, {petAssistant = false, desktopReminde
   if (petAssistant && event.toolName === UMEKO_TOOL &&
       (['widgets.docs','widgets.call'].includes(event.input?.operation) && event.input?.arguments?.id === 'scheduled-tasks' ||
        event.input?.operation === 'widgets.result')) return;
-  if (event.toolName === UMEKO_TOOL && event.input?.operation === 'agent_bus.create')
-    return { block: true, reason: 'Only ordinary session Agents may create global subagents. Global subagents cannot create other global subagents.' };
-  if (event.toolName !== UMEKO_TOOL || !['agent_bus.overview','agent_bus.dispatch','agent_bus.requests','agent_bus.reply','agent_bus.connections','agent_bus.set_connection',
-    'agent_bus.set_model','help','models.list'].includes(event.input?.operation))
-    return { block: true, reason: 'Global coordinators use the opt-in agent_bus.* API; delegate workspace work to a bridged session.' };
+  if (event.toolName === SUPER_AGENT && ['list','chat','reply','requests','set_model'].includes(event.input?.action)) return;
+  if (event.toolName !== UMEKO_TOOL || !['help','models.list'].includes(event.input?.operation))
+    return { block: true, reason: 'Use super_agent to talk to other agents or ordinary sessions. Only ordinary sessions can create or delete Super Agents.' };
 }
 export function coordinatorExtension(pi, options = {}) { pi.on('tool_call', event => coordinatorToolGate(event, options)); }

@@ -13,7 +13,7 @@ sys.path.insert(0,str(ROOT))
 temp=tempfile.TemporaryDirectory(prefix='umeko-pet-ui-')
 os.environ.update(UMEKO_DATA_DIR=str(Path(temp.name)/'profile'),PI_CODING_AGENT_DIR=str(Path(temp.name)/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QMetaObject, Q_ARG
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QFontMetricsF
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QSystemTrayIcon
@@ -437,6 +437,23 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
+    # Identical rows fit the full text area but not the shortened first line.
+    # Expect the first to wrap, and the row after the explicit newline to fit.
+    speech_text = window.findChild(QObject, 'desktopPetSpeechText')
+    assert min(sound_toggle.width(), sound_toggle.height()) >= 24
+    pet.ui('configure', {'size': 96})
+    QTest.qWait(60)
+    metrics = QFontMetricsF(speech_text.property('font'))
+    row = 'W' * int((window.width() - 26) / metrics.horizontalAdvance('W'))
+    sample = row + '\n' + row
+    with patch.object(pet._voice, 'play', return_value=[0] * len(sample)):
+        pet.assistantSpeech.emit(sample)
+        wait(lambda: window.property('revealedCaption') == sample, 'Short reply did not render')
+        QTest.qWait(60)
+        assert speech_text.property('lineCount') == 3, 'Only the first line should wrap around the speaker'
+        assert speech_text.y() + speech_text.height() <= bubble.height() - 7
+        window.grabWindow().save(str(out / 'speech-wrap.png'))
+        pet.assistantSpeech.emit('')
     # Long multi-line assistant speech must render completely with zero ellipsis
     # truncation and expand window headroom upward without moving the pet, even
     # on headless runners without wide CJK fonts installed.
@@ -450,9 +467,10 @@ try:
         '把具体改动依次发给你！'
     )
     pet.assistantSpeech.emit(long_reply)
-    speech_text = window.findChild(QObject, 'desktopPetSpeechText')
+    initial_bubble_size = (bubble.width(), bubble.height())
     wait(lambda: window.property('revealedCaption') == long_reply, 'Long reply did not finish revealing')
     QTest.qWait(60)
+    assert (bubble.width(), bubble.height()) == initial_bubble_size, 'Typing resized the speech bubble'
     assert not speech_text.property('truncated'), 'Speech bubble truncated long text with ellipsis'
     assert speech_text.property('lineCount') > 4, f'Expected >4 wrapped lines, got {speech_text.property("lineCount")}'
     assert bubble.y() >= 4 and bubble.y() + bubble.height() <= window.height(), 'Long speech bubble clipped'

@@ -25,8 +25,7 @@ class GlobalAgentTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.b=Backend(self.temp.name);self.m=Manager(self.b);self.g=GlobalAgents(self.m);self.g.start()
         self.id=self.g.handle('create',{'name':'协调员'})['id'];self.source=self.g.ensure(self.id)
     def tearDown(self):self.g.close();self.temp.cleanup()
-    def dispatch(self):return self.g.execute('agent_bus.dispatch',{'targetId':self.g.identifier(self.b._view),'text':'检查测试'},self.source)
-    def enable(self):self.g.handle('setBridge',{'id':self.g.identifier(self.b._view),'agentId':self.id,'enabled':True})
+    def dispatch(self):return self.g.execute('chat',{'targetId':self.g.identifier(self.b._view),'text':'检查测试'},self.source)
 
     def test_group_file_uses_the_windows_https_handler(self):
         attachment = Path(self.temp.name) / '交付 包.zip'
@@ -87,18 +86,17 @@ class GlobalAgentTests(unittest.TestCase):
         self.assertNotIn(identifier, details['path'])
         self.assertEqual(row['worktree'], info)
 
-    def test_first_pi_prompt_keeps_the_draft_bridge_at_native_identity(self):
-        self.enable()
+    def test_first_pi_prompt_keeps_the_request_at_native_identity(self):
         caller = self.b._view
         caller.id = 'pending-' + caller.key
+        request = self.dispatch()['requestId']
         self.g.observe(caller, {'type':'subagents'})
         caller.id = 'native-session'
         self.g.observe(caller, {'type':'session'})
-        self.assertTrue(self.g.allowed(caller, 'agent:'+self.id))
-        self.assertNotIn('pending-'+caller.key, self.g.bridges)
+        self.assertEqual(self.g.requests[request]['target'], 'session:native-session')
 
     def test_task_tool_approval_is_answered_in_the_task_session(self):
-        task = SessionState(global_agent=self.id, bus_task='task',
+        task = SessionState(global_agent=self.id, agent_task_id='task',
                             approval={'id':'approval','method':'confirm'})
         self.g.member_sessions[self.id] = task
         with patch.object(self.b._pool, 'write') as write:
@@ -106,17 +104,15 @@ class GlobalAgentTests(unittest.TestCase):
         self.assertEqual(result, {'status':'answered'})
         write.assert_called_once_with(task, {'type':'ui_response','id':'approval','value':True})
     def create_request(self,key='first',**fields):
-        return self.g.execute('agent_bus.create',{'requestKey':key,**fields},self.b._view)
-    def creation_status(self,row,caller=None):
-        return self.g.execute('agent_bus.creation_status',{'requestId':row['requestId']},caller or self.b._view)
+        return self.g.execute('create',{'requestKey':key,**fields},self.b._view)
     def test_agent_stop_state_tracks_pending_dispatch_without_a_requests_tab(self):
-        self.enable();identifier=self.dispatch()['requestId']
+        identifier=self.dispatch()['requestId']
         self.assertNotIn('requests', self.g.snapshot())
         self.assertTrue(self.g.snapshot(self.id)['hasPendingDispatch'])
         self.g.finish(self.g.requests[identifier],'completed','真实完成结果')
         self.assertFalse(self.g.snapshot(self.id)['hasPendingDispatch'])
         self.assertEqual(self.g.requests[identifier]['result'],'真实完成结果')
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':identifier,'result':'重复'},self.b._view)
+        with self.assertRaises(ValueError):self.g.execute('reply',{'requestId':identifier,'result':'重复'},self.b._view)
     def test_each_global_agent_has_default_empty_persistent_skill_selection(self):
         self.assertEqual(self.g.snapshot()['agents'][0]['skills'],[])
         self.assertEqual(self.g.skill_config(self.source)['coordinatorSkills'],[])
@@ -176,172 +172,100 @@ class GlobalAgentTests(unittest.TestCase):
         self.assertEqual(self.g.agents[self.id], original)
         self.b.characterStyle = {'id':'komari'}
         self.assertEqual(self.g.snapshot(self.id)['agents'][0]['portrait'], 'komari.png')
-    def test_global_agents_cannot_create_even_when_user_allows_automatic_creation(self):
-        for automatic in (False,True):
-            self.g.handle('setAutomaticCreation',{'enabled':automatic})
-            self.assertTrue(self.g.overview(self.b._view)['creation']['canCreate'])
-            self.assertEqual(self.g.overview(self.b._view)['creation']['automaticAllowed'],automatic)
-            discovery=self.g.overview(self.source)['creation']
-            self.assertFalse(discovery['canCreate']);self.assertFalse(discovery['automaticAllowed'])
-            before=self.g.registry.read_bytes()
-            with patch('app.global_agents.secrets.choice') as choose:
-                for invoke in (lambda:self.g.execute('agent_bus.create',{'requestKey':'recursive'},self.source),
-                               lambda:self.g.request_creation({'requestKey':'recursive'},self.source),
-                               lambda:self.g.request_creation({},self.source)):
-                    with self.assertRaisesRegex(ValueError,'禁止递归创建'):invoke()
-                choose.assert_not_called()
-            self.assertEqual(self.g.registry.read_bytes(),before)
-            self.assertEqual(len(self.g.agents),1);self.assertFalse(self.g.creation_requests)
-            self.m.openPage.assert_not_called();self.m.bridge.notify.assert_not_called()
-    def test_legacy_global_creation_request_cannot_be_confirmed_or_reused(self):
-        request=self.create_request()
-        row=self.g.creation_requests[request['requestId']]
-        row.update(source=self.g.identifier(self.source),sourceKey=self.source.key)
-        with self.assertRaisesRegex(ValueError,'仅普通会话'):
-            self.g.handle('confirmCreation',{'requestId':request['requestId']})
-        with self.assertRaisesRegex(ValueError,'禁止递归创建'):
-            self.g.request_creation({'requestKey':row['requestKey']},self.source)
-        self.assertEqual(len(self.g.agents),1)
-        self.assertEqual(self.g.handle('cancelCreation',{'requestId':request['requestId']})['status'],'cancelled')
-    def test_model_creation_requires_user_confirmation_and_randomizes_once(self):
-        with patch('app.global_agents.secrets.choice',return_value=self.b.characterPacks[2]) as choose:
-            result=self.create_request(name='helper',instructions='test')
-            self.assertEqual(result['status'],'awaiting_approval');self.assertEqual(result['character'],'kaju')
-            self.assertEqual(len(self.g.agents),1);self.assertFalse(self.g.allowed(self.b._view));self.m.openPage.assert_called_with('global-agents')
-            retry=self.create_request(name='changed',character='yanami')
-            self.assertEqual(result,retry);choose.assert_called_once()
-        draft=self.g.snapshot()['creationDraft'];self.assertEqual(draft['requestId'],result['requestId'])
-        created=self.g.handle('confirmCreation',{'requestId':result['requestId'],'name':'user-edited'})
-        self.assertEqual(created['status'],'created');self.assertEqual(created['character'],'kaju')
-        self.assertEqual(created['name'],'user-edited');self.assertEqual(len(self.g.agents),2)
-        self.assertEqual(self.g.handle('confirmCreation',{'requestId':result['requestId']}),created)
-        self.assertEqual(self.creation_status(result),created);self.assertEqual(self.create_request(),created)
-        notification=self.m.bridge.notify.call_args.args[1]
-        self.assertEqual(notification['session']['token'],self.b._view.key);self.assertFalse(notification['wake'])
-        self.assertTrue(created['sourceBridge']['enabled']);self.assertEqual(created['sourceBridge']['scope'],'pair')
-        self.assertTrue(self.g.allowed(self.b._view,created['targetId']));self.assertFalse(self.g.allowed(self.b._view,'agent:'+self.id));self.b._command_pi.assert_not_called()
-    def test_user_auto_creation_switch_is_persistent_and_cannot_be_changed_by_model(self):
-        self.assertFalse(self.g.allow_automatic_creation)
-        for method,args in [('setAutomaticCreation',{'enabled':True}),('confirmCreation',{'requestId':'forged'})]:
-            with self.assertRaises(ValueError):self.g.handle(method,args,agent=True)
-        with self.assertRaises(ValueError):self.create_request(enabled=True)
-        self.g.handle('setAutomaticCreation',{'enabled':True})
-        with patch('app.global_agents.secrets.choice',return_value=self.b.characterPacks[0]):
-            result=self.create_request()
-        self.assertEqual(result['status'],'created');self.assertEqual(result['character'],'yanami');self.assertEqual(result['name'],'yanami')
-        self.assertEqual(self.create_request(),result);self.assertEqual(len(self.g.agents),2);self.m.openPage.assert_not_called()
-        explicit=self.create_request('second',character='komari');self.assertEqual(explicit['character'],'komari')
-        self.g.save();loaded=GlobalAgents(self.m);loaded.start()
-        self.assertTrue(loaded.allow_automatic_creation);self.assertEqual(loaded.execute('agent_bus.creation_status',{'requestId':result['requestId']},self.b._view)['id'],result['id']);loaded.close()
-        self.g.handle('setAutomaticCreation',{'enabled':False});self.assertEqual(self.create_request('third')['status'],'awaiting_approval')
-    def test_creation_is_bound_to_native_caller_and_survives_draft_id_change(self):
-        source=self.b._view;source.title='original';result=self.create_request()
-        other=SessionState(workspace='/work/other');self.b._pool.touch(other);self.b._view=other
-        with self.assertRaises(ValueError):self.creation_status(result,other)
-        source.id='native-session';self.g.observe(source,{'type':'ready'})
-        self.g.handle('confirmCreation',{'requestId':result['requestId']})
-        self.assertEqual(self.creation_status(result,source)['status'],'created')
-        notification=self.m.bridge.notify.call_args.args[1]
-        self.assertEqual(notification['session']['token'],source.key);self.assertEqual(notification['session']['id'],source.id)
-        created=self.creation_status(result,source);self.assertTrue(self.g.allowed(source,created['targetId']));self.assertFalse(self.g.allowed(other,created['targetId']))
-        same_key_other=self.create_request();self.assertNotEqual(same_key_other['requestId'],result['requestId'])
-    def test_created_agent_has_scoped_return_bus_with_revocation_and_persistence(self):
-        proposal=self.create_request();created=self.g.handle('confirmCreation',{'requestId':proposal['requestId']})
-        child=self.g.ensure(created['id']);target=self.g.identifier(self.b._view)
-        self.assertTrue(self.g.execute('agent_bus.overview',{},child)['targets'][0]['canDispatch'])
-        dispatched=self.g.execute('agent_bus.dispatch',{'targetId':target,'text':'test'},child)
-        with self.assertRaises(ValueError):self.dispatch()
-        other=SessionState(workspace='/work/other');self.b._pool.touch(other)
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.dispatch',{'targetId':self.g.identifier(other),'text':'test'},child)
-        self.b._view.id='native-created-source';self.g.observe(self.b._view,{'type':'ready'})
-        self.assertTrue(self.g.allowed(self.b._view,created['targetId']));self.assertFalse(self.g.allowed(self.b._view,'agent:'+self.id))
-        self.g.save();loaded=GlobalAgents(self.m);loaded.start()
-        self.assertTrue(loaded.allowed(self.b._view,created['targetId']));self.assertFalse(loaded.allowed(self.b._view,'agent:'+self.id));loaded.close()
-        self.g.handle('setBridge',{'id':self.g.identifier(self.b._view),'agentId':created['id'],'enabled':False})
-        self.assertEqual(self.g.requests[dispatched['requestId']]['status'],'cancelled')
-        self.assertFalse(self.create_request()['sourceBridge']['enabled'],'Retry must not restore a user-revoked grant')
-        self.assertFalse(self.g.allowed(self.b._view,created['targetId']))
-        self.g.handle('setBridge',{'id':self.g.identifier(self.b._view),'agentId':self.id,'enabled':True})
-        self.assertTrue(self.g.allowed(self.b._view,'agent:'+self.id),'An explicit user grant applies only to the selected global')
-    def test_creation_deletion_removes_only_its_own_source_bus_grant(self):
-        self.g.handle('setAutomaticCreation',{'enabled':True})
-        first=self.create_request('first');second=self.create_request('second')
-        self.g.handle('delete',{'id':first['id']})
-        self.assertFalse(self.g.allowed(self.b._view,first['targetId']));self.assertTrue(self.g.allowed(self.b._view,second['targetId']))
-        self.g.handle('delete',{'id':second['id']});self.assertFalse(self.g.allowed(self.b._view))
-    def test_creation_errors_include_repairable_tool_documentation(self):
-        for fields in ({'role':'test'},{'title':'test'}):
-            with self.assertRaisesRegex(ValueError,'instructions.*role/title'):self.create_request(**fields)
-        with self.assertRaisesRegex(ValueError,'requestKey.*示例'):self.g.execute('agent_bus.create',{'name':'test'},self.b._view)
-        self.assertEqual(len(self.g.agents),1);self.assertFalse(self.g.allowed(self.b._view))
-    def test_cancel_expire_and_restart_never_create_pending_requests(self):
-        cancelled=self.create_request('cancel');self.g.handle('cancelCreation',{'requestId':cancelled['requestId']})
-        with self.assertRaises(ValueError):self.g.handle('confirmCreation',{'requestId':cancelled['requestId']})
-        self.assertEqual(self.create_request('cancel')['status'],'cancelled')
-        expired=self.create_request('expire');self.g.creation_requests[expired['requestId']]['deadline']=0;self.g.tick()
-        self.assertEqual(self.creation_status(expired)['status'],'expired')
-        with self.assertRaises(ValueError):self.g.handle('confirmCreation',{'requestId':expired['requestId']})
-        pending=self.create_request('restart');self.g.save();loaded=GlobalAgents(self.m);loaded.start()
-        self.assertEqual(loaded.execute('agent_bus.creation_status',{'requestId':pending['requestId']},self.b._view)['status'],'interrupted')
-        self.assertEqual(len(loaded.agents),1);self.assertFalse(loaded.snapshot()['creationDraft']);self.assertFalse(loaded.allowed(self.b._view));loaded.close()
-    def test_creation_validation_pending_limit_and_record_bound(self):
-        for fields in ({'character':'missing'},{'model':'missing'},{'requestKey':''},{'name':'x'*61},{'instructions':'x'*8001},{'allowAutomaticCreation':True}):
-            with self.assertRaises(ValueError):self.create_request(**fields)
-        for index in range(8):self.create_request(str(index))
-        with self.assertRaises(ValueError):self.create_request('full')
-        self.g.handle('setAutomaticCreation',{'enabled':True})
-        self.assertEqual(self.create_request('auto')['status'],'created')
-        # Model requests cannot grow the retained history without bound.
-        self.g.handle('setAutomaticCreation',{'enabled':False})
-        for row in self.g.creation_requests.values():
-            if row['status']=='awaiting_approval':self.g.handle('cancelCreation',{'requestId':row['id']})
-        for index in range(40):
-            row=self.create_request('bounded-'+str(index));self.g.handle('cancelCreation',{'requestId':row['requestId']})
-        self.assertEqual(len(self.g.creation_requests),32)
-        self.m.openPage.return_value=False
-        with self.assertRaises(ValueError):self.create_request('cannot-open')
-        self.assertFalse(any(row['requestKey']=='cannot-open' for row in self.g.creation_requests.values()))
-    def test_global_can_manage_only_own_pair_and_ordinary_discovery_is_filtered(self):
-        target=self.g.identifier(self.b._view)
-        self.assertFalse([row for row in self.g.overview(self.b._view)['targets'] if row['kind']=='global'])
-        self.g.execute('agent_bus.set_connection',{'sessionId':target,'enabled':True},self.source)
-        visible=[row for row in self.g.overview(self.b._view)['targets'] if row['kind']=='global']
-        self.assertEqual([row['id'] for row in visible],['agent:'+self.id]);self.assertTrue(visible[0]['canDispatch']);self.assertEqual(visible[0]['activity'],'idle')
-        other=self.g.handle('create',{'name':'hidden'})['id'];self.assertNotIn('agent:'+other,[row['id'] for row in self.g.overview(self.b._view)['targets']])
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.set_connection',{'sessionId':target,'enabled':True,'agentId':other},self.source)
-        connections=self.g.execute('agent_bus.connections',{},self.source);self.assertTrue(connections['canManage']);self.assertTrue(connections['connections'][0]['bridge'])
-        self.source.busy=True;self.source.prompt_started=__import__('time').monotonic()-73
-        state=self.g.overview(self.b._view)['targets'][-1];self.assertEqual(state['activity'],'busy: 1min13s')
-        self.g.execute('agent_bus.set_connection',{'sessionId':target,'enabled':False},self.source)
-        self.assertFalse([row for row in self.g.overview(self.b._view)['targets'] if row['kind']=='global'])
+    def test_direct_create_list_delete_and_retry_after_restart(self):
+        created = self.create_request(name='研究员', instructions='整理资料', character='kaju')
+        self.assertEqual(created['status'], 'created')
+        self.assertEqual(created['model'], 'test')
+        self.m.openPage.assert_not_called()
+        caller = self.b._view
+        caller.id = 'permanent'
+        self.g.observe(caller, {'type':'session'})
+        self.g.save()
+        loaded = GlobalAgents(self.m)
+        self.addCleanup(loaded.close)
+        loaded.start()
+        other = SessionState(id=caller.id)
+        self.assertEqual(loaded.execute('create', {'requestKey':'first'}, other), created)
+        self.assertEqual({row['id'] for row in loaded.execute('list', {}, other)['targets']},
+                         {'agent:'+self.id, created['targetId']})
+        self.assertEqual(loaded.execute('delete', {'targetId':created['targetId']}, other)['status'], 'deleted')
+        self.assertNotIn(created['id'], loaded.agents)
+        self.assertNotEqual(loaded.execute('create', {'requestKey':'first'}, other)['id'], created['id'])
+
+    def test_direct_creation_validates_fields_identity_and_limit(self):
+        for args in ({'name':'a'*61}, {'model':'invalid'}, {'character':'invalid'}, {'requestKey':'a'*81},
+                     {'role':'invalid'}, {'instructions':'a'*8001}):
+            with self.assertRaises(ValueError): self.g.execute('create', args, self.b._view)
+        for action, args in [('create', {}), ('delete', {'targetId':'agent:'+self.id})]:
+            with self.assertRaises(ValueError): self.g.execute(action, args, self.source)
+        with self.assertRaises(ValueError):
+            self.g.execute('delete', {'targetId':self.g.identifier(self.b._view)}, self.b._view)
+        for i in range(15):
+            self.g.execute('create', {}, self.b._view)
+        with self.assertRaises(ValueError): self.g.execute('create', {}, self.b._view)
+        self.assertEqual(len(self.g.agents), 16)
+
+    def test_global_can_initiate_and_continue_across_sessions(self):
+        other = SessionState(id='second', title='B')
+        self.b._pool.touch(other)
+        targets = self.g.execute('list', {}, self.source)['targets']
+        self.assertEqual({r['id'] for r in targets if r['kind']=='session'},
+                         {self.g.identifier(self.b._view), 'session:second'})
+        for text in ('first', 'follow-up'):
+            req = self.g.execute('chat', {'targetId':'session:second', 'text':text}, self.source)
+            self.g.tick()
+            self.g.execute('reply', {'requestId':req['requestId'], 'result':text}, other)
+        self.assertEqual([r['result'] for r in self.g.execute('requests', {}, other)['requests']], ['first','follow-up'])
+        self.assertEqual(self.g.execute('requests', {}, self.b._view)['requests'], [])
+
+    def test_private_plugin_and_read_only_history_are_not_conversations(self):
+        self.b.store.data['sessionMeta'] = {'private':{'pluginSession':{'plugin':'demo'}}}
+        self.b._sessions = [{'id':'private', 'title':'internal'}]
+        self.b._pool.touch(SessionState(id='archive', history_only=True))
+        visible = {r['id'] for r in self.g.execute('list', {}, self.source)['targets']}
+        for target in ('session:private', 'session:archive'):
+            self.assertNotIn(target, visible)
+            with self.assertRaises(ValueError):
+                self.g.execute('chat', {'targetId':target, 'text':'hello'}, self.source)
+
     def test_serial_queue_priority_cancellation_and_result_back_to_ordinary_sender(self):
-        self.enable();caller=self.b._view;destination='agent:'+self.id
-        def send(text):return self.g.execute('agent_bus.dispatch',{'targetId':destination,'text':text},caller)['requestId']
+        caller=self.b._view;destination='agent:'+self.id
+        def send(text):return self.g.execute('chat',{'targetId':destination,'text':text},caller)['requestId']
         first=send('first');second=send('second');third=send('third')
         self.source.busy=True;self.g.tick();self.b._command_pi.assert_not_called()
         self.assertEqual([row['id'] for row in self.g.snapshot(self.id)['queue']],[first,second,third])
         self.g.handle('prioritizeRequest',{'id':third});self.g.handle('cancelRequest',{'id':second})
         self.source.busy=False;self.g.tick();self.assertEqual(self.g.requests[third]['status'],'sending');self.assertEqual(self.g.requests[first]['status'],'queued')
         self.assertEqual(self.b._command_pi.call_count,2) # cancellation receipt and one task
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':first,'result':'too early'},self.source)
-        self.g.execute('agent_bus.reply',{'requestId':third,'result':'hello'},self.source)
+        with self.assertRaises(ValueError):self.g.execute('reply',{'requestId':first,'result':'too early'},self.source)
+        self.g.execute('reply',{'requestId':third,'result':'hello'},self.source)
         self.assertTrue(any(row['target']==self.g.identifier(caller) and row['data']['result']=='hello' and row['wake'] for row in self.g.outbox.values()))
         self.g.tick();self.assertEqual(self.g.requests[first]['status'],'sending');self.assertEqual(self.g.requests[second]['status'],'cancelled')
-        self.g.handle('setBridge',{'id':self.g.identifier(caller),'agentId':self.id,'enabled':False})
-        self.assertEqual(self.g.requests[first]['status'],'cancelled');self.assertFalse(self.g.outbox)
+        self.g.handle('cancelRequest', {'id':first})
+        self.assertEqual(self.g.requests[first]['status'],'cancelled')
     def test_results_to_busy_global_use_the_same_queue_without_changing_completed_work(self):
-        self.enable();request=self.dispatch()['requestId'];self.g.tick()
-        self.source.busy=True;self.g.execute('agent_bus.reply',{'requestId':request,'result':'finished'},self.b._view)
+        request=self.dispatch()['requestId'];self.g.tick()
+        self.source.busy=True;self.g.execute('reply',{'requestId':request,'result':'finished'},self.b._view)
         self.b._command_pi.reset_mock();self.g.tick();self.b._command_pi.assert_not_called()
         queued=self.g.snapshot(self.id)['queue'];self.assertEqual(len(queued),1);self.assertTrue(queued[0]['id'].startswith('message:'))
         self.assertIn('finished',queued[0]['text'])
         self.g.handle('prioritizeRequest',{'id':queued[0]['id']});self.g.handle('cancelRequest',{'id':queued[0]['id']})
         self.assertFalse(self.g.pending_queue(self.id));self.assertEqual(self.g.requests[request]['status'],'completed')
-    def test_legacy_grants_expand_only_to_existing_globals_and_survive_restart(self):
-        state=__import__('json').loads(self.g.registry.read_text());state['bridges']={self.b._view.id or 'draft:'+self.b._view.key:True}
-        self.g.registry.write_text(__import__('json').dumps(state));loaded=GlobalAgents(self.m);loaded.start()
-        extra=loaded.handle('create',{'name':'new'})['id']
-        self.assertTrue(loaded.allowed(self.b._view,'agent:'+self.id));self.assertFalse(loaded.allowed(self.b._view,'agent:'+extra));loaded.close()
+    def test_legacy_grants_do_not_restrict_or_reappear(self):
+        import json
+        state = json.loads(self.g.registry.read_text())
+        state.update(bridges={'draft:'+self.b._view.key: []}, allowAutomaticCreation=False,
+                     creationRequests=[dict(id='a'*32, status='awaiting_approval')])
+        self.g.registry.write_text(json.dumps(state))
+        loaded = GlobalAgents(self.m)
+        loaded.start()
+        try:
+            self.assertFalse(loaded.creation_requests)
+            self.assertEqual(loaded.execute('chat', {'targetId':'agent:'+self.id, 'text':'hello'}, self.b._view)['status'], 'accepted')
+            self.assertNotIn('creationDraft', loaded.snapshot())
+        finally:
+            loaded.close()
+        self.assertFalse({'bridges','allowAutomaticCreation'} & json.loads(self.g.registry.read_text()).keys())
     def test_appearance_defaults_existing_candidates_and_persists(self):
         self.assertEqual(self.g.agents[self.id]['character'],'komari')
         other=self.g.handle('create',{'name':'八奈见','character':'yanami'})['id'];self.assertEqual(self.g.agents[other]['character'],'yanami')
@@ -361,12 +285,11 @@ class GlobalAgentTests(unittest.TestCase):
         self.assertTrue(loaded.agents[first]['autoName']);self.assertEqual(loaded.agents[second]['name'],'yanami-2');loaded.close()
     def test_native_caller_is_explicit_even_when_another_chat_is_visible(self):
         other=self.g.handle('create',{'name':'另一个'})['id'];second=self.g.ensure(other)
-        result=self.g.execute('agent_bus.overview',{},second)
+        result=self.g.execute('list',{},second)
         self.assertEqual(result['self']['id'],'agent:'+other)
         self.assertEqual(result['self']['name'],'另一个')
         self.assertEqual([row['id'] for row in result['targets'] if row['isSelf']],['agent:'+other])
-        disabled=next(row for row in result['targets'] if row['id']==self.g.identifier(self.b._view))
-        self.assertFalse(disabled['canDispatch'])
+        self.assertIn(self.g.identifier(self.b._view), [row['id'] for row in result['targets']])
         self.assertIn('"id": "agent:'+other+'"',self.g.prompt(second))
         self.assertIn('"name": "另一个"',self.g.prompt(second))
     def test_send_marks_the_native_echo_and_failed_start_rolls_it_back(self):
@@ -377,53 +300,50 @@ class GlobalAgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.g.handle('send',{'id':self.id,'text':'failed'})
         self.assertFalse(self.source.optimistic_user);self.assertFalse(self.source.messages)
     def test_rich_projection_keeps_tool_arguments_and_merges_assistant_steps(self):
-        self.source.messages=[{'role':'user','text':'test'},{'role':'assistant','thinking':'reason','text':'','tools':[{'id':'test','name':'umeko_desktop','state':'done','arguments':{'operation':'agent_bus.overview'},'result':'members'}]},{'role':'assistant','text':'```python\nprint(1)\n```'}]
+        self.source.messages=[{'role':'user','text':'test'},{'role':'assistant','thinking':'reason','text':'','tools':[{'id':'test','name':'super_agent','state':'done','arguments':{'action':'list'},'result':'members'}]},{'role':'assistant','text':'```python\nprint(1)\n```'}]
         rows=self.g.snapshot(self.id)['messages']
         self.assertEqual(len(rows),2)
         self.assertEqual([step['kind'] for step in rows[-1]['activity']],['thinking','tools','text'])
-        self.assertEqual(rows[-1]['tools'][0]['arguments']['operation'],'agent_bus.overview')
+        self.assertEqual(rows[-1]['tools'][0]['arguments']['action'],'list')
         self.g.save();loaded=GlobalAgents(self.m);self.assertEqual(loaded.snapshot(self.id)['messages'][-1]['tools'][0]['result'],'members');loaded.close()
         legacy=self.g.messages([{'role':'assistant','toolsText':'saved summary'}])
         self.assertEqual(legacy[0]['tools'][0]['result'],'saved summary')
-    def test_opt_in_and_native_identity_and_explicit_completion(self):
-        with self.assertRaises(ValueError):self.dispatch()
-        self.enable();reply=self.dispatch();request=reply['requestId'];self.assertEqual(reply['status'],'accepted')
+    def test_native_identity_and_explicit_completion(self):
+        reply=self.dispatch();request=reply['requestId'];self.assertEqual(reply['status'],'accepted')
         self.g.tick();self.assertTrue(self.b._command_pi.called);sent=self.b._command_pi.call_args.kwargs['notification'];self.assertIn(request,sent['message'])
         impostor=SessionState()
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':request,'result':'forged'},impostor)
+        with self.assertRaises(ValueError):self.g.execute('reply',{'requestId':request,'result':'forged'},impostor)
         self.g.observe(self.b._view,{'type':'widget_delivery','id':sent['id'],'status':'delivered'})
         self.assertEqual(self.g.requests[request]['status'],'running')
-        self.g.execute('agent_bus.reply',{'requestId':request,'result':'通过'},self.b._view)
+        self.g.execute('reply',{'requestId':request,'result':'通过'},self.b._view)
         self.assertEqual(self.g.requests[request]['status'],'completed')
         self.assertTrue(any(v['target']=='agent:'+self.id and v['wake'] for v in self.g.outbox.values()))
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':request,'result':'again'},self.b._view)
+        with self.assertRaises(ValueError):self.g.execute('reply',{'requestId':request,'result':'again'},self.b._view)
     def test_draft_to_native_id_keeps_routing(self):
-        self.enable();request=self.dispatch()['requestId'];self.g.tick();self.b._view.id='native-id';self.g.observe(self.b._view,{'type':'ready'})
-        self.assertEqual(self.g.requests[request]['target'],'session:native-id');self.assertTrue(self.g.allowed(self.b._view))
-        self.g.execute('agent_bus.reply',{'requestId':request,'result':'done'},self.b._view)
-    def test_revocation_cancels_queued_work_and_late_reply(self):
-        self.enable();request=self.dispatch()['requestId'];self.g.handle('setBridge',{'id':self.g.identifier(self.b._view),'agentId':self.id,'enabled':False})
-        self.assertEqual(self.g.requests[request]['status'],'cancelled');self.assertFalse(any(x['target']==self.g.identifier(self.b._view) for x in self.g.outbox.values()))
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.reply',{'requestId':request,'result':'late'},self.b._view)
+        request=self.dispatch()['requestId'];self.g.tick();self.b._view.id='native-id';self.g.observe(self.b._view,{'type':'ready'})
+        self.assertEqual(self.g.requests[request]['target'],'session:native-id')
+        self.g.execute('reply',{'requestId':request,'result':'done'},self.b._view)
+    def test_deletion_cancels_queued_work_and_late_reply(self):
+        request = self.dispatch()['requestId']
+        self.g.execute('delete', {'targetId':'agent:'+self.id}, self.b._view)
+        self.assertEqual(self.g.requests[request]['status'],'cancelled')
+        with self.assertRaises(ValueError):self.g.execute('reply',{'requestId':request,'result':'late'},self.b._view)
     def test_restart_does_not_replay_pending_requests(self):
-        self.enable();request=self.dispatch()['requestId'];self.g.save();loaded=GlobalAgents(self.m)
+        request=self.dispatch()['requestId'];self.g.save();loaded=GlobalAgents(self.m)
         self.assertEqual(loaded.requests[request]['status'],'interrupted');self.assertFalse(loaded.outbox);loaded.close()
-    def test_connected_ordinary_can_dispatch_without_administering_other_links(self):
-        self.enable()
-        result=self.g.execute('agent_bus.dispatch',{'targetId':'agent:'+self.id,'text':'hello'},self.b._view)
+    def test_ordinary_can_only_address_global_agents(self):
+        result=self.g.execute('chat',{'targetId':'agent:'+self.id,'text':'hello'},self.b._view)
         self.assertEqual(result['status'],'accepted')
         other=SessionState();self.b._pool.touch(other)
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.dispatch',{'targetId':self.g.identifier(other),'text':'test'},self.b._view)
+        with self.assertRaises(ValueError):self.g.execute('chat',{'targetId':self.g.identifier(other),'text':'test'},self.b._view)
         with self.assertRaises(ValueError):self.g.handle('create',{'name':'forged'},agent=True)
-        with self.assertRaises(ValueError):self.g.execute('agent_bus.set_connection',{'sessionId':self.g.identifier(other),'enabled':True},self.b._view)
     def test_queue_bounds_and_transcript_budget(self):
-        self.enable()
         for _ in range(4):self.dispatch()
         with self.assertRaises(ValueError):self.dispatch()
         rows=self.g.messages([{'role':'assistant','text':'x'*10000,'thinking':'y'*10000}]*100)
         self.assertLessEqual(len(rows),64);self.assertLessEqual(sum(len(v['text'])+len(v['thinking']) for v in rows),96000)
     def test_target_crash_is_reported_without_waiting_for_timeout(self):
-        self.enable();request=self.dispatch()['requestId']
+        request=self.dispatch()['requestId']
         self.b._view.failed=True;self.g.observe(self.b._view,{'type':'exit'})
         self.assertEqual(self.g.requests[request]['status'],'failed')
         self.assertTrue(any(v['target']=='agent:'+self.id for v in self.g.outbox.values()))

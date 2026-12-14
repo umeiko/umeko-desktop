@@ -157,7 +157,7 @@ class PetAssistant(QObject):
     def submit(self, text, identifier):
         """Native user input only; never choose a different agent while sending."""
         if not self.status()['bound']:
-            return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局子智能体'}
+            return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
         if identifier != self.identifier:
             return {'ok': False, 'status': 'binding_changed', 'error': '桌宠绑定已变化，请重新打开输入框'}
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
