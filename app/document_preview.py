@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Property, Signal, Slot
@@ -47,6 +48,8 @@ def _whatwg_gb18030_euro(error):
     as the single byte 0x80. The `read` tool decodes with Node's WHATWG
     `TextDecoder('gb18030')`, which maps it to U+20AC; Python's codec rejects it,
     which used to send the whole preview to the replacement-character fallback.
+    The 22 code points GB18030-2005 and GB18030-2022 map differently (#385) are
+    left as Python's codec decodes them.
     """
     if isinstance(error, UnicodeDecodeError) and error.object[error.start:error.start + 1] == b'\x80':
         return '\u20ac', error.start + 1
@@ -56,22 +59,89 @@ def _whatwg_gb18030_euro(error):
 codecs.register_error('umeko-whatwg-gb18030', _whatwg_gb18030_euro)
 
 
-_MARKDOWN_IMAGE = re.compile(r'!\[[^\]\n]*\]\(')
-_MARKDOWN_MATH = re.compile(r'\$\$|(?<![\\$\w])\$(?=\S)[^$\n]+(?<=\S)\$(?![\w$])')
+# Formula delimiters as the chat renderer finds them (app/qml/markdown.js mathSpans):
+# $$..$$, \[..\], \(..\) and $..$, skipping code spans and fences.
+_MATH_EDGE = re.compile('[\\s!-/:-@\\[-`{-~\u2000-\u206f\u2e80-\u9fff\u3000-\u303f\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]')
+_MATH_TOKEN = re.compile(r'\\\\|\\\$|\\\[|\\\(|`+|\$\$|\$')
 
 
-def _markdown_text_only(text):
-    """Name the Markdown parts the preview shows as text, unlike the chat reply.
+def _math_edge(ch):
+    return not ch or bool(_MATH_EDGE.match(ch))
 
-    The preview renderer (runtime/markdown-preview.mjs) writes images as
-    "[图片: alt]" and leaves math as source, while chat replies draw both.
+
+def _has_math(text):
+    """True when the chat renderer would typeset a formula in `text` (Python port of mathSpans)."""
+    if '$' not in text and '\\' not in text:
+        return False
+    at = 0
+    while True:
+        match = _MATH_TOKEN.search(text, at)
+        if not match:
+            return False
+        token, start = match.group(0), match.start()
+        at = match.end()
+        if token in ('\\\\', '\\$'):
+            continue
+        if token[0] == '`':
+            end = text.find(token, at)
+            while end >= 0 and ((end + len(token) < len(text) and text[end + len(token)] == '`') or text[end - 1] == '`'):
+                end = text.find(token, end + 1)
+            if end >= 0:
+                at = end + len(token)
+            continue
+        if token == '$':
+            following = text[at:at + 1]
+            before = text[start - 1] if start else ''
+            if not following or following.isspace() or following.isdigit() or not _math_edge(before):
+                continue
+            i = at + 1
+            while i < len(text):
+                ch = text[i]
+                if ch == '\n':
+                    break
+                if ch == '\\':
+                    i += 2
+                    continue
+                if ch == '$':
+                    after = text[i + 1:i + 2]
+                    if text[i - 1].isspace() or after == '$' or after.isdigit() or not _math_edge(after):
+                        break
+                    return True
+                i += 1
+            continue
+        closer = {'$$': '$$', '\\[': '\\]', '\\(': '\\)'}[token]
+        i = at
+        while i <= len(text) - len(closer):
+            if text[i] == '\\' and text[i + 1:i + 2] in ('\\', '$'):
+                i += 2
+                continue
+            if text.startswith(closer, i):
+                if text[at:i].strip():
+                    return True
+                at = i + len(closer)
+                break
+            i += 1
+        else:
+            return bool(text[at:].strip())
+
+
+def _markdown_text_only(text, images):
+    """Name the Markdown parts the preview shows differently from the chat reply.
+
+    The preview (runtime/markdown-preview.mjs) leaves formulas as source, while the
+    chat reply typesets them. Neither draws Markdown images: chat replies show
+    "[图片]" (app/chat_presentation.py) and the preview "[图片: alt]", so images
+    only need a note that they are not drawn here.
     """
     parts = []
-    if _MARKDOWN_IMAGE.search(text):
+    if images:
         parts.append('image')
-    if _MARKDOWN_MATH.search(text):
+    if _has_math(text):
         parts.append('math')
     return parts
+
+
+_CONTROL = re.compile('[\x00-\x08\x0e-\x1f\x7f]')
 
 
 def _decode_preview_text(raw, truncated):
@@ -87,10 +157,21 @@ def _decode_preview_text(raw, truncated):
     """
     if not raw.startswith(codecs.BOM_UTF8):
         for encoding, errors in (('utf-8', 'strict'), ('gb18030', 'umeko-whatwg-gb18030')):
+            decoder = codecs.getincrementaldecoder(encoding)(errors=errors)
             try:
-                return codecs.getincrementaldecoder(encoding)(errors=errors).decode(raw, final=not truncated)
+                text = decoder.decode(raw, final=not truncated)
             except UnicodeDecodeError:
                 continue
+            if encoding == 'gb18030':
+                # A lone 0x80 is never a lead byte, but the incremental decoder holds it
+                # back when it ends a truncated prefix; it is the euro sign there too.
+                if truncated and decoder.getstate()[0] == b'\x80':
+                    text += '\u20ac'
+                # Same rule as the read tool for non-UTF-8 text (read-text.mjs): control
+                # characters mean binary, so keep the replacement output instead (#385).
+                if _CONTROL.search(text):
+                    break
+            return text
     return codecs.getincrementaldecoder('utf-8-sig')(errors='replace').decode(raw, final=not truncated)
 
 
@@ -120,7 +201,8 @@ def read_preview(path, kind='', cancelled=lambda: False):
                 except SHEET_ERRORS:
                     return fail('无法预览此工作簿，请打开完整文件')
                 return {**result, 'kind': 'xlsx', 'fileType': 'xlsx', 'sheetName': sheet,
-                        'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated, 'sheetCount': sheet_count,
+                        'sheetRows': rows, 'sheetColumns': cols, 'truncated': truncated or sheet_count > 1,
+                        'sheetTruncated': truncated, 'sheetCount': sheet_count,
                         'text': '\n'.join('\t'.join(row) for row in rows), 'bytes': info.st_size}
             raw = stream.read(MARKDOWN_LIMIT if kind == 'markdown' else READ_LIMIT)
     except InterruptedError:
@@ -128,6 +210,9 @@ def read_preview(path, kind='', cancelled=lambda: False):
     except OSError:
         return fail('文件暂时无法读取')
     truncated = info.st_size > len(raw)
+    if raw.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+        # The read tool refuses UTF-32 (runtime/read-text.mjs); do not show it as UTF-16.
+        return fail('UTF-32 文本无法预览，请用其他程序打开')
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         decoder = codecs.getincrementaldecoder('utf-16-le' if raw.startswith(b'\xff\xfe') else 'utf-16-be')(errors='replace')
         text = decoder.decode(raw[2:], final=not truncated)
@@ -143,8 +228,9 @@ def read_preview(path, kind='', cancelled=lambda: False):
     # QTextTable on scroll-up) and rendering stays consistent across file sizes.
     if kind == 'markdown':
         note = ''
+        stats = {}
         try:
-            blocks = parse_markdown(text, cancelled)
+            blocks = parse_markdown(text, cancelled, stats)
         except InterruptedError:
             raise
         except (OSError, RuntimeError, ValueError, KeyError, TimeoutError):
@@ -154,7 +240,7 @@ def read_preview(path, kind='', cancelled=lambda: False):
                 'html': '', 'bytes': info.st_size, 'truncated': truncated,
                 'simple': False, 'highlight': False, 'language': 'markdown',
                 'chunked': True, '_blocks': blocks, '_source': list(source_blocks(text)),
-                'renderNote': note, 'textOnly': _markdown_text_only(text)}
+                'renderNote': note, 'textOnly': [] if note else _markdown_text_only(text, stats.get('images', 0))}
     if len(text) > TEXT_LIMIT:
         text, truncated = text[:TEXT_LIMIT], True
     source = text.split('\n')
@@ -178,8 +264,19 @@ def read_preview(path, kind='', cancelled=lambda: False):
     return result
 
 
+def _stamp(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
 class DocumentPreview(QObject):
     changed = Signal()
+    # Around a reload after the file changed on disk, so views can keep their scroll position.
+    refreshing = Signal()
+    refreshed = Signal()
     completed = Signal(int, object)
     copyReady = Signal(int, str)
 
@@ -202,12 +299,16 @@ class DocumentPreview(QObject):
         # edits by the agent's tools or other programs reload it instead of leaving
         # a stale copy beside the chat.
         self._shown = None
+        self._shown_stamp = None
+        self._refresh_generation = -1
+        self._retries = 0
+        self._change_since = None
         self._watcher = QFileSystemWatcher(self)
         self._watcher.fileChanged.connect(self._file_changed)
+        self._watcher.directoryChanged.connect(self._file_changed)
         self._reload = QTimer(self)
         self._reload.setSingleShot(True)
-        self._reload.setInterval(250)
-        self._reload.timeout.connect(self._reload_changed)
+        self._reload.timeout.connect(self._refresh)
 
     @Property(QObject, constant=True)
     def blocks(self):
@@ -309,29 +410,54 @@ class DocumentPreview(QObject):
             self.changed.emit()
 
     def _watch(self, path):
-        watched = self._watcher.files()
-        if watched and watched != [path]:
-            self._watcher.removePaths(watched)
-        if path and path not in self._watcher.files() and os.path.isfile(path):
-            self._watcher.addPath(path)
+        """Watch the shown file; while it is missing, watch its folder until it is back."""
+        wanted = []
+        if path:
+            wanted = [path] if os.path.isfile(path) else [os.path.dirname(path)]
+        stale = [p for p in self._watcher.files() + self._watcher.directories() if p not in wanted]
+        if stale:
+            self._watcher.removePaths(stale)
+        missing = [p for p in wanted if p not in self._watcher.files() + self._watcher.directories()]
+        if missing:
+            self._watcher.addPaths(missing)
 
     @Slot(str)
-    def _file_changed(self, path):
-        if self._shown and path == self._shown[0]:
-            # Editors and the write tool may replace the file, which drops the watch.
-            self._reload.start()
+    def _file_changed(self, changed):
+        if not self._shown:
+            return
+        path = self._shown[0]
+        if changed not in (path, os.path.dirname(path)):
+            return
+        if changed != path and not os.path.isfile(path):
+            return  # another file in the folder changed; ours is still missing
+        # Wait for writes to settle (250 ms), but refresh at least once a second
+        # while a program keeps writing.
+        now = time.monotonic()
+        if self._change_since is None:
+            self._change_since = now
+        self._reload.start(int(max(0, min(250, 1000 - (now - self._change_since) * 1000))))
 
-    def _reload_changed(self):
+    def _refresh(self):
+        """Read the shown file again and swap it in when ready, keeping the current view."""
+        self._change_since = None
         if not self._shown:
             return
         path, kind = self._shown
-        self._watch(path)
-        self.load(path, kind)
+        self._watch(path)  # editors and the write tool may replace the file, which drops the watch
+        stamp = _stamp(path)
+        if stamp is not None and stamp == self._shown_stamp:
+            return  # already showing this version (e.g. a change reported while it was loading)
+        self._shown_stamp = stamp
+        self._generation += 1
+        self._refresh_generation = self._generation
+        self._pending = (self._generation, path, kind)
+        self._start()
 
     @Slot()
     def cancel(self):
         self._shown = None
         self._reload.stop()
+        self._change_since = None
         self._watch('')
         self._generation += 1
         self._copy_serial += 1
@@ -355,6 +481,8 @@ class DocumentPreview(QObject):
         self._blocks.load([], [])
         self._state = {'path': path, 'busy': True}
         self._shown = (path, kind)
+        self._shown_stamp = _stamp(path)
+        self._retries = 0
         self._watch(path)
         self.changed.emit()
         self._start()
@@ -401,14 +529,30 @@ class DocumentPreview(QObject):
     @Slot(int, object)
     def _completed(self, generation, result):
         self._reading = False
-        if generation == self._generation:
+        refresh = generation == self._refresh_generation
+        if generation == self._generation and refresh and result.get('error'):
+            # Mid-save, locked or briefly missing: keep the current view, try again
+            # shortly, then wait for the next change (the folder is watched while
+            # the file is missing).
+            if self._retries < 2:
+                self._retries += 1
+                self._reload.start(300)
+            elif self._shown:
+                self._watch(self._shown[0])
+        elif generation == self._generation:
+            if refresh:
+                self._retries = 0
+                self.refreshing.emit()
             self._text = result.get('text', '')
             self._blocks.load(result.pop('_blocks', []), result.pop('_source', []))
             if result.get('chunked'):
                 result['text'] = ''  # Avoid copying the full source into QML.
+            result['refreshed'] = refresh
             self._state = result
             self._presentation()
             self.changed.emit()
+            if refresh:
+                self.refreshed.emit()
         self._start()
 
     def close(self):

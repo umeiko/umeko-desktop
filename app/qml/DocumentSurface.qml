@@ -15,6 +15,7 @@ Item {
     readonly property bool browserMode: (pdf || state.fileType === "html") && state.mode === "rendered" && previewUrl.length > 0
     readonly property bool rich: state.mode !== "source" && !!state.html
     readonly property bool sourceMode: state.mode === "source" && ["markdown","html"].includes(state.fileType || "")
+    readonly property bool multiSheet: state.kind === "xlsx" && (state.sheetCount || 0) > 1
     readonly property bool codeView: root.state.kind === "code" || root.sourceMode
     readonly property bool textScrollVisible: root.state.kind !== "xlsx" && !root.pdf && !root.state.chunked && !root.browserMode && !root.state.busy && !root.state.error
     onPreviewUrlChanged: browserReady = false
@@ -23,8 +24,11 @@ Item {
         // Markdown source as HTML during a rich-to-source transition.
         editor.textFormat = root.rich ? TextEdit.RichText : TextEdit.PlainText
         editor.text = root.browserMode || root.state.chunked ? "" : root.rich ? root.state.html : root.state.text || ""
-        scroll.contentX = 0
-        scroll.contentY = 0
+        // A reload after the file changed on disk keeps the reading position.
+        if (!root.state.refreshed) {
+            scroll.contentX = 0
+            scroll.contentY = 0
+        }
     }
     Timer { id: syncTimer; interval: 0; onTriggered: root.syncDocument() }
     onStateChanged: syncTimer.restart()
@@ -38,18 +42,23 @@ Item {
 
     Column {
         id: notices; x: 18; y: 10; width: parent.width - 36; spacing: 4
-        Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.truncated && !root.browserMode; text: I18n.t("仅显示部分内容，打开可查看完整文件"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentTruncatedNotice"; font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.truncated && !root.browserMode && !root.multiSheet; text: I18n.t("仅显示部分内容，打开可查看完整文件"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.simple && !root.sourceMode; text: I18n.t("文档较复杂，已使用纯文本预览"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: !!root.state.renderNote; text: I18n.t(root.state.renderNote || ""); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-        Text { objectName: "documentSheetNotice"; font.family: Theme.fontFamily; width: parent.width; visible: root.state.kind === "xlsx" && (root.state.sheetCount || 0) > 1; text: I18n.t("仅显示第一个工作表，此工作簿共 %1 个工作表").arg(root.state.sheetCount || 0); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text {
+            // One line for a workbook: which sheet is shown, and whether it is cut as well.
+            objectName: "documentSheetNotice"; font.family: Theme.fontFamily; width: parent.width; visible: root.multiSheet
+            text: (root.state.sheetTruncated ? I18n.t("仅显示第一个工作表的部分内容，此工作簿共 %1 个工作表") : I18n.t("仅显示第一个工作表，此工作簿共 %1 个工作表")).arg(root.state.sheetCount || 0)
+            wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
+        }
         Text {
             objectName: "documentTextOnlyNotice"
             readonly property var parts: root.state.textOnly || []
             font.family: Theme.fontFamily; width: parent.width; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible)
             visible: root.state.fileType === "markdown" && !root.sourceMode && parts.length > 0
-            text: parts.length > 1 ? I18n.t("预览中图片和公式以文字显示，打开可查看完整效果")
-                : parts[0] === "image" ? I18n.t("预览中图片以文字显示，打开可查看完整效果")
-                : I18n.t("预览中公式以源码显示，打开可查看完整效果")
+            text: parts.length > 1 ? I18n.t("预览中图片以文字标出，公式显示为源码")
+                : parts[0] === "image" ? I18n.t("预览中图片以文字标出")
+                : I18n.t("预览中公式显示为源码")
         }
         Text { font.family: Theme.fontFamily; width: parent.width; visible: root.state.kind === "code" && !root.state.highlight; text: I18n.t("代码较大，已关闭语法高亮"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
     }

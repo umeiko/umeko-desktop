@@ -53,7 +53,7 @@ def read_first_sheet(stream, info, cancelled):
             raise ValueError('Unsupported worksheet path')
         sheet = xml(member)
         shared = list(xml('xl/sharedStrings.xml').iter(tag('si'))) if 'xl/sharedStrings.xml' in book.NameToInfo else []
-        truncated = len(sheets) > 1
+        truncated = False  # cells cut from the first sheet; the caller adds the other sheets
         values = {}
         for row in sheet.findall(f"{tag('sheetData')}/{tag('row')}"):
             if cancelled():

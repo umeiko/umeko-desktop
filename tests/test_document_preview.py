@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QTest
-from app.document_preview import READ_LIMIT, DocumentPreview, read_preview, document_kind
+from app.document_preview import READ_LIMIT, DocumentPreview, read_preview, document_kind, _decode_preview_text
 from app.document_blocks import source_blocks, parse_markdown
 
 
@@ -176,7 +176,11 @@ class DocumentPreviewTests(unittest.TestCase):
             path = Path(directory) / 'notes.md'
             for text, expected in (('# 标题\n\n正文 $5 和 $6 元\n', []),
                                    ('![销售图](chart.png)\n', ['image']),
+                                   ('![销售图][chart]\n\n[chart]: chart.png\n', ['image']),
                                    ('增长率 $g = a/b$\n', ['math']),
+                                   ('行内 \\(a+b\\) 和 \\[x^2\\]\n', ['math']),
+                                   ('```bash\necho $$\n```\n\n```md\n![alt](img.png)\n```\n', []),
+                                   ('行内代码 `$$` 和 `![alt](img.png)`\n', []),
                                    ('$$\nS = 1\n$$\n\n![图](a.png)\n', ['image', 'math'])):
                 path.write_text(text, encoding='utf-8')
                 self.assertEqual(read_preview(str(path), 'markdown')['textOnly'], expected, text)
@@ -201,16 +205,57 @@ class DocumentPreviewTests(unittest.TestCase):
             # Atomic replace, as many editors save; the watch must survive it.
             temporary = Path(directory) / 'notes.tmp'
             temporary.write_text('第三版\n', encoding='utf-8')
-            os.replace(temporary, path)
+            for attempt in range(20):  # the preview may be reading the file at this moment
+                try:
+                    os.replace(temporary, path)
+                    break
+                except PermissionError:
+                    QTest.qWait(50)
             self.assertTrue(shown('第三版\n'), reader._text)
             path.write_text('第四版\n', encoding='utf-8')
             self.assertTrue(shown('第四版\n'), reader._text)
+            # A reload swaps the new text in without a busy, empty page.
+            seen = []
+            reader.changed.connect(lambda: seen.append((reader.state.get('busy'), reader._text)))
+            path.write_text('第五版\n', encoding='utf-8')
+            self.assertTrue(shown('第五版\n'), reader._text)
+            self.assertNotIn(True, [busy for busy, _ in seen])
+            self.assertNotIn('', [text for _, text in seen])
+            # Deleted and recreated later: the old text stays, then the new file is followed.
+            path.unlink()
+            QTest.qWait(1200)
+            self.assertEqual((reader._text, reader.state.get('error')), ('第五版\n', None))
+            path.write_text('第六版\n', encoding='utf-8')
+            self.assertTrue(shown('第六版\n'), reader._text)
+            # A program writing continuously still sees the preview refresh about once a second.
+            end = time.monotonic() + 2.5
+            count = 0
+            while time.monotonic() < end:
+                count += 1
+                path.write_text(f'持续写入 {count}\n', encoding='utf-8')
+                QTest.qWait(100)
+                if reader._text.startswith('持续写入') and time.monotonic() < end - 0.5:
+                    break
+            self.assertTrue(reader._text.startswith('持续写入'), reader._text)
             # A closed preview stops following the file.
             reader.cancel()
-            path.write_text('第五版\n', encoding='utf-8')
+            path.write_text('第七版\n', encoding='utf-8')
             QTest.qWait(600)
             self.assertEqual(reader.state, {})
         reader.close()
+
+    def test_legacy_text_edges_match_the_read_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'edge.txt'
+            # A euro sign that ends a truncated prefix is kept, not held back as a partial character.
+            self.assertEqual(_decode_preview_text('价'.encode('gbk') + b'\x80', True), '价\u20ac')
+            # Control characters in GB18030 text: the read tool calls it binary (#385), so
+            # the preview keeps the replacement output instead of showing it as Chinese.
+            path.write_bytes('价格'.encode('gbk') + b'\x01\x02')
+            self.assertNotIn('价格', read_preview(str(path))['text'])
+            # UTF-32 is refused by the read tool; do not show it as UTF-16 with NULs.
+            path.write_bytes(b'\xff\xfe\x00\x00' + '中文'.encode('utf-32-le'))
+            self.assertIn('error', read_preview(str(path)))
 
     def test_code_page_936_euro_sign_decodes_like_the_read_tool(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -26,7 +26,7 @@ def source_blocks(text):
         start = end
 
 
-def parse_markdown(text, cancelled=lambda: False):
+def parse_markdown(text, cancelled=lambda: False, stats=None):
     from .pi_runtime import node_executable, node_environment, CREATE_NO_WINDOW, RELEASE_NAME
     root = Path(__file__).resolve().parents[1]
     script = root / 'runtime/markdown-preview.mjs'
@@ -64,7 +64,10 @@ def parse_markdown(text, cancelled=lambda: False):
                 pass
         if process.returncode:
             raise RuntimeError(error.decode('utf-8', 'replace')[:300])
-        return json.loads(output)['blocks']
+        payload = json.loads(output)
+        if stats is not None:
+            stats['images'] = payload.get('images', 0)
+        return payload['blocks']
     finally:
         if process.poll() is None:
             process.kill()
