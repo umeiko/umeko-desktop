@@ -395,6 +395,26 @@ ApplicationWindow {
         # A local file of a task record is previewed as before.
         self.assertFalse(c.remoteProjectConfig.previewRecordedFile(str(cached), 'report.md'))
 
+    def test_a_cut_server_image_of_a_task_record_never_reaches_the_image_viewer(self):
+        from app.task_records import versions_of
+        c = self.controller
+        self.gate.set()
+        store = c._task_records._storage()
+        task = store.create('Chart', 'project', str(self.mirror))
+        attempt = store.begin(task, str(self.mirror), '', '', [])
+        store.files(attempt, 'submitted', 'delivery', versions_of([{'path': '/srv/app/out/chart.png'}], dict(REMOTE), str(self.mirror)))
+        cached = self.directory / 'chart.png'
+        cached.write_bytes(b'\x89PNG\r\n\x1a\n' + b'\0' * 64)
+        self.enterContext(patch.object(c._workspace_executor, 'preview_server_file', return_value={
+            'ok': True, 'localPath': str(cached), 'name': 'chart.png', 'serverPath': '/srv/app/out/chart.png',
+            'size': 12 * 1024 * 1024, 'truncated': True}))
+        opened = []
+        c.widgetDocumentRequested.connect(lambda *row: opened.append(row))
+        self.assertTrue(c.remoteProjectConfig.previewRecordedFile('/srv/app/out/chart.png', 'chart.png'))
+        self.assertTrue(wait_until(lambda: '图片超过 10 MiB，无法在查看器中预览' in self.toasts))
+        self.application.processEvents()
+        self.assertEqual(opened, [])
+
     def test_the_slash_menu_says_loading_instead_of_no_matches(self):
         self.engine = QQmlApplicationEngine()
         self.addCleanup(lambda: shiboken6.delete(self.engine))
@@ -599,6 +619,61 @@ class TaskRecordRemoteFileTests(unittest.TestCase):
             rows = versions_of([{'path': str(local), 'source': 'local'}], dict(REMOTE), directory)
             self.assertEqual(rows[0][:2], (str(local), 'available'))
             self.assertEqual(versions_of([{'path': str(local)}])[0][:2], (str(local), 'available'))
+
+
+class WidgetDocumentHandlerTests(unittest.TestCase):
+    """Runs the real onWidgetDocumentRequested body of Main.qml against stand-ins."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.application = qt_application()
+
+    def run_handler(self, calls):
+        import re
+        main = (ROOT / 'app/qml/Main.qml').read_text(encoding='utf-8')
+        match = re.search(r'function onWidgetDocumentRequested\(path, title, kind, widget\) \{\n(.*?)\n        \}\n', main, re.S)
+        self.assertIsNotNone(match)
+        source = '''import QtQuick
+QtObject {
+    property var log: []
+    property string result: ""
+    property var backend: ({
+        remoteProjectConfig: { previewRecordedFile: (path, title) => path.startsWith("/srv/") },
+        chatboxFileInfo: path => path.endsWith(".png") ? {kind: "image", preview: path.indexOf("cut") < 0 ? "file:///" + path : "",
+                                                             previewNote: "cut image"} : {kind: "file"},
+        toast: message => log.push(["toast", message])
+    })
+    property var window: ({
+        previewChatImage: info => log.push(["image", info.preview]),
+        previewChatDocument: (document, widget) => log.push(["document", document.path, widget])
+    })
+    function handle(path, title, kind, widget) {
+BODY
+    }
+    Component.onCompleted: {
+        for (const row of CALLS) { log = []; handle(row[0], row[1], "file", row[2]); result += JSON.stringify(log) + "\\n" }
+    }
+}'''.replace('BODY', match.group(1)).replace('CALLS', json.dumps(calls))
+        engine = QQmlApplicationEngine()
+        self.addCleanup(lambda: shiboken6.delete(engine))
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
+        engine.loadData(source.encode('utf-8'))
+        self.assertTrue(engine.rootObjects(), '\n'.join(warnings))
+        return [json.loads(line) for line in engine.rootObjects()[0].property('result').splitlines()]
+
+    def test_task_record_server_files_go_to_the_server_preview_and_images_keep_the_upstream_path(self):
+        self.assertEqual(self.run_handler([
+            ['/srv/app/out/chart.png', 'chart.png', 'task-records'],
+            ['C:/cache/chart.png', 'chart.png', 'task-records'],
+            ['C:/cache/cut.png', 'cut.png', 'task-records'],
+            ['C:/work/report.md', 'report.md', 'task-records'],
+        ]), [
+            [],
+            [['image', 'file:///C:/cache/chart.png']],
+            [['toast', 'cut image']],
+            [['document', 'C:/work/report.md', 'task-records']],
+        ])
 
 
 def load_tests(loader, tests, pattern):

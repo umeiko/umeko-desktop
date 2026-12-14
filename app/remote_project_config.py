@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import PurePath
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
@@ -21,6 +22,12 @@ from . import remote_paths
 from .remote_requests import RemoteRequests
 
 EMPTY_MCP = '{\n  "mcpServers": {}\n}'
+
+
+def _image_name(name) -> bool:
+    """Same suffixes the chat treats as images (group_chat.IMAGE_SUFFIXES)."""
+    from .group_chat import IMAGE_SUFFIXES
+    return PurePath(str(name or '')).suffix.lower() in IMAGE_SUFFIXES
 
 
 def remote_project(backend, record):
@@ -260,7 +267,11 @@ class RemoteProjectConfig(QObject):
     @Slot(str, str, str, object)
     def _finished(self, kind, request_id, session_key, result):
         if kind == 'recordPreview':
-            if result.get('ok'):
+            if result.get('ok') and result.get('truncated') and _image_name(result.get('serverPath') or result.get('name')):
+                # The preview copy holds only the first MAX_PREVIEW_BYTES; the image viewer cannot show a cut image.
+                self.b.toast.emit('The image is over 10 MiB and cannot be shown in the viewer' if self.b.language == 'en'
+                                  else '图片超过 10 MiB，无法在查看器中预览')
+            elif result.get('ok'):
                 self.b.widgetDocumentRequested.emit(result['localPath'], result.get('title') or result.get('name', ''),
                                                     'file', 'task-records')
             else:
