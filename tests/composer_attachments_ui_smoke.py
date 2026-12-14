@@ -4,7 +4,9 @@ Main composer, side chat (PaneChatComposer) and group chat (global-agents plugin
 up to three attachments keep the single-row height, more wrap onto a second row, and past
 two rows the chips scroll vertically. Every remove button stays inside the row, is reachable
 with the scroll bar and the mouse wheel, and the text input is never covered. A row the
-user dragged up with the scroll bar stays there when the window is resized.
+user dragged up with the scroll bar stays there when the window is resized. A terminal
+chip (main composer only) keeps its folder, hover tip and remove button, alone or among
+wrapped images.
 """
 import json
 import os
@@ -27,6 +29,7 @@ from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QImage, QWheelEvent
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
+from app.message_attachments import terminal_attachment
 from main import create_application
 
 app, engine, backend = create_application()
@@ -166,6 +169,8 @@ def check_surface(label, row_name, input_name, add, count, single_row):
 
 def check_removal(label, row_name, count_now):
     for _ in range(count_now):
+        # The Flow lays the remaining chips out again on the next frame.
+        wait(lambda: any(inside(b, find(row_name)) for b in buttons(find(row_name))), f"{label}: no visible remove button yet")
         row = find(row_name)
         visible = [b for b in buttons(row) if inside(b, row)]
         assert visible, (f"{label}: no visible remove button", row.property("contentY"), row.property("contentHeight"), row.height(),
@@ -175,6 +180,70 @@ def check_removal(label, row_name, count_now):
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, QPoint(round(point.x()), round(point.y())))
         wait(lambda: not find(row_name) or len(buttons(find(row_name))) == before - 1, f"{label}: click did not remove")
     wait(lambda: find(row_name) is None, f"{label}: all attachments removed")
+
+
+def hover_tip(chip):
+    tips = [item for item in chip.childItems() if item.property("heading") is not None and item.property("delay") is not None]
+    assert len(tips) == 1, "terminal chip: no hover tip"
+    return tips[0]
+
+
+def check_terminal_chip(label, ref):
+    """The terminal chip fits its row, shows its folder and the right hover tip and remove hint."""
+    chip = find("terminalAttachment")
+    assert chip is not None, f"{label}: no terminal chip"
+    flow_width = evaluate(chip, "attachmentFlow.width")
+    assert chip.width() <= flow_width + 0.5, f"{label}: terminal chip wider than its row ({chip.width()} > {flow_width})"
+    assert evaluate(chip, "attachmentName.text") == ref["name"]
+    if flow_width >= evaluate(chip, "Theme.control(150)"):
+        assert evaluate(chip, "showFolder && folderText.visible && folderText.text") == ref["initialFolder"], f"{label}: folder not shown"
+        assert evaluate(chip, "folderText.width") > 0, f"{label}: folder has no room"
+    tip = hover_tip(chip)
+    assert tip.property("heading") == "终端 · " + ref["name"], f"{label}: tip heading {tip.property('heading')!r}"
+    assert tip.property("text") == "启动目录 · " + ref["initialFolder"], f"{label}: tip text {tip.property('text')!r}"
+    remove = [b for b in descendants(chip, "removeComposerAttachment")][0]
+    assert remove.property("hint") == "移除本条消息的终端引用", f"{label}: remove hint {remove.property('hint')!r}"
+    row = find("composerAttachments")
+    assert inside(remove, row), f"{label}: the terminal remove button is clipped"
+    # Hovering the chip (not its remove button) shows the tip after its delay.
+    QTest.mouseMove(window, chip.mapToScene(QPointF(12, chip.height() / 2)).toPoint())
+    wait(lambda: tip.property("shown"), f"{label}: hover tip not shown")
+    QTest.mouseMove(window, QPoint(5, 5))
+    return chip, remove
+
+
+def check_terminal(width):
+    ref = {**terminal_attachment(dict(terminalId="terminal-ID-aabbccddeeff", name="PowerShell <&> " + "verylong" * 10,
+                                      initialFolder="分析" * 50)), "id": "terminal-fixture"}
+    view = backend._view
+    # Alone on one row.
+    view.attachments.append(dict(ref))
+    backend.attachmentsChanged.emit()
+    wait(lambda: find("terminalAttachment") is not None, "terminal alone: chip shown")
+    QTest.qWait(120)
+    row = find("composerAttachments")
+    assert len(buttons(row)) == 1 and not descendants(row, "composerAttachmentsScrollBar"), "terminal alone: not a single row"
+    chip, remove = check_terminal_chip(f"terminal alone {width}", ref)
+    if os.environ.get("UMEKO_SMOKE_SHOTS"):
+        window.grabWindow().save(str(Path(os.environ["UMEKO_SMOKE_SHOTS"]) / f"terminal-{width}-alone.png"))
+    point = remove.mapToScene(remove.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+    wait(lambda: not view.attachments and find("terminalAttachment") is None, "terminal alone: click did not remove")
+    # Among eight images, past two rows: the terminal is the newest and scrolled into view.
+    assert backend.addAttachments(json.dumps(urls))
+    view.attachments.append(dict(ref))
+    backend.attachmentsChanged.emit()
+    height, rows = check_surface("terminal mixed", "composerAttachments", "promptInput", None, 9, None)
+    assert rows > 2, f"terminal mixed {width}: only {rows} rows"
+    row = find("composerAttachments")
+    chip, remove = check_terminal_chip(f"terminal mixed {width}", ref)
+    if os.environ.get("UMEKO_SMOKE_SHOTS"):
+        window.grabWindow().save(str(Path(os.environ["UMEKO_SMOKE_SHOTS"]) / f"terminal-{width}-mixed.png"))
+    point = remove.mapToScene(remove.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+    wait(lambda: find("terminalAttachment") is None and len(view.attachments) == 8, "terminal mixed: click did not remove the terminal")
+    assert all(item["kind"] != "terminal" for item in view.attachments)
+    check_removal("terminal mixed", "composerAttachments", 8)
 
 
 results = []
@@ -195,6 +264,7 @@ try:
             heights[count] = check_surface("main", "composerAttachments", "promptInput", None, count, single)
         results.append(("main", width, heights))
         check_removal("main", "composerAttachments", 8)
+        check_terminal(width)
 
         # Side chat.
         backend.desktopPlugins.openPage("side-chat")

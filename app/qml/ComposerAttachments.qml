@@ -74,7 +74,7 @@ Flickable {
                 readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
                 readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
                 readonly property real available: Math.max(0, width - Theme.control(63))
-                readonly property bool showFolder: !!folder && root.width >= Theme.control(150)
+                readonly property bool showFolder: !!folder && attachmentFlow.width >= Theme.control(150)
                 objectName: terminal ? "terminalAttachment" : ""
                 width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + Theme.control(63)
                 height: root.chipHeight
