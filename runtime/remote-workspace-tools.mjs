@@ -10,6 +10,7 @@
 import nodePath from "node:path";
 import { Minimatch } from "minimatch";
 import { runRemoteProcess } from "./remote-environments.mjs";
+import { createRemoteReadOperations } from "./remote-read-operations.mjs";
 import {
   joinRemotePath,
   nativePathFromUri,
@@ -224,25 +225,20 @@ export function createRemoteWorkspaceExtension({
       async execute(id, params, signal, onUpdate, ctx) {
         const remote = await resolveContext(signal, ctx);
         const target = mapRemotePath(params.path, remote);
-        const uri = remotePathToUri(target, remote.platform);
-        let cachedBuffer = null;
-        const loadBuffer = async () => {
-          if (cachedBuffer) return cachedBuffer;
-          const res = await remote.entry.connection.rpc("fs/readFile", { path: uri, followSymlinks: true }, { signal });
-          cachedBuffer = Buffer.from(res.dataBase64, "base64");
-          return cachedBuffer;
-        };
-        const tool = createReadToolDefinition(localCwd, {
-          operations: {
-            access: async () => {
-              const meta = await remote.entry.connection.rpc("fs/getMetadata", { path: uri, followSymlinks: true }, { signal });
-              if (meta?.isDirectory) throw new Error(`EISDIR: illegal operation on a directory, read '${target}'`);
-            },
-            readFile: () => loadBuffer(),
-            detectImageMimeType: async () => sniffImageMime(await loadBuffer()),
-          },
+        // Metadata first; large files are read in bounded blocks, never in one reply.
+        const reader = createRemoteReadOperations({
+          connection: remote.entry.connection,
+          uri: remotePathToUri(target, remote.platform),
+          displayPath: target,
+          signal,
+          sniffImageMime,
         });
-        return tool.execute(id, params, signal, onUpdate, ctx);
+        const tool = createReadToolDefinition(localCwd, { operations: reader.operations });
+        try {
+          return await tool.execute(id, params, signal, onUpdate, ctx);
+        } finally {
+          await reader.close();
+        }
       },
     });
 
