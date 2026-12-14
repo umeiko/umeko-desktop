@@ -5,6 +5,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 work=tempfile.TemporaryDirectory(prefix='umeko-plugins-ui-');base=Path(work.name);workspace=base/'workspace';workspace.mkdir()
 (workspace/'hello.md').write_text('# Plugin preview\n');(workspace/'example.py').write_text('print("hello")\n');(workspace/'folder').mkdir();(workspace/'delete-me.txt').write_text('temporary')
+image_path=workspace/'示例 图片 #1.PNG'
+image_path.write_bytes((ROOT/'app/icons/yanami-installer.png').read_bytes())
 subprocess.run(['git','init','-q',str(workspace)],check=True)
 (workspace/'baseline.py').write_text('print("initial")\n')
 subprocess.run(['git','-C',str(workspace),'add','baseline.py'],check=True)
@@ -187,6 +189,19 @@ try:
         external.assert_called_once_with(str(workspace/'hello.md'),False)
     choose_action(0,'preview')
     attachments_before=len(backend._view.attachments)
+    def check_image_preview():
+        wait(lambda:find('imagePreview').property('opened') and find('imagePreviewPicture').property('implicitWidth')>0,'File manager image preview did not load')
+        assert Path(find('imagePreviewPicture').property('source').toLocalFile())==image_path
+        assert find('webPane').property('mode')=='plugin' and len(backend._view.attachments)==attachments_before
+        click('closeImagePreview')
+        wait(lambda:not find('imagePreview').property('visible'),'Could not close image preview')
+        assert find('fileTreePluginPage') is source_page and source_page.property('expanded').toVariant()['folder']
+    image_row=find('fileTreeRow_'+image_path.name)
+    QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,image_row.mapToScene(image_row.boundingRect().center()).toPoint())
+    check_image_preview()
+    click('fileTreeRow_'+image_path.name,Qt.RightButton)
+    click('fileManagerPreview')
+    check_image_preview()
     file_row=find('fileTreeRow_hello.md')
     QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,file_row.mapToScene(file_row.boundingRect().center()).toPoint())
     wait(lambda:find('webPane').property('mode')=='document' and not find('webPane').property('moving'),'Double-click preview did not open')
