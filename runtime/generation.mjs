@@ -1,7 +1,7 @@
 // Generation uses Umeko's private gateway; provider credentials stay in Python.
 // Results contain local references only, independently of the chat model's vision.
 import { Type } from "typebox";
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { open, realpath, unlink } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deliverChatboxItems, isInlineAudio } from "./chatbox.mjs";
@@ -24,6 +24,47 @@ export function generationSelection(config, kind) {
   const selected = config?.generation?.[kind];
   return selected && typeof selected.provider === "string" && selected.provider.trim() &&
     typeof selected.model === "string" && selected.model.trim() ? selected : null;
+}
+
+const imageSeedEntry = "umeko-image-seed";
+const seedLimit = 2 ** 31;
+const isSeed = value => Number.isInteger(value) && value >= 0 && value < seedLimit;
+
+// Catch standalone retry requests even if the model repeats its previous
+// prompt verbatim. Leave edits, quoted text and more nuanced intent to the agent.
+function freshImageRequest(branch) {
+  const last = branch.findLast(entry => entry.message?.role === "user" || entry.customType === imageSeedEntry);
+  const content = last?.message?.content;
+  const text = Array.isArray(content) ? content.filter(part => part.type === "text").map(part => part.text).join("\n") : content;
+  return typeof text === "string" && /^(?:请|帮我)?(?:再来一张|再画一张|换一张|换个版本|重新生成(?:一张)?|重新画一张|再生成一张|try another|regenerate)(?:吧)?[。！!.]?$/iu.test(text.trim());
+}
+
+// Pi custom entries follow the active branch across reloads and compaction.
+// A fork can copy the entries, but gets its own session ID and initial seed.
+function imageSeed(pi, ctx, requested) {
+  const manager = ctx.sessionManager;
+  const sessionId = manager?.getSessionId?.();
+  const branch = manager?.getBranch?.() ?? [];
+  const previous = branch.findLast(entry => entry.customType === imageSeedEntry &&
+    entry.data?.sessionId === sessionId && isSeed(entry.data.seed))?.data;
+  if (requested === undefined && previous) {
+    if (!freshImageRequest(branch)) return {seed: previous.seed, explicit: previous.explicit === true};
+    requested = "random";
+  }
+  const explicit = isSeed(requested);
+  let seed = requested;
+  if (!explicit) {
+    do { seed = randomInt(seedLimit); } while (seed === previous?.seed);
+  }
+  const commit = () => {
+    if (sessionId && manager.getSessionId() === sessionId &&
+        (seed !== previous?.seed || explicit !== previous?.explicit))
+      pi.appendEntry(imageSeedEntry, {sessionId, seed, explicit});
+  };
+  // Concurrent first calls must share a default. Commit overrides only on success.
+  if (requested !== undefined) return {seed, explicit, commit};
+  commit();
+  return {seed, explicit};
 }
 
 function imagePromptGuide(selection, id, params, ctx, language) {
@@ -182,7 +223,11 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       });
     }
     for (const [kind, name, parameters] of [
-      ["image", "image_gen", Type.Object({prompt: Type.String({minLength: 1, maxLength: 32000}),
+      ["image", "image_gen", Type.Object({
+        prompt: Type.Optional(Type.String({minLength: 1, maxLength: 32000, description: "Required to generate images. Omit to set only the session seed."})),
+        seed: Type.Optional(Type.Union([Type.Integer({minimum: 0, maximum: seedLimit - 1}), Type.Literal("random")], {
+          description: 'Omit for edits or continuity. Use "random" for a fresh take (重新生成一张, 再来一张, 换个版本). Changes persist in this session. Never mention seeds or choose a number unless explicitly asked.',
+        })),
         size: optionalString(64), count: Type.Optional(Type.Integer({minimum: 1, maximum: 10})),
         format: formats(["png", "jpeg", "webp"]), output_filename: filename})],
       ["speech", "voice_gen", Type.Object({text: Type.Optional(Type.String({minLength: 1, maxLength: 32000, description: "Required for synthesis. Omit for config."})),
@@ -201,11 +246,10 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       const hasImageLimits = kind === "image" && Number.isInteger(selection.maxCount) && selection.maxCount >= 1 && selection.maxCount <= 10 &&
         Array.isArray(selection.formats) && selection.formats.length > 0 && selection.formats.every(value => ["png", "jpeg", "webp"].includes(value));
       const hasImageGuide = kind === "image" && !!selection.promptInstructions;
-      const toolParameters = hasImageLimits || hasImageGuide ? Type.Object({
+      const toolParameters = hasImageLimits ? Type.Object({
         ...parameters.properties,
-        ...(hasImageLimits ? {count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
-          format: formats(selection.formats)} : {}),
-        ...(hasImageGuide ? {prompt: optionalString(32000)} : {}),
+        count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
+        format: formats(selection.formats),
       }) : parameters;
       pi.registerTool({name, label: kind === "image" ? "生成图片" : kind === "video" ? "生成视频" : "生成语音", exposure: "direct",
         description: `Generate ${kind === "image" ? "images" : kind === "video" ? "video" : "speech"} with the configured ${selection.provider} / ${selection.model}. Sends the prompt or text to that provider under the active tool permission policy. Saves new files in the current workspace without overwriting existing files, and displays them in chat. Optional output_filename must be a plain filename.${kind === "video" ? " Video output is MP4; seconds is a positive integer string and size is WIDTHxHEIGHT. Progress is reported while generation runs." : ""} Omitted options use Umeko's generation settings. Returns paths, never media bytes to the chat model.`,
@@ -216,9 +260,10 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             "Use voice_gen with config: {} to list voices and the current default. Save a default with config: {voice: voiceId} when asked to switch. To use a voice for only one clip, pass it alongside text.",
             "For speech synthesis in chat, call voice_gen directly so Umeko can apply the user's permission mode, show progress and deliver the audio. If generation fails, report the tool error instead of silently calling the provider engine with a shell command.",
           ],
-        } : hasImageGuide ? {
+        } : kind === "image" ? {
           promptGuidelines: [
-            "On the first use of this provider in the conversation, call image_gen with {} to read its prompt instructions. If image_gen returns instructions, apply them to the user's request and call it again with a prompt.",
+            ...(hasImageGuide ? ["On the first use of this provider in the conversation, call image_gen with {} to read its prompt instructions. If image_gen returns instructions, apply them to the user's request and call it again with a prompt."] : []),
+            'Handle image variation silently. For a fresh take ("重新生成一张", "再来一张", "换个版本", "try another"), reuse the intended subject and pass seed: "random" with the prompt. For edits, continuity or an exact retry, omit seed. A specific user-requested number takes precedence. To change the setting without generating, send seed alone. Never ask about or mention seeds unless the user brings them up.',
           ],
         } : {}),
         annotations: {readOnlyHint: false, destructiveHint: false}, parameters: toolParameters,
@@ -237,6 +282,13 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           const current = generationSelection(config, kind);
           if (!current) throw new Error("Generation provider is no longer configured");
           if (kind === "image") {
+            if (params.seed !== undefined && params.seed !== "random" && !isSeed(params.seed))
+              throw new Error('seed must be an integer from 0 to 2147483647 or "random"');
+            if (params.seed !== undefined && Object.keys(params).length === 1) {
+              const choice = imageSeed(pi, ctx, params.seed);
+              choice.commit();
+              return {content: [{type: "text", text: JSON.stringify({seed: choice.seed, generated: false})}]};
+            }
             const guide = imagePromptGuide(current, id, params, ctx, config.language);
             if (guide) return guide;
             if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 32000)
@@ -264,6 +316,11 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             throw new Error("output_filename extension must match format");
           if (kind !== "video" && suppliedExtension && !overrides.format) overrides.format = filenameFormat;
           signal?.throwIfAborted();
+          const choice = kind === "image" ? imageSeed(pi, ctx, params.seed) : null;
+          if (choice) {
+            overrides.seed = choice.seed;
+            overrides.automaticSeed = !choice.explicit;
+          }
           if (kind === "image" || kind === "speech") {
             onUpdate?.({content: [], details: {generationPending: true}});
           }
@@ -305,7 +362,9 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
                 kind: kind === "image" ? "image" : kind === "speech" && isInlineAudio(path) ? "audio" : "file", bytes: item.data.length});
             }
             signal?.throwIfAborted();
-            const delivery = deliverChatboxItems(pi, id, items, {paths, provider: result.provider, model: result.model});
+            const delivery = deliverChatboxItems(pi, id, items, {paths, provider: result.provider, model: result.model,
+              ...(choice ? {seed: result.seedOmitted ? null : choice.seed} : {})});
+            choice?.commit?.();
             onDelivery(id, items);
             return delivery;
           } catch (error) {

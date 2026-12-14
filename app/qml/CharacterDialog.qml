@@ -75,7 +75,7 @@ PidPopup {
             palette.windowText: Theme.ink; palette.buttonText: Theme.ink; palette.highlight: Theme.accent
             onToggled: { backend.setCharacterEnabled(!checked); checked = Qt.binding(() => !Character.personalityEnabled) }
         }
-        Text { font.family: Theme.fontFamily; id: description; text: I18n.t(!Character.personalityEnabled ? "使用简洁机器人和系统提示，保留原有角色设置。" : root.roleMode ? "选择一个槽位，再点击形象。全局子智能体可在创建时单独选择。" : "独立于主题，即时切换形象与互动台词。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+        Text { font.family: Theme.fontFamily; id: description; text: I18n.t(!Character.personalityEnabled ? "使用简洁机器人和系统提示，保留原有角色设置。" : root.roleMode ? "选择一个槽位，再点击形象。全局智能体可在创建时单独选择。" : "独立于主题，即时切换形象与互动台词。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
         ComboBox {
             id: roleSlot; objectName: "subagentCharacterSlot"; visible: root.roleMode
             Layout.fillWidth: true
