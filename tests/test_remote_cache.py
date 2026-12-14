@@ -75,6 +75,27 @@ class ReplaceTests(CacheTestCase):
         self.assertEqual(foreign.read_bytes(), b'another request is writing this')
         self.assertEqual([p.name for p in target.parent.iterdir() if p.name.endswith('.part') and p != foreign], [])
 
+    def test_parallel_writes_of_one_copy_all_install_it(self):
+        import threading
+        target = self.root / 'open' / 'report.pdf'
+        results, errors = [], []
+
+        def write(index):
+            try:
+                for _ in range(20):
+                    results.append(workspace_executor._replace_cache_file(target, bytes([index]) * 65536, read_only=True))
+            except Exception as error:  # noqa: BLE001 - collected for the assertion
+                errors.append(error)
+
+        threads = [threading.Thread(target=write, args=(index,)) for index in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual({path.name for path in results}, {'report.pdf'})
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ['report.pdf'])
+
     def test_locked_copy_keeps_read_only_and_new_copy_is_numbered(self):
         target = self.root / 'open' / 'report.pdf'
         target.parent.mkdir()
