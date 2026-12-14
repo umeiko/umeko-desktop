@@ -144,6 +144,24 @@ def _markdown_text_only(text, images):
 _CONTROL = re.compile('[\x00-\x08\x0e-\x1f\x7f]')
 
 
+def _decode_gb18030(raw, truncated):
+    """Decode GB18030 with 0x80 as the euro sign, dropping only a character cut at the end.
+
+    The incremental decoder treats 0x80 followed by digits as the start of a
+    four-byte sequence and holds it back, so a file ending in "€5" or "€50" would
+    lose the digits; a whole file is decoded in one call instead. For a truncated
+    prefix, held-back bytes starting with 0x80 are the euro sign plus ordinary text.
+    """
+    if not truncated:
+        return raw.decode('gb18030', 'umeko-whatwg-gb18030')
+    decoder = codecs.getincrementaldecoder('gb18030')(errors='umeko-whatwg-gb18030')
+    text = decoder.decode(raw, final=False)
+    while (pending := decoder.getstate()[0]).startswith(b'\x80'):
+        decoder.reset()
+        text += '\u20ac' + decoder.decode(pending[1:], final=False)
+    return text
+
+
 def _decode_preview_text(raw, truncated):
     """Decode preview bytes with the same rule as the `read` tool.
 
@@ -156,17 +174,13 @@ def _decode_preview_text(raw, truncated):
     the final-chunk flag stays False and the partial trailing bytes are dropped.
     """
     if not raw.startswith(codecs.BOM_UTF8):
-        for encoding, errors in (('utf-8', 'strict'), ('gb18030', 'umeko-whatwg-gb18030')):
-            decoder = codecs.getincrementaldecoder(encoding)(errors=errors)
+        for encoding in ('utf-8', 'gb18030'):
             try:
-                text = decoder.decode(raw, final=not truncated)
+                text = _decode_gb18030(raw, truncated) if encoding == 'gb18030' else \
+                    codecs.getincrementaldecoder('utf-8')().decode(raw, final=not truncated)
             except UnicodeDecodeError:
                 continue
             if encoding == 'gb18030':
-                # A lone 0x80 is never a lead byte, but the incremental decoder holds it
-                # back when it ends a truncated prefix; it is the euro sign there too.
-                if truncated and decoder.getstate()[0] == b'\x80':
-                    text += '\u20ac'
                 # Same rule as the read tool for non-UTF-8 text (read-text.mjs): control
                 # characters mean binary, so keep the replacement output instead (#385).
                 if _CONTROL.search(text):
@@ -310,6 +324,7 @@ class DocumentPreview(QObject):
         self._refresh_generation = -1
         self._retries = 0
         self._change_since = None
+        self._last_refresh = float('-inf')
         self._watcher = QFileSystemWatcher(self)
         self._watcher.fileChanged.connect(self._file_changed)
         self._reload = QTimer(self)
@@ -431,12 +446,15 @@ class DocumentPreview(QObject):
     def _file_changed(self, changed):
         if not self._shown or changed != self._shown[0]:
             return
-        # Wait for writes to settle (250 ms), but refresh at least once a second
-        # while a program keeps writing.
+        # Refresh 250 ms after the last write, at most once a second, and while a
+        # program keeps writing, about once a second rather than never.
+        self._retries = 0
         now = time.monotonic()
         if self._change_since is None:
             self._change_since = now
-        self._reload.start(int(max(0, min(250, 1000 - (now - self._change_since) * 1000))))
+        due = max(now + 0.25, self._last_refresh + 1.0)
+        due = min(due, max(self._change_since, self._last_refresh) + 1.0)
+        self._reload.start(int(max(0, due - now) * 1000))
 
     def _check_missing(self):
         if not self._shown:
@@ -459,6 +477,7 @@ class DocumentPreview(QObject):
         if stamp == self._shown_stamp:
             return  # already showing this version (e.g. a change reported while it was loading)
         self._refresh_stamp = stamp
+        self._last_refresh = time.monotonic()
         self._generation += 1
         self._refresh_generation = self._generation
         self._pending = (self._generation, path, kind)
@@ -494,6 +513,12 @@ class DocumentPreview(QObject):
         self._state = {'path': path, 'busy': True}
         self._shown = (path, kind)
         self._shown_stamp = _stamp(path)
+        self._reload.stop()
+        self._missing.stop()
+        self._change_since = None
+        self._refresh_stamp = None
+        self._refresh_generation = -1
+        self._last_refresh = time.monotonic()
         self._retries = 0
         self._watch(path)
         self.changed.emit()
@@ -541,7 +566,8 @@ class DocumentPreview(QObject):
     @Slot(int, object)
     def _completed(self, generation, result):
         self._reading = False
-        refresh = generation == self._refresh_generation
+        # A reload that overtook a first load still in progress is that first load.
+        refresh = generation == self._refresh_generation and not self._state.get('busy')
         if generation == self._generation and refresh and result.get('error'):
             # Mid-save, locked or briefly missing: keep the current view and try
             # again shortly; after that, wait for the next change.
@@ -559,6 +585,8 @@ class DocumentPreview(QObject):
                 result['text'] = ''  # Avoid copying the full source into QML.
             result['refreshed'] = refresh
             self._state = result
+            if refresh and self._static:
+                self._static.revoke()  # a new URL makes an open HTML or PDF page load the new file
             self._presentation()
             self.changed.emit()
             if refresh:

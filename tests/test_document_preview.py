@@ -227,16 +227,20 @@ class DocumentPreviewTests(unittest.TestCase):
             self.assertEqual((reader._text, reader.state.get('error')), ('第五版\n', None))
             path.write_text('第六版\n', encoding='utf-8')
             self.assertTrue(shown('第六版\n'), reader._text)
-            # A program writing continuously still sees the preview refresh about once a second.
-            end = time.monotonic() + 2.5
+            # A program writing every 300 ms: the preview refreshes about once a second,
+            # not after every write and not only when the writes stop.
+            refreshes = []
+            reader.refreshed.connect(lambda: refreshes.append(time.monotonic()))
+            QTest.qWait(1100)
+            end = time.monotonic() + 3.2
             count = 0
             while time.monotonic() < end:
                 count += 1
                 path.write_text(f'持续写入 {count}\n', encoding='utf-8')
-                QTest.qWait(100)
-                if reader._text.startswith('持续写入') and time.monotonic() < end - 0.5:
-                    break
+                QTest.qWait(300)
             self.assertTrue(reader._text.startswith('持续写入'), reader._text)
+            self.assertTrue(2 <= len(refreshes) <= 4, refreshes)
+            self.assertTrue(all(b - a > 0.9 for a, b in zip(refreshes, refreshes[1:])), refreshes)
             # A closed preview stops following the file.
             reader.cancel()
             path.write_text('第七版\n', encoding='utf-8')
@@ -244,11 +248,57 @@ class DocumentPreviewTests(unittest.TestCase):
             self.assertEqual(reader.state, {})
         reader.close()
 
+    def test_reload_state_edges(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        reader = DocumentPreview()
+        def wait(check):
+            for _ in range(300):
+                QTest.qWait(10)
+                if check():
+                    return True
+            return False
+        with tempfile.TemporaryDirectory() as directory, patch('app.webview.configuration', return_value={'available': True}):
+            page = Path(directory) / 'page.html'
+            page.write_text('<p>一</p>', encoding='utf-8')
+            reader.load(str(page), 'file')
+            self.assertTrue(wait(lambda: reader.state.get('previewUrl')), reader.state)
+            first = reader.state['previewUrl']
+            # An open HTML page gets a new address after the file changes, so the web view loads it again.
+            page.write_text('<p>二</p>', encoding='utf-8')
+            self.assertTrue(wait(lambda: reader.state.get('previewUrl') not in ('', first)), reader.state)
+            # Each new change gets its retries again.
+            reader._retries = 2
+            reader._file_changed(str(page))
+            self.assertEqual(reader._retries, 0)
+            # Opening another file drops the old file's pending reload and refresh state.
+            other = Path(directory) / 'other.txt'
+            other.write_text('另一个', encoding='utf-8')
+            reader._missing.start()
+            reader.load(str(other), 'file')
+            self.assertEqual((reader._reload.isActive(), reader._missing.isActive(), reader._refresh_generation), (False, False, -1))
+            self.assertTrue(wait(lambda: reader._text == '另一个'))
+            # A reload that fails while the first load is still busy shows the error instead of staying busy.
+            reader._state = {'path': str(other), 'busy': True}
+            reader._refresh_generation = reader._generation
+            reader._completed(reader._generation, {'path': str(other), 'busy': False, 'error': '文件读取失败'})
+            self.assertEqual((reader.state.get('busy'), reader.state.get('error')), (False, '文件读取失败'))
+        reader.close()
+
     def test_legacy_text_edges_match_the_read_tool(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'edge.txt'
             # A euro sign that ends a truncated prefix is kept, not held back as a partial character.
             self.assertEqual(_decode_preview_text('价'.encode('gbk') + b'\x80', True), '价\u20ac')
+            # 0x80 followed by digits looks like the start of a four-byte sequence to the
+            # incremental decoder; the digits must not be lost, cut or not.
+            for tail in (b'5', b'50', b'12'):
+                raw = '中'.encode('gbk') + b'\x80' + tail
+                for truncated in (False, True):
+                    self.assertEqual(_decode_preview_text(raw, truncated), '中\u20ac' + tail.decode(), (raw, truncated))
+            # A lead byte cut at the end of a prefix is dropped; the euro sign before it is kept.
+            self.assertEqual(_decode_preview_text('中'.encode('gbk') + b'\x80\xd6', True), '中\u20ac')
+            path.write_bytes('中'.encode('gbk') + b'\x8050')
+            self.assertEqual(read_preview(str(path))['text'], '中\u20ac50')
             # Control characters in GB18030 text: the read tool calls it binary (#385), so
             # the preview keeps the replacement output instead of showing it as Chinese.
             path.write_bytes('价格'.encode('gbk') + b'\x01\x02')
