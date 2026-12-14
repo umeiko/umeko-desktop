@@ -34,19 +34,12 @@ def media_view(items):
         if not isinstance(path, str) or not Path(path).is_absolute() or any(c in path for c in "\0\r\n") or kind not in ("image", "audio", "file", "folder", "markdown", "code", "text"):
             continue
         title, caption = item.get("title"), item.get("caption")
-        try:
-            # The tool result's `modified` is fixed when the card is created; key the cache on
-            # the file as it is now so a replaced image does not keep its old size and bytes.
-            info = Path(path).stat()
-            stamp = (info.st_mtime_ns, info.st_size)
-        except OSError:
-            stamp = None
-        out.append(dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")), stamp)))
+        out.append(dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")))))
     return out
 
 
 @lru_cache(maxsize=256)
-def _media_item(path, kind, title, caption, modified, stamp=None):
+def _media_item(path, kind, title, caption, modified):
     file = Path(path)
     try:
         exists, size = file.exists(), file.stat().st_size

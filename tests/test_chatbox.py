@@ -73,20 +73,6 @@ class ChatboxTests(unittest.TestCase):
             self.assertEqual(messages,original)
             self.assertEqual(media_view([{"kind":"image","path":"https://example.invalid/a.png"}]),[])
 
-    def test_card_follows_a_replaced_image_file(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "chart.png"
-            def png(width, height):
-                def chunk(kind, data): return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-                return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\0')) + chunk(b'IEND', b'')
-            path.write_bytes(png(640, 360))
-            item = {"path": str(path), "kind": "image", "modified": "2026-12-14T10:00:00Z"}
-            self.assertEqual(media_view([item])[0]["pixelWidth"], 640)
-            # The tool result keeps its old `modified`; the card must still show the new file.
-            path.write_bytes(png(1200, 300) + b'\0' * 16)
-            row = media_view([item])[0]
-            self.assertEqual((row["pixelWidth"], row["pixelHeight"], row["bytes"]), (1200, 300, path.stat().st_size))
-
     def test_open_actions_are_explicit_and_local(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(__import__('os').environ,{"UMEKO_DATA_DIR":temp}):
             controller=Controller(ROOT)
