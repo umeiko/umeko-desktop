@@ -89,9 +89,11 @@ class RemoteProjectConfig(QObject):
     @Slot()
     def _view_changed(self):
         self.changed.emit()
-        record = self.b._view
+
+    def prefetch(self, record=None):
+        """Read Skills and MCP configuration in the background when a remote project becomes active."""
+        record = self.b._view if record is None else record
         remote = self.remote_for(record)
-        # Prefetch Skills and MCP configuration when a remote project becomes active.
         if remote and self.cached(remote) is None and not self._requests.pending('prefetch', record.key):
             self._requests.submit('prefetch', record.key, lambda: {'ok': True, **self.resources(remote)})
 

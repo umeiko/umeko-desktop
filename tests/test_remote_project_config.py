@@ -236,6 +236,8 @@ ApplicationWindow {
 
     def test_project_config_loads_from_the_server_off_the_ui_thread(self):
         c = self.controller
+        # Opening the remote project already started a background read of its configuration.
+        self.assertTrue(wait_until(lambda: any(row[0] == 'projectResources' for row in self.service_calls)))
         self.assertTrue(c.remoteProjectConfig.remote)
         # The synchronous slot never waits for the server.
         self.assertEqual(json.loads(c.readMcp('project')), {'mcpServers': {}})

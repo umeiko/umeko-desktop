@@ -37,6 +37,7 @@ class SlashCommands(QObject):
         self._loaded_at = 0
         self._entries = []
         backend.viewChanged.connect(self.invalidate)
+        backend.viewChanged.connect(self._prefetch_remote_project)
         backend.desktopPlugins.changed.connect(self._widgets_changed)
         backend.jobDone.connect(self.finished)
         backend.appearanceChanged.connect(self._publish)
@@ -47,6 +48,14 @@ class SlashCommands(QObject):
         return (r.key, r.workspace, str(self.b._release), repr(self.b.store.data['agent']),
                 self.b.desktopPlugins.skills_enabled(r), repr(r.skill_modes),
                 tuple(self.b.cowork.skill_paths(r)) if r.cowork else None)
+
+    @Slot()
+    def _prefetch_remote_project(self):
+        """Start reading a remote project's server configuration as soon as it is shown."""
+        lookup = getattr(self.b, '_remote_project_for_workspace', None)
+        record = self.b._view
+        if lookup and not getattr(record, 'cowork', '') and record.workspace and lookup(record.workspace):
+            self.b.remoteProjectConfig.prefetch(record)
 
     @Slot()
     def invalidate(self):

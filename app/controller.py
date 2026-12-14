@@ -575,8 +575,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._desktop_plugins.changed.connect(self._side_chat.changed)
         self.reasoningChanged.connect(self._side_chat.changed)
         self.reasoningDetectionChanged.connect(self._side_chat.changed)
-        from .remote_project_config import RemoteProjectConfig
-        self._remote_project_config = RemoteProjectConfig(self)
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
@@ -603,7 +601,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def remoteProjectConfig(self):
-        return self._remote_project_config
+        return self._remote_project_config_service()
+
+    def _remote_project_config_service(self):
+        """Server-side project configuration of remote projects, created on first use."""
+        config = getattr(self, '_remote_project_config', None)
+        if config is None:
+            from .remote_project_config import RemoteProjectConfig
+            config = self._remote_project_config = RemoteProjectConfig(self)
+        return config
 
     @Property(QObject, constant=True)
     def piManagement(self):
@@ -2330,10 +2336,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=str)
     def readMcp(self, scope):
-        remote = self._remote_project_config.remote_for() if scope == "project" else None
+        remote = self._remote_project_config_service().remote_for() if scope == "project" else None
         if remote:
             # Never block on the server here; the panel loads it with remoteProjectConfig.loadMcp().
-            return self._remote_project_config.cached_mcp_text(remote)
+            return self._remote_project_config_service().cached_mcp_text(remote)
         try:
             path = self._mcp_path(scope)
             return path.read_text(encoding="utf-8") if path.exists() else '{\n  "mcpServers": {}\n}'
@@ -2346,7 +2352,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def mcpConfigPath(self, scope, workspace=None):
         remote = self._remote_project_for_workspace(self._view.workspace if workspace is None else workspace) if scope == "project" else None
         if remote:
-            return self._remote_project_config.mcp_display(remote)
+            return self._remote_project_config_service().mcp_display(remote)
         try:
             return str(self._mcp_path(scope, workspace))
         except ValueError:
@@ -2366,17 +2372,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, OSError) as error:
             return self.toast.emit(str(error))
         record = self._view
-        if scope == "project" and self._remote_project_config.remote_for(record):
+        if scope == "project" and self._remote_project_config_service().remote_for(record):
             record.operation = True
             self.chatChanged.emit()
-            self._remote_project_config.save_mcp(record, data)
+            self._remote_project_config_service().save_mcp(record, data)
             return
         record.operation = True
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
         self.chatChanged.emit()
         global_raw = raw if scope == "global" else self.readMcp("global")
-        project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace and not self._remote_project_config.remote_for(record) else '{"mcpServers":{}}'
+        project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace and not self._remote_project_config_service().remote_for(record) else '{"mcpServers":{}}'
         def save():
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--check-mcp"],
@@ -2449,7 +2455,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def reconnectMcp(self, name):
-        if self._remote_project_config.reconnect_refused(self._view, name):
+        if self._remote_project_config_service().reconnect_refused(self._view, name):
             return
         if re.fullmatch(r"[A-Za-z0-9_-]+", name) and not self._view.busy:
             self._command_pi("mcp-command", text="/mcp reconnect " + name)
@@ -3669,7 +3675,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
-        self._remote_project_config.close()
+        if getattr(self, '_remote_project_config', None) is not None:
+            self._remote_project_config.close()
         self._remote_service.close()
         self._task_records.close()
         if self.public_server:
