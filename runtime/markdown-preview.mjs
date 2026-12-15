@@ -26,7 +26,8 @@ export function textChunks(text) {
 export function markdownBlocks(source) {
   const renderer = new Renderer();
   renderer.html = ({text}) => text.replace(/<[^>]*>/g, tag => /^<\/?(?:br|b|strong|em|i|s|del|sub|sup|kbd)\s*\/?\s*>$/i.test(tag) ? tag : escape(tag));
-  renderer.image = ({text}) => escape(text ? `[图片: ${text}]` : '[图片]');
+  let images = 0;
+  renderer.image = ({text}) => {images++; return escape(text ? `[图片: ${text}]` : '[图片]');};
   renderer.link = function({href, tokens}) {
     const label = this.parser.parseInline(tokens);
     return /^(?:https?:|#)/i.test(href) ? `<a href="${escape(href)}">${label}</a>` : label;
@@ -114,6 +115,8 @@ export function markdownBlocks(source) {
     }
   }
   flush();
+  // Not drawn in the preview; the document surface names this on screen.
+  Object.defineProperty(blocks, 'images', {value: images});
   return blocks;
 }
 
@@ -121,6 +124,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     process.stdin.setEncoding('utf8');
     let source='';for await(const chunk of process.stdin)source+=chunk;
-    process.stdout.write(JSON.stringify({blocks:markdownBlocks(source)}));
+    const blocks=markdownBlocks(source);process.stdout.write(JSON.stringify({blocks,images:blocks.images}));
   } catch(error) {process.stderr.write(String(error.message));process.exitCode=1;}
 }
