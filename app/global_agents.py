@@ -725,8 +725,10 @@ class GlobalAgents(QObject):
             self.changed(); self.save(); return {'status':'deleted'}
         raise ValueError('未知全局智能体操作')
     def start_direct_turn(self, record, text, *, im_turn='', im_images=None):
-        record.messages.extend([{'role': 'user', 'text': text, 'timestamp': int(time.time()*1000)},
-                                {'role': 'assistant', 'text': ''}])
+        user = {'role': 'user', 'text': text}
+        if im_turn:
+            user['timestamp'] = int(time.time() * 1000)
+        record.messages.extend([user, {'role': 'assistant', 'text': ''}])
         record.optimistic_user = True
         args = {'imTurn': im_turn} if im_turn else {}
         if im_turn and self.im_channel.is_direct(record):
