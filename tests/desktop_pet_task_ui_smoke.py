@@ -12,8 +12,8 @@ temporary = tempfile.TemporaryDirectory(prefix='umeko-pet-task-ui-')
 os.environ.update(UMEKO_DATA_DIR=str(Path(temporary.name) / 'profile'),
                   PI_CODING_AGENT_DIR=str(Path(temporary.name) / 'agent'),
                   QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', UMEKO_LANGUAGE='zh')
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QGuiApplication, QInputMethodEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QGuiApplication, QInputMethodEvent, QKeyEvent
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QSystemTrayIcon
@@ -138,13 +138,38 @@ try:
     assert pet._typing.active
     QTest.qWait(600)
     assert not window.property('pawPose'), 'Idle KuroCat typed spontaneously'
-    for pose in ('paw-left', 'paw-right'):
-        QTest.keyClick(main, Qt.Key_A)
-        wait(lambda: animation.property('ready') and animation.property('source').toString().endswith(pose + '.webp'),
-             'Typing did not trigger ' + pose)
-        QTest.qWait(110)
-        assert window.grabWindow().save(str(out / ('kuro-' + pose + '.png')))
-        wait(lambda: not window.property('pawPose'), 'Typing pose did not release')
+    canvas = window.findChild(QObject, 'kuroLiveCanvas')
+    assert canvas is not None
+    # Get beyond the original 320 ms mouse-grip handoff before inspecting typing alone.
+    wait(lambda: evaluate(canvas, '!interacting'), 'Mouse movement did not settle')
+    sides = []
+    for key, tag in [(Qt.Key_A, 'a'), (Qt.Key_J, 'j'), (Qt.Key_Space, 'space'), (Qt.Key_Space, 'space')]:
+        QTest.keyPress(main, key)
+        wait(lambda: evaluate(canvas, 'cat && cat.heldKeys.size === 1'), 'Held pose missing for ' + tag)
+        held = 'cat.heldKeys.get(' + str(int(key)) + ')'
+        assert evaluate(canvas, held + '.specId') == tag
+        side = evaluate(canvas, held + '.side')
+        sides.append(side)
+        app.sendEvent(main, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, '', True))
+        assert evaluate(canvas, held + '.side') == side
+        assert evaluate(canvas, 'cat.heldKeys.size') == 1
+        QTest.qWait(150)
+        assert window.grabWindow().save(str(out / ('kuro-live-' + tag + '.png')))
+        QTest.keyRelease(main, key)
+        wait(lambda: evaluate(canvas, 'cat && cat.heldKeys.size === 0'), 'Released pose stuck')
+    assert sides[:2] == ['right', 'left'] and sides[2] != sides[3], sides
+    QCursor.setPos(QGuiApplication.primaryScreen().geometry().center() + QPoint(180, 120))
+    wait(lambda: evaluate(canvas, 'cat && cat.leftPaw.mode === "mouse"'), 'Left paw did not grip the mouse')
+    QTest.keyPress(main, Qt.Key_J)
+    assert evaluate(canvas, 'cat.heldKeys.get(74).side') == 'right'
+    QTest.qWait(100)
+    assert window.grabWindow().save(str(out / 'kuro-live-mouse-and-key.png'))
+    QTest.keyRelease(main, Qt.Key_J)
+    QTest.mousePress(main, Qt.LeftButton, pos=QPoint(3, 3))
+    wait(lambda: evaluate(canvas, 'cat.mouseLeftDown'), 'Mouse press did not reach the paw')
+    QTest.mouseRelease(main, Qt.LeftButton, pos=QPoint(3, 3))
+    wait(lambda: evaluate(canvas, '!cat.mouseLeftDown'), 'Paw remained pressed after mouse release')
+
     for change, restore in [({'paused': True}, {'paused': False}),
                            ({'visible': False}, {'visible': True}),
                            ({'appearance': 'yanami'}, {'appearance': 'kurocat'})]:

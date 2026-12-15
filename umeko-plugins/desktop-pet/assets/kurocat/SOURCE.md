@@ -7,8 +7,8 @@ The embedded 2D renderer in src/catEngine.ts was sampled at 336 × 352, with fou
 unmodified idle pose. Thinking uses setThinkingMode, working alternates A/J
 key poses within the renderer, waiting uses triggerCuriousDemo, done uses
 triggerHappyDemo and error uses triggerCrossDemo, following src/agentCompanion.ts.
-Head and nose use applyRemotePet('head') and triggerBoopDemo. Only the black
-cat's rendered frames are distributed. Keyboard poses are synthetic.
+Head and nose use applyRemotePet('head') and triggerBoopDemo. The black
+cat's task clips use rendered frames and synthetic keyboard poses.
 
 The two 10-frame typing clips use a fixed synthetic left/right key in the
 upstream renderer (press on frame 0, release on frame 3). They represent
@@ -17,3 +17,11 @@ of the same pose per frame, with eyeLookX/Y set to -1, 0 and +1. Tiles are
 104 × 74 px, cropped at (104, 65) in the 336 × 352 source canvas and arranged
 left to right, top to bottom for each frame. This preserves the original
 pupil shape, expressions, and nose-poke crossing without a runtime web view.
+
+Umeko also distributes the MIT-licensed original 2D black-cat renderer in
+app/qml/kurocat for interactive drawing. Regenerate Engine.js with
+`node scripts/prepare-kurocat-engine.cjs /path/to/pinned/KuroCat`.
+Qt Canvas draws the keyboard directly and drives the engine clock. Key bubbles
+and audio are disabled. While Umeko has keyboard focus, the default 65% layout
+resolves keycap hits, hold/release, mouse grip and overlapping actions.
+Outside Umeko, Windows supplies anonymous activity for the two typing clips.

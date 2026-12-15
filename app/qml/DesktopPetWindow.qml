@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
+import "kurocat"
 import QtQuick.Layouts
 
 Window {
@@ -412,13 +413,24 @@ Window {
                 transform: Translate { y:root.speechLift }
                 readonly property real paintedHeight:picture.item && picture.item.paintedHeight>0?picture.item.paintedHeight:height
                 Loader {
+                    id: liveCat
+                    anchors.bottom: parent.bottom
+                    width: 336
+                    height: 352
+                    transformOrigin: Item.BottomLeft
+                    scale: parent.width / width
+                    active: root.tracking && !root.kuroGesture && !root.pawPose
+                    sourceComponent: Component { LiveCat { host: root } }
+                }
+                Loader {
                     id:picture
+                    visible: !(liveCat.item && liveCat.item.interacting)
                     anchors.fill:parent
                     sourceComponent:root.state.animated ? animation : still
                 }
                 Loader {
                     anchors.fill: parent
-                    active: root.tracking && picture.item && picture.item.ready
+                    active: root.tracking && picture.visible && picture.item && picture.item.ready
                     sourceComponent: Component {
                         Item {
                             readonly property real unit: width / 336

@@ -522,6 +522,29 @@ class DesktopPet(QObject):
             self.load_packs()
             self.changed.emit()
 
+    @Slot(QObject)
+    def attachPetCanvas(self, canvas):
+        # Send foreground animation events directly to this short-lived renderer.
+        self._typing.canvas = canvas
+
+    @Slot(result='QVariantMap')
+    def petPointer(self):
+        from PySide6.QtGui import QCursor, QGuiApplication
+        point = QCursor.pos()
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        bounds = screen.geometry()
+        buttons = QGuiApplication.mouseButtons().value
+        if QGuiApplication.platformName() == 'windows':
+            # Qt's cached button state covers only this application's windows.
+            from ctypes import windll
+            buttons = 0
+            for native, button in ((1, Qt.LeftButton), (2, Qt.RightButton), (4, Qt.MiddleButton)):
+                if windll.user32.GetAsyncKeyState(native) & 0x8000:
+                    buttons |= button.value
+        return {'x': (point.x() - bounds.x()) / max(1, bounds.width()),
+                'y': (point.y() - bounds.y()) / max(1, bounds.height()),
+                'buttons': buttons}
+
     @Slot(result='QVariantMap')
     def cursorPosition(self):
         # Use screen coordinates: native popup forwarding can remap local
