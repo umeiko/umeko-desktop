@@ -5,6 +5,10 @@ import { SettingsManager as CommunitySettingsManager } from "./node_modules/@got
 const finishedChildRetentionMinutes = 1;
 
 export class SettingsManager extends CommunitySettingsManager {
+  // Desktop has separate Stop actions for the main turn and each child.
+  // Session shutdown still disposes the entire native subagent manager.
+  get abortAllOnInterrupt() { return false; }
+
   load() {
     // 子会话结束后按时释放，消息记录从会话文件按需加载。
     this.consumedSessionRetentionMinutes = finishedChildRetentionMinutes;
