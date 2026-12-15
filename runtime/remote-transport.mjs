@@ -16,8 +16,7 @@ import { deflateRawSync } from "node:zlib";
 import WebSocket from "ws";
 import { updateRequest } from "./update-engine.mjs";
 import { selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
-import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
-import { acquireUploadLock, uploadLockPath } from "./remote-upload-lock.mjs";
+import { releaseLeaseScript, refreshLeaseScript, uploadLeaseScript, withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { networkProbeUrl, networkTestScript, outboundLabels, remoteForwardStatus, remoteOutbound, serverNetwork } from "./remote-network.mjs";
 import { prepareRemoteShellProcess } from "./remote-network-command.mjs";
 import { windowsSessionScript } from "./remote-windows-session.mjs";
@@ -47,6 +46,12 @@ function sshFailure(message, stderr, transport, fatal = false) {
     transport, fatal: fatal || fatalSsh.test(sshError), ...(sshError ? { sshError } : {}),
   });
 }
+// Upload lease (remote-bootstrap-lock.mjs uploadLeaseScript): the uploader
+// refreshes it every 20 s; one not refreshed for 90 s is taken over. A waiting
+// connection asks again every 5 s.
+const UPLOAD_LEASE_REFRESH_MS = 20_000;
+const UPLOAD_LEASE_STALE_MS = 90_000;
+const UPLOAD_LEASE_POLL_MS = 5_000;
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(abortError());
   const abort = () => { clearTimeout(timer); reject(abortError()); };
@@ -684,16 +689,27 @@ export class RemoteConnection {
       return { arch, root, binary, present: present === "true", staged: staged === "true",
         ...(stagedSize !== undefined && /^-?\d+$/.test(stagedSize) ? { stagedSize: Number(stagedSize) } : {}) };
     };
-    let info = await discover();
-    // The desktop service and each Pi session connect from their own process.
-    // Only one of them uploads to a server at a time; the others wait, then
-    // find the executor installed (remote-upload-lock.mjs).
-    const lock = info.present ? null : await acquireUploadLock(
-      uploadLockPath(this.config.host, info.root, this.options.uploadLockDir), { signal: this.controller.signal });
-    try {
-      if (lock?.waited) info = await discover();
-      if (!info.present) await this._install(info, uploadId, sftp);
-    } finally { await lock?.release(); }
+    const info = await discover();
+    // The desktop service and each Pi session connect from their own process
+    // with their own connection. Only the holder of the server's upload lease
+    // uploads; the others wait until the executor is installed.
+    if (!info.present) {
+      const owner = uploadId || randomBytes(6).toString("hex");
+      if (await this._acquireUploadLease(info, owner) === "acquired") {
+        const refresh = setInterval(() => {
+          this._ssh(refreshLeaseScript(this.config.platform, info.root, owner), { timeout: 30_000 }).catch(() => {});
+        }, this.options.uploadLeaseRefreshMs ?? UPLOAD_LEASE_REFRESH_MS);
+        refresh.unref?.();
+        let installed = false;
+        try { await this._install(info, uploadId, sftp, owner); installed = true; }
+        finally {
+          clearInterval(refresh);
+          // A failed upload frees the lease for the next attempt at once; if
+          // this command fails too, the lease goes stale.
+          if (!installed) await this._ssh(releaseLeaseScript(this.config.platform, info.root, owner), { timeout: 30_000 }).catch(() => {});
+        }
+      }
+    }
     this.sftpUploadId = undefined;
     const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
       listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
@@ -704,7 +720,21 @@ export class RemoteConnection {
     return result;
   }
 
-  async _install(info, uploadId, sftp) {
+  // Takes the upload lease under the server bootstrap lock, or waits while
+  // another connection holds a fresh one. Returns "present" once the executor
+  // is installed, "acquired" when this connection uploads.
+  async _acquireUploadLease(info, owner) {
+    const stale = Math.round((this.options.uploadLeaseStaleMs ?? UPLOAD_LEASE_STALE_MS) / 1000);
+    for (;;) {
+      const outcome = (await this._ssh(withBootstrapLock(this.config.platform, info.root,
+        uploadLeaseScript(this.config.platform, info.root, info.binary, owner, stale)), { timeout: 90_000 })).trim().split(/\r?\n/).pop();
+      if (outcome === "present" || outcome === "acquired") return outcome;
+      if (outcome !== "wait") throw new Error(`Unexpected upload lease reply: ${outcome}`);
+      await sleep(this.options.uploadLeasePollMs ?? UPLOAD_LEASE_POLL_MS, this.controller.signal);
+    }
+  }
+
+  async _install(info, uploadId, sftp, owner) {
     const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
     let downloading = false;
     const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
@@ -721,7 +751,7 @@ export class RemoteConnection {
       if (upload !== "complete") await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
     } else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
     const install = this.config.platform === "windows"
-      ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} }`
+      ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} };${releaseLeaseScript("windows", info.root, owner)}`
       : `set -eu
 if [ ! -x ${quoteSh(info.binary)} ]; then
   unpack=${quoteSh(temporary + ".unpack")}
@@ -733,7 +763,8 @@ if [ ! -x ${quoteSh(info.binary)} ]; then
   chmod 700 "$found"
   mv "$found" ${quoteSh(info.binary)}
 fi
-rm -f ${quoteSh(temporary)}`;
+rm -f ${quoteSh(temporary)}
+${releaseLeaseScript("linux", info.root, owner)}`;
     await this._ssh(withBootstrapLock(this.config.platform, info.root, install), { timeout: 90_000 });
   }
 

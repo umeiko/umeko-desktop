@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { withBootstrapLock } from './remote-bootstrap-lock.mjs';
+import { releaseLeaseScript, refreshLeaseScript, uploadLeaseScript, withBootstrapLock } from './remote-bootstrap-lock.mjs';
 
 const run = promisify(execFile);
 const windows = process.platform === 'win32';
@@ -77,4 +77,36 @@ test('native bootstrap lock releases when its owner dies', { skip: !windows && p
   await exited;
   const result = await execute(withBootstrapLock(platform, root, windows ? "[Console]::WriteLine('recovered')" : "printf 'recovered\\n'"));
   assert.equal(result.stdout.trim(), 'recovered');
+});
+
+test('native upload lease: one owner uploads, others wait, stale leases are taken over', { skip: !windows && process.platform !== 'linux' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'umeko-upload-lease-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const binary = join(root, windows ? 'codex-exec-server.exe' : 'codex-exec-server');
+  const lease = join(root, 'upload.lease');
+  const ask = async owner => (await execute(withBootstrapLock(platform, root, uploadLeaseScript(platform, root, binary, owner, 90)))).stdout.trim();
+  // Asked at the same time, exactly one owner gets the lease.
+  assert.deepEqual((await Promise.all([ask('aaaaaaaaaaaa'), ask('bbbbbbbbbbbb')])).sort(), ['acquired', 'wait']);
+  const holder = await readFile(lease, 'utf8');
+  const other = holder === 'aaaaaaaaaaaa' ? 'bbbbbbbbbbbb' : 'aaaaaaaaaaaa';
+  assert.equal(await ask(holder), 'acquired', 'the holder keeps its lease across retries');
+  assert.equal(await ask(other), 'wait');
+  // A lease that was not refreshed for longer than the stale limit is taken over.
+  const old = new Date(Date.now() - 120_000);
+  await utimes(lease, old, old);
+  await execute(refreshLeaseScript(platform, root, other));
+  assert.equal(await ask(other), 'acquired');
+  assert.equal(await readFile(lease, 'utf8'), other);
+  // Refresh and release act only for the owner.
+  await utimes(lease, old, old);
+  await execute(refreshLeaseScript(platform, root, holder));
+  await execute(releaseLeaseScript(platform, root, holder));
+  assert.equal(await readFile(lease, 'utf8'), other);
+  await execute(refreshLeaseScript(platform, root, other));
+  assert.equal(await ask(holder), 'wait', 'the owner refreshed it');
+  await execute(releaseLeaseScript(platform, root, other));
+  await assert.rejects(access(lease));
+  // Once the executor is installed every connection uses it.
+  await writeFile(binary, 'executor', { mode: 0o700 });
+  assert.equal(await ask(holder), 'present');
 });
