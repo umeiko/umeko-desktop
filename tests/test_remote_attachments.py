@@ -436,6 +436,20 @@ class RemotePreviewTests(Base):
         self.assertEqual((info['truncated'], info['shown'], info['display']), (True, '256 KiB', 'dev-linux:' + server))
         self.assertIn(remote_open.READING_TEXT, self.controller_.toasts)
 
+    def test_the_shown_preview_copy_is_held_until_another_preview_replaces_it(self):
+        from app import remote_cache
+        first, second = '/home/umeko-dev/proj/a.log', '/home/umeko-dev/proj/b.log'
+        self.controller_._remote_service.files.update({first: b'a', second: b'b'})
+        self.service.preview(LINUX, first, 'file-tree', 't1')
+        self.assertTrue(wait_until(self.app, lambda: len(self.documents) == 1))
+        shown = self.documents[0][0]
+        self.assertTrue(remote_cache.in_use(shown))
+        self.service.preview(LINUX, second, 'file-tree', 't1')
+        self.assertTrue(wait_until(self.app, lambda: len(self.documents) == 2))
+        self.assertFalse(remote_cache.in_use(shown))
+        self.assertTrue(remote_cache.in_use(self.documents[1][0]))
+        remote_cache.release(self.documents[1][0])
+
     def test_whole_file_previews_may_wait_longer_than_one_minute(self):
         server = '/home/umeko-dev/proj/docs/big.md'
         self.controller_._remote_service.files[server] = b'# a\n' * (3 * 1024 * 1024)  # 12 MiB

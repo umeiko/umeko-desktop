@@ -34,6 +34,9 @@ class RemoteOpen(QObject):
         # (kind, key) -> (request id, notice). A newer request of the same kind
         # and key supersedes the older one, whose answer never arrives.
         self._running: dict[tuple[str, str], tuple[str, str]] = {}
+        # The preview pane shows one file: hold its copy so the cache cleanup
+        # (remote_cache, least recently used first) never deletes it while shown.
+        self._shown = ''
 
     def notices(self) -> list[str]:
         """Progress notices of the transfers still running (download or preview read).
@@ -100,6 +103,7 @@ class RemoteOpen(QObject):
                 return  # the user moved to another session
             if result.get('ok') and result.get('action') != 'external':
                 path = Path(result['localPath'])
+                self._hold(str(path))
                 self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', mode[1])
                 return
             # A large image was downloaded whole: open it like "open", below.
@@ -113,6 +117,13 @@ class RemoteOpen(QObject):
             open_with(path)
         elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             self.b.toast.emit(OPEN_FAILED_TEXT)
+
+    def _hold(self, path: str) -> None:
+        from . import remote_cache
+        remote_cache.mark_in_use(path)
+        if self._shown:
+            remote_cache.release(self._shown)
+        self._shown = path
 
     def close(self):
         self._requests.close()
