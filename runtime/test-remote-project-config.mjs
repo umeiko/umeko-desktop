@@ -201,93 +201,96 @@ test("the server's allowed settings reach the session through prepareNativeSetti
   } finally { rmSync(local.root, { recursive: true, force: true }); }
 });
 
+// A connection that behaves like RemoteConnection (remote-transport.mjs): ready()
+// starts one connect when none is running; waitForReady(signal) only stops
+// waiting when its signal aborts and never cancels the connect it started.
+function slowConnection(base, { connectMs, failures = 0 }) {
+  const connection = { ...base, state: "disconnected", connects: 0, connecting: null,
+    ready() {
+      if (connection.state === "connected") return Promise.resolve({});
+      connection.connecting ||= (async () => {
+        connection.connects++;
+        connection.state = "connecting";
+        await new Promise(resolve => setTimeout(resolve, connectMs));
+        if (failures > 0) { failures--; connection.state = "error"; throw new Error("could not set up the exec-server"); }
+        connection.state = "connected";
+        return {};
+      })().finally(() => { connection.connecting = null; });
+      return connection.connecting;
+    },
+    waitForReady(signal) {
+      const ready = connection.ready();
+      ready.catch(() => {});
+      if (!signal) return ready;
+      return new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("Remote request cancelled")), { once: true });
+        ready.then(resolve, reject);
+      });
+    },
+  };
+  return connection;
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function timed(promise) { const start = Date.now(); await promise; return Date.now() - start; }
+const PROJECT = { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" };
+
 test("session start does not wait for a server that is not connected yet", async () => {
   const server = linuxServer();
-  let release;
-  const ready = new Promise(resolve => { release = resolve; });
-  const connection = { ...server.entry.connection, state: "connecting", async waitForReady() { await ready; connection.state = "connected"; return {}; } };
+  const connection = slowConnection(server.entry.connection, { connectMs: 300 });
   const notices = [];
-  const holder = createRemoteProjectSession({
-    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
-    getEntry: async () => ({ ...server.entry, connection }), emit: event => notices.push(event), mirrorDir: "C:\\mirror-start", connectedWaitMs: 100,
-  });
-  let timer;
-  const started = await Promise.race([holder.load().then(value => ({ value })),
-    new Promise(resolve => { timer = setTimeout(() => resolve("blocked"), 2000); })]);
-  clearTimeout(timer);
-  assert.notEqual(started, "blocked", "load() must not wait for the connection");
-  assert.equal(started.value, null);
-  assert.equal(holder.takeReloadPending(), false);
-  // A prompt waits at most connectedWaitMs for the background read.
-  const before = Date.now();
-  await holder.settle();
-  assert.ok(Date.now() - before < 1000);
+  const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
+    emit: event => notices.push(event), mirrorDir: "C:\\mirror-start", connectedWaitMs: 100 });
+  assert.ok(await timed(holder.load()) < 50, "load() must not wait for the connection");
   assert.equal(holder.resources, null);
-  release();
+  // First prompt: waits at most the bound for the read already running.
+  assert.ok(await timed(holder.settle()) < 200);
+  assert.equal(holder.takeReloadPending(), false);
+  await sleep(300);                            // the connect finishes in the background
   await holder.settle();
   assert.equal(holder.resources.contextFiles.length, 2);
   assert.equal(holder.takeReloadPending(), true, "the next prompt reloads the session with the server files");
+  assert.equal(connection.connects, 1);
   assert.deepEqual(notices, []);
   holder.close();
 
   // Already connected: session start reads the files first.
-  const connected = createRemoteProjectSession({
-    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
-    getEntry: async () => server.entry, mirrorDir: "C:\\mirror-connected",
-  });
+  const connected = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => server.entry, mirrorDir: "C:\\mirror-connected" });
   assert.equal((await connected.load()).contextFiles.length, 2);
   assert.equal(connected.takeReloadPending(), false);
   connected.close();
 });
 
-test("a failed first read is tried again before the next prompt", async () => {
+test("a connect longer than the wait is not cancelled; the next prompt after it gets the files", async () => {
   const server = linuxServer();
-  let fail = true, attempts = 0, hold = null;
-  const connection = { ...server.entry.connection, state: "disconnected",
-    async waitForReady() {
-      attempts++;
-      if (hold) await hold;
-      if (fail) { connection.state = "error"; throw new Error("could not download the exec-server"); }
-      connection.state = "connected";
-      return {};
-    } };
+  // The first connect fails (no exec-server yet); the next one has to upload it and takes 4x the bound.
+  const connection = slowConnection(server.entry.connection, { connectMs: 400, failures: 1 });
   const notices = [];
-  const holder = createRemoteProjectSession({
-    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
-    getEntry: async () => ({ ...server.entry, connection }), emit: event => notices.push(event), mirrorDir: "C:\\mirror-retry", connectedWaitMs: 200,
-  });
-  assert.equal(await holder.load(), null);
-  await holder.settle();                       // first prompt: the background read fails
-  assert.equal(holder.resources, null);
-  assert.equal(holder.takeReloadPending(), false);
+  const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
+    emit: event => notices.push(event), mirrorDir: "C:\\mirror-retry", connectedWaitMs: 100 });
+  await holder.load();
+  assert.ok(await timed(holder.settle()) < 200);   // first prompt: bounded wait, connect still running
+  await sleep(400);                                  // the first connect fails
+  assert.equal(connection.state, "error");
   assert.equal(notices.length, 1);
-  // The connection works now (the component was placed); the last attempt ended in "error".
-  fail = false;
-  await holder.settle();                       // second prompt: one new attempt, bounded
+  assert.equal(holder.resources, null);
+  // Second prompt: one new attempt starts, and the prompt does not wait for it.
+  assert.ok(await timed(holder.settle()) < 50);
+  assert.equal(connection.connects, 2);
+  // Third prompt while that connect is still running: no wait, no second attempt.
+  await sleep(150);
+  assert.equal(connection.state, "connecting");
+  assert.ok(await timed(holder.settle()) < 50);
+  assert.equal(connection.connects, 2);
+  assert.equal(holder.takeReloadPending(), false);
+  await sleep(400);                                  // the long connect finishes; nothing cancelled it
+  assert.equal(connection.state, "connected");
+  await holder.settle();                             // next prompt after it completes
   assert.equal(holder.resources.contextFiles.length, 2);
-  assert.equal(holder.takeReloadPending(), true, "this prompt reloads the session with the server files");
-  const after = attempts;
-  await holder.settle();                       // later prompts: nothing to retry
-  assert.equal(attempts, after);
+  assert.equal(holder.takeReloadPending(), true);
+  // Later prompts: nothing more to read.
+  assert.ok(await timed(holder.settle()) < 50);
+  assert.equal(connection.connects, 2);
   holder.close();
-
-  // Still reconnecting on its own schedule: start a background read, do not wait for it.
-  let release;
-  const reconnecting = createRemoteProjectSession({
-    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
-    getEntry: async () => ({ ...server.entry, connection }), mirrorDir: "C:\\mirror-reconnecting", connectedWaitMs: 5000,
-  });
-  connection.state = "reconnecting";
-  hold = new Promise(resolve => { release = resolve; });
-  const before = Date.now();
-  await reconnecting.settle();
-  assert.ok(Date.now() - before < 1000);
-  assert.equal(reconnecting.resources, null);
-  release();
-  await reconnecting.settle();
-  assert.equal(reconnecting.resources.contextFiles.length, 2);
-  assert.equal(reconnecting.takeReloadPending(), true);
-  reconnecting.close();
 });
 
 test("a symbolic link back to a parent Skill folder is walked once", async () => {

@@ -433,9 +433,9 @@ export const CONNECTED_WAIT_MS = 10_000;
  */
 export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mirrorDir, timeoutMs = REMOTE_READ_TIMEOUT_MS,
   connectedWaitMs = CONNECTED_WAIT_MS }) {
-  const state = { resources: null, error: "", reloadPending: false, waiting: null, closed: false };
+  const state = { resources: null, error: "", reloadPending: false, waiting: null, closed: false, entry: null, prompted: false };
   async function read(signal) {
-    const entry = await getEntry(remoteWorkspace.environment, signal);
+    const entry = state.entry = await getEntry(remoteWorkspace.environment, signal);
     const platform = entry.platform || remoteWorkspace.platform || "linux";
     if (typeof entry.connection.waitForReady === "function") await entry.connection.waitForReady(signal);
     else await entry.connection.ready();
@@ -486,36 +486,34 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       return state.resources;
     },
     /**
-     * Before a prompt. A read still running gets at most CONNECTED_WAIT_MS. If no
-     * read is running and the server files were never read (the first read failed),
-     * try once more for this prompt, as Pi re-runs resource loading once per reload:
-     * - the connection is up, or no attempt is under way (state "error" or
-     *   "disconnected": remote-transport.mjs stops after a non-transport failure),
-     *   so read with the same CONNECTED_WAIT_MS bound; this starts one new connect;
-     * - the connection is already connecting or reconnecting on its own schedule
-     *   (remote-transport.mjs retry delays): read in the background, do not wait.
-     * A successful read marks a reload, so this prompt gets the server files.
+     * Before a prompt; never waits longer than CONNECTED_WAIT_MS.
+     * - Server files never read and no read running (the last one failed): start
+     *   one background read and do not wait for it. Waiting for the connection
+     *   calls RemoteConnection.ready() (remote-transport.mjs waitForReady), which
+     *   starts a new connect when none is running; the prompt never cancels it,
+     *   so a connect that has to upload the exec-server finishes on its own and
+     *   the next prompt reloads with the files. At most one read per prompt.
+     * - A read is running: the first prompt of the session waits for it up to the
+     *   bound (session start did not); later prompts wait only while the
+     *   connection is up and the files are being read, not while it is still
+     *   connecting, reconnecting or uploading.
+     * Pi applies resources read later on the next reload (agent-session.js reload).
      */
     async settle() {
-      const waiting = state.waiting;
-      if (waiting) {
-        let timer;
-        await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
-        clearTimeout(timer);
-        return;
-      }
-      if (state.resources || state.closed) return;
-      let entry = null;
-      try { entry = await getEntry(remoteWorkspace.environment, AbortSignal.timeout(connectedWaitMs)); } catch {}
-      const connection = entry?.connection?.state;
-      if (connection === "connecting" || connection === "reconnecting") { waitInBackground(); return; }
-      try {
-        store(await read(AbortSignal.timeout(connectedWaitMs)));
-        state.reloadPending = true;
-      } catch (error) {
-        state.error = error?.message || String(error);
+      if (state.closed) return;
+      const first = !state.prompted;
+      state.prompted = true;
+      if (!state.waiting) {
+        if (state.resources) return;
         waitInBackground();
+        if (!first) return;
       }
+      if (!first && state.entry?.connection?.state !== "connected") return;
+      const waiting = state.waiting;
+      if (!waiting) return;
+      let timer;
+      await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
+      clearTimeout(timer);
     },
     /** Read again before /reload; keep the previous values if the server is unreachable. */
     async refresh() {
