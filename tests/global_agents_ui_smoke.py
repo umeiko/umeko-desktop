@@ -195,6 +195,7 @@ try:
     g.save();assert json.loads(g.registry.read_text())['agents'][0]['sessionFile']==coordinator.file
     evaluate(page, 'openAgent("")');QTest.qWait(800)
     assert find('globalSubagentsHeading').property('text')=='全局智能体'
+    assert find('globalSubagentsHelpButton').isVisible()
     window.grabWindow().save(str(out/'list.png'))
     assert find('agentBusTabButton') is None and find('allowAutomaticGlobalCreation') is None
     caller=b._view
@@ -279,6 +280,7 @@ try:
     wait(lambda: g.presentation.messageCount > 0, 'The selected history was not loaded')
     other_history = Path(coordinator.file)
     assert other_history.is_file()
+    assert not find('globalSubagentsHelpButton').isVisible()
     assert find('switchGlobalAgentModel') is None
     click('globalAgentModelSelector')
     chooser = find('globalAgentModelPopup')
