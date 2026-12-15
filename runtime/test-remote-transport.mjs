@@ -623,3 +623,66 @@ test("discovery reports the staging file size on Linux and Windows", () => {
   assert.match(windows, /\$stagedSize=\(Get-Item -LiteralPath \$stagedPath\)\.Length/);
   assert.match(windows, /staged=\(\$stagedSize -ge 0\);stagedSize=\$stagedSize/);
 });
+
+test("two connections to a server without the executor upload it once; the other waits and uses it", async () => {
+  // The desktop service and a Pi session each have their own RemoteConnection
+  // (remote-service.mjs, bridge.mjs). block30: two staging files grew at once.
+  const manifest = JSON.parse(await readFile(new URL("./remote-exec-assets.json", import.meta.url), "utf8"));
+  const directory = await mkdtemp(join(tmpdir(), "umeko-upload-once-"));
+  await writeFile(join(directory, manifest.assets["windows-x64"].name), "synthetic payload");
+  const root = "C:\\Users\\test\\remote";
+  const binary = `${root}\\codex-exec-server.exe`;
+  const listener = { port: 41000, token: "x".repeat(48) };
+  const server = { present: false, uploads: [], installs: 0 };
+  let releaseUpload;
+  const uploading = new Promise(resolve => { releaseUpload = resolve; });
+  const connect = () => {
+    const connection = new RemoteConnection({ host: "shared-alias", platform: "windows" },
+      { assetsDir: directory, uploadLockDir: join(directory, "locks") });
+    connection._ssh = async source => {
+      if (source.includes("$arch=")) return JSON.stringify({ arch: "x64", root, binary, present: server.present, staged: false });
+      if (source.includes("Move-Item")) { server.installs++; server.present = true; return ""; }
+      return JSON.stringify(listener);
+    };
+    connection._sftpUpload = async (_local, remote) => { server.uploads.push(remote); await uploading; };
+    return connection;
+  };
+  const first = connect(), second = connect();
+  try {
+    const both = Promise.all([first._bootstrap(), second._bootstrap()]);
+    // Let both connections reach the upload step before the first finishes.
+    for (let i = 0; i < 50 && server.uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(server.uploads.length, 1, "only one connection uploads while the other waits");
+    releaseUpload();
+    assert.deepEqual(await both, [listener, listener]);
+    assert.equal(server.uploads.length, 1);
+    assert.equal(server.installs, 1);
+  } finally {
+    first.close(); second.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an upload lock left by a process that is gone is taken over", async () => {
+  const { acquireUploadLock, uploadLockPath } = await import("./remote-upload-lock.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "umeko-upload-lock-"));
+  const path = uploadLockPath("alias", "/home/test/remote", directory);
+  try {
+    assert.notEqual(path, uploadLockPath("other-alias", "/home/test/remote", directory));
+    await fs.mkdir(path);
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(path, old, old);
+    const lock = await acquireUploadLock(path, { staleMs: 30_000, pollMs: 10 });
+    assert.equal(lock.waited, false);
+    const abort = new AbortController();
+    const waiting = acquireUploadLock(path, { staleMs: 30_000, pollMs: 10, signal: abort.signal });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    abort.abort();
+    await assert.rejects(waiting, { name: "AbortError" });
+    await lock.release();
+    const next = await acquireUploadLock(path, { pollMs: 10 });
+    assert.equal(next.waited, false);
+    await next.release();
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
