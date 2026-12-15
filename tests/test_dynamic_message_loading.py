@@ -130,9 +130,11 @@ def run_history(base):
                 return True
         return False
 
-    def open_session(name, token):
+    def prepare_session(name, token):
         backend.sessionPreview.prepare(name, token)
         assert wait(lambda: backend.sessionPreview.prepared is not None), ('prepare', name, warnings)
+
+    def activate_session(name, token):
         assert backend.sessionPreview.activate(token)
         view = find('conversation')
         observe(view, name)
@@ -181,12 +183,17 @@ def run_history(base):
         make_history('normal', False)
         make_history('mixed', True)
         backend.chatChanged.emit()
-        normal = open_session('normal', 1)
+        prepare_session('normal', 1)
+        normal = activate_session('normal', 1)
         normal_model = backend.messageModel
         normal_bubble = find('messageBubble_399')
         identity = shiboken6.getCppPointer(normal_bubble)[0]
+        # Preparation pumps Qt events while the normal pane is still current.
+        # Include any controls it finishes before measuring the retained interval.
+        prepare_session('mixed', 2)
+        retained_rows = {index for (name, index) in counts if name == 'normal'}
         normal_creations = sum(counts.values())
-        view = open_session('mixed', 2)
+        view = activate_session('mixed', 2)
         results, expanded, details = [], set(), set()
         for target in (backend.messageModel.rowCount() - 20, 450, 310, 240, 170, 100, 30, 3, 5):
             invoke(view, 'jumpToMessage', target)
@@ -216,8 +223,16 @@ def run_history(base):
         # Prepared rows stay within the requested groups, never the whole history.
         model = backend.messageModel
         assert len(model._prepared) <= max(16, len(model._wanted)) <= model.rowCount() // 2, (len(model._prepared), len(model._wanted))
-        warm = open_session('normal', 3)
+        prepare_session('normal', 3)
+        warm = activate_session('normal', 3)
         assert warm is normal and backend.messageModel is normal_model
+        def retained_rows_ready():
+            slots = warm.property('contentItem').childItems()
+            ready = {slot.property('index') for slot in slots
+                     if slot.property('messageSlot') is True and slot.property('bodyReady')}
+            return retained_rows <= ready
+
+        assert wait(retained_rows_ready), ('warm tail', retained_rows, visible(warm))
         assert shiboken6.getCppPointer(find('messageBubble_399'))[0] == identity
         assert sum(value for (name, _), value in counts.items() if name == 'normal') == normal_creations
         # The screen's groups and one group on each side, not 400 bodies.

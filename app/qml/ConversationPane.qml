@@ -677,7 +677,10 @@ Item {
             const first = Math.max(0, count - Math.max(20, pane.firstFrameRows));
             urgentFirst = first;
             urgentLast = count - 1;
-            activeFirst = first;
+            // A retained tail may already have the neighbouring group loaded.
+            // Shrinking it to the startup window would unload those controls
+            // just before requestVisibleRange expands the range again.
+            activeFirst = activeLast === count - 1 ? Math.min(activeFirst, first) : first;
             activeLast = count - 1;
             activeEnd = count - 1;
             pinTail();
