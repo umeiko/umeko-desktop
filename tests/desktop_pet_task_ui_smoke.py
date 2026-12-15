@@ -126,6 +126,30 @@ try:
     global_eye = window.mapToGlobal(eye_center)
     eyes = QRect(eye_center.x() - 15, eye_center.y() - 8, 30, 16)
     captures = []
+    def live_outline_fits():
+        if not evaluate(window.findChild(QObject, 'kuroLiveCanvas'), 'interacting'):
+            return False
+        frame = window.grabWindow()
+        scale = frame.width() / window.width()
+        bounds = pointer.mapRectToScene(pointer.boundingRect()).toAlignedRect()
+        region = window.mask()
+        # Compare real painted pixels with the native mask in logical coordinates.
+        solid = 0
+        for y in range(max(0, bounds.top()), min(window.height(), bounds.bottom() + 1), 2):
+            for x in range(max(0, bounds.left()), min(window.width(), bounds.right() + 1), 2):
+                if frame.pixelColor(int(x * scale), int(y * scale)).alpha() > 200:
+                    solid += 1
+                    if not region.contains(QPoint(x, y)):
+                        return False
+        return solid > 100
+
+    QCursor.setPos(QGuiApplication.primaryScreen().geometry().center())
+    QTest.qWait(100)
+    for point in (QPoint(1, 1), QGuiApplication.primaryScreen().geometry().bottomRight()):
+        QCursor.setPos(point)
+        wait(lambda: evaluate(window.findChild(QObject, 'kuroLiveCanvas'), 'interacting'),
+             'Cursor travel did not activate the live renderer')
+        wait(live_outline_fits, 'Native window mask clips opaque pixels from the live cat')
     for direction, offset, column in [('left', -180, 3), ('right', 180, 5)]:
         QCursor.setPos(global_eye + QPoint(offset, 0))
         wait(lambda: window.property('gazeColumn') == column, 'Global gaze did not follow ' + direction)

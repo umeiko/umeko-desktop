@@ -59,6 +59,16 @@ Canvas {
             else canvas.requestPaint()
         }
     }
+    property bool capturePending: false
+    onInteractingChanged: if (!interacting) host.pet.inputMask.clearLiveFrame()
+    Component.onDestruction: if (host && host.pet) host.pet.inputMask.clearLiveFrame()
+    onPainted: {
+        if (!interacting || capturePending) return
+        capturePending = grabToImage(function(frame) {
+            capturePending = false
+            if (interacting && host && host.pet) host.pet.inputMask.liveFrame(frame.image)
+        }, Qt.size(168, 176))
+    }
     onPaint: {
         if (!cat) return
         cat.update(1/30, Date.now())

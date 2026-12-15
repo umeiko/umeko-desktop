@@ -43,6 +43,7 @@ class PetInputMask(QObject):
         self._pending = None
         self._path = ''
         self._last_shape = None
+        self._live_shape = None
         self._decoded.connect(self._finish, Qt.QueuedConnection)
 
     def clear(self):
@@ -52,6 +53,7 @@ class PetInputMask(QObject):
         self._cache.clear()
         self._path = ''
         self._last_shape = None
+        self._live_shape = None
         self.changed.emit()
 
     def close(self):
@@ -91,10 +93,27 @@ class PetInputMask(QObject):
             self._pending.add_done_callback(finished)
         return self._last_shape if path else None
 
+    @Slot(QImage)
+    def liveFrame(self, image):
+        if image.isNull():
+            return
+        silhouette = QRegion(QBitmap.fromImage(image.createAlphaMask(Qt.ThresholdDither)))
+        if not silhouette.isEmpty():
+            shape = (image.size(), silhouette)
+            if shape != self._live_shape:
+                self._live_shape = shape
+                self.changed.emit()
+
+    @Slot()
+    def clearLiveFrame(self):
+        if self._live_shape is not None:
+            self._live_shape = None
+            self.changed.emit()
+
     @Slot(QWindow, QUrl, QRectF, float, QRectF, QRectF)
     def update(self, window, source, art, tilt, bubble, reminder):
         region = QRegion()
-        shape = self._shape(source.toLocalFile())
+        shape = self._live_shape or self._shape(source.toLocalFile())
         if shape is not None:
             size, silhouette = shape
             if not silhouette.isEmpty() and not art.isEmpty():
@@ -107,6 +126,11 @@ class PetInputMask(QObject):
                 # Allow for antialiased pixels at the displayed outline.
                 region = outline | outline.translated(-1, 0) | outline.translated(1, 0)
                 region |= outline.translated(0, -1) | outline.translated(0, 1)
+                if self._live_shape is not None:
+                    # Cover the motion between render and native mask delivery.
+                    padding = max(2, round(fitted.width() / 45))
+                    for dx, dy in ((-padding, 0), (padding, 0), (0, -padding), (0, padding)):
+                        region |= outline.translated(dx, dy)
         for rectangle in (bubble, reminder):
             if not rectangle.isEmpty():
                 path = QPainterPath()
