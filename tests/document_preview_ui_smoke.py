@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-ui-') as temporary:
     assert pane.property('mode')=='document' and web.property('item') is None and loader.property('item') is not None
     assert all('<img' not in row.get('html','') for row in controller.documentPreview.blocks.rows)
     assert any('Markdown' in str(i.property('text')) for i in find_all('documentBlockText_'))
+    # Neither the preview nor the chat reply draws Markdown images; the preview says so on screen.
+    notice=find('documentTextOnlyNotice')
+    assert notice.isVisible() and controller.documentPreview.state['textOnly']==['image'],notice.property('text')
+    # An open preview follows edits on disk instead of keeping the first copy.
+    markdown.write_text(markdown.read_text(encoding='utf-8').replace('# 交付物预览','# 交付物预览（第二版）'),encoding='utf-8')
+    wait(lambda:markdown_ready() and any('第二版' in str(i.property('text')) for i in find_all('documentBlockText_')))
     output=ROOT/'artifacts/screenshots';output.mkdir(parents=True,exist_ok=True);assert window.grabWindow().save(str(output/'document-markdown.png'))
     # All settings entry points close the entire pane and unload its content.
     for entry in ('button','shortcut','direct'):
@@ -106,6 +112,56 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-ui-') as temporary:
         if parent and parent.property('code') and not parent.property('pooled'):
             plain=QMetaObject.invokeMethod(ed,'getText',Qt.DirectConnection,Q_RETURN_ARG(str),Q_ARG(int,0),Q_ARG(int,ed.property('length')))
             assert '<!DOCTYPE' not in plain and '<div data-id=' in plain,plain
+    # A change on disk reloads the open preview in place: no busy page, same reading position.
+    QMetaObject.invokeMethod(lv,'scrollBy',Q_ARG('QVariant',900.0));QTest.qWait(150)
+    def top_block():
+        return int(QMetaObject.invokeMethod(lv,'indexAt',Qt.DirectConnection,Q_RETURN_ARG(int),Q_ARG(float,0.0),Q_ARG(float,float(lv.property('contentY'))+1)))
+    def top_offset():
+        item=QMetaObject.invokeMethod(lv,'itemAtIndex',Qt.DirectConnection,Q_RETURN_ARG('QQuickItem*'),Q_ARG(int,top_block()))
+        return float(lv.property('contentY'))-item.y()
+    first_index,first_y=top_block(),top_offset();assert first_index>3,first_index
+    busy_seen=[];controller.documentPreview.changed.connect(lambda:busy_seen.append(bool(controller.documentPreview.state.get('busy'))))
+    def block_text():
+        return ''.join(str(i.property('text')) for i in find_all('documentBlockText_'))
+    table_md.write_text(table_md.read_text(encoding='utf-8')+'\n\n外部追加的一行。\n',encoding='utf-8')
+    wait(lambda:controller.documentPreview.blocks.rowCount()>0 and any('外部追加' in r.get('text','') for r in controller.documentPreview.blocks.rows))
+    QTest.qWait(200)
+    assert not any(busy_seen),busy_seen
+    assert top_block()==first_index and abs(top_offset()-first_y)<4,(first_index,top_block(),first_y,top_offset())
+    # Delete and recreate (some editors save this way): the old view stays, then the new text appears.
+    table_md.unlink();QTest.qWait(1200)
+    assert controller.documentPreview.blocks.rowCount()>0 and not controller.documentPreview.state.get('error') and top_block()==first_index
+    table_md.write_text('\n\n'.join(table_sections)+'\n\n重新创建后的内容。\n',encoding='utf-8')
+    wait(lambda:any('重新创建' in r.get('text','') for r in controller.documentPreview.blocks.rows))
+    assert not any(busy_seen)
+    QTest.qWait(200)
+    # The top edge in the 8 px spacing between two blocks: the position still comes back.
+    def item_y(index):
+        return QMetaObject.invokeMethod(lv,'itemAtIndex',Qt.DirectConnection,Q_RETURN_ARG('QQuickItem*'),Q_ARG(int,index)).y()
+    gap_index=top_block()+1;lv.setProperty('contentY',item_y(gap_index)-4);QTest.qWait(100)
+    assert top_block()<0,top_block()
+    gap_y=float(lv.property('contentY'))
+    table_md.write_text(table_md.read_text(encoding='utf-8')+'\n\n间距里的第二次追加。\n',encoding='utf-8')
+    wait(lambda:any('间距里的' in r.get('text','') for r in controller.documentPreview.blocks.rows));QTest.qWait(200)
+    assert abs(float(lv.property('contentY'))-gap_y)<4,(gap_y,lv.property('contentY'))
+    # The file got much shorter: the view stays within the new end.
+    table_md.write_text('# 只剩一节\n\n很短。\n',encoding='utf-8')
+    wait(lambda:controller.documentPreview.blocks.rowCount()<=3);QTest.qWait(300)
+    most=float(lv.property('originY'))+max(0.0,float(lv.property('contentHeight'))-float(lv.height()))
+    assert float(lv.property('contentY'))<=most+1,(lv.property('contentY'),most)
+    assert any('只剩一节' in str(i.property('text')) for i in find_all('documentBlockText_') if i.isVisible())
+    # A workbook with several sheets shows one notice line.
+    from zipfile import ZipFile
+    from app.sheet_preview import SHEET,OFFICE_REL,PACKAGE_REL
+    book=base/'季度数据.xlsx'
+    with ZipFile(book,'w') as z:
+        z.writestr('xl/workbook.xml',f'<workbook xmlns="{SHEET}" xmlns:r="{OFFICE_REL}"><sheets>'+''.join(f'<sheet name="S{i}" r:id="r{i}"/>' for i in (1,2,3))+'</sheets></workbook>')
+        z.writestr('xl/_rels/workbook.xml.rels',f'<Relationships xmlns="{PACKAGE_REL}">'+''.join(f'<Relationship Id="r{i}" Type="{OFFICE_REL}/worksheet" Target="worksheets/s{i}.xml"/>' for i in (1,2,3))+'</Relationships>')
+        for i in (1,2,3):z.writestr(f'xl/worksheets/s{i}.xml',f'<worksheet xmlns="{SHEET}"><sheetData><row><c r="A1"><v>{i}</v></c></row></sheetData></worksheet>')
+    QMetaObject.invokeMethod(pane,'showDocument',Q_ARG('QVariant',{'path':str(book),'kind':'xlsx','name':book.name}),Q_ARG('QVariant',''),Q_ARG('QVariant',None))
+    wait(lambda:controller.documentPreview.state.get('kind')=='xlsx' and not controller.documentPreview.state.get('busy'))
+    QTest.qWait(100)
+    assert find('documentSheetNotice').isVisible() and not find('documentTruncatedNotice').isVisible()
     submit(code,'code');wait(lambda:controller.documentPreview.state.get('kind')=='code' and not controller.documentPreview.state.get('busy'))
     wait(lambda:find('documentPreviewText').property('syntaxColors').property('status')=='highlighted')
     assert window.grabWindow().save(str(output/'document-code.png'))
