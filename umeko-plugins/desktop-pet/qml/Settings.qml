@@ -62,6 +62,22 @@ ColumnLayout {
     }
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌宠时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
+        Layout.fillWidth: true
+        visible: root.cfg.appearance === "kurocat"
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: root.sdk.t(Qt.platform.os === "windows" ? "桌面打字互动（仅感知键盘活动）" : "Umeko 内打字互动（仅感知键盘活动）")
+            color: root.sdk.colors.ink
+            font.pixelSize: 14 * root.sdk.scale
+        }
+        Switch {
+            objectName: "kuroTypingSwitch"
+            checked: !!root.cfg.kuroTypingEnabled
+            onToggled: root.call("setTypingInteraction", {enabled: checked})
+        }
+    }
+    RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("说话时有声音");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
         Switch {

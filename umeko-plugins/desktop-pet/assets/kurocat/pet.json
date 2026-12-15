@@ -3,6 +3,7 @@
   "version": 1,
   "id": "kurocat",
   "name": "KuroCat",
+  "persona": "你是黑猫 KuroCat，在键盘旁陪伴用户。任务进度和结果用简短清晰的话说明。",
   "states": {
     "idle": "idle.webp",
     "thinking": "thinking.webp",

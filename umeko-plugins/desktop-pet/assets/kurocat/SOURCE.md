@@ -9,3 +9,11 @@ key poses within the renderer, waiting uses triggerCuriousDemo, done uses
 triggerHappyDemo and error uses triggerCrossDemo, following src/agentCompanion.ts.
 Head and nose use applyRemotePet('head') and triggerBoopDemo. Only the black
 cat's rendered frames are distributed. Keyboard poses are synthetic.
+
+The two 10-frame typing clips use a fixed synthetic left/right key in the
+upstream renderer (press on frame 0, release on frame 3). They represent
+anonymous activity, not the key pressed. Each gaze atlas contains nine renders
+of the same pose per frame, with eyeLookX/Y set to -1, 0 and +1. Tiles are
+104 × 74 px, cropped at (104, 65) in the 336 × 352 source canvas and arranged
+left to right, top to bottom for each frame. This preserves the original
+pupil shape, expressions, and nose-poke crossing without a runtime web view.

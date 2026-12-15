@@ -31,59 +31,88 @@ class RawInput(C.Structure):
     _fields_ = [('header', RawHeader), ('keyboard', RawKeyboardInput)]
 
 
-class WindowsKeyboard(QAbstractNativeEventFilter):
-    def __init__(self, owner):
+class WindowsRawKeyboard(QAbstractNativeEventFilter):
+    """One passive registration per process. Each consumer controls its own lifetime."""
+
+    @classmethod
+    def for_app(cls, app):
+        if not hasattr(app, '_umekoRawKeyboard'):
+            app._umekoRawKeyboard = cls(app)
+        return app._umekoRawKeyboard
+
+    def __init__(self, app):
         super().__init__()
-        self.owner = owner
+        self.app = app
         self.receiver = None
-        self.handle = None
-        self.registered = False
+        self.clients = {}
         user = C.WinDLL('user32')
         self.register = bind(user, 'RegisterRawInputDevices', W.BOOL, C.POINTER(RawDevice), W.UINT, W.UINT)
+
+    def subscribe(self, callback, *, needs_message=False):
+        if not self.receiver:
+            receiver = QWindow()
+            receiver.setFlags(Qt.Tool)
+            receiver.create()
+            device = RawDevice(1, 6, 0x100, int(receiver.winId()))
+            if not self.register(C.byref(device), 1, C.sizeof(device)):
+                receiver.destroy()
+                return False
+            self.receiver = receiver
+            self.handle = int(receiver.winId())
+            self.app.installNativeEventFilter(self)
+        self.clients[callback] = needs_message
+        return True
+
+    def unsubscribe(self, callback):
+        self.clients.pop(callback, None)
+        if self.receiver and not self.clients:
+            self.app.removeNativeEventFilter(self)
+            device = RawDevice(1, 6, 1, None)
+            self.register(C.byref(device), 1, C.sizeof(device))
+            self.receiver.destroy()
+            self.receiver = None
+
+    def nativeEventFilter(self, kind, pointer):
+        event = W.MSG.from_address(int(pointer))
+        if event.message == 0x00ff and event.hWnd == self.handle:
+            for callback, needs_message in tuple(self.clients.items()):
+                if needs_message:
+                    callback(event)
+                else:
+                    callback()
+        return False, 0
+
+
+class WindowsKeyboard:
+    def __init__(self, owner):
+        self.owner = owner
+        self.source = WindowsRawKeyboard.for_app(owner.app)
+        user = C.WinDLL('user32')
         self.read = bind(user, 'GetRawInputData', W.UINT, W.HANDLE, W.UINT, C.c_void_p, C.POINTER(W.UINT), W.UINT)
         self.key_state = bind(user, 'GetAsyncKeyState', C.c_short, C.c_int)
         self.foreground = bind(user, 'SetForegroundWindow', W.BOOL, W.HWND)
 
     def start(self):
-        self.receiver = QWindow()
-        self.receiver.setFlags(Qt.Tool)
-        self.receiver.create()
-        self.handle = int(self.receiver.winId())
-        # Generic Desktop usage 6 is the keyboard. INPUTSINK is passive and works in the tray.
-        device = RawDevice(1, 6, 0x100, self.handle)
-        self.registered = bool(self.register(C.byref(device), 1, C.sizeof(device)))
-        if self.registered:
-            self.owner.app.installNativeEventFilter(self)
-        return self.registered
+        return self.source.subscribe(self.on_input, needs_message=True)
 
-    def nativeEventFilter(self, _kind, pointer):
-        event = W.MSG.from_address(int(pointer))
-        if event.message == 0x00ff and event.hWnd == self.handle:  # WM_INPUT
-            raw = RawInput()
-            size = W.UINT(C.sizeof(raw))
-            if self.read(event.lParam, 0x10000003, C.byref(raw), C.byref(size), C.sizeof(RawHeader)) != 0xffffffff:
-                key = raw.keyboard
-                down = not key.flags & 1
-                if raw.header.kind == 1 and key.key in (0x12, 0xa4, 0xa5):
-                    modified = any(self.key_state(code) < 0 for code in (0x11, 0x10, 0x5b, 0x5c))
-                    side = 0xa5 if key.key == 0xa5 or key.flags & 2 else 0xa4
-                    self.owner.alt(side, down, event.time, modified)
-                elif down and key.key != 0xff:
-                    self.owner.gesture.interrupt()
-        return False, 0
+    def on_input(self, event):
+        raw = RawInput()
+        size = W.UINT(C.sizeof(raw))
+        if self.read(event.lParam, 0x10000003, C.byref(raw), C.byref(size), C.sizeof(RawHeader)) != 0xffffffff:
+            key = raw.keyboard
+            down = not key.flags & 1
+            if raw.header.kind == 1 and key.key in (0x12, 0xa4, 0xa5):
+                modified = any(self.key_state(code) < 0 for code in (0x11, 0x10, 0x5b, 0x5c))
+                side = 0xa5 if key.key == 0xa5 or key.flags & 2 else 0xa4
+                self.owner.alt(side, down, event.time, modified)
+            elif down and key.key != 0xff:
+                self.owner.gesture.interrupt()
 
     def activate(self, window, _timestamp):
         self.foreground(int(window.winId()))
 
     def close(self):
-        if self.registered:
-            self.owner.app.removeNativeEventFilter(self)
-            device = RawDevice(1, 6, 1, None)  # RIDEV_REMOVE
-            self.register(C.byref(device), 1, C.sizeof(device))
-            self.registered = False
-        if self.receiver:
-            self.receiver.destroy()
-            self.receiver = None
+        self.source.unsubscribe(self.on_input)
 
 
 EventPrefix = [('type', C.c_int), ('serial', C.c_ulong), ('sent', C.c_int), ('display', C.c_void_p)]

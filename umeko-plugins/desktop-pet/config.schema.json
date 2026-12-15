@@ -10,6 +10,7 @@
     "alwaysOnTop": {
       "type": "boolean"
     },
+    "kuroTypingEnabled": {"type": "boolean"},
     "paused": {
       "type": "boolean"
     },

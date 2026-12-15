@@ -25,6 +25,7 @@ COMMON = [
 ]
 
 WINDOWS = [
+    'tests.test_windows_pet_typing',
     # Unique disposable Run value, guarded again by GITHUB_ACTIONS in the test.
     'tests.test_login_startup.WindowsCIRegistryTests',
     # Linux discovery cannot verify Windows QProcess cached/retiring cleanup.

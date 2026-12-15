@@ -1087,6 +1087,8 @@ var strings = {
   "笑容": "Smile",
   "试听": "Preview sound",
   "自定义": "Custom",
+  "桌面打字互动（仅感知键盘活动）": "React to typing across the desktop (activity only)",
+  "Umeko 内打字互动（仅感知键盘活动）": "React to typing in Umeko (activity only)",
   "说话时有声音": "Play sounds when speaking",
   "关闭桌宠声音": "Mute desktop pet",
   "开启桌宠声音": "Unmute desktop pet",

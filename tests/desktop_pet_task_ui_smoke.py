@@ -112,6 +112,58 @@ try:
     animation = window.findChild(QObject, 'desktopPetAnimation')
     wait(lambda: animation.property('ready') and '/kurocat/' in animation.property('source').toString(),
          'KuroCat sprite did not load')
+    # Same Qt frame and window geometry, changing only the global cursor.
+    from PySide6.QtGui import QCursor
+    from PySide6.QtQuick import QQuickItem
+    def gaze_tile_ready():
+        tile = window.findChild(QQuickItem, 'kuroGazeAtlas')
+        return tile and evaluate(tile, 'status === Image.Ready')
+    wait(gaze_tile_ready, 'Gaze atlas did not load')
+    animation.setProperty('playing', False)
+    animation.setProperty('currentFrame', 2)
+    eye_center = pointer.mapToScene(QPointF(pointer.width() * .47,
+                                    pointer.height() - pointer.width() * .73)).toPoint()
+    global_eye = window.mapToGlobal(eye_center)
+    eyes = QRect(eye_center.x() - 15, eye_center.y() - 8, 30, 16)
+    captures = []
+    for direction, offset, column in [('left', -180, 3), ('right', 180, 5)]:
+        QCursor.setPos(global_eye + QPoint(offset, 0))
+        wait(lambda: window.property('gazeColumn') == column, 'Global gaze did not follow ' + direction)
+        QTest.qWait(50)
+        screenshot = window.grabWindow()
+        captures.append(screenshot.copy(eyes))
+        assert screenshot.save(str(out / ('kuro-gaze-' + direction + '.png')))
+    assert captures[0] != captures[1], 'Pupils rendered identically at opposite cursor positions'
+    animation.setProperty('playing', True)
+    assert not pet.config['kuroTypingEnabled']
+    QTest.keyClick(main, Qt.Key_A)
+    assert not window.property('pawPose')
+    assert pet.ui('setTypingInteraction', {'enabled': True})['ok']
+    QTest.qWait(600)
+    assert not window.property('pawPose'), 'Idle KuroCat typed spontaneously'
+    for pose in ('paw-left', 'paw-right'):
+        QTest.keyClick(main, Qt.Key_A)
+        wait(lambda: animation.property('ready') and animation.property('source').toString().endswith(pose + '.webp'),
+             'Typing did not trigger ' + pose)
+        QTest.qWait(110)
+        assert window.grabWindow().save(str(out / ('kuro-' + pose + '.png')))
+        wait(lambda: not window.property('pawPose'), 'Typing pose did not release')
+    for change, restore in [({'paused': True}, {'paused': False}),
+                           ({'visible': False}, {'visible': True}),
+                           ({'appearance': 'yanami'}, {'appearance': 'kurocat'})]:
+        pet.configure(change)
+        assert not pet._typing.active
+        QTest.keyClick(main, Qt.Key_A)
+        assert not window.property('pawPose')
+        pet.configure(restore)
+        assert pet._typing.active
+    pet.configure({'kuroTypingEnabled': False})
+    assert not pet._typing.active
+    QTest.qWait(150)
+    window = main.findChild(QObject, 'desktopPetWindow')
+    pointer = window.findChild(QObject, 'desktopPetPointer')
+    animation = window.findChild(QObject, 'desktopPetAnimation')
+    wait(lambda: animation.property('ready'), 'Black cat did not resume')
     for gesture, y_fraction in [('head', .30), ('nose', .36)]:
         width = pointer.width()
         image_height = width * 352 / 336

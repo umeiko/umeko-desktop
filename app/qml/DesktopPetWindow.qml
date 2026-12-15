@@ -29,8 +29,38 @@ Window {
     property string reminderKeys: ""
     // Short gestures overlay the active task pose without changing the agent state.
     property string kuroGesture: ""
-    readonly property url spriteSource: kuroGesture && state.appearance === "kurocat"
-        ? String(state.source).replace(/[^/]+$/, kuroGesture + ".webp") : state.source
+    property string pawPose: ""
+    property bool nextLeft: true
+    readonly property bool tracking: visible && appearanceId === "kurocat" && !config.paused
+    readonly property string overlayPose: kuroGesture || (tracking && config.kuroTypingEnabled ? pawPose : "")
+    onTrackingChanged: if (!tracking) pawPose = ""
+    Connections {
+        target: root.pet
+        function onTypingPulse() {
+            if (!root.tracking || root.kuroGesture || !root.config.kuroTypingEnabled) return
+            root.pawPose = root.nextLeft ? "paw-left" : "paw-right"
+            root.nextLeft = !root.nextLeft
+            releasePaw.restart()
+        }
+    }
+    Timer { id: releasePaw; interval: 460; onTriggered: root.pawPose = "" }
+    property int gazeColumn: 4
+    Timer {
+        interval: 64
+        repeat: true
+        running: root.tracking
+        triggeredOnStart: true
+        onTriggered: {
+            const cursor = root.pet.cursorPosition()
+            const local = art.mapFromGlobal(cursor.x, cursor.y)
+            const dx = (local.x / art.width - 0.47)
+            const dy = (local.y - art.height) / art.width + 0.73
+            root.gazeColumn = 4 + (dx < -0.10 ? -1 : dx > 0.10 ? 1 : 0)
+                                + 3 * (dy < -0.10 ? -1 : dy > 0.10 ? 1 : 0)
+        }
+    }
+    readonly property url spriteSource: overlayPose && state.appearance === "kurocat"
+        ? String(state.source).replace(/[^/]+$/, overlayPose + ".webp") : state.source
     property string appearanceId: state.appearance
     onAppearanceIdChanged: kuroGesture = ""
 
@@ -385,6 +415,33 @@ Window {
                     id:picture
                     anchors.fill:parent
                     sourceComponent:root.state.animated ? animation : still
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: root.tracking && picture.item && picture.item.ready
+                    sourceComponent: Component {
+                        Item {
+                            readonly property real unit: width / 336
+                            // Each tile contains the original renderer's eyes for this exact animation frame.
+                            Item {
+                                x: 104 * parent.unit
+                                y: parent.height - (352 - 65) * parent.unit
+                                width: 104 * parent.unit
+                                height: 74 * parent.unit
+                                clip: true
+                                Image {
+                                    objectName: "kuroGazeAtlas"
+                                    source: String(root.spriteSource).replace(/\.webp$/, "-gaze.webp")
+                                    asynchronous: true
+                                    cache: false
+                                    width: parent.width * 9
+                                    height: parent.height * (picture.item ? picture.item.frameCount : 1)
+                                    x: -root.gazeColumn * parent.width
+                                    y: -(picture.item ? picture.item.currentFrame : 0) * parent.height
+                                }
+                            }
+                        }
+                    }
                 }
                 Component {
                     id:animation
