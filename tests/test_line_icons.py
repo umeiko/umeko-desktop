@@ -32,6 +32,7 @@ PLUGIN_ICONS = [
     "change-review/assets/review.svg",
     "skill-manager/assets/skill-package.svg",
     "system-prompt/assets/system-prompt.svg",
+    "im-bot/assets/bot.svg",
     *("pi-manager/qml/assets/extensions/%s.svg" % name for name in (
         "background-jobs", "chatbox", "codemode", "mcp", "package", "subagents", "tool-search", "umeko-control")),
 ]
