@@ -132,6 +132,202 @@ class GlobalAgentTests(unittest.TestCase):
             self.assertEqual(self.g.agents[self.id],before)
         for method in ('listSkills','importSkills','skillsJob'):
             with self.assertRaises(ValueError):self.g.handle(method,{},agent=True)
+    def test_super_agent_creates_loads_and_detaches_its_own_skill(self):
+        other = self.g.handle('create', {'name':'另一位'})['id']
+        args = {'name':'weekly-brief', 'description':'Summarize: "work"\n---\nname: other', 'content':'# 周报\n记录进度'}
+        result = self.g.execute('create_skill', args, self.source)
+        path = self.g.root/'agent/skills/weekly-brief/SKILL.md'
+        self.assertEqual(result['created'], 'imported:weekly-brief')
+        self.assertEqual(result['skills'], ['imported:weekly-brief'])
+        self.assertIn('记录进度', path.read_text(encoding='utf-8'))
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8').splitlines()[2].split(': ', 1)[1]), args['description'])
+        with self.assertRaises(ValueError):
+            self.g.execute('create_skill', {**args, 'content':'replace'}, self.source)
+        self.assertIn('记录进度', path.read_text(encoding='utf-8'))
+        state = self.g.execute('unmount', {'skills':result['skills']}, self.source)
+        self.assertEqual(state, {'tools':[], 'skills':[]})
+        self.assertTrue(path.exists())
+        mount = {'skills':result['skills'], 'tools':['ls', 'read']}
+        for _ in range(2):
+            self.assertEqual(self.g.execute('mount', mount, self.source), mount)
+        self.g.execute('unmount', {'tools':['ls']}, self.source)
+        loaded = GlobalAgents(self.m)
+        try:
+            self.assertEqual(loaded.agents[self.id]['skills'], result['skills'])
+            self.assertEqual(loaded.agents[self.id]['tools'], ['read'])
+            self.assertEqual(loaded.agents[other]['skills'], [])
+            self.assertEqual(loaded.agents[other]['tools'], [])
+        finally:
+            loaded.close()
+
+    def test_self_management_rejects_other_targets_invalid_paths_and_borrowed_roles(self):
+        for args in ({'tools':['super_agent']}, {'tools':['reminder']}, {'tools':['bash'], 'targetId':'agent:other'},
+                     {'tools':['write'], 'skills':['imported:absent']}, {'skills':['builtin:../file']}, {}):
+            with self.assertRaises(ValueError):
+                self.g.execute('mount', args, self.source)
+        for name in ('..', 'con', 'a--b', '/tmp/escape', 'a/b', 'bad\nname', 'builtin:pdf', 'humanizer'):
+            with self.assertRaises(ValueError):
+                self.g.execute('create_skill', {'name':name, 'description':'Test', 'content':'test'}, self.source)
+        for record in (self.b._view, SessionState(global_agent=self.id, agent_task_read_only=True),
+                       SessionState(global_agent=self.id, im_channel='unverified')):
+            with self.assertRaises(ValueError):
+                self.g.execute('mount', {'tools':['write']}, record)
+        self.assertEqual(self.g.execute('self_status', {}, self.source), {'tools':[], 'skills':[]})
+
+    def test_cancel_between_save_and_reload_rebuilds_at_next_turn(self):
+        self.g.execute('mount', {'tools':['ls']}, self.source)
+        self.assertTrue(self.source.coordinator_reload_pending)
+        self.g.observe(self.source, {'type':'done'})
+        self.assertTrue(self.source.stale)
+        self.assertFalse(self.source.coordinator_reload_pending)
+        self.assertEqual(self.g.skill_config(self.source)['coordinatorTools'], ['ls'])
+
+    def test_skill_creation_rejects_linked_roots(self):
+        outside = self.g.root/'outside'
+        outside.mkdir()
+        library = self.g.root/'agent/skills'
+        library.parent.mkdir(exist_ok=True)
+        try:
+            library.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest('Symlink creation unavailable')
+        with self.assertRaises(ValueError):
+            self.g.execute('create_skill', {'name':'escape', 'description':'test', 'content':'test'}, self.source)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_skill_creation_rolls_back_on_save_failure(self):
+        with patch.object(self.g, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            self.g.execute('create_skill', {'name':'failed', 'description':'test', 'content':'test'}, self.source)
+        self.assertFalse((self.g.root/'agent/skills/failed').exists())
+        self.assertEqual(self.g.agents[self.id]['skills'], [])
+
+    def test_legacy_weixin_history_is_display_only_and_bound_to_one_agent(self):
+        channel = self.g.im_channel
+        token = channel.link(self.id, 'b' * 32)
+        folder = self.g.root / 'im-channels' / token / 'sessions'
+        folder.mkdir(parents=True)
+        text = '【外部私聊】\n' + json.dumps({'message': 'Old Weixin message'})
+        entries = [{'type': 'session', 'id': 'old', 'cwd': str(folder.parent / 'workspace')},
+                   {'type': 'message', 'id': 'a', 'parentId': None,
+                    'message': {'role': 'user', 'content': text}}]
+        (folder / 'old.jsonl').write_text(''.join(json.dumps(v) + '\n' for v in entries))
+        view = self.g.select_conversation(self.id)
+        self.g.weixin.job.result(timeout=3)
+        self.app.processEvents()
+        self.assertEqual(view.displayMessage(0)['text'], 'Old Weixin message')
+        self.assertEqual(view.displayMessage(0)['imSource'], 'IM_weixin')
+        self.assertFalse(self.source.messages)
+        self.assertFalse(channel.channels)
+        other = self.g.handle('create', {'name': 'Other'})['id']
+        self.g.select_conversation(other)
+        self.assertEqual(view.messageCount, 0)
+
+    def start_im_dispatch(self, channel='weixin'):
+        self.g.start_direct_turn = Mock()
+        bus = self.g.im_channel
+        self.m.send = Mock()
+        args = dict(id='a'*32, binding='b'*32, group='private', agent=self.id,
+                    channel=channel, sender='Owner', text='Delegate a poem', timestamp='now')
+        self.assertEqual(bus.request('im.startDirect', args, 'im-bot')['state'], 'running')
+        run = bus.runs[args['id']]
+        request = self.dispatch()['requestId']
+        self.g.tick()
+        self.assertEqual(run.delegations, {request})
+        self.b._command_pi.reset_mock()
+        return bus, run, request
+
+    def im_delivery(self, bus, run, progress):
+        done = Mock()
+        bus.send_reply(self.source, {'text':'progress' if progress else 'answer', 'progress':progress}, done)
+        delivery = self.m.send.call_args.args[1]['arguments']['data']
+        self.assertEqual(delivery['id'], run.id)
+        bus.request('im.sent', dict(id=run.id, deliveryId=delivery['deliveryId'], ok=True, error=''), 'im-bot')
+        done.assert_called_once_with({'ok':True, 'status':'sent'})
+
+    def test_late_delegation_restores_im_tool_and_requires_a_new_delivery(self):
+        bus, run, request = self.start_im_dispatch()
+        self.im_delivery(bus, run, True)
+        self.g.observe(self.source, {'type':'done'})
+        self.assertTrue(run.waiting)
+        self.assertEqual(bus.request('im.status', {'id':run.id}, 'im-bot')['state'], 'running')
+        self.assertFalse(bus.send_reply(self.source, {'text':'unrelated'}, Mock())['ok'])
+        self.g.execute('reply', {'requestId':request, 'result':'poem'}, self.b._view)
+        self.g.tick()
+        self.b._command_pi.assert_called_once()
+        action, record = self.b._command_pi.call_args.args
+        self.assertIs(record, self.source)
+        self.assertEqual(action, 'widget-notify')
+        kwargs = self.b._command_pi.call_args.kwargs
+        self.assertEqual(kwargs['imTurn'], run.id)
+        self.assertIn('微信', kwargs['directImPrompt'])
+        self.assertEqual(kwargs['notification']['data']['result'], 'poem')
+        self.assertNotIn(run.id, str(kwargs['notification']))
+        self.assertFalse(run.delivered)
+        self.assertFalse(run.waiting)
+        self.im_delivery(bus, run, False)
+        self.g.observe(self.source, {'type':'done'})
+        self.assertEqual(run.state, 'completed')
+        self.assertFalse(bus.owns(self.source))
+
+    def test_early_result_waits_until_current_im_generation_finishes(self):
+        bus, run, request = self.start_im_dispatch('feishu')
+        self.g.execute('reply', {'requestId':request, 'result':'first'}, self.b._view)
+        self.g.tick()
+        self.b._command_pi.assert_not_called()
+        self.g.observe(self.source, {'type':'done'})
+        self.g.tick()
+        self.assertIn('飞书', self.b._command_pi.call_args.kwargs['directImPrompt'])
+        self.g.observe(self.source, {'type':'done'})
+        self.assertEqual(run.state, 'failed')
+
+    def test_im_disconnect_while_waiting_revokes_late_reply(self):
+        bus, run, request = self.start_im_dispatch('qqbot')
+        self.g.observe(self.source, {'type':'done'})
+        bus.request('im.cancel', {'id':run.id}, 'im-bot')
+        self.assertEqual(run.state, 'cancelled')
+        self.g.execute('reply', {'requestId':request, 'result':'late'}, self.b._view)
+        self.g.tick()
+        self.assertNotIn('imTurn', self.b._command_pi.call_args.kwargs)
+        self.assertFalse(bus.send_reply(self.source, {'text':'late'}, Mock())['ok'])
+
+    def test_unrelated_dispatch_cannot_use_the_private_route(self):
+        bus, run, request = self.start_im_dispatch()
+        self.g.observe(self.source, {'type':'done'})
+        other = self.dispatch()['requestId']
+        self.g.finish(self.g.requests[other], 'completed', 'unrelated')
+        self.g.tick()
+        self.b._command_pi.assert_not_called()
+        self.assertEqual(run.delegations, {request})
+        self.g.execute('reply', {'requestId':request, 'result':'poem'}, self.b._view)
+        self.g.tick()
+        self.assertEqual(self.b._command_pi.call_args.kwargs['notification']['requestId'], request)
+
+    def test_dropped_result_does_not_leave_im_waiting(self):
+        bus, run, request = self.start_im_dispatch()
+        self.g.observe(self.source, {'type':'done'})
+        self.g.execute('reply', {'requestId':request, 'result':'poem'}, self.b._view)
+        self.b._command_pi.return_value = False
+        self.g.tick()
+        self.assertEqual(run.state, 'failed')
+        self.assertFalse(bus.owns(self.source))
+
+    def test_linked_direct_self_change_reloads_the_same_desktop_agent(self):
+        self.g.start_direct_turn = Mock()
+        channel = self.g.im_channel
+        channel.request('im.startDirect', dict(id='a'*32, binding='b'*32, group='微信私聊', agent=self.id,
+                        sender='Owner', text='Mount ls', timestamp='now'), 'im-bot')
+        caller = self.g.start_direct_turn.call_args.args[0]
+        self.assertIs(caller, self.source)
+        self.assertEqual(channel.channels, {})
+        self.g.execute('mount', {'tools':['ls']}, caller)
+        self.assertFalse(caller.stale)
+        self.assertEqual(self.g.skill_config(self.source)['coordinatorTools'], ['ls'])
+        self.g.observe(caller, {'type':'coordinator_reloaded', 'tools':['ls'], 'skills':[]})
+        self.g.observe(caller, {'type':'done'})
+        self.assertIs(self.g.ensure(self.id), caller)
+        self.assertFalse(caller.stale)
+        self.assertFalse(channel.is_direct(caller))
+
     def test_native_tools_are_per_agent_persistent_and_explicit(self):
         self.assertEqual(self.g.skill_config(self.source)['coordinatorTools'],[])
         self.g.handle('update',{'id':self.id,'tools':['read','write','read']})

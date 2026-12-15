@@ -19,7 +19,14 @@ export function widgetMessageView(message) {
   if (!group && widgetId !== 'session-message' && !agentMessage) return null;
   const id = typeof sender === 'string' && sender !== 'user' ? sender.slice(0, 128) : '';
   const kind = group ? 'group' : id.startsWith('agent:') ? 'agent' : 'session';
-  const name = typeof data.sender === 'string' ? data.sender.slice(0, 128) : '';
+  let name = typeof data.sender === 'string' ? data.sender.slice(0, 128) : '';
+  if (agentMessage && !group && !name) {
+    name = typeof data.senderName === 'string' ? data.senderName.slice(0, 128) : '';
+    if (!name && !reply && kind === 'agent' && typeof message.content === 'string') {
+      const header = message.content.slice(0, 1024).split('\nStructured data:', 1)[0];
+      name = header.match(/\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\./)?.[1] || '';
+    }
+  }
   const body = group || widgetId === 'session-message' ? data.text : reply ? data.result : data.task;
   const files = group && Array.isArray(data.files) ? data.files.map(f => f?.name).filter(n => typeof n === 'string') : [];
   const text = [typeof body === 'string' ? body : '', ...files].filter(Boolean).join('\n');

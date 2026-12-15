@@ -51,6 +51,7 @@ class SessionState:
     terminal_clients: int = 0
     global_agent: str = ""
     im_channel: str = ""
+    coordinator_reload_pending: bool = False
     history_only: bool = False
     history_only: bool = False
     cowork: str = ""

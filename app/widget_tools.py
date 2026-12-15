@@ -3,6 +3,7 @@
 import json
 import re
 
+from .im_widget_channel import DIRECT_REPLY_TOOL, DIRECT_WIDGET_ID
 from .pi_capabilities import from_legacy, tool_enabled
 
 
@@ -19,6 +20,8 @@ class WidgetTools:
 
     def declarations(self, widget):
         entry = self.manager.entries.get(widget, {})
+        if widget == DIRECT_WIDGET_ID and entry.get('builtin'):
+            return [DIRECT_REPLY_TOOL]
         agent = entry.get('agent', {})
         if not isinstance(agent, dict):
             return []
@@ -118,6 +121,16 @@ class WidgetTools:
     def active(self, record=None, *, agent=''):
         return self._available(record, agent=agent)
 
+    def runtime_tools(self, record):
+        tools = self.active(record)
+        # Register once on the main Pi instance, even if the bot links later.
+        # Pi exposes IM_reply only for a verified IM turn. call() checks the
+        # actual worker, binding and turn again at delivery time.
+        if (record.global_agent and not record.im_channel and not record.agent_task_id
+                and DIRECT_REPLY_TOOL not in tools):
+            tools.append(DIRECT_REPLY_TOOL)
+        return tools
+
     def configurable(self, record):
         return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] == 'session']
 
@@ -126,7 +139,7 @@ class WidgetTools:
         identifier = record.global_agent if record else agent
         run = bus.im_channel.active.get(record.key) if record else None
         group_runs = getattr(getattr(bus, 'group_chat', None), 'active', ())
-        private = not run and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
+        private = (not run or run.widget == DIRECT_WIDGET_ID) and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
                                               or getattr(record, 'agent_task_id', None)))
         sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         tools = []
@@ -157,6 +170,8 @@ class WidgetTools:
         tool = next((item for item in self.active(record) if item['name'] == args['name']), None)
         if tool is None:
             return {'ok': False, 'error': '当前会话没有该 Widget 工具的权限。'}
+        if tool is DIRECT_REPLY_TOOL:
+            return self.manager.global_agents.im_channel.send_reply(record, args['arguments'], reply)
         arguments = json.dumps(args['arguments'], ensure_ascii=False)
         if len(arguments.encode('utf-8')) > 65536:
             return {'ok': False, 'error': 'Widget tool arguments exceed 64 KiB'}

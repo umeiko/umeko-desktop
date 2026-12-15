@@ -41,6 +41,9 @@ FocusScope {
         function globalAgentAttachments(urls) {
             return root.live ? root.manager.globalAgentAttachments(JSON.stringify(urls)) : []
         }
+        function openSuperAgents() {
+            return root.live && root.page.builtin && root.page.id === "im-bot" && root.manager.openPage("global-agents")
+        }
         function openAgentProviderSettings() {
             if (root.live && root.page.id === "global-agents" && root.Window.window) root.Window.window.settings(0)
         }
