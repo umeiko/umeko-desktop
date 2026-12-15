@@ -390,7 +390,10 @@ try:
             native = open_composer()
             draft = '顶边草稿，通知优先'
             field.setProperty('text', draft)
-            notice = '任务已经完成。\n结果已保存。\n请查看项目文件。\n无需立即操作。'
+            # Force the below-only case even with compact CJK fallback metrics
+            # and the larger transparent top margin in KuroCat's square art.
+            notice = '\n'.join(('任务已经完成。', '结果已保存。', '请查看项目文件。', '无需立即操作。',
+                                '检查已完成。', '草稿已保留。', '文件已就绪。', '请查看结果。'))
             # Same-size text can change from a reaction to a notification
             # without changing bubbleRect; priority must still be reevaluated.
             pet.reaction.emit(notice)
@@ -402,6 +405,7 @@ try:
             assert composer.property('desiredOpen') and composer.property('visible')
             assert field.property('activeFocus'), 'Notification stole input focus'
             assert evaluate(composer, 'contentItem.enabled')
+            assert window.y() + bubble.y() - native.height() - 8 < area['y'] + 8, 'Fixture still permits placement above'
             assert native.y() >= window.y() + bubble.y() + bubble.height() + 7, 'Top-edge input covered the notice'
             assert bubble.property('visible') and window.property('caption') == notice
             assert field.property('text') == draft and not command.called
