@@ -1728,10 +1728,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result=bool)
     def pasteAttachments(self):
-        if self._view.busy and self._view.phase != "running":
-            return False
         return self._paste_attachments(
             lambda urls: self.addAttachments(json.dumps(urls)), lambda: self.store.directory / "attachments")
+
+    @Slot(result="QVariantMap")
+    def pastePaneAttachments(self):
+        urls = []
+
+        def collect(items):
+            urls.extend(items)
+            return True
+
+        handled = self._paste_attachments(collect, lambda: self.store.directory / "attachments")
+        return {"handled": handled, "urls": urls}
 
     def _paste_attachments(self, accept, clipboard_folder):
         mime = QGuiApplication.clipboard().mimeData()
@@ -1746,9 +1755,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "\n".join(os.path.normpath(url.toLocalFile()) for url in urls),
         }
         clipboard_text = mime.text()
-        text = clipboard_text.replace("\r\n", "\n").rstrip("\n")
-        if clipboard_text and (not urls or text not in file_texts):
-            return False
+        if clipboard_text and (not urls or clipboard_text.replace("\r\n", "\n").rstrip("\n") not in file_texts):
+            if len(clipboard_text) < 2000 and clipboard_text.count("\n") < 79:
+                return False
+            # Keep the original line endings. Pi receives the path just like any other file.
+            created = False
+            try:
+                folder = clipboard_folder()
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / ("clipboard-" + uuid.uuid4().hex[:12] + ".txt")
+                with path.open("x", encoding="utf-8", newline="") as stream:
+                    created = True
+                    stream.write(clipboard_text)
+                if accept([QUrl.fromLocalFile(str(path)).toString()]):
+                    created = False
+            except (OSError, UnicodeError):
+                self.toast.emit("无法保存粘贴的文本，请检查磁盘空间和目录权限")
+            finally:
+                if created:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        self.toast.emit("无法清理未添加的文本附件")
+            # A rejected attachment must not fall through to a huge inline paste.
+            return True
         if urls and accept([url.toString() for url in urls]):
             return True
         if mime.hasImage():

@@ -391,20 +391,51 @@ fn compaction_view_text(entry: &Value) -> Option<(String, Option<String>)> {
     }
 }
 
-fn scheduled_wake_text(entry: &Value) -> Option<String> {
+fn widget_message_text(entry: &Value) -> Option<String> {
     if entry.get("type").and_then(Value::as_str) != Some("custom_message")
         || entry.get("customType").and_then(Value::as_str) != Some("umeko-widget-update")
     {
         return None;
     }
-    let prompt = entry
-        .get("details")
-        .and_then(|d| d.get("scheduledWakePrompt"))
-        .and_then(Value::as_str)?;
-    if prompt.trim().is_empty() {
-        return None;
+    let details = entry.get("details")?;
+    if let Some(prompt) = details["scheduledWakePrompt"].as_str() {
+        if !prompt.trim().is_empty() {
+            return Some(prompt.to_owned());
+        }
     }
-    Some(prompt.to_string())
+    // Keep the native index in sync with app.transcripts.widget_message_view.
+    let widget = details["widgetId"].as_str()?;
+    let data = details.get("data")?;
+    let group = data["groupChat"] == true;
+    let field = match widget {
+        "session-group" | "global-agents" if group => "text",
+        "session-message" => "text",
+        "global-agents"
+            if ["requestId", "bridgeRequestId"]
+                .iter()
+                .any(|key| data[*key].as_str().is_some_and(|id| !id.is_empty())) =>
+        {
+            match data["status"].as_str() {
+                Some(
+                    "running" | "completed" | "failed" | "cancelled" | "interrupted" | "paused",
+                ) => "result",
+                _ => "task",
+            }
+        }
+        _ => return None,
+    };
+    let mut text = data[field].as_str().unwrap_or_default().to_owned();
+    if group {
+        for file in data["files"].as_array().into_iter().flatten() {
+            if let Some(name) = file["name"].as_str().filter(|s| !s.is_empty()) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(name);
+            }
+        }
+    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn automatic_vision_role(entry: &Value) -> Option<&'static str> {
@@ -690,7 +721,7 @@ fn do_scan_entries(
             text = error_message.to_string();
         }
 
-        if let Some(wake) = scheduled_wake_text(&entry) {
+        if let Some(wake) = widget_message_text(&entry) {
             role = "user".to_string();
             text = wake;
         }
