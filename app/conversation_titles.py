@@ -60,13 +60,13 @@ def title_events(gateway, provider, model, messages, max_tokens):
                 raise
 
 
-def generate(gateway, provider, model, text):
+def generate(gateway, provider, model, text, *, member=None):
     messages = [
         {'role': 'system', 'content': PROMPT},
         {'role': 'user', 'content': json.dumps({'text': text}, ensure_ascii=False)},
     ]
     if provider == GROUP_PROVIDER:
-        events = gateway.group_events(messages, max_tokens=768, title=True)
+        events = gateway.group_events(messages, max_tokens=768, title=member)
     else:
         events = gateway.events(model, messages, provider_id=provider, max_tokens=768, title=True)
     result = gateway._completion(events)
@@ -81,9 +81,12 @@ class Job:
     identity: tuple = ()
     result: str = ''
     sent: bool = False
+    text: str = ''
+    started: bool = False
 
 
 class ConversationTitles(QObject):
+    dispatched = Signal(str, str, str)
     finished = Signal(object, str)
 
     def __init__(self, controller):
@@ -91,24 +94,42 @@ class ConversationTitles(QObject):
         self.controller = controller
         self.jobs = {}
         self.finished.connect(self._finished)
+        self.dispatched.connect(self._dispatched)
+        controller.gateway.chat_sent = self.dispatched.emit
 
     def start(self, record, text):
-        provider, model = record.provider, record.model
-        if not provider or not model or record.key in self.jobs or not LIMIT.acquire(False):
+        if not record.provider or not record.model or record.key in self.jobs:
             return
-        job = self.jobs[record.key] = Job(record)
-        gateway = self.controller.gateway
+        job = self.jobs[record.key] = Job(record, text=text)
         QTimer.singleShot(TIMEOUT * 1000, self, lambda: self._expire(job))
+
+    @Slot(str, str, str)
+    def _dispatched(self, session, provider_id, alias):
+        record = self.controller._pool.find(session)
+        if not record:
+            return
+        job = self.jobs.get(record.key)
+        if not job or job.started or job.cancelled.is_set():
+            return
+        provider, model = record.provider, record.model
+        member = (provider_id, alias)
+        if provider != GROUP_PROVIDER and member != (provider, model):
+            return
+        if not LIMIT.acquire(False):
+            self.cancel(record)
+            return
+        job.started = True
+        gateway = self.controller.gateway
 
         def work():
             timer = threading.Timer(max(0, job.deadline - time.monotonic()), job.cancelled.set)
             title = ''
             try:
                 timer.start()
-                clean = conversation_title(split_attachments(text)[0])
+                clean = conversation_title(split_attachments(job.text)[0])
                 if clean and not job.cancelled.is_set():
                     with request_scope(job.cancelled):
-                        raw = generate(gateway, provider, model, clean)
+                        raw = generate(gateway, provider, model, clean, member=member)
                     title = conversation_title(raw, output=True)
             except Exception:
                 # The immediate title is the fallback for all auxiliary failures.
@@ -128,7 +149,7 @@ class ConversationTitles(QObject):
             self.cancel(record)
 
     def _expire(self, job):
-        if self.jobs.get(job.record.key) is job and not job.sent:
+        if self.jobs.get(job.record.key) is job:
             self.cancel(job.record)
 
     def cancel(self, record):
@@ -137,6 +158,7 @@ class ConversationTitles(QObject):
             job.cancelled.set()
 
     def close(self):
+        self.controller.gateway.chat_sent = None
         for job in self.jobs.values():
             job.cancelled.set()
         self.jobs.clear()

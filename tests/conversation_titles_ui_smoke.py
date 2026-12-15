@@ -30,6 +30,8 @@ def main():
     second = SessionState(title='other', id='other')
     desktop._pool = SimpleNamespace(records={r.key: r for r in (first, second)})
     desktop._view = second
+    desktop.gateway = SimpleNamespace()
+    desktop._pool.find = lambda session: first if first.id == session else None
     titles = ConversationTitles(desktop)
     job = titles.jobs[first.key] = Job(first)
     titles.finished.emit(job, 'Short title')
@@ -65,6 +67,8 @@ def main():
         titles.finished.connect(loop.quit)
         titles.start(first, '/var/log/app errors')
         titles.bind(first, 'first.jsonl')
+        titles.dispatched.emit(first.id, 'own', 'chat')
+        titles.dispatched.emit(first.id, 'own', 'chat')
         QTimer.singleShot(5000, loop, loop.quit)
         loop.exec()
         assert len(requests) == 1 and desktop.sent[0][0]['title'] == 'Log review'

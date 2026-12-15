@@ -540,7 +540,8 @@ class PiControllerMixin:
             return False
         record.model, record.provider = model, provider
         from .conversation_titles import eligible
-        first = use_composer and eligible(record)
+        # Respect the existing opt-out for extra composer model requests.
+        first = use_composer and eligible(record) and self.store.data.get('desktop', {}).get('composerSuggestions', True)
         if not record.id:
             record.id = "pending-" + record.key
         if not record.messages and not record.transcript and not record.initial_title:
@@ -552,7 +553,7 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if terminal_record is not None and text.startswith("/"):
+        if text.startswith("/") and (terminal_record is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
         if first:
             tracking.update(titleKey=record.key, fallbackTitle=record.title)
