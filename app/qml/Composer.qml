@@ -112,13 +112,26 @@ Item {
             items: root.attachmentItems
             onRemoveRequested: id => backend.removeAttachment(id)
         }
+        // Only the margins are hit here. The editor handles selection and IME clicks.
+        MouseArea {
+            x: 1; y: root.attachmentItems.length ? promptScroll.y - 3 : 1
+            width: parent.width - 2; height: footer.y - y
+            cursorShape: Qt.IBeamCursor
+            onPressed: {
+                prompt.forceActiveFocus(Qt.MouseFocusReason)
+                Qt.callLater(prompt.refreshCaret)
+            }
+        }
         ScrollView {
+            id: promptScroll; objectName: "promptScroll"
             x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
-                placeholderText: root.suggestedQuestion ? root.suggestedQuestion
+                placeholderText: root.suggestedQuestion ? ""
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
                     : backend.workspacePath ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
@@ -126,6 +139,19 @@ Item {
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
                 background: null
+                // Basic's built-in placeholder is single-line and contributes its
+                // unwrapped implicit width to the ScrollView, even when elided.
+                implicitHeight: Math.max(contentHeight, suggestion.implicitHeight) + topPadding + bottomPadding
+                Text {
+                    id: suggestion; objectName: "promptSuggestion"
+                    x: prompt.leftPadding; y: prompt.topPadding
+                    width: Math.max(0, prompt.width - prompt.leftPadding - prompt.rightPadding)
+                    visible: text.length > 0 && !prompt.length && !prompt.preeditText
+                    text: root.suggestedQuestion
+                    textFormat: Text.PlainText; wrapMode: Text.Wrap
+                    font: prompt.font; renderType: prompt.renderType
+                    color: prompt.placeholderTextColor
+                }
                 onTextChanged: {
                     if (!root.recallingHistory && !voiceButton.writing) root.resetHistory()
                     root.slashDismissed = false
@@ -285,7 +311,8 @@ Item {
                     readonly property bool stopAction: backend.running
                     readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
                     Accessible.role: Accessible.Button
-                    Accessible.name: backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")
+                    Accessible.name: !backend.running ? I18n.t("发送消息")
+                        : backend.subagents.activeCount ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }
                     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
                     color: !disabled ? Theme.button : Theme.accentBg

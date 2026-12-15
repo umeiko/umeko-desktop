@@ -256,8 +256,17 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         assert not agent('create', {'name':'Sixth', 'message':'Must fail', 'enabled':False,
             'schedule':{'frequency':'interval','interval_value':1,'interval_unit':'hours'}})['ok']
         assert len(agent('list')['result']['tasks']) == 5
+        def clock_visible():
+            row = find('sessionStatus_' + foreground.id)
+            if row is None:
+                return False
+            icon = row.findChild(QObject, 'taskScheduledClock')
+            return icon is not None and icon.isVisible()
+        until(lambda: not manager.scheduledSessions, 'Finished one-shot tasks left a session clock')
         assert agent('enable', {'task_id':extra[0]})['ok']
+        until(clock_visible, 'An enabled timer should show a clock in its session row')
         assert agent('disable', {'task_id':extra[0]})['ok']
+        until(lambda: not clock_visible(), 'Disabling the last timer should hide its clock')
         from app.pi_sessions import SessionState
         other = SessionState(id='other-demo', workspace=str(workspace), model='umeko-default', provider='internal')
         backend._pool.touch(other)
@@ -280,6 +289,8 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         backend.newSession()
         other_view = backend._view
         until(lambda: backend._view is not foreground, 'New chat did not activate')
+        until(clock_visible, 'The original session lost its clock in the background')
+        assert manager.scheduledSessions == {foreground.id: True}
         def repeated():
             result = agent('history', {'task_id':inactive['id']})
             return result['ok'] and len([row for row in result['result']['runs'] if row['state'] == 'delivered']) >= 2
@@ -289,6 +300,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
         assert abs(periodic[0]['scheduled_at'] - periodic[1]['scheduled_at'] - 15) < 0.000001
         assert all(row['session_id'] == foreground.id for row in periodic)
         assert agent('disable', {'task_id':inactive['id']})['ok']
+        until(lambda: not manager.scheduledSessions and not clock_visible(), 'A background timer left a stale clock')
         first_slot_runs = agent('history', {'task_id':slot})['result']['runs']
         assert len(first_slot_runs)==1 and first_slot_runs[0]['state']=='delivered', first_slot_runs
         before_reuse = agent('list')['result']['tasks']

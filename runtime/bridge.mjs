@@ -518,17 +518,27 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
     dialogs.set(id, { resolve, event });
     if (dialogs.size === 1) emit(event);
   });
 }
-function clearDialogs() { for (const dialog of dialogs.values()) dialog.resolve(undefined); dialogs.clear(); }
+function clearDialogs({keepChildren = false} = {}) {
+  const first = dialogs.values().next().value;
+  for (const [id, dialog] of dialogs) {
+    if (keepChildren && dialog.event.subagent) continue;
+    dialogs.delete(id);
+    dialog.resolve(undefined);
+  }
+  const next = dialogs.values().next().value;
+  if (next && next !== first) emit(next.event);
+}
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.
   try { return realpathSync.native(path); } catch {
@@ -536,13 +546,16 @@ function canonicalPath(path) {
     return parent === path ? path : join(canonicalPath(parent), basename(path));
   }
 }
+const dialogActions = subagent => ({
+  select: (title, options) => ask(subagent, "select", title, "", options),
+  confirm: async (title, detail) => (await ask(subagent, "confirm", title, detail)) === true,
+  confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
+  confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
+  input: (title, placeholder) => ask(subagent, "input", title, placeholder),
+  editor: (title, prefill) => ask(subagent, "editor", title, prefill),
+});
 const ui = {
-  select: (title, options) => ask("select", title, "", options),
-  confirm: async (title, detail) => (await ask("confirm", title, detail)) === true,
-  confirmDangerous: async (title, detail, category) => (await ask("confirm", title, detail, [], category)) === true,
-  confirmCommand: (title, detail, prefix) => ask("confirm", title, detail, [], undefined, prefix),
-  input: (title, placeholder) => ask("input", title, placeholder),
-  editor: (title, prefill) => ask("editor", title, prefill),
+  ...dialogActions(false),
   notify: (message, level) => { const output = commandOutput.getStore(); if (output) output.push({ message, level }); else if (capturingMcp) mcpStatus = message; else emit({ type: "notice", message }); },
   setStatus: (_key, text) => emit({ type: "status", text: text || "" }),
   setWorkingMessage: text => emit({ type: "status", text: text || "" }),
@@ -555,7 +568,8 @@ const ui = {
 };
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui };
+const childUi = childPermissionUI({...ui, ...dialogActions(true)});
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
@@ -1078,7 +1092,7 @@ async function restoreSubagentSession(child, context, customTools) {
   shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
   try {
     auxiliaryVision.guardSession(session);
-    await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
+    await session.bindExtensions({uiContext:childUi,mode:"rpc",abortHandler:()=>session.abort(),
       shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
   } catch (error) {
     await session.dispose();
@@ -1568,7 +1582,7 @@ function stopRun() {
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
-  clearDialogs();
+  clearDialogs({keepChildren:true});
   loopReview.clear();
   umekoControl.clear();
   if (session) inputQueue.cancel();

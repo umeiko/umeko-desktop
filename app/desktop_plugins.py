@@ -18,6 +18,7 @@ class DesktopPlugins(QObject):
     sessionChanged=Signal()
     pageChanged=Signal()
     reviewCardsChanged=Signal()
+    scheduledSessionsChanged=Signal()
     requested=Signal()
     importRequested=Signal()
     dismissed=Signal()
@@ -40,6 +41,7 @@ class DesktopPlugins(QObject):
             if m.get('kind')=='umeko-plugin' and m.get('apiVersion')==1 and m.get('id')==folder.name:self.entries[folder.name]={**m,'builtin':True}
         self._review_loops={};self._review_requests={}
         self._review_cards = {}
+        self._scheduled_sessions = set()
         self._cards_request = ''
         self._cards_refresh = QTimer(self)
         self._cards_refresh.setSingleShot(True)
@@ -129,6 +131,15 @@ class DesktopPlugins(QObject):
     def _task_records_changed(self):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})
+
+    @Property('QVariantMap', notify=scheduledSessionsChanged)
+    def scheduledSessions(self):
+        return dict.fromkeys(self._scheduled_sessions, True)
+
+    def _set_scheduled_sessions(self, sessions):
+        if sessions != self._scheduled_sessions:
+            self._scheduled_sessions = sessions
+            self.scheduledSessionsChanged.emit()
 
     @Property('QVariantMap', notify=reviewCardsChanged)
     def reviewCards(self):
@@ -481,6 +492,7 @@ class DesktopPlugins(QObject):
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         def failed(*_):
             if self.workers.get(identifier) is not w:return
+            if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
             self.workers.pop(identifier);self._host_services.stop(identifier);error='插件进程已停止，重新启用可重试'
             if self.application(identifier):self._failed_services.add(identifier)
             if self._page==identifier:self._error=error
@@ -507,6 +519,7 @@ class DesktopPlugins(QObject):
             return
         w['process'].write(self.frame(request))
     def stop(self,identifier):
+        if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
         if identifier == 'change-review':
             self._cards_refresh.stop()
             self._cards_request = ''
@@ -644,6 +657,14 @@ class DesktopPlugins(QObject):
             if 'session.write' in perms:self.bridge.notify(identifier,args)
             return
         if kind=='widget.event':
+            if (identifier == 'scheduled-tasks' and self.entries[identifier].get('builtin')
+                    and args.get('topic') == 'scheduledTasks.sessions'):
+                data = args.get('data')
+                if isinstance(data, dict) and isinstance(data.get('ids'), list) and type(data.get('enabled')) is bool:
+                    ids = {key for key in data['ids'] if isinstance(key, str) and key}
+                    self._set_scheduled_sessions(self._scheduled_sessions | ids if data['enabled']
+                                                 else self._scheduled_sessions - ids)
+                return
             if (identifier == 'change-review' and args.get('topic') == 'review.changed'
                     and isinstance(args.get('data'), dict) and not args['data'].get('active')):
                 # A background turn can evict an old temporary review.

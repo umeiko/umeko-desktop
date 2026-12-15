@@ -183,6 +183,31 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
 }
 
+// Foreground delegation normally passes the tool's cancellation signal to the
+// child. On desktop Stop, release only the parent's wait. Native child events
+// still update the panel and transcript, but the old tool call is finished.
+async function waitForChild(parent, signal, onUpdate, start) {
+  if (!parent || !signal) return start(signal, onUpdate);
+  signal.throwIfAborted();
+  const child = new AbortController();
+  let detach;
+  const stopped = new Promise(resolve => { detach = resolve; });
+  const cancel = () => {
+    if (parent.cancelled) {
+      detach({content: [{type: "text", text: "Main turn stopped waiting. The subagent continues independently."}]});
+    } else child.abort(signal.reason);
+  };
+  signal.addEventListener("abort", cancel, {once:true});
+  try {
+    const work = start(child.signal, onUpdate && (progress => {
+      if (!signal.aborted) onUpdate(progress);
+    }));
+    return await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export function createSubagentExtension({ emit, loadPackage, restoreSession, resolveModel, streamMaxRetries,
   getParentRun, getCowork, getAdmission, gatewayRecovery, childSessionCreated, childSessionFinished } = {}) {
   const calls = new AsyncLocalStorage();
@@ -830,7 +855,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             } });
           }
           if (tool.name !== "subagent") return target.registerTool(tool);
-          target.registerTool({ ...tool, execute: async (toolCallId, args, signal, onUpdate, ctx) => {
+          target.registerTool({ ...tool, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
             const cowork = getCowork?.();
             const profile = cowork?.subagents?.find(row => row.id === args.subagent_type);
             if (cowork && !profile) return {isError:true, content:[{type:"text",text:"Select a subagent enabled for this coworker."}]};
@@ -838,7 +863,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             const ownerEntryId = ctx.sessionManager?.getBranch().find(entry => entry.type === "message" &&
               Array.isArray(entry.message.content) && entry.message.content.some(block => block.type === "toolCall" && block.id === toolCallId))?.id;
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
-            return calls.run(scope, async () => {
+            return waitForChild(scope.parentRun, parentSignal, parentUpdate, (signal, onUpdate) => calls.run(scope, async () => {
               try {
                 const stored = args.resume && rows.get(args.resume)?.tool.subagent;
                 const live = stored && getService?.()?.getRecord(args.resume);
@@ -886,7 +911,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                   args, state: "error", result: error.message });
                 throw error;
               }
-            });
+            }));
           } });
         };
       },

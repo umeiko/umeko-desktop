@@ -39,13 +39,16 @@ class ScheduledTasksPlugin(Plugin):
         self.lock.setStaleLockTime(0)
         if not self.lock.tryLock(0):
             raise PluginError('此配置的定时任务已在另一 Umeko 实例运行 / Scheduled Tasks is running in another instance')
-        self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3')
         self.commands, self.waiting = Queue(), deque()
+        self._published_sessions = set()
+        self.store = ScheduledTasks(context.state_dir / 'schedules.sqlite3',
+                                    on_schedule_change=lambda: self.commands.put(('badges', None)))
         self.active, self.pending = {}, {}
         self.started_at = self.last_scan = self.now()
         self.store.recover(self.started_at)
         self.global_targets = None
         self._targets(session=context.session)
+        self.commands.put(('badges', None))
         self.thread = Thread(target=self._run, name='scheduled-tasks', daemon=True)
         self.thread.start()
 
@@ -164,11 +167,21 @@ class ScheduledTasksPlugin(Plugin):
                 kind, value = self.commands.get(timeout=POLL_SECONDS)
                 if kind == 'start':self._enqueue(value)
                 elif kind == 'host':self._host_response(value)
+                elif kind == 'badges':self._publish_sessions()
             except Empty:pass
             except (OSError, sqlite3.Error, PluginError, ValueError) as error:
                 if not self.context.cancelled.is_set():
                     print(f'Scheduled tasks: {error}', flush=True)
                     self.context.cancelled.wait(POLL_SECONDS)
+
+    def _publish_sessions(self):
+        # Serialize all changes here, including expiry while the Widget is closed.
+        current = self.store.scheduled_sessions()
+        for enabled, ids in ((False, self._published_sessions - current), (True, current - self._published_sessions)):
+            changed = sorted(ids)
+            for i in range(0, len(changed), 256):
+                self.context.publish('scheduledTasks.sessions', {'enabled': enabled, 'ids': changed[i:i+256]})
+        self._published_sessions = current
 
     def _enqueue(self, run):
         if len(self.active) + len(self.waiting) >= 32:

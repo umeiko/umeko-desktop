@@ -73,6 +73,8 @@ Rectangle {
     ScrollView {
         x: 14; y: 11 + root.attachmentHeight; width: parent.width - 28
         height: Theme.control(118) - 58
+        contentWidth: availableWidth
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ChatInput {
             id: input
             objectName: root.inputObjectName
