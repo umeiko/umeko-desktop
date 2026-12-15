@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { heal, validateWire, onset, project, focusSection, replayBody, workingState,
-  idleEligible, summarize, registerPolicy, compactionExtension } from '../runtime/compaction-policy.mjs';
+  idleEligible, idleDeadline, summarize, registerPolicy, compactionExtension } from '../runtime/compaction-policy.mjs';
 
 const call = id => ({type:'toolCall',id,name:'read',arguments:{path:'a'}});
 const assistant = (...ids) => ({role:'assistant',content:ids.map(call)});
@@ -16,6 +16,8 @@ test('large policy, native reserve, independent idle conditions',()=>{
  assert.equal(onset(1000000,{},700000),300000);
  const yes={auto:true,interactive:true,ttl:3600,tokens:200000,precompute:true};
  assert.ok(idleEligible(yes));
+ const request=100;
+ assert.ok(idleDeadline(request)<request+yes.ttl*1000,"idle replay must start before expiry");
  for(const no of [{auto:false},{ttl:300},{interactive:false},{precompute:false},{tokens:199999}])
    assert.ok(!idleEligible({...yes,...no}));
 });

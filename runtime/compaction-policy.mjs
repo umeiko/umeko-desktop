@@ -12,6 +12,13 @@ const calls = m => m.role === "assistant" && Array.isArray(m.content)
 const size = value => Math.ceil(JSON.stringify(value).length / 4);
 const policyMap = new Map();
 const hour = 3600_000;
+// Start slightly before expiry so a valid idle replay can still use the prefix.
+// The same margin is used when staging a warm summary during an active turn.
+const replayLead = 30_000;
+
+export function idleDeadline(lastRequest) {
+  return lastRequest + hour - replayLead;
+}
 
 export function onset(window, policy = {}, reserve = 16384) {
   const hard = window - reserve;
@@ -522,7 +529,8 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
     stageFailed() {stageFailures++;},
     warm() {
       const ttl=route()?.cacheTtlSec;
-      return snapshot && ttl>30 && Date.now()-snapshot.at<(ttl-30)*1000 && route().prefixCacheMode!=="none";
+      return settings().precomputeCompactionEnabled!==false && snapshot &&
+        Date.now()-snapshot.at<ttl*1000-replayLead && route()?.prefixCacheMode!=="none";
     },
     run,external,committed:()=>restoring=committed().catch(()=>report("partial")),report,cancel,
     failed(error) {problem=error;report("failed");},
@@ -548,11 +556,11 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
       clearTimeout(idleTimer);
       const eligible=()=>idleEligible({interactive,auto:session.autoCompactionEnabled && settings().idleCompaction!==false,
         ttl:route()?.cacheTtlSec,tokens:session.getContextUsage()?.tokens,precompute:settings().precomputeCompactionEnabled!==false});
-      if (!eligible() || !snapshot) return;
+      if (!eligible() || !snapshot || route()?.prefixCacheMode==="none") return;
       const captured=snapshot;
-      const deadline=captured.at+hour;
+      const deadline=idleDeadline(captured.at);
       idleTimer=setTimeout(()=>{
-        if (Date.now()-deadline<30000 && snapshot===captured && session.isIdle && eligible()) trigger();
+        if (Date.now()-deadline<replayLead && snapshot===captured && session.isIdle && eligible()) trigger();
       },Math.max(0,deadline-Date.now()));
       idleTimer.unref?.();
     },
