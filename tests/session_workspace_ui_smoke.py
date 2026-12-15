@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -50,9 +51,12 @@ def test():
 
         try:
             # Fresh profile: New conversation pre-fills default workspace and enables confirm.
-            click('newChatButton')
-            default_workspace = str((base / 'profile/workspace').resolve())
+            with patch.object(Path, 'home', return_value=base), \
+                    patch('app.platform_support._windows_workspace_roots', return_value=[]):
+                click('newChatButton')
+            default_workspace = str(base / ('umeko_workspace' if sys.platform in ('win32', 'darwin') else 'profile/workspace'))
             wait(lambda: find('localPathInput') and find('localPathInput').property('text') == default_workspace, 'default local workspace')
+            assert Path(default_workspace).is_dir()
             assert find('localChooseButton').isEnabled()
             click('localChooseButton')
             wait(lambda: not find('localPathInput'), 'picker closes after choosing default workspace')

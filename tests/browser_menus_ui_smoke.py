@@ -133,6 +133,7 @@ try:
 
     for _ in range(4):
         click(find("newWebTab"))
+        wait(field.hasActiveFocus)
     assert browser.property("count") == 5
     last = browser.property("current")
     menu = tab_menu(0)

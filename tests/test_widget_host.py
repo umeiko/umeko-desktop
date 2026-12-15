@@ -175,6 +175,24 @@ class WidgetHostTests(unittest.TestCase):
         self.assertEqual(request('a')['result'], {'agents': []})
         self.assertEqual(calls[-1], (agent_list, {}, 'a'))
 
+    def test_only_builtin_imbot_worker_can_request_direct_replies(self):
+        manager = self.manager
+        manager.global_agents = SimpleNamespace(im_channel=SimpleNamespace(request=lambda *args: {}))
+        manager.entries['im-bot'] = {'permissions':['sessions.manage']}
+        manager.workers['im-bot'] = {'ready':True}
+        manager.widget_tools = SimpleNamespace(declarations=lambda widget: [{'scope':'channel'}])
+        def request(operation='im.startDirect', page=False):
+            ticket = self.host.request_for('im-bot', {'operation':operation, 'arguments':{}}, page=page)
+            self.app.processEvents()
+            return manager.replies[ticket]['ok']
+        self.assertFalse(request())
+        manager.entries['im-bot']['builtin'] = True
+        self.assertTrue(request())
+        self.assertFalse(request(page=True))
+        self.assertFalse(request('im.startShared'))
+        manager.entries['im-bot']['permissions'] = []
+        self.assertFalse(request())
+
     def test_scheduled_tasks_page_can_only_open_its_own_sessions(self):
         manager = self.manager
         widget = 'scheduled-tasks'

@@ -163,6 +163,7 @@ jobs:
             tests/umeko-control.test.mjs \
             tests/global-agents.test.mjs \
             tests/umeko-documents.test.mjs \
+            tests/im-bot.test.mjs \
             tests/widget-messages.test.mjs \
             tests/subagents.test.mjs \
             tests/subagent-context.test.mjs \

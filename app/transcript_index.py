@@ -876,6 +876,14 @@ class TranscriptRepository:
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)))
 
     def _project(self, db, file, cwd, start, cancelled):
+        # Indexed rows bypass ConversationState's live projection. Apply the
+        # same Weixin presentation before caching Super Agent display rows.
+        agent_dir = Path(file).parent
+        agent_root = agent_dir.parent.parent
+        workspace = None
+        if agent_root.name == 'global-agents' and agent_dir.parent.name == 'sessions':
+            from .im_timeline import display_rows
+            workspace = agent_root / 'workspaces' / agent_dir.name
         seq = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
         question = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
         previous = db.execute('SELECT logical,role FROM display ORDER BY seq DESC LIMIT 1').fetchone()
@@ -967,6 +975,8 @@ class TranscriptRepository:
                     deliveries = db.execute("SELECT e.offset,e.length FROM entries e JOIN branch b ON e.id=b.id WHERE ((e.tool>=? AND e.tool<?) OR e.tool=?) AND e.kind='custom' ORDER BY e.num", (prefix, prefix + chr(0x10ffff), call))
                     dependencies.extend(read(source, value) for value in deliveries)
                 messages, _ = present(group + dependencies, cwd, active_compactions=None)
+                if workspace is not None:
+                    messages = display_rows(messages, workspace)
                 for row in ChatModel.project(messages):
                     row_start = seq
                     for part, value in enumerate(display_fragments(row)):
