@@ -299,7 +299,7 @@ class Gateway:
             self._group_cooldown.clear()
             self._group_next = {False: 0, True: 0}
 
-    def group_events(self, messages, tools=None, max_tokens=None, parameters=None):
+    def group_events(self, messages, tools=None, max_tokens=None, parameters=None, *, title=False):
         if not self.store.data.get("modelGroup", {}).get("enabled"):
             raise ValueError("模型组未启用")
         images = any(isinstance(message.get("content"), list)
@@ -314,9 +314,15 @@ class Gateway:
         with self._group_lock:
             if routing(self.store.data) == "round-robin":
                 start = self._group_next[images] % len(candidates)
-                self._group_next[images] = (start + 1) % len(candidates)
+                if not title:
+                    self._group_next[images] = (start + 1) % len(candidates)
                 candidates = candidates[start:] + candidates[:start]
             candidates.sort(key=lambda row: self._group_cooldown.get((row[1]["id"], row[2]["alias"]), 0) > now)
+        if title:
+            _, provider, model = candidates[0]
+            yield from self.events(model["alias"], messages, max_tokens=max_tokens,
+                                   provider_id=provider["id"], title=True)
+            return
         cancelled = current_request_cancelled()
         inputs = {key: value for key, value in (parameters or {}).items()
                   if key not in ("reasoning_effort", "enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning",
@@ -428,8 +434,13 @@ class Gateway:
         calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
         p, model = self.resolve(alias, provider_id)
+        if title:
+            # Title failures must never alter reasoning discovery or diagnostics.
+            from .conversation_titles import title_events
+            yield from title_events(self, p, alias, messages, max_tokens)
+            return
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
@@ -487,7 +498,7 @@ class Gateway:
         message = safe_text(str(error), self.diagnostics._secrets(provider, {"http": records}))
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
-    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
+    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
             raise ValueError("当前模型未启用视觉，请在模型配置中勾选“视觉”或切换支持图片的模型")
@@ -593,6 +604,8 @@ class Gateway:
         headers, omitted = build(self.store.data.get('requestHeaders'), p)
         secrets = [p['key'], *headers.values()]
         idle_timeout = provider_stream_idle_timeout_seconds(p)
+        if title:
+            idle_timeout = min(first_packet_timeout, idle_timeout)
         if probe_override:
             header_timeout = min(90.0, idle_timeout)
         elif first_packet_timeout is not None:
@@ -608,11 +621,11 @@ class Gateway:
             NoRedirect(),
             OmitHeaders(omitted),
         )
-        http_retries = 0 if group or probe_override or continuation else provider_request_max_retries(p)
+        http_retries = 0 if title or group or probe_override or continuation else provider_request_max_retries(p)
         records = trace.get()
         try:
-            with compatible_open(opener, request, timeout=header_timeout, memory=self.compatibility,
-                                 scope=(p['id'], base, model), automatic=automatic,
+            with compatible_open(opener, request, timeout=header_timeout, memory=None if title else self.compatibility,
+                                 scope=(p['id'], base, model), automatic=() if title else automatic,
                                  records=records, http_retries=http_retries) as response:
                 try:
                     def checked_events():

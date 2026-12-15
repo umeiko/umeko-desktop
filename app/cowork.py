@@ -364,6 +364,7 @@ class Cowork(QObject):
         record.draft, record.attachments = text, source.attachments[:]
         name = ' '.join(text.split()) or (source.attachments[0].get('name', '') if source.attachments else '')
         record.initial_title = record.title = name[:48]
+        record.home_fallback = True
         self._set_collapsed(type_id, False)
         self.b._activate(record)
         # Keep inputs in the new conversation if the backend rejects the send.
