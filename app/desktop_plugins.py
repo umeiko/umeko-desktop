@@ -213,6 +213,8 @@ class DesktopPlugins(QObject):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
     def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+    def _native_browser(self, identifier):
+        return identifier == 'web-browser' and self.entries.get(identifier, {}).get('builtin', False)
     def enabled(self,identifier):
         if identifier not in self.entries:return False
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
@@ -316,6 +318,9 @@ class DesktopPlugins(QObject):
     def page(self):
         if not self._page:return {}
         e=self.entries[self._page];worker=self.workers.get(self._page)
+        if self._native_browser(self._page):
+            return {'id': self._page, 'title': e['name'], 'builtin': True,
+                    **self.icon_for(self._page), 'loading': False, 'error': ''}
         return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error,'loading':not worker or not worker['ready']}
     @Property(bool,notify=changed)
     def busy(self):return self._busy
@@ -416,7 +421,9 @@ class DesktopPlugins(QObject):
         was_enabled = self.session_enabled(identifier)
         selected=[k for k in self.entries if not self.application(k) and self.session_enabled(k) and k!=identifier]
         if value:selected.append(identifier)
-        if len(selected)>8:self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
+        # The browser reuses the existing web pane and never starts a plugin worker.
+        if sum(not self._native_browser(k) for k in selected) > 8:
+            self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
         old=copy.deepcopy(self.settings);self.settings.setdefault('sessions',{})[self.storage_key]=selected
         if not self.save():self.settings=old;return
         if not value:
@@ -451,13 +458,17 @@ class DesktopPlugins(QObject):
                 recent[self.recent_key()]=identifier;self.save();self.changed.emit()
             self.b.sideChat.open()
             return True
-        if self._page==identifier and not self._error and identifier in self.workers:return True
+        native_browser = self._native_browser(identifier)
+        if self._page==identifier and not self._error and (native_browser or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
         recent=self.settings.setdefault('recentPages',{})
         if recent.get(self.recent_key())!=identifier:
             recent[self.recent_key()]=identifier;self.save();self.changed.emit()
-        self.start(identifier);self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}});self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
+        if not native_browser:
+            self.start(identifier)
+            self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
+        self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
     @Slot()
     def closePage(self):
         if not self._page:return
