@@ -205,6 +205,7 @@ smokes=(
   tests/login_startup_launch_smoke.py
   tests/input_method_ui_smoke.py
   tests/update_notes_ui_smoke.py
+  tests/composer_attachments_ui_smoke.py
   tests/third_party_update_ui_smoke.py
   tests/provider_login_cancel_ui_smoke.py
   tests/pid_thread_ui_smoke.py

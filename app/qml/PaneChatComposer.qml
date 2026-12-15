@@ -32,7 +32,7 @@ Rectangle {
     signal voiceSetupRequested()
     readonly property bool voiceActive: voiceButton.activeHere
     readonly property string voiceStatus: voiceActive ? I18n.t(voiceButton.voice.statusText) : ""
-    readonly property real attachmentHeight: attachments.length ? Theme.control(45) : 0
+    readonly property real attachmentHeight: attachments.length ? Theme.control(45) + attachmentBar.height - Theme.control(36) : 0
     readonly property real footerGap: 8
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
@@ -64,6 +64,7 @@ Rectangle {
         onActivated: root.submit(true)
     }
     ComposerAttachments {
+        id: attachmentBar
         objectName: root.objectName + "Attachments"
         x: 12; y: 9; width: parent.width - 24; height: implicitHeight
         visible: items.length > 0
