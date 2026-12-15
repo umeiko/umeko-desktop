@@ -29,6 +29,34 @@ class TranscriptIndexTests(unittest.TestCase):
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
 
+    def test_global_agent_bubbles_survive_reopening_and_indexing(self):
+        tasks = [
+            dict(requestId='a',source='agent:a',target='session:s',task='Write a poem',status='queued', sender='Kimi'),
+            dict(requestId='b',source='agent:a',target='session:s',task='Legacy request',status='queued'),
+            dict(requestId='c',source='session:s',target='agent:a',task='Request',status='completed',result='Done',senderName='Kimi'),
+            dict(source='session:s',target='agent:a',task='Hidden',status='queued'),
+            dict(source='agent:a',target='session:s',task='Hidden',status='completed',result='Internal'),
+            dict(source='agent:a',target='session:s',task='Hidden',status='queued',groupChat=True)]
+        entries = [dict(type='custom_message', customType='umeko-widget-update', id=str(i),
+                        parentId=str(i-1) if i else None,
+                        content='Metadata\nIncoming message from Legacy. Read data.task.',
+                        details={'widgetId':'global-agents', 'data':data}) for i, data in enumerate(tasks)]
+        self.write(entries)
+        expected = [('Kimi', 'Write a poem'), ('Legacy', 'Legacy request'), ('Kimi', 'Done')]
+        snapshot = self.repo.open(self.file)
+        for messages in (preview(self.file)[0], self.rows(snapshot)):
+            self.assertEqual([(row['origin']['name'], row['text']) for row in messages], expected)
+        self.assertEqual(snapshot.copy_text(0), 'Write a poem')
+
+    def test_indexed_weixin_messages_keep_source_and_hide_envelope(self):
+        text = '【IMBot · 微信私聊】\n' + json.dumps({'message': 'From Weixin'})
+        self.file = self.path / 'global-agents' / 'sessions' / 'demo' / 'pi.jsonl'
+        self.file.parent.mkdir(parents=True)
+        self.write([self.message('a', None, 'user', text)])
+        snapshot = self.repo.open(self.file)
+        self.assertEqual(snapshot.row(0)['imSource'], 'IM_weixin')
+        self.assertEqual(snapshot.row(0)['text'], 'From Weixin')
+
     def rows(self, snapshot):
         result = []
         for i in range(snapshot.count):
