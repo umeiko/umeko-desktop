@@ -192,6 +192,20 @@ ApplicationWindow {
         self.assertEqual([(Path(item['path']).name, item['kind'], item.get('data'), item.get('mime')) for item in self.record.attachments],
                          [('shared.png', 'image', 'c2hhcmVk', 'image/png'), ('other.png', 'image', 'b3RoZXI=', 'image/jpeg')])
 
+    def test_interrupt_closes_only_the_dialog_pi_resolved(self):
+        c = self.controller
+        changes = Mock()
+        c.approvalChanged.connect(changes)
+        c._handle_pi_event(self.record, {'type': 'ui_request', 'id': 'main', 'method': 'confirm', 'title': 'run?'})
+        c._handle_pi_event(self.record, {'type': 'ui_request_cleared', 'id': 'other'})
+        self.assertEqual(c.pendingApproval.get('id'), 'main')
+        c._handle_pi_event(self.record, {'type': 'ui_request_cleared', 'id': 'main'})
+        self.assertEqual(c.pendingApproval, {})
+        self.assertEqual(changes.call_count, 2)
+        c._handle_pi_event(self.record, {'type': 'ui_request', 'id': 'child', 'method': 'confirm', 'title': 'write?', 'subagent': True})
+        c._handle_pi_event(self.record, {'type': 'ui_request_cleared', 'id': 'main'})
+        self.assertEqual(c.pendingApproval.get('id'), 'child')
+
     def test_subagent_pane_maps_the_setting_to_child_modes(self):
         hub = self.controller.subagents
         hub.merge(self.record, {'id': 'child', 'status': 'running'})

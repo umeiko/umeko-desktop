@@ -544,6 +544,9 @@ function clearDialogs({keepChildren = false} = {}) {
   }
   const next = dialogs.values().next().value;
   if (next && next !== first) emit(next.event);
+  // The desktop shows only the first dialog. Tell it when that one was
+  // resolved here and nothing replaces it, so it does not stay on screen.
+  else if (first && !next) emit({type:"ui_request_cleared", id:first.event.id});
 }
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.

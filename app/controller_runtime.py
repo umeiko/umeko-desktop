@@ -1082,6 +1082,13 @@ class PiControllerMixin:
             record.draft = event["text"]
             if visible:
                 self.editorText.emit(record.draft)
+        elif kind == "ui_request_cleared":
+            # Send-now, Ctrl+S and steering a queued item interrupt the turn
+            # in Pi, which resolves the dialog shown here without an answer.
+            if record.approval.get("id") == event.get("id"):
+                record.approval = {}
+                if visible:
+                    self.approvalChanged.emit()
         elif kind == "ui_request":
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):
@@ -1245,7 +1252,7 @@ class PiControllerMixin:
             return
         if visible:
             self._streaming_timer.stop()
-        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
+        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request", "ui_request_cleared"):
             self.chatChanged.emit()
         if transcript and visible:
             self.transcriptChanged.emit()
