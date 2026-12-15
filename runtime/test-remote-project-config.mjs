@@ -240,6 +240,56 @@ test("session start does not wait for a server that is not connected yet", async
   connected.close();
 });
 
+test("a failed first read is tried again before the next prompt", async () => {
+  const server = linuxServer();
+  let fail = true, attempts = 0, hold = null;
+  const connection = { ...server.entry.connection, state: "disconnected",
+    async waitForReady() {
+      attempts++;
+      if (hold) await hold;
+      if (fail) { connection.state = "error"; throw new Error("could not download the exec-server"); }
+      connection.state = "connected";
+      return {};
+    } };
+  const notices = [];
+  const holder = createRemoteProjectSession({
+    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
+    getEntry: async () => ({ ...server.entry, connection }), emit: event => notices.push(event), mirrorDir: "C:\\mirror-retry", connectedWaitMs: 200,
+  });
+  assert.equal(await holder.load(), null);
+  await holder.settle();                       // first prompt: the background read fails
+  assert.equal(holder.resources, null);
+  assert.equal(holder.takeReloadPending(), false);
+  assert.equal(notices.length, 1);
+  // The connection works now (the component was placed); the last attempt ended in "error".
+  fail = false;
+  await holder.settle();                       // second prompt: one new attempt, bounded
+  assert.equal(holder.resources.contextFiles.length, 2);
+  assert.equal(holder.takeReloadPending(), true, "this prompt reloads the session with the server files");
+  const after = attempts;
+  await holder.settle();                       // later prompts: nothing to retry
+  assert.equal(attempts, after);
+  holder.close();
+
+  // Still reconnecting on its own schedule: start a background read, do not wait for it.
+  let release;
+  const reconnecting = createRemoteProjectSession({
+    remoteWorkspace: { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" },
+    getEntry: async () => ({ ...server.entry, connection }), mirrorDir: "C:\\mirror-reconnecting", connectedWaitMs: 5000,
+  });
+  connection.state = "reconnecting";
+  hold = new Promise(resolve => { release = resolve; });
+  const before = Date.now();
+  await reconnecting.settle();
+  assert.ok(Date.now() - before < 1000);
+  assert.equal(reconnecting.resources, null);
+  release();
+  await reconnecting.settle();
+  assert.equal(reconnecting.resources.contextFiles.length, 2);
+  assert.equal(reconnecting.takeReloadPending(), true);
+  reconnecting.close();
+});
+
 test("a symbolic link back to a parent Skill folder is walked once", async () => {
   const server = linuxServer();
   const base = server.entry.connection;

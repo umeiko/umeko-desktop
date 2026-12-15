@@ -485,13 +485,37 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       }
       return state.resources;
     },
-    /** Before a prompt: wait at most CONNECTED_WAIT_MS for a background read still running. */
+    /**
+     * Before a prompt. A read still running gets at most CONNECTED_WAIT_MS. If no
+     * read is running and the server files were never read (the first read failed),
+     * try once more for this prompt, as Pi re-runs resource loading once per reload:
+     * - the connection is up, or no attempt is under way (state "error" or
+     *   "disconnected": remote-transport.mjs stops after a non-transport failure),
+     *   so read with the same CONNECTED_WAIT_MS bound; this starts one new connect;
+     * - the connection is already connecting or reconnecting on its own schedule
+     *   (remote-transport.mjs retry delays): read in the background, do not wait.
+     * A successful read marks a reload, so this prompt gets the server files.
+     */
     async settle() {
       const waiting = state.waiting;
-      if (!waiting) return;
-      let timer;
-      await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
-      clearTimeout(timer);
+      if (waiting) {
+        let timer;
+        await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
+        clearTimeout(timer);
+        return;
+      }
+      if (state.resources || state.closed) return;
+      let entry = null;
+      try { entry = await getEntry(remoteWorkspace.environment, AbortSignal.timeout(connectedWaitMs)); } catch {}
+      const connection = entry?.connection?.state;
+      if (connection === "connecting" || connection === "reconnecting") { waitInBackground(); return; }
+      try {
+        store(await read(AbortSignal.timeout(connectedWaitMs)));
+        state.reloadPending = true;
+      } catch (error) {
+        state.error = error?.message || String(error);
+        waitInBackground();
+      }
     },
     /** Read again before /reload; keep the previous values if the server is unreachable. */
     async refresh() {
