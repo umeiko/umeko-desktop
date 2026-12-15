@@ -6,7 +6,7 @@ two rows the chips scroll vertically. Every remove button stays inside the row, 
 with the scroll bar and the mouse wheel, and the text input is never covered. A row the
 user dragged up with the scroll bar stays there when the window is resized. A terminal
 chip (main composer only) keeps its folder, hover tip and remove button, alone or among
-wrapped images.
+wrapped images. A large paste saved as a .txt attachment wraps with images like any other chip.
 """
 import json
 import os
@@ -25,7 +25,7 @@ os.environ["PI_CODING_AGENT_DIR"] = str(profile / "pi")
 settings = profile / "desktop-plugins/settings.json"
 settings.parent.mkdir(parents=True, exist_ok=True)
 settings.write_text(json.dumps({"config": {"desktop-pet": {"visible": False}}}), encoding="utf-8")
-from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QImage, QWheelEvent
 from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
@@ -246,6 +246,32 @@ def check_terminal(width):
     check_removal("terminal mixed", "composerAttachments", 8)
 
 
+def check_large_paste(width):
+    """Ctrl+V of a large text in the main composer adds a .txt chip that wraps with the images."""
+    assert backend.addAttachments(json.dumps(urls[:4]))
+    wait(lambda: find("composerAttachments") is not None and len(buttons(find("composerAttachments"))) == 4, "paste: 4 images")
+    prompt = find("promptInput")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, prompt.mapToScene(QPointF(40, prompt.height() / 2)).toPoint())
+    data = QMimeData()
+    data.setText("粘贴的长文本 " * 400)
+    app.clipboard().setMimeData(data)
+    QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
+    wait(lambda: len(backend.attachments) == 5, "paste: the large text became an attachment")
+    app.clipboard().clear()  # the clipboard owns the data; do not leave it for shutdown
+    pasted = backend.attachments[-1]
+    assert Path(pasted["path"]).suffix == ".txt" and prompt.property("text") == "", pasted
+    assert backend.addAttachments(json.dumps(urls[4:7]))
+    check_surface("paste", "composerAttachments", "promptInput", None, 8, None)
+    row = find("composerAttachments")
+    chip = [b for b in buttons(row) if pasted["name"] in (b.property("Accessible.name") or evaluate(b, "Accessible.name"))]
+    assert len(chip) == 1, f"paste {width}: no remove button for {pasted['name']}"
+    assert horizontally_inside(chip[0], row), f"paste {width}: the .txt chip runs past the right edge"
+    if os.environ.get("UMEKO_SMOKE_SHOTS"):
+        window.grabWindow().save(str(Path(os.environ["UMEKO_SMOKE_SHOTS"]) / f"paste-{width}.png"))
+    check_removal("paste", "composerAttachments", 8)
+    assert not backend.attachments
+
+
 results = []
 try:
     QTest.qWait(300)
@@ -265,6 +291,7 @@ try:
         results.append(("main", width, heights))
         check_removal("main", "composerAttachments", 8)
         check_terminal(width)
+        check_large_paste(width)
 
         # Side chat.
         backend.desktopPlugins.openPage("side-chat")
