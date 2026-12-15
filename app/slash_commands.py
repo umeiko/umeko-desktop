@@ -35,6 +35,9 @@ class SlashCommands(QObject):
     def __init__(self, backend):
         super().__init__(backend)
         self.b, self._skills, self._context, self._pending = backend, [], None, None
+        # A list read only to prepare the menu ahead of time reports no error;
+        # the menu reads again and reports when the user opens it.
+        self._pending_quiet = False
         self._loaded_at = 0
         self._entries = []
         backend.viewChanged.connect(self.invalidate)
@@ -61,7 +64,7 @@ class SlashCommands(QObject):
         record = self.b._view
         if lookup and not getattr(record, 'cowork', '') and record.workspace and lookup(record.workspace):
             self.b.remoteProjectConfig.prefetch(record)
-            self.refresh()
+            self._load(quiet=True)
 
     @Slot()
     def invalidate(self):
@@ -112,10 +115,16 @@ class SlashCommands(QObject):
 
     @Slot()
     def refresh(self):
+        """The user opened the menu: a read already running now reports its error."""
+        self._load(quiet=False)
+
+    def _load(self, quiet):
         if self.b._closing:
             return
         key = self.key()
         self._publish()
+        if self._pending and not quiet:
+            self._pending_quiet = False
         if self._pending or not key[4] or (self._context == key and time.monotonic() - self._loaded_at < self.CACHE_SECONDS):
             return
         release, cwd, agent_dir, agent = self.b.piManagement._context()
@@ -131,7 +140,7 @@ class SlashCommands(QObject):
             if remote:
                 options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
             return skill_command(release, cwd, agent_dir, agent, action='list', **options)
-        self._pending = key
+        self._pending, self._pending_quiet = key, quiet
         self.loadingChanged.emit()
         self.b._job('slash-skills', load)
 
@@ -139,11 +148,12 @@ class SlashCommands(QObject):
         if name != 'slash-skills':
             return
         key, self._pending = self._pending, None
+        quiet, self._pending_quiet = self._pending_quiet, False
         self.loadingChanged.emit()
         if self.b._closing:
             return
         if key != self.key():
-            self.refresh()
+            self._load(quiet=quiet)
             return
         if result.get('ok'):
             self._context, self._skills = key, []
@@ -157,7 +167,7 @@ class SlashCommands(QObject):
                         descriptions={lang: _menu_description(value)
                                       for lang, value in row.get('descriptions', {}).items()},
                         path=row['path'], scopeKey=row['scope'], remote=bool(row.get('remote'))))
-        else:
+        elif not quiet:
             self.b.toast.emit('无法读取技能列表 / Could not read Skills: ' + str(result.get('value', ''))[:200])
         self._publish()
 

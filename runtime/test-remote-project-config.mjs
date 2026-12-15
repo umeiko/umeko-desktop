@@ -203,16 +203,18 @@ test("the server's allowed settings reach the session through prepareNativeSetti
 
 // A connection that behaves like RemoteConnection (remote-transport.mjs): ready()
 // starts one connect when none is running; waitForReady(signal) only stops
-// waiting when its signal aborts and never cancels the connect it started.
-function slowConnection(base, { connectMs, failures = 0 }) {
+// waiting when its signal aborts and never cancels the connect it started. The
+// test ends each connect with finish(ok), so nothing depends on timing.
+function heldConnection(base) {
+  let end = null;
   const connection = { ...base, state: "disconnected", connects: 0, connecting: null,
     ready() {
       if (connection.state === "connected") return Promise.resolve({});
       connection.connecting ||= (async () => {
         connection.connects++;
         connection.state = "connecting";
-        await new Promise(resolve => setTimeout(resolve, connectMs));
-        if (failures > 0) { failures--; connection.state = "error"; throw new Error("could not set up the exec-server"); }
+        const ok = await new Promise(resolve => { end = resolve; });
+        if (!ok) { connection.state = "error"; throw new Error("could not set up the exec-server"); }
         connection.state = "connected";
         return {};
       })().finally(() => { connection.connecting = null; });
@@ -227,26 +229,31 @@ function slowConnection(base, { connectMs, failures = 0 }) {
         ready.then(resolve, reject);
       });
     },
+    finish(ok) { end?.(ok); end = null; },
   };
   return connection;
 }
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function timed(promise) { const start = Date.now(); await promise; return Date.now() - start; }
+// Let pending promise callbacks run (one macrotask turn).
+const flush = () => new Promise(resolve => setImmediate(resolve));
+// True when `promise` settles before the next macrotask, i.e. it did not wait for a connect still held open.
+const returnsAtOnce = promise => Promise.race([promise.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]);
 const PROJECT = { environment: "dev-linux", host: "dev-host", platform: "linux", remotePath: "/home/umeko-dev/proj" };
 
 test("session start does not wait for a server that is not connected yet", async () => {
   const server = linuxServer();
-  const connection = slowConnection(server.entry.connection, { connectMs: 300 });
+  const connection = heldConnection(server.entry.connection);
   const notices = [];
   const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
-    emit: event => notices.push(event), mirrorDir: "C:\\mirror-start", connectedWaitMs: 100 });
-  assert.ok(await timed(holder.load()) < 50, "load() must not wait for the connection");
+    emit: event => notices.push(event), mirrorDir: "C:\\mirror-start", connectedWaitMs: 50 });
+  assert.equal(await returnsAtOnce(holder.load()), true, "load() must not wait for the connection");
   assert.equal(holder.resources, null);
-  // First prompt: waits at most the bound for the read already running.
-  assert.ok(await timed(holder.settle()) < 200);
-  assert.equal(holder.takeReloadPending(), false);
-  await sleep(300);                            // the connect finishes in the background
+  // First prompt: waits at most the bound for the read already running, then goes on.
   await holder.settle();
+  assert.equal(connection.state, "connecting");
+  assert.equal(holder.takeReloadPending(), false);
+  connection.finish(true);                     // the connect finishes in the background
+  await flush();
+  await holder.settle();                       // connected: this prompt waits for the read
   assert.equal(holder.resources.contextFiles.length, 2);
   assert.equal(holder.takeReloadPending(), true, "the next prompt reloads the session with the server files");
   assert.equal(connection.connects, 1);
@@ -260,36 +267,55 @@ test("session start does not wait for a server that is not connected yet", async
   connected.close();
 });
 
-test("a connect longer than the wait is not cancelled; the next prompt after it gets the files", async () => {
+test("a connect that has to upload is not cancelled and prompts do not wait for it", async () => {
   const server = linuxServer();
-  // The first connect fails (no exec-server yet); the next one has to upload it and takes 4x the bound.
-  const connection = slowConnection(server.entry.connection, { connectMs: 400, failures: 1 });
+  const connection = heldConnection(server.entry.connection);
   const notices = [];
   const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
-    emit: event => notices.push(event), mirrorDir: "C:\\mirror-retry", connectedWaitMs: 100 });
+    emit: event => notices.push(event), mirrorDir: "C:\\mirror-retry", connectedWaitMs: 50 });
   await holder.load();
-  assert.ok(await timed(holder.settle()) < 200);   // first prompt: bounded wait, connect still running
-  await sleep(400);                                  // the first connect fails
+  await holder.settle();                       // first prompt: bounded wait, connect still running
+  connection.finish(false);                    // the first connect fails (no exec-server yet)
+  await flush();
   assert.equal(connection.state, "error");
   assert.equal(notices.length, 1);
   assert.equal(holder.resources, null);
-  // Second prompt: one new attempt starts, and the prompt does not wait for it.
-  assert.ok(await timed(holder.settle()) < 50);
+  // Second prompt: one new attempt starts (it has to upload), and the prompt does not wait for it.
+  assert.equal(await returnsAtOnce(holder.settle()), true);
+  await flush();
   assert.equal(connection.connects, 2);
-  // Third prompt while that connect is still running: no wait, no second attempt.
-  await sleep(150);
   assert.equal(connection.state, "connecting");
-  assert.ok(await timed(holder.settle()) < 50);
+  // Third prompt while that connect is still running: no wait, no further attempt.
+  assert.equal(await returnsAtOnce(holder.settle()), true);
   assert.equal(connection.connects, 2);
   assert.equal(holder.takeReloadPending(), false);
-  await sleep(400);                                  // the long connect finishes; nothing cancelled it
+  connection.finish(true);                     // the upload and connect finish; nothing cancelled them
+  await flush();
   assert.equal(connection.state, "connected");
-  await holder.settle();                             // next prompt after it completes
+  await holder.settle();                       // the next prompt after it completes
   assert.equal(holder.resources.contextFiles.length, 2);
   assert.equal(holder.takeReloadPending(), true);
   // Later prompts: nothing more to read.
-  assert.ok(await timed(holder.settle()) < 50);
+  assert.equal(await returnsAtOnce(holder.settle()), true);
   assert.equal(connection.connects, 2);
+  holder.close();
+});
+
+test("a prompt sent while connected waits for the read of the files", async () => {
+  const server = linuxServer();
+  const connection = heldConnection(server.entry.connection);
+  const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
+    mirrorDir: "C:\\mirror-connected-read", connectedWaitMs: 50 });
+  await holder.load();
+  await holder.settle();                       // first prompt: bounded wait, still connecting
+  connection.finish(false);                    // that attempt fails
+  await flush();
+  assert.equal(holder.resources, null);
+  connection.state = "connected";              // the connection recovers on its own (transport reconnect)
+  // The next prompt starts a read over the ready connection and waits for it, so it carries the files.
+  await holder.settle();
+  assert.equal(holder.resources.contextFiles.length, 2);
+  assert.equal(holder.takeReloadPending(), true, "this prompt already gets the server files");
   holder.close();
 });
 

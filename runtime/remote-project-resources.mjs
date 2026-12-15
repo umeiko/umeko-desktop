@@ -471,7 +471,7 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       // Already waiting for the connection: do not hold up another session start.
       if (state.waiting) return state.resources;
       let entry = null;
-      try { entry = await getEntry(remoteWorkspace.environment, AbortSignal.timeout(connectedWaitMs)); } catch {}
+      try { entry = state.entry = await getEntry(remoteWorkspace.environment, AbortSignal.timeout(connectedWaitMs)); } catch {}
       if (entry?.connection?.state !== "connected") {
         waitInBackground(true);
         return state.resources;
@@ -488,7 +488,7 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
     /**
      * Before a prompt; never waits longer than CONNECTED_WAIT_MS.
      * - Server files never read and no read running (the last one failed): start
-     *   one background read and do not wait for it. Waiting for the connection
+     *   one background read; wait for it only when the connection is up. Waiting for the connection
      *   calls RemoteConnection.ready() (remote-transport.mjs waitForReady), which
      *   starts a new connect when none is running; the prompt never cancels it,
      *   so a connect that has to upload the exec-server finishes on its own and
@@ -506,8 +506,8 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       if (!state.waiting) {
         if (state.resources) return;
         waitInBackground();
-        if (!first) return;
       }
+      // Connected: the read only has to read the files, so this prompt waits for it.
       if (!first && state.entry?.connection?.state !== "connected") return;
       const waiting = state.waiting;
       if (!waiting) return;

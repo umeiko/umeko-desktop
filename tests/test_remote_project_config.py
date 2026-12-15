@@ -172,6 +172,29 @@ class SlashMenuRemoteSkillTests(unittest.TestCase):
         self.b._command_pi.assert_not_called()
         self.assertEqual(toasts, ['请选择命令、Widget 或技能 / Choose a command, Widget or Skill'])
 
+    def test_a_failed_read_ahead_shows_nothing_until_the_menu_is_opened(self):
+        toasts = []
+        self.b.toast.connect(toasts.append)
+        self.b.remoteProjectConfig.prefetch = lambda record: None
+        self.b._remote_project_for_workspace = lambda workspace: dict(REMOTE)
+        failure = {'ok': False, 'value': 'Remote request timed out'}
+        # Opening the remote project reads the list ahead of time; its timeout is silent.
+        self.b.viewChanged.emit()
+        self.assertEqual([name for name, _ in self.b.jobs], ['slash-skills'])
+        self.commands.finished('slash-skills', failure)
+        self.assertEqual(toasts, [])
+        # The user opens "/": a new read, and its failure is reported.
+        self.commands.refresh()
+        self.assertEqual(len(self.b.jobs), 2)
+        self.commands.finished('slash-skills', failure)
+        self.assertEqual(toasts, ['无法读取技能列表 / Could not read Skills: Remote request timed out'])
+        # Opening "/" while the read ahead is still running makes that read report.
+        self.b.viewChanged.emit()
+        self.commands.refresh()
+        self.assertEqual(len(self.b.jobs), 3)
+        self.commands.finished('slash-skills', failure)
+        self.assertEqual(len(toasts), 2)
+
     def test_choosing_a_server_skill_attaches_the_server_folder(self):
         self.commands.refresh()
         name, value, _ = self.run_job()
