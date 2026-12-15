@@ -152,6 +152,20 @@ class PetTests(unittest.TestCase):
         second.pet.configure({'appearance': 'yanami'})
         self.assertEqual(second.pet.state['appearance'], 'yanami')
 
+    def test_retired_typing_setting_preserves_existing_appearance_and_preferences(self):
+        self.pet.configure({'appearance': 'kurocat', 'size': 208, 'speechSoundEnabled': False})
+        for previous in (False, True):
+            self.manager.settings['config']['desktop-pet']['kuroTypingEnabled'] = previous
+            self.assertTrue(self.manager.save())
+            reopened = DesktopPlugins(self.host)
+            try:
+                self.assertEqual(reopened.pet.config['appearance'], 'kurocat')
+                self.assertEqual(reopened.pet.config['size'], 208)
+                self.assertFalse(reopened.pet.config['speechSoundEnabled'])
+                self.assertNotIn('kuroTypingEnabled', reopened.pet.config)
+            finally:
+                reopened.close()
+
     def test_doubao_has_seven_animated_states_and_protected_persistent_selection(self):
         from PySide6.QtGui import QImageReader
         folder = self.host.root/'umeko-plugins/desktop-pet/assets/doubao'

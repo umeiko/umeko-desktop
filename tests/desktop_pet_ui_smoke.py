@@ -295,6 +295,18 @@ try:
     wait(lambda:find('desktopPetAppearancePicker').property('count')==len(pet.appearances),'Appearance list did not load')
     assert {'yanami','komari','whale-girl','doubao'} <= {row['id'] for row in pet.appearances}
     assert all(row['builtin'] for row in pet.appearances)
+    pet.ui('selectAppearance', {'id': 'kurocat'})
+    hint = find('kuroTypingHint')
+    wait(lambda: hint.isVisible(), 'KuroCat typing description did not appear')
+    assert find('kuroTypingSwitch') is None
+    viewport = hint.parentItem()
+    while viewport and viewport.metaObject().indexOfProperty('contentY') < 0:
+        viewport = viewport.parentItem()
+    if viewport:
+        target = viewport.property('contentY') + hint.mapToItem(viewport, QPointF()).y() - viewport.height() / 2
+        viewport.setProperty('contentY', max(0, min(target, viewport.property('contentHeight') - viewport.height())))
+    QTest.qWait(100)
+    assert main.grabWindow().save(str(out / 'kurocat-settings.png'))
     pet.ui('selectAppearance',{'id':'whale-girl'})
     main.grabWindow().save(str(out/'settings.png'))
     reminder_settings_smoke()

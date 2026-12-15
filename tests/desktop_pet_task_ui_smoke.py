@@ -135,10 +135,7 @@ try:
         assert screenshot.save(str(out / ('kuro-gaze-' + direction + '.png')))
     assert captures[0] != captures[1], 'Pupils rendered identically at opposite cursor positions'
     animation.setProperty('playing', True)
-    assert not pet.config['kuroTypingEnabled']
-    QTest.keyClick(main, Qt.Key_A)
-    assert not window.property('pawPose')
-    assert pet.ui('setTypingInteraction', {'enabled': True})['ok']
+    assert pet._typing.active
     QTest.qWait(600)
     assert not window.property('pawPose'), 'Idle KuroCat typed spontaneously'
     for pose in ('paw-left', 'paw-right'):
@@ -157,8 +154,6 @@ try:
         assert not window.property('pawPose')
         pet.configure(restore)
         assert pet._typing.active
-    pet.configure({'kuroTypingEnabled': False})
-    assert not pet._typing.active
     QTest.qWait(150)
     window = main.findChild(QObject, 'desktopPetWindow')
     pointer = window.findChild(QObject, 'desktopPetPointer')

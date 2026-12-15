@@ -23,7 +23,7 @@ from .pet_voice import PetVoice
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
-            'kuroTypingEnabled': False, 'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
+            'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
             'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
 
@@ -110,6 +110,7 @@ class DesktopPet(QObject):
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
+            stored.pop('kuroTypingEnabled', None)
             stored.pop('taskCompletionSoundEnabled', None)
             stored.pop('taskCompletionSoundPath', None)
         try:
@@ -120,7 +121,7 @@ class DesktopPet(QObject):
 
     def _sync_typing(self):
         self._typing.set_active(self.visible and self._config["appearance"] == "kurocat"
-                                and self._config["kuroTypingEnabled"] and not self._config["paused"])
+                                and not self._config["paused"])
 
     def load_packs(self):
         self._input_mask.clear()
@@ -242,7 +243,7 @@ class DesktopPet(QObject):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
             raise ValueError('未知的桌宠配置项')
         value = {**self._config, **patch}
-        for name in ('visible', 'alwaysOnTop', 'paused', 'kuroTypingEnabled', 'reminderNotificationsEnabled', 'speechSoundEnabled'):
+        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled'):
             if type(value[name]) is not bool:
                 raise ValueError(name + ' 必须是布尔值')
         for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000),
@@ -431,9 +432,6 @@ class DesktopPet(QObject):
             return {'ok': False, 'error': str(error)}
 
     def handle(self, method, args):
-        # Settings-only method deliberately absent from the Agent RPC manifest.
-        if method == 'setTypingInteraction' and set(args) == {'enabled'}:
-            return self.configure({'kuroTypingEnabled': args['enabled']})
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'previewSpeech':

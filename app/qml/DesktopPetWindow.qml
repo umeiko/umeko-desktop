@@ -32,12 +32,12 @@ Window {
     property string pawPose: ""
     property bool nextLeft: true
     readonly property bool tracking: visible && appearanceId === "kurocat" && !config.paused
-    readonly property string overlayPose: kuroGesture || (tracking && config.kuroTypingEnabled ? pawPose : "")
+    readonly property string overlayPose: kuroGesture || (tracking ? pawPose : "")
     onTrackingChanged: if (!tracking) pawPose = ""
     Connections {
         target: root.pet
         function onTypingPulse() {
-            if (!root.tracking || root.kuroGesture || !root.config.kuroTypingEnabled) return
+            if (!root.tracking || root.kuroGesture) return
             root.pawPose = root.nextLeft ? "paw-left" : "paw-right"
             root.nextLeft = !root.nextLeft
             releasePaw.restart()
