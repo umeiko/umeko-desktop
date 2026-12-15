@@ -135,7 +135,8 @@ class LargeImageTests(ImageBase):
     def test_image_that_grew_after_the_size_check_is_still_not_sent_cut(self):
         server = '/home/umeko-dev/proj/img/growing.png'
         data = png_bytes() + b'\0' * (MAX_PREVIEW_BYTES + 10)
-        self.c._remote_service = FakeService()  # no size check available: the cut read is detected instead
+        self.c._remote_service = FakeService()  # no size known before the read: the cut read is detected instead
+        self.c._remote_service.stat_size = False
         self.preview(server, data)
         self.assertTrue(wait_until(self.app, lambda: len(self.opened) == 1))
         self.assertEqual(self.documents, [])

@@ -38,6 +38,7 @@ class FakeService:
         self.gate = threading.Event()
         self.gate.set()
         self.files = {}
+        self.stat_size = True  # False: the server's stat gives no size
 
     def call(self, method, params, timeout=60.0):
         self.calls.append(dict(params, timeout=timeout))
@@ -47,6 +48,12 @@ class FakeService:
         self.gate.wait(5)
         if op in self.fail:
             return {'ok': False, 'error': self.fail[op]}
+        if op == 'stat':  # the shared base stats a file before downloading it whole
+            data = self.files.get(params['path'])
+            if data is None:
+                return {'ok': True, 'exists': False, 'path': params['path']}
+            return {'ok': True, 'exists': True, 'isFile': True, 'path': params['path'],
+                    **({'size': len(data)} if self.stat_size else {})}
         if op == 'upload':
             self.files[params['path']] = Path(params['localPath']).read_bytes()
             return {'ok': True, 'path': params['path'], 'bytes': len(self.files[params['path']])}

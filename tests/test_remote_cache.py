@@ -35,6 +35,10 @@ class _Server:
     def call(self, method, params=None, *, timeout=120.0):
         params = dict(params or {})
         self.calls.append({**params, 'timeout': timeout})
+        if params.get('op') == 'stat':
+            data = self.files.get(params['path'])
+            return {'ok': True, 'exists': data is not None, 'path': params['path'],
+                    **({'isFile': True, 'isDirectory': False, 'size': len(data)} if data is not None else {})}
         if params.get('op') == 'readFile':
             if self.on_read:
                 self.on_read(params)
@@ -159,6 +163,74 @@ class DownloadTests(CacheTestCase):
                 self.executor(server).download_server_file(LINUX, '/srv/big.bin')
         self.assertEqual(list((self.root / 'cache').rglob('*.part')), [])
 
+    def test_too_large_file_is_refused_before_any_data_is_read(self):
+        server = _Server({'/srv/huge.iso': b'x' * 5000})
+        with mock.patch.object(workspace_executor, 'DOWNLOAD_CHUNK_BYTES', 1024):
+            result = self.executor(server).download_server_file(LINUX, '/srv/huge.iso', max_total=4096)
+        self.assertEqual((result['ok'], result.get('tooLarge'), result.get('size')), (False, True, 5000))
+        self.assertEqual([call['op'] for call in server.calls], ['stat'])
+        self.assertEqual(list((self.root / 'cache').rglob('*.part')), [])
+
+    def test_missing_server_file_reads_nothing(self):
+        server = _Server({})
+        result = self.executor(server).download_server_file(LINUX, '/srv/gone.bin')
+        self.assertEqual((result['ok'], result.get('missing')), (False, True))
+        self.assertEqual([call['op'] for call in server.calls], ['stat'])
+
+    def test_second_request_for_same_file_joins_the_running_download(self):
+        import threading
+        data = b'y' * 9000
+        executor = None
+        follower_result = {}
+        follower_waiting = threading.Event()
+
+        class _Waiting(threading.Event):
+            def wait(self, timeout=None):
+                follower_waiting.set()
+                return super().wait(timeout)
+
+        def follower():
+            follower_result.update(executor.download_server_file(LINUX, '/srv/big.bin'))
+
+        started = []
+
+        def on_read(params):
+            if started:
+                return
+            started.append(True)
+            thread = threading.Thread(target=follower)
+            flights = getattr(executor, '_downloads', None)
+            if flights is not None:
+                (flight,) = flights.values()
+                flight.done = _Waiting()
+                thread.start()
+                self.assertTrue(follower_waiting.wait(10))
+            else:  # code without joining: the second request runs its own transfer
+                thread.start()
+                thread.join(10)
+            started.append(thread)
+
+        server = _Server({'/srv/big.bin': data}, on_read)
+        executor = self.executor(server)
+        with mock.patch.object(workspace_executor, 'DOWNLOAD_CHUNK_BYTES', 4096):
+            first = executor.download_server_file(LINUX, '/srv/big.bin')
+            started[-1].join(10)
+        self.assertTrue(first['ok'], first)
+        self.assertEqual(follower_result.get('localPath'), first['localPath'])
+        # One transfer: one stat and three 4 KiB reads, not two of each.
+        self.assertEqual([(call['op'], call.get('offset')) for call in server.calls],
+                         [('stat', None), ('readFile', 0), ('readFile', 4096), ('readFile', 8192)])
+        self.assertEqual(executor._downloads, {})
+
+    def test_failed_download_is_reported_to_waiting_request_and_not_reused(self):
+        server = _Server({'/srv/a.bin': b'1234'})
+        executor = self.executor(server)
+        with mock.patch.object(server, 'call', side_effect=ConnectionError('lost')):
+            with self.assertRaises(ConnectionError):
+                executor.download_server_file(LINUX, '/srv/a.bin')
+        self.assertEqual(executor._downloads, {})
+        self.assertTrue(executor.download_server_file(LINUX, '/srv/a.bin')['ok'])
+
 
 class TrimTests(CacheTestCase):
     def make(self, name, size, age):
@@ -179,6 +251,76 @@ class TrimTests(CacheTestCase):
         self.assertEqual(removed, [oldest, older])
         self.assertTrue(in_use.exists() and fresh.exists())
         self.assertFalse((self.root / 'a').exists())  # emptied folders go too
+
+    def test_released_copy_can_be_trimmed(self):
+        copy = self.make('x/shown.md', 500, 9000)
+        remote_cache.mark_in_use(copy)
+        remote_cache.mark_in_use(copy)  # shown in two places
+        self.assertEqual(remote_cache.trim(self.root, limit=0), [])
+        remote_cache.release(copy)
+        self.assertEqual(remote_cache.trim(self.root, limit=0), [])
+        remote_cache.release(copy)
+        self.assertFalse(remote_cache.in_use(copy))
+        self.assertEqual(remote_cache.trim(self.root, limit=0, now=time.time() + 3600), [copy])
+
+    def test_least_recently_used_copy_goes_first(self):
+        older_but_used = self.make('a/report.md', 400, 9000)
+        newer_unused = self.make('b/notes.md', 400, 8000)
+        remote_cache.touch(older_but_used)  # handed out again just now
+        later = time.time() + 3600  # both are past the recent-write guard
+        self.assertEqual(remote_cache.trim(self.root, limit=500, now=later), [newer_unused])
+        self.assertTrue(older_but_used.exists())
+
+    def test_handed_out_copy_is_not_kept_for_the_whole_run(self):
+        server = _Server({'/srv/a.md': b'# a'})
+        result = self.executor(server).preview_server_file(LINUX, '/srv/a.md')
+        copy = Path(result['localPath'])
+        self.assertFalse(remote_cache.in_use(copy))
+        self.assertEqual(remote_cache.trim(self.root, limit=0), [])  # just used
+        self.assertEqual(remote_cache.trim(self.root, limit=0, now=time.time() + 3600), [copy])
+
+    def test_trim_takes_the_install_lock(self):
+        real = remote_cache._install_lock
+        entered = []
+
+        class _Recording:
+            def __enter__(self):
+                real.acquire()
+                entered.append(True)
+
+            def __exit__(self, *exc):
+                real.release()
+
+        self.make('a/x.md', 10, 9000)
+        with mock.patch.object(remote_cache, '_install_lock', _Recording()):
+            remote_cache.trim(self.root, limit=0)
+        self.assertEqual(entered, [True])
+
+    def test_trim_waits_while_a_copy_is_being_installed(self):
+        import threading
+        target = self.root / 'open' / 'doc.pdf'
+        target.parent.mkdir()
+        target.write_bytes(b'old')
+        stamp = time.time() - 9000
+        os.utime(target, (stamp, stamp))
+        os.chmod(target, stat.S_IREAD)
+        real_replace = os.replace
+        trims = []
+
+        def replace(src, dst):
+            # Install holds the lock now; a cleanup started here must not touch the copy.
+            thread = threading.Thread(target=lambda: trims.append(remote_cache.trim(self.root, limit=0, now=time.time() + 3600)))
+            thread.start()
+            thread.join(0.5)
+            trims.append(('during install', target.exists()))
+            real_replace(src, dst)
+            replace.thread = thread
+
+        with mock.patch.object(remote_cache.os, 'replace', side_effect=replace):
+            installed = workspace_executor._replace_cache_file(target, b'new', read_only=True)
+        replace.thread.join(10)
+        self.assertEqual(installed, target)
+        self.assertEqual(trims[0], ('during install', True))
 
     def test_read_only_copy_can_be_trimmed(self):
         copy = self.make('open/x/doc.pdf', 500, 9000)
