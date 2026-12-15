@@ -43,7 +43,7 @@ test('coordinator Skill reader cannot expose workspace files, disabled Skills, o
  } finally {rmSync(root,{recursive:true,force:true});}
 });
 test('coordinator gate admits direct conversation and safe discovery calls',()=>{
- for(const action of ['list','chat','requests','reply','set_model'])assert.equal(coordinatorToolGate({toolName:'super_agent',input:{action}}),undefined);
+ for(const action of ['list','chat','requests','reply','set_model','self_status','mount','unmount','create_skill','compact','reload'])assert.equal(coordinatorToolGate({toolName:'super_agent',input:{action}}),undefined);
  for(const action of ['create','delete'])assert.equal(coordinatorToolGate({toolName:'super_agent',input:{action}}).block,true);
  for(const operation of ['help','models.list'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}),undefined);
  for(const operation of ['super_agent','batch','sessions.send','widgets.call','appearance.fontScale','providers.save','jobs.get'])assert.equal(coordinatorToolGate({toolName:'umeko_desktop',input:{operation}}).block,true);
