@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 Rectangle {
@@ -88,12 +89,13 @@ Rectangle {
                 id: reviewLabel
                 anchors.centerIn: parent
                 spacing: Theme.control(5)
-                Image {
+                IconImage {
                     objectName: "reviewIcon_" + root.loop
                     anchors.verticalCenter: parent.verticalCenter
                     source: "../../umeko-plugins/change-review/assets/review.svg"
                     width: Theme.icon(17); height: width
                     sourceSize: Qt.size(width, height)
+                    color: reviewHit.interactionHovered ? Theme.accent : Theme.muted
                 }
                 Text {
                     id: reviewLabelText

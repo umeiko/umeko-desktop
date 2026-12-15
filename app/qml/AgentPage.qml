@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 Column {
@@ -65,7 +66,11 @@ Column {
             spacing: 16
             Item {
                 Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
-                Image { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Theme.icon(38); height: Theme.icon(38); sourceSize: Qt.size(96,96); fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+                Rectangle {
+                    anchors.centerIn: parent; width: Theme.icon(38); height: width; radius: width * .3
+                    color: Theme.accentBg
+                    IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Math.round(parent.width * .58); height: width; sourceSize: Qt.size(width, height); fillMode: Image.PreserveAspectFit; color: Theme.accent }
+                }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
             Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }

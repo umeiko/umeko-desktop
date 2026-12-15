@@ -37,7 +37,7 @@ def check_rendering():
             ('/dir.with.dots/notes', 'markdown', 'file-markdown'),
             ('data.json', 'folder', 'sidebar-folder'),
             ('https://example.test/test.pdf', 'web', 'settings-network'),
-            ('budget.xlsx', 'file', 'study-excel'),
+            ('budget.xlsx', 'file', 'file-spreadsheet'),
             ('settings.json', 'code', 'file-json'),
             ('unknown.xyz123', 'file', ''),
         ]

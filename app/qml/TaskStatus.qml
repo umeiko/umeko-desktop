@@ -44,8 +44,7 @@ Item {
             name: visible ? "scheduled-clock" : ""
             width: Theme.icon(14); height: width
             anchors.verticalCenter: parent.verticalCenter
-            color: "transparent"
-            opacity: 1
+            color: Theme.muted
         }
         ActivitySpinner { objectName: "taskStatusSpinner"; visible: root.live; running: visible; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter; color: root.tint }
         Item {

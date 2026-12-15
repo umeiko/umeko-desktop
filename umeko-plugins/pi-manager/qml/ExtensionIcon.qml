@@ -8,12 +8,13 @@ Rectangle {
     IconImage {
         visible:parent.iconName==="code";anchors.fill:parent;source:"assets/pi.svg";color:parent.colors.muted;sourceSize:Qt.size(80,80)
     }
-    Image {
+    IconImage {
         visible:parent.iconName!=="code"
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: Math.round(parent.width*.58); height: width
         source: "assets/extensions/" + (["codemode","tool-search","mcp","chatbox","umeko-control","background-jobs","subagents"].indexOf(parent.iconName)>=0 ? parent.iconName : "package") + ".svg"
         fillMode: Image.PreserveAspectFit
-        sourceSize.width: parent.width*2
-        sourceSize.height: parent.height*2
+        sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(64, 64)
+        color: parent.colors.accent
     }
 }

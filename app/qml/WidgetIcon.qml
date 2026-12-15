@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.impl
 
 Item {
     id: root
@@ -32,14 +33,17 @@ Item {
         color: root.color
         visible: custom.status !== Image.Ready
     }
-    Image {
+    IconImage {
         id: custom
         objectName: "widgetCustomImage"
         anchors.fill: parent
         source: root.customSource
         asynchronous: !root.plugin.builtin
-        sourceSize: root.plugin.builtin ? Qt.size(root.width, root.height) : Qt.size(64, 64)
+        sourceSize: root.plugin.builtin && root.width > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
         fillMode: Image.PreserveAspectFit
+        // Built-in line icons follow the theme; third-party artwork keeps its colours.
+        color: root.plugin.builtin ? root.color : "transparent"
+        opacity: root.plugin.builtin ? (enabled ? 0.9 : 0.4) : 1
         visible: status === Image.Ready
     }
 }

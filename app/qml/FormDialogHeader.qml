@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 RowLayout {
@@ -20,12 +21,13 @@ RowLayout {
             GradientStop { position: 1; color: Qt.alpha(root.tint, Theme.dark ? .12 : .14) }
         }
         border.color: Qt.alpha(root.tint, .14)
-        Image {
+        IconImage {
             anchors.centerIn: parent
             source: "../icons/" + root.artwork + ".svg"
-            width: Theme.control(28); height: width
-            sourceSize: Qt.size(width, height)
+            width: Theme.control(24); height: width
+            sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(64, 64)
             fillMode: Image.PreserveAspectFit
+            color: root.tint
         }
     }
     ColumnLayout {

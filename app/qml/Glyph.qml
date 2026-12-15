@@ -13,8 +13,7 @@ Item {
         readonly property string assetName: root.sourceName !== "" ? root.sourceName : root.name
         source: assetName === "" ? "" : "../icons/" + assetName + ".svg"
         // Render fine strokes on the target pixel grid, even at fractional DPI.
-        sourceSize: root.color.a === 0 || assetName === "refresh" || assetName === "refresh-cw" || assetName === "globe"
-                    ? Qt.size(root.width, root.height) : Qt.size(64, 64)
+        sourceSize: root.width > 0 && root.height > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
         color: root.color
         fillMode: Image.PreserveAspectFit
     }

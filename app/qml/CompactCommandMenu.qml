@@ -138,7 +138,7 @@ Rectangle {
                 IconImage {
                     visible: !!row.modelData.entry && (row.modelData.entry.icon === "skill" || !!row.modelData.entry.iconSource)
                     source: visible ? row.modelData.entry.iconSource || Qt.resolvedUrl("skill.svg") : ""
-                    sourceSize: Qt.size(48, 48)
+                    sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(48, 48)
                     color: row.selected ? Theme.ink : Theme.muted
                     Layout.preferredWidth: Theme.icon(17)
                     Layout.preferredHeight: Theme.icon(17)

@@ -1,7 +1,8 @@
 import QtQuick
+import QtQuick.Controls.impl
 import "ToolIcons.js" as Tools
 
-Image {
+IconImage {
     id: root
     required property string toolName
     property string origin: ""
@@ -12,8 +13,10 @@ Image {
     width: Theme.icon(16)
     height: width
     source: Qt.resolvedUrl("../icons/" + iconName + ".svg")
-    sourceSize: Qt.size(width, height)
+    sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(64, 64)
     fillMode: Image.PreserveAspectFit
+    color: Theme.muted
+    opacity: enabled ? 0.9 : 0.4
     Accessible.ignored: true
 
     Loader {
@@ -23,10 +26,22 @@ Image {
         anchors.margins: -Math.round(root.width / 8)
         width: Math.round(root.width * 0.625)
         height: width
-        sourceComponent: Image {
-            source: root.badgeName ? Qt.resolvedUrl("../icons/" + root.badgeName + ".svg") : ""
-            sourceSize: Qt.size(width, height)
-            Accessible.ignored: true
+        // The plate masks the icon beneath, so the line badge stays legible.
+        sourceComponent: Rectangle {
+            radius: width / 2
+            color: Theme.surface
+            border.color: Theme.line
+            border.width: 1
+            IconImage {
+                readonly property real inset: Math.max(1, Math.round(parent.width * 0.12))
+                anchors.fill: parent
+                anchors.margins: inset
+                source: root.badgeName ? Qt.resolvedUrl("../icons/" + root.badgeName + ".svg") : ""
+                sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(16, 16)
+                fillMode: Image.PreserveAspectFit
+                color: root.badgeName === "tool-badge-delete" ? Theme.danger : Theme.ink
+                Accessible.ignored: true
+            }
         }
     }
 }

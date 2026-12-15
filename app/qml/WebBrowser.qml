@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 
 FocusScope {
     id: browser
@@ -231,9 +232,11 @@ FocusScope {
         anchors.centerIn: surface
         width: Math.min(surface.width - 36, 350)
         spacing: Theme.control(10)
-        Image {
+        IconImage {
             anchors.horizontalCenter: parent.horizontalCenter
-            source: "../icons/widget-browser.svg"; sourceSize: Qt.size(Theme.icon(42), Theme.icon(42))
+            width: Theme.icon(42); height: width
+            source: "../icons/widget-browser.svg"; sourceSize: Qt.size(width, height)
+            color: Theme.muted
         }
         Text {
             width: parent.width; horizontalAlignment: Text.AlignHCenter
