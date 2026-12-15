@@ -316,7 +316,7 @@ class PiControllerMixin:
             skillsEnabled=self._desktop_plugins.skills_enabled(record),
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
-            boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
+            boundWidgetTools=self._desktop_plugins.widget_tools.runtime_tools(record),
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,

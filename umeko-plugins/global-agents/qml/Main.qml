@@ -109,8 +109,8 @@ Rectangle {
     }
     Timer {interval:1000;repeat:true;running:root.sdk.active;onTriggered:root.clock=Date.now()}
     readonly property var current: state.agents.find(row => row.id===selected) || ({})
-    readonly property string helpTitle: selected?Umeko.I18n.t("与全局智能体对话"):section==="group"?Umeko.I18n.t("群聊"):Umeko.I18n.t("全局智能体")
-    readonly property string helpText: selected?Umeko.I18n.t("会话消息按到达顺序排队。可删除待处理的消息或移到队首，优先处理不会打断当前任务。"):section==="group"?Umeko.I18n.t("用 @ 点名成员。点击头像进入单聊，右键可以点名或拍一拍。"):Umeko.I18n.t("全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。")
+    readonly property string helpTitle: Umeko.I18n.t("全局智能体")
+    readonly property string helpText: Umeko.I18n.t("全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。")
     color: c.surface
     function call(method,args) {
         const id=sdk.call(method,args || {})
@@ -284,6 +284,7 @@ Rectangle {
                 RowLayout {Layout.fillWidth:true;spacing:6
                     LabelText {objectName:"globalSubagentsHeading";text:root.selected?(root.current.name || Umeko.I18n.t("全局智能体")):Umeko.I18n.t("全局智能体");font.pixelSize:19*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
                     ToolButton {
+                        visible: !root.selected
                         id:helpButton;objectName:"globalSubagentsHelpButton";Layout.preferredWidth:28;Layout.preferredHeight:28
                         Accessible.name:Umeko.I18n.t("使用说明")
                         background:Rectangle {radius:8;color:helpButton.hovered?root.c.hover:"transparent"}

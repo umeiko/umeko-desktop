@@ -1,5 +1,9 @@
 .pragma library
 var strings = {
+  "已发送": "Sent",
+  "发送失败": "Send failed",
+  "发送中": "Sending",
+  "来自 %1：": "From %1:",
   "全局智能体拥有独立、持久的上下文。可与普通会话或其他全局智能体直接通信，跟踪进度与结果。": "Super Agents keep their own conversations and exchange messages, progress and results with other agents and chats.",
   "全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。": "Super Agents have independent conversations and can message other agents and ordinary sessions directly.",
   "会话消息按到达顺序排队。可删除待处理的消息或移到队首，优先处理不会打断当前任务。": "Messages are queued in order. Remove or prioritize pending messages without interrupting the current task.",
@@ -187,7 +191,7 @@ var strings = {
     "由定时任务唤醒": "Woken by a scheduled task",
     "来自群聊": "From group chat",
     "来自会话": "From session",
-    "来自全局智能体": "From global agent",
+    "来自全局智能体": "From Super Agent",
     "展开全文": "Show more",
     "收起全文": "Show less",
     "欢迎使用 Umeko": "Welcome to Umeko",
@@ -312,6 +316,9 @@ var strings = {
     "管理全局智能体": "Manage Super Agents",
     "管理 Pi 工具与 MCP 连接": "Manage Pi tools and MCP connections",
     "管理当前会话的 Pi 扩展、工具与 MCP，提供标准、极简、默认和自定义预设。": "Manage Pi extensions, tools and MCP for this chat using Standard, Minimal, Default, or Custom presets.",
+    "消息接入": "IMBot",
+    "从微信、飞书、QQ 等私聊全局智能体": "Chat on Weixin, Feishu, QQ and more",
+    "多个私聊渠道可同时连接，各自选择全局智能体，共用该智能体的桌面会话和工作区。支持文字、图片和文件。": "Connect multiple direct chats at once. Choose a Super Agent for each channel and share its desktop conversation and workspace. Send text, images and files.",
     "定时任务": "Scheduled Tasks",
     "有定时任务": "Scheduled task enabled",
     "按全局和工作区浏览 Skill 文件夹，逐项启停当前会话的 Skill，支持导入和文件操作。": "Browse global and workspace Skills, enable individual Skills for the current conversation, and import or manage Skill files.",
