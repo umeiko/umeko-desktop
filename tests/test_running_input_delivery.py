@@ -162,6 +162,20 @@ ApplicationWindow {
         self.assertEqual([(item['kind'], item.get('data'), item.get('mime')) for item in self.record.attachments],
                          [('image', 'aW1hZ2U=', 'image/png')])
 
+    def test_stop_keeps_image_data_aligned_when_a_path_repeats(self):
+        c = self.controller
+        shared, other = self.directory / 'shared.png', self.directory / 'other.png'
+        shared.write_bytes(b'png')
+        other.write_bytes(b'png')
+        first = attachment_prompt('first', [{'kind': 'image', 'path': str(shared)}])
+        second = attachment_prompt('second', [{'kind': 'image', 'path': str(shared)}, {'kind': 'image', 'path': str(other)}])
+        c._handle_pi_event(self.record, {'type': 'queue_returned', 'steering': [], 'followUp': [first, second],
+                                         'images': [{'type': 'image', 'data': 'c2hhcmVk', 'mimeType': 'image/png'},
+                                                    {'type': 'image', 'data': 'c2hhcmVk', 'mimeType': 'image/png'},
+                                                    {'type': 'image', 'data': 'b3RoZXI=', 'mimeType': 'image/jpeg'}]})
+        self.assertEqual([(Path(item['path']).name, item['kind'], item.get('data'), item.get('mime')) for item in self.record.attachments],
+                         [('shared.png', 'image', 'c2hhcmVk', 'image/png'), ('other.png', 'image', 'b3RoZXI=', 'image/jpeg')])
+
     def test_subagent_pane_maps_the_setting_to_child_modes(self):
         hub = self.controller.subagents
         hub.merge(self.record, {'id': 'child', 'status': 'running'})

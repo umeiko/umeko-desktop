@@ -553,6 +553,11 @@ class PiControllerMixin:
         tracking = {"trackTask": True} if record.task_attempt else {}
         if terminal_record is not None and text.startswith("/"):
             tracking["literalSlash"] = True
+        delivery = getattr(self, "runningInputDelivery", "afterTask")
+        if terminal_record is None and delivery != "afterTask":
+            # A background report run can start before the desktop sees it;
+            # the bridge then delivers this prompt the way Enter would.
+            tracking["runningDelivery"] = delivery
         if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
             if use_composer:
                 record.attachments, record.draft = [], ""
@@ -586,9 +591,11 @@ class PiControllerMixin:
             text, attachments = split_attachments(raw)
             if text: drafts.append(text)
             for item in attachments:
+                # Images arrive in prompt order, so take one per image line even
+                # when the line is skipped as a duplicate.
+                image = next(media, None) if item["kind"] == "image" else None
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
-                    image = next(media, None) if item["kind"] == "image" else None
                     record.attachments.append({**item, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
                         **({"data": image["data"], "mime": image["mimeType"]} if image else {})})

@@ -4,11 +4,11 @@ import {createInputQueue} from "../runtime/input-queue.mjs";
 
 // A session double with Pi's two native queues. The running turn waits on a
 // gate so each test controls when the task's prompt boundary arrives.
-function fixture({effort="off"}={}) {
+function fixture() {
   let release;
   const gate=new Promise(resolve=>{release=resolve;});
   const calls=[],steered=[],followed=[],returned=[],publications=[],aborted=[],edited=[];
-  let followUps=[],steering=[],queue,currentEffort=effort;
+  let followUps=[],steering=[],queue;
   const session={
     model:{id:"choice-a"},isIdle:false,
     getSteeringMessages:()=>steering,
@@ -18,14 +18,13 @@ function fixture({effort="off"}={}) {
     async steer(text,images){steered.push({text,images});steering.push(text);queue.sync(steering,followUps);},
     async abort(){aborted.push(session.model.id);release();},
   };
-  queue=createInputQueue({getSession:()=>session,isRunning:()=>true,getReasoningEffort:()=>currentEffort,
+  queue=createInputQueue({getSession:()=>session,isRunning:()=>true,
     onQueue:(_steering,_followUp,items)=>publications.push(items),
     onReturned:items=>returned.push(...items),onEdited:item=>edited.push(item)});
-  const first={id:"first",text:"Running turn",model:"choice-a",reasoningEffort:effort};
+  const first={id:"first",text:"Running turn",model:"choice-a",reasoningEffort:"off"};
   const run=queue.run(first,async input=>{
     calls.push(input);
     session.model={id:input.model};
-    if (input.reasoningEffort) currentEffort=input.reasoningEffort;
     if (input===first) await gate;
   });
   return {queue,run,release,calls,steered,followed,returned,publications,aborted,edited,
@@ -58,21 +57,6 @@ test("a model change defers steering to the prompt boundary with its own model",
     await f.run;
     assert.deepEqual(f.calls.map(({text,model})=>({text,model})),[
       {text:"Running turn",model:"choice-a"},{text:"Use the second model",model:"choice-b"}]);
-  } finally { f.release(); await f.run; }
-});
-
-test("a reasoning-effort change defers both steering and follow-up",async()=>{
-  const f=fixture();
-  try {
-    await f.queue.submit({type:"native-steer",messageId:"deep",text:"Think harder",model:"choice-a",reasoningEffort:"high"});
-    await f.queue.submit({type:"follow-up",messageId:"deep-later",text:"Also later",model:"choice-a",reasoningEffort:"high"});
-    assert.deepEqual(f.steered,[]);
-    assert.deepEqual(f.followed,[]);
-    assert.deepEqual(rows(f.queue.items),[{id:"deep",mode:"steering",deferred:true},{id:"deep-later",mode:"followUp",deferred:true}]);
-    f.release();
-    await f.run;
-    assert.deepEqual(f.calls.slice(1).map(({text,reasoningEffort})=>({text,reasoningEffort})),[
-      {text:"Think harder",reasoningEffort:"high"},{text:"Also later",reasoningEffort:"high"}]);
   } finally { f.release(); await f.run; }
 });
 
@@ -169,20 +153,4 @@ test("stop returns queued rows with their images",async()=>{
     assert.deepEqual(f.returned.map(({id,images})=>({id,images})),[
       {id:"pic",images:[{type:"image",data:"fixture-image",mimeType:"image/png"}]}]);
   } finally { f.release(); await f.run; }
-});
-
-test("child queues without an effort source do not compare reasoning effort",async()=>{
-  let release;
-  const gate=new Promise(resolve=>{release=resolve;});
-  const steered=[];
-  let steering=[],queue;
-  const session={model:{id:"choice-a"},isIdle:false,getSteeringMessages:()=>steering,getFollowUpMessages:()=>[],
-    clearQueue(){steering=[];},async followUp(){},async steer(text){steered.push(text);steering.push(text);queue.sync(steering,[]);},
-    async abort(){release();}};
-  queue=createInputQueue({getSession:()=>session,isRunning:()=>true});
-  const run=queue.run({text:"child turn"},async()=>{await gate;});
-  try {
-    await queue.submit({type:"native-steer",messageId:"child",text:"Child steering",reasoningEffort:"high"});
-    assert.deepEqual(steered,["Child steering"]);
-  } finally { release(); await run; }
 });

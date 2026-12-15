@@ -486,7 +486,7 @@ const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
 const mcpTools = new Map();
 let commandCancellation = 0;
-const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,getReasoningEffort:()=>reasoningEffort,
+const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),images:items.flatMap(item=>item.images || [])}),
@@ -1751,8 +1751,10 @@ async function execute(input) {
   }
   if (input.type === "shutdown") { await shutdown(); return; }
   if (executing && input.type === "prompt" && adoptedRun) {
-    // The desktop sent this before it saw agent_run; queue it like Enter does.
-    void inputQueue.submit({ ...input, type: "follow-up" })
+    // The desktop sent this before it saw agent_run; deliver it the way Enter
+    // would have while running, using the setting the desktop sent along.
+    const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
+    void inputQueue.submit({ ...input, type })
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
     return;
   }

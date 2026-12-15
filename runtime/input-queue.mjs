@@ -6,7 +6,7 @@
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,getReasoningEffort,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
     const previous=[...items];
@@ -21,15 +21,13 @@ export function createInputQueue({getSession,isRunning,getReasoningEffort,onQueu
     const session=getSession();
     sync(session.getSteeringMessages(),session.getFollowUpMessages());
   }
-  // Steering and follow-up share the deferral rules: a different model or
-  // reasoning effort, a command, or an earlier deferred item waits for the
-  // next prompt boundary so the request snapshot and FIFO order hold.
+  // Steering and follow-up share the deferral rules: a different model, a
+  // command, or an earlier deferred item waits for the next prompt boundary
+  // so the request snapshot and FIFO order hold.
   async function enqueue(queued,mode=queued.mode || "followUp") {
     const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    const nextEffort=interrupts.length ? interrupts.at(-1).reasoningEffort : getReasoningEffort?.();
-    const effortChanged=getReasoningEffort && item.reasoningEffort !== undefined && item.reasoningEffort !== nextEffort;
-    if (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel) || effortChanged) {
+    if (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
       deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
