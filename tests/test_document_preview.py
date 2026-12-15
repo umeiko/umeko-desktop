@@ -314,14 +314,20 @@ class DocumentPreviewTests(unittest.TestCase):
             loop = QEventLoop()
             QTimer.singleShot(ms, loop.quit)
             loop.exec()
+        import threading
         original = module.read_preview
+        has_read = threading.Event()
         def slow(path, kind='', cancelled=lambda: False):
+            # Read first, then take a while to finish, so a write during the wait is
+            # not part of this read.
+            result = original(path, kind, cancelled)
+            has_read.set()
             end = time.monotonic() + 0.1
             while time.monotonic() < end:
                 if cancelled():
                     return {'path': path, 'busy': False}
                 time.sleep(0.01)
-            return original(path, kind, cancelled)
+            return result
         reader = DocumentPreview()
         with tempfile.TemporaryDirectory() as directory, patch.object(module, 'read_preview', slow):
             path = Path(directory) / 'notes.txt'
@@ -337,8 +343,10 @@ class DocumentPreviewTests(unittest.TestCase):
             reader._watcher.removePaths(reader._watcher.files())  # drive the timers by hand
             pump(1100)
             path.write_text('第二版\n', encoding='utf-8')
+            has_read.clear()
             reader._refresh()  # a refresh read is now running
             reader._watcher.removePaths(reader._watcher.files())
+            self.assertTrue(has_read.wait(2))  # that read already has the second version
             path.write_text('第三版，长一点\n', encoding='utf-8')
             reader._reload.start(400)  # scheduled before that refresh shows
             for _ in range(400):
@@ -347,7 +355,7 @@ class DocumentPreviewTests(unittest.TestCase):
                     break
             self.assertEqual(len(shown), 2, shown)
             self.assertGreater(shown[1][0] - shown[0][0], 0.95, shown)
-            self.assertEqual(shown[1][1], '第三版，长一点\n')
+            self.assertEqual([text for _, text in shown], ['第二版\n', '第三版，长一点\n'])
             reader.cancel()
         reader.close()
 
