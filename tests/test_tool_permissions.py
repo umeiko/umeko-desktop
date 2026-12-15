@@ -12,6 +12,7 @@ from app.controller import Controller
 from app.pi_sessions import SessionState
 from app.storage import Store
 from app.umeko_control import UmekoControl
+from app.widget_tools import WidgetTools
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,8 +145,9 @@ class ToolPermissionTests(unittest.TestCase):
         widget_prompts = [{"id":"fixture-widget", "name":"Fixture Widget", "text":"Fixture Widget instructions."}]
         widget_tools = [{"name": "widget_fixture", "widget": "fixture-widget", "scope": "session"}]
         backend._desktop_plugins = SimpleNamespace(skills_enabled=Mock(return_value=False),
-            system_prompt_enabled=Mock(return_value=False), prompt_sources=Mock(return_value=widget_prompts),
-            widget_tools=SimpleNamespace(active=Mock(return_value=widget_tools)))
+            system_prompt_enabled=Mock(return_value=False), prompt_sources=Mock(return_value=widget_prompts))
+        backend._desktop_plugins.widget_tools = WidgetTools(backend._desktop_plugins)
+        backend._desktop_plugins.widget_tools.active = Mock(return_value=list(widget_tools))
         backend._mcp_environment = Mock(return_value={})
         with patch("app.controller_runtime.node_executable", return_value="node"), \
                 patch("app.controller_runtime.webview_configuration", return_value={}):

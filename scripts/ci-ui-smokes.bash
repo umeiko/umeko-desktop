@@ -128,8 +128,10 @@ smokes=(
   tests/scheduled_tasks_ui_smoke.py
   tests/model_popup_ui_smoke.py
   tests/global_agents_ui_smoke.py
+  tests/global_agent_self_ui_smoke.py
   tests/desktop_pet_task_ui_smoke.py
   tests/desktop_plugins_ui_smoke.py
+  tests/im_bot_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
