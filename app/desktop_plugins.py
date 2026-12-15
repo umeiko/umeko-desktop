@@ -294,8 +294,10 @@ class DesktopPlugins(QObject):
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):
         side = getattr(self.b, 'sideChat', None)
-        return [e for e in self.rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
-                and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
+        pages = [e for e in self.rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
+                 and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
+        # Keep the messaging connector last in the launcher, independent of locale.
+        return sorted(pages, key=lambda e: e['id'] == 'im-bot')
     def recent_key(self):return os.path.normcase(os.path.abspath(self._session.get('workspace') or '.'))
     @Property('QVariantMap',notify=changed)
     def recentPlugin(self):
@@ -331,7 +333,7 @@ class DesktopPlugins(QObject):
     def details(self,identifier):
         if identifier not in self.entries:return {}
         e=self.entries[identifier];path=self.path(identifier)
-        readme = 'README.en.md' if identifier == 'skill-manager' and e.get('builtin') and getattr(self.b, 'language', 'zh') == 'en' else e.get('readme', 'README.md')
+        readme = 'README.en.md' if identifier in ('skill-manager', 'im-bot') and e.get('builtin') and getattr(self.b, 'language', 'zh') == 'en' else e.get('readme', 'README.md')
         try:
             with (path/readme).open('r',encoding='utf-8') as f:doc=f.read(65536)
         except OSError:doc=''

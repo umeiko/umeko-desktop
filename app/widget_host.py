@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
-from .im_widget_channel import OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
+from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
@@ -274,7 +274,12 @@ class WidgetHost(QObject):
         if request['operation'] in IM_OPERATIONS:
             registry = getattr(self.m, 'widget_tools', None)
             channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
-            if (identifier != IM_WIDGET_ID and not channel) or request['page'] or not self.m.application(identifier):
+            direct = identifier == DIRECT_WIDGET_ID and self.m.entries[identifier].get('builtin')
+            if direct:
+                authorized = request['operation'] in ('im.agents', 'im.link', 'im.startDirect', 'im.status', 'im.cancel', 'im.sent')
+            else:
+                authorized = request['operation'] not in ('im.startDirect', 'im.link') and (identifier == IM_WIDGET_ID or channel)
+            if not authorized or request['page'] or not self.m.application(identifier):
                 raise ValueError('IM host operations require the authorized application Widget worker')
             return identifier
         if request['operation'] == 'widgetTools.bind':

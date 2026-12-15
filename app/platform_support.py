@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import shutil
+import tempfile
 import uuid
 import hashlib
 from pathlib import Path
@@ -62,6 +63,49 @@ def data_directory(platform=None, environment=None, home=None):
 
 def shared_app_directory():
     return data_directory().parent / 'shared'
+
+
+def _windows_workspace_roots():
+    """Prefer D:, then other fixed local volumes. Never use the root of C:."""
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    drives = kernel.GetLogicalDrives()
+    for letter in 'DEFGHIJKLMNOPQRSTUVWXYZAB':
+        if drives & (1 << (ord(letter) - ord('A'))):
+            root = f'{letter}:\\'
+            if kernel.GetDriveTypeW(root) == 3:  # DRIVE_FIXED
+                yield Path(root)
+
+
+def _conversation_workspace_roots(platform):
+    if platform == 'win32':
+        yield from _windows_workspace_roots()
+    yield Path.home()
+
+
+def conversation_workspace(profile_workspace, platform=None):
+    """Prepare a default for the New Conversation picker, separate from Pi's internal cwd."""
+    platform = platform or sys.platform
+    if platform not in ('win32', 'darwin'):
+        try:
+            profile_workspace.mkdir(parents=True, exist_ok=True)
+            return profile_workspace.resolve()
+        except OSError:
+            home = Path.home()
+            return home.resolve() if home.is_dir() else None
+
+    for root in _conversation_workspace_roots(platform):
+        path = root / 'umeko_workspace'
+        try:
+            path.mkdir(exist_ok=True)
+            # An existing directory may still be read-only under Windows ACLs.
+            with tempfile.NamedTemporaryFile(dir=path, prefix='.umeko-') as probe:
+                probe.write(b'1')
+            return path.resolve()
+        except (OSError, RuntimeError):
+            continue
+    return None
 
 
 def legacy_data_directory(platform=None, environment=None, home=None):
