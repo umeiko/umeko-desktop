@@ -1500,11 +1500,22 @@ Item {
                                             lines.push(I18n.t("压缩前：") + detail.before + " tokens");
                                         if (typeof detail.after === "number")
                                             lines.push(I18n.t("压缩后：") + detail.after + " tokens");
-                                        for (const note of (detail.desktopNotes || []))
-                                            lines.push(I18n.t("TODO-TEXT:compaction-" + note));
+                                        const explanations = {
+                                            trimmed: "部分较长的内容已缩短，以便放进上下文。",
+                                            cleared: "较早的工具结果已从发给模型的内容中移除。",
+                                            fallback: "这次的摘要按标准方式生成，没有复用缓存。",
+                                            partial: "压缩后只恢复了部分最近的文件和状态。",
+                                            failed: "这次没有生成可用的摘要。",
+                                            exhausted: "多次压缩后上下文仍然过长，已暂停自动压缩。可以开始新会话，或点上下文圆圈手动压缩。",
+                                            estimated: "用量为估算值。"
+                                        };
+                                        for (const note of (detail.desktopNotes || [])) {
+                                            if (typeof explanations[note] === "string")
+                                                lines.push(I18n.t(explanations[note]));
+                                        }
                                         if (detail.summary)
                                             lines.push("\n" + I18n.t("压缩摘要") + "\n" + detail.summary);
-                                        if (detail.error)
+                                        if (detail.error && detail.error !== "compaction-exhausted")
                                             lines.push("\n" + I18n.t(detail.error));
                                         return lines.join("\n");
                                     }

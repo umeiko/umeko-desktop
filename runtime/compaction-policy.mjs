@@ -410,7 +410,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
       emergency=true;
     if (stalled && ++noProgress>=2) {
       report("exhausted");
-      throw Error("TODO-TEXT:compaction-exhausted");
+      throw Error("compaction-exhausted");
     }
     const options={signal,apiKey:request.apiKey,headers:request.headers,env:request.env};
     const send=async body=>{
@@ -533,7 +533,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
         Date.now()-snapshot.at<ttl*1000-replayLead && route()?.prefixCacheMode!=="none";
     },
     run,external,committed:()=>restoring=committed().catch(()=>report("partial")),report,cancel,
-    failed(error) {problem=error;report("failed");},
+    failed(error) {problem=error;if (!notes.has("exhausted")) report("failed");},
     details() {
       const details={desktopNotes:[...notes],failure:problem?.message};
       notes.clear();problem=undefined;

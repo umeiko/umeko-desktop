@@ -62,3 +62,18 @@ class PolicyTests(TestCase):
                 self.assertEqual(Store(Path(folder)).data["agent"]["compaction"],policy)
             finally:
                 controller.close()
+
+    def test_no_unresolved_product_copy(self):
+        from pathlib import Path
+        import os
+        root = Path(__file__).resolve().parents[1]
+        pending = []
+        for top in ("app", "runtime"):
+            for folder, dirs, files in os.walk(root / top):
+                dirs[:] = [name for name in dirs if name not in ("node_modules", "releases", "__pycache__")]
+                for name in files:
+                    path = Path(folder) / name
+                    if path.suffix in (".py", ".qml", ".js", ".mjs", ".json", ".ts", ".md") and (
+                            "TODO-" + "TEXT") in path.read_text(encoding="utf-8"):
+                        pending.append(str(path.relative_to(root)))
+        self.assertEqual(pending, [])

@@ -1,5 +1,12 @@
 .pragma library
 var strings = {
+  "部分较长的内容已缩短，以便放进上下文。": "Some long content was shortened to fit in the context.",
+  "较早的工具结果已从发给模型的内容中移除。": "Older tool results were removed from what is sent to the model.",
+  "这次的摘要按标准方式生成，没有复用缓存。": "This summary was created the standard way, without reusing the cache.",
+  "压缩后只恢复了部分最近的文件和状态。": "Only some of the recent files and state were restored after compaction.",
+  "这次没有生成可用的摘要。": "No usable summary was created.",
+  "多次压缩后上下文仍然过长，已暂停自动压缩。可以开始新会话，或点上下文圆圈手动压缩。": "The context stayed too long after several compactions, so automatic compaction is paused. Start a new conversation, or click the context circle to compact manually.",
+  "用量为估算值。": "Usage is estimated.",
   "已发送": "Sent",
   "发送失败": "Send failed",
   "发送中": "Sending",

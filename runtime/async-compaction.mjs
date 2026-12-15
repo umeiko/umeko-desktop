@@ -324,6 +324,7 @@ export function createAsyncCompactionController({
       const message = error instanceof Error ? error.message : String(error || "Async compaction failed");
       clearLiveNotice(job.eventId, aborted ? "cancelled" : "failure", aborted ? "" : message);
       if (!aborted && getPolicy() && isCurrentSession()) {
+        getPolicy().failed?.(error);
         const failure={version:2,eventId:job.eventId,state:"failure",mode:"auto",async:true,
           before:job.tokensBefore,after:null,afterEstimated:true,error:message,summary:"",...getPolicy().details()};
         const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",failure);
