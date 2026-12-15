@@ -258,7 +258,7 @@ class DocumentPreviewTests(unittest.TestCase):
         app = QCoreApplication.instance() or QCoreApplication([])
         original = module.read_preview
         def slow(path, kind='', cancelled=lambda: False):
-            end = time.monotonic() + 1.4
+            end = time.monotonic() + 1.2
             while time.monotonic() < end:
                 if cancelled():
                     return {'path': path, 'busy': False}
@@ -285,7 +285,7 @@ class DocumentPreviewTests(unittest.TestCase):
             refreshes = []
             reader.refreshed.connect(lambda: refreshes.append((time.monotonic(), reader._text)))
             pump(1100)
-            end = time.monotonic() + 5.0
+            end = time.monotonic() + 6.0
             count = 0
             while time.monotonic() < end:
                 count += 1
@@ -301,6 +301,53 @@ class DocumentPreviewTests(unittest.TestCase):
                 if reader._text == f'# 持续写入 {count}\n':
                     break
             self.assertEqual(reader._text, f'# 持续写入 {count}\n')
+            reader.cancel()
+        reader.close()
+
+    def test_pending_reload_waits_a_second_after_a_shown_refresh(self):
+        # A reload scheduled before a refresh was shown must not show the next version
+        # less than a second after it.
+        import app.document_preview as module
+        from PySide6.QtCore import QEventLoop, QTimer
+        app = QCoreApplication.instance() or QCoreApplication([])
+        def pump(ms):
+            loop = QEventLoop()
+            QTimer.singleShot(ms, loop.quit)
+            loop.exec()
+        original = module.read_preview
+        def slow(path, kind='', cancelled=lambda: False):
+            end = time.monotonic() + 0.1
+            while time.monotonic() < end:
+                if cancelled():
+                    return {'path': path, 'busy': False}
+                time.sleep(0.01)
+            return original(path, kind, cancelled)
+        reader = DocumentPreview()
+        with tempfile.TemporaryDirectory() as directory, patch.object(module, 'read_preview', slow):
+            path = Path(directory) / 'notes.txt'
+            path.write_text('第一版\n', encoding='utf-8')
+            reader.load(str(path), 'file')
+            for _ in range(200):
+                pump(10)
+                if not reader.state.get('busy') and reader._text:
+                    break
+            self.assertEqual(reader._text, '第一版\n')
+            shown = []
+            reader.refreshed.connect(lambda: shown.append((time.monotonic(), reader._text)))
+            reader._watcher.removePaths(reader._watcher.files())  # drive the timers by hand
+            pump(1100)
+            path.write_text('第二版\n', encoding='utf-8')
+            reader._refresh()  # a refresh read is now running
+            reader._watcher.removePaths(reader._watcher.files())
+            path.write_text('第三版，长一点\n', encoding='utf-8')
+            reader._reload.start(400)  # scheduled before that refresh shows
+            for _ in range(400):
+                pump(10)
+                if len(shown) >= 2:
+                    break
+            self.assertEqual(len(shown), 2, shown)
+            self.assertGreater(shown[1][0] - shown[0][0], 0.95, shown)
+            self.assertEqual(shown[1][1], '第三版，长一点\n')
             reader.cancel()
         reader.close()
 

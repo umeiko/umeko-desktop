@@ -603,6 +603,10 @@ class DocumentPreview(QObject):
             self.changed.emit()
             if refresh:
                 self.refreshed.emit()
+                if self._reload.isActive():
+                    # A reload scheduled while this one was reading counted from when it
+                    # started; keep a full second after this one showed.
+                    self._reload.start(max(self._reload.remainingTime(), 1000))
         if self._refresh_again and generation == self._generation and not self._reload.isActive():
             # Changes arrived while this read ran: read again, a second after this one showed.
             self._refresh_again = False
