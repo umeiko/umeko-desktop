@@ -22,11 +22,13 @@ class DesktopResourceTests(unittest.TestCase):
             stale.write_text('stale previous build', encoding='utf-8')
             archive = builder.build_resources(ROOT, base/'sdk', staged)
             self.assertFalse((staged/'task-records').exists())
+            self.assertTrue((staged/'web-browser/manifest.json').is_file())
             self.assertTrue((ROOT/'umeko-plugins/task-records/manifest.json').is_file())
             self.assertEqual((staged/'scheduled-tasks/qml/Main.qml').read_bytes(),
                              (ROOT/'umeko-plugins/scheduled-tasks/qml/Main.qml').read_bytes())
             self.assertEqual(json.loads((staged/'scheduled-tasks/manifest.json').read_text(encoding='utf-8'))['icon'], 'clock')
             with zipfile.ZipFile(archive) as stream:
+                self.assertFalse(any(name.startswith('examples/web-browser/') for name in stream.namelist()))
                 self.assertFalse(any(name.startswith('examples/task-records/') for name in stream.namelist()))
                 self.assertTrue(stream.read('examples/scheduled-tasks/qml/ScheduleLabel.qml'))
                 self.assertIn('clock', {row['id'] for row in json.loads(stream.read('umeko_plugin_sdk/icons.json'))})
