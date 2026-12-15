@@ -514,6 +514,39 @@ class HostEventTests(Base):
         self.event('file.open', path=target)
         self.assertEqual(self.fake.opened, [(str(Path(target).resolve()), False)])
 
+    def test_terminal_attachment_is_never_uploaded_and_never_blocks_sending(self):
+        """v0.9.5 terminal chips name a terminal of this window, not a file: no upload in a remote project."""
+        view = self.controller_._view
+        self.fake.entries['terminal'] = {'builtin': True, 'permissions': ['session.write']}
+        self.fake.inputRequested = SimpleNamespace(emit=lambda: None)
+        session = {'token': view.key, 'workspace': view.workspace}
+        DesktopPlugins.host_event(self.fake, 'terminal', {'event': 'session.attach', 'arguments': {
+            'kind': 'terminal', 'session': session, 'terminalId': 'terminal-ID-aabbccddeeff',
+            'name': 'dev-linux', 'initialFolder': 'proj'}})
+        self.assertEqual(len(view.attachments), 1)
+        terminal = view.attachments[0]
+        self.assertEqual({key: terminal[key] for key in ('kind', 'path', 'name', 'initialFolder')},
+                         {'kind': 'terminal', 'path': 'terminal-ID-aabbccddeeff', 'name': 'dev-linux', 'initialFolder': 'proj'})
+        # A local file added next to it is uploaded; the terminal chip is left as it is.
+        local = self.local_file('notes.txt', b'notes')
+        self.add(self.controller_, view, local)
+        self.assertNotIn('uploading', terminal)
+        self.assertTrue(wait_until(self.app, lambda: not remote_attachments.uploading(view.attachments)))
+        uploads = [call for call in self.controller_._remote_service.calls if call['op'] == 'upload']
+        self.assertEqual([call['localPath'] for call in uploads], [str(local)])
+        self.assertEqual(terminal['path'], 'terminal-ID-aabbccddeeff')
+        self.assertFalse({'source', 'localPath', 'serverPath', 'uploading'} & set(terminal))
+        from app.message_attachments import attachment_prompt
+        lines = attachment_prompt('', view.attachments).splitlines()
+        self.assertEqual(lines[-2], '- terminal: {"widget": "terminal", "terminalId": "terminal-ID-aabbccddeeff", '
+                                    '"name": "dev-linux", "initialFolder": "proj"}')
+        self.assertTrue(lines[-1].startswith('- file: /home/umeko-dev/.local/share/umeko/attachments/'))
+        # A terminal chip alone never makes the composer wait for an upload.
+        view.attachments.remove(view.attachments[-1])
+        self.add(self.controller_, view)
+        self.assertFalse(remote_attachments.uploading(view.attachments))
+        self.assertEqual(len([call for call in self.controller_._remote_service.calls if call['op'] == 'upload']), 1)
+
     def test_open_preview_file_downloads_a_registered_copy_and_opens_local_files_directly(self):
         remote_previews.remember(self.folder / 'cache.txt', LINUX, '/home/umeko-dev/proj/a.txt',
                                  display='dev-linux:/home/umeko-dev/proj/a.txt', truncated=True, size=11 << 20)
