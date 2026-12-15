@@ -161,6 +161,8 @@ with tempfile.TemporaryDirectory(prefix='umeko-scheduled-demo-') as temp:
             return find(name).property('color').name()
 
         def open_history(task):
+            # The two-second list refresh temporarily disables the Runs buttons.
+            until(lambda: not panel.property('pending'), 'Task list refresh did not finish before opening history')
             click('scheduledTaskHistory_' + task['id'])
             until(lambda: panel.property('page') == 'history' and not panel.property('pending'), 'History did not open')
 
