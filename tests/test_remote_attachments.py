@@ -353,6 +353,31 @@ class RemoteOpenTests(Base):
         self.assertEqual(opened, [])
         self.assertEqual(MAX_DOWNLOAD_BYTES, 512 * 1024 * 1024)  # the message names this limit
 
+    def test_download_and_read_notices_last_as_long_as_their_transfer(self):
+        controller = self.controller()
+        changes = []
+        controller._desktop_plugins = SimpleNamespace(_session={'token': 't1'},
+                                                      serverNoticesChanged=SimpleNamespace(emit=lambda: changes.append(1)))
+        import app.remote_open as module
+        original = module.QDesktopServices.openUrl
+        module.QDesktopServices.openUrl = staticmethod(lambda url: True)
+        self.addCleanup(lambda: setattr(module.QDesktopServices, 'openUrl', original))
+        server = '/home/umeko-dev/proj/docs/report.docx'
+        controller._remote_service.files[server] = b'report'
+        gate = controller._remote_service.gate
+        gate.clear()
+        service = remote_open.service(controller)
+        self.addCleanup(service.close)
+        service.open(LINUX, server)
+        service.open(LINUX, server)  # a second click supersedes the first; its answer never arrives
+        service.preview(LINUX, '/home/umeko-dev/proj/a.log', 'file-tree', 't1')
+        self.assertEqual(service.notices(), sorted([remote_open.DOWNLOADING_TEXT, remote_open.READING_TEXT]))
+        self.assertEqual(len(service._running), 2)
+        gate.set()
+        self.assertTrue(wait_until(self.app, lambda: not service.notices()))
+        self.assertEqual(service._running, {})
+        self.assertGreaterEqual(len(changes), 3)
+
 
 class PreviewSourceTests(Base):
     def test_preview_copies_remember_their_server_file(self):

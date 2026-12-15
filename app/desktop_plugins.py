@@ -27,6 +27,7 @@ class DesktopPlugins(QObject):
     managed=Signal(str,"QVariantMap")
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
+    serverNoticesChanged=Signal()
     def __init__(self, backend):
         super().__init__(backend)
         self.b=backend;self.root=backend.store.directory/'desktop-plugins';self.registry=self.root/'settings.json'
@@ -794,6 +795,11 @@ class DesktopPlugins(QObject):
                 remote_open(self.b).preview(remote,server,preview,self._session.get('token',''))
             return
         remote_open(self.b).open(remote,server,'openWith' if args.get('mode')=='openWith' else 'default')
+    @Property('QStringList',notify=serverNoticesChanged)
+    def serverNotices(self):
+        """Notices of server downloads and preview reads still running; the window keeps them up."""
+        service=getattr(self.b,'_remote_open_service',None)
+        return service.notices() if service is not None else []
     @Slot(str,result='QVariantMap')
     def remotePreview(self,path):
         """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""

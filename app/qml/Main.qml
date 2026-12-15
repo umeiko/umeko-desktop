@@ -541,7 +541,25 @@ ApplicationWindow {
         }
     }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
-    Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
+    Timer {
+        id: toastTimer; objectName: "toastTimer"; interval: 4200
+        // Downloading a whole server file or reading one for the preview can take
+        // minutes on a slow link; keep its notice until the transfer ends.
+        onTriggered: {
+            if (backend.desktopPlugins.serverNotices.includes(window.notification)) restart()
+            else window.notification = ""
+        }
+    }
+    Connections {
+        target: backend.desktopPlugins
+        // A transfer that ends without a newer message (superseded, or the session
+        // changed) takes its notice with it instead of leaving it for a full interval.
+        function onServerNoticesChanged() {
+            const notice = window.notification
+            if ((notice === "正在从服务器下载完整文件…" || notice === "正在读取服务器文件…")
+                    && !backend.desktopPlugins.serverNotices.includes(notice)) { window.notification = ""; toastTimer.stop() }
+        }
+    }
     RequestDetails { id: requestInspector }
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {

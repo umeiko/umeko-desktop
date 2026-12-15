@@ -31,6 +31,33 @@ class RemoteOpen(QObject):
         self._requests.finished.connect(self._finished)
         # request id -> 'default' / 'openWith', or ('preview', plugin id)
         self._jobs: dict[str, object] = {}
+        # (kind, key) -> (request id, notice). A newer request of the same kind
+        # and key supersedes the older one, whose answer never arrives.
+        self._running: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def notices(self) -> list[str]:
+        """Progress notices of the transfers still running (download or preview read).
+
+        The window keeps such a notice on screen until its transfer ends,
+        like B1's chat file reads; a 12 MiB file takes over a minute on a slow
+        link, far longer than the toast interval.
+        """
+        return sorted({notice for _, notice in self._running.values()})
+
+    def _track(self, kind: str, key: str, request: str, notice: str) -> None:
+        self._running[(kind, key)] = (request, notice)
+        self._notices_changed()
+
+    def _untrack(self, request: str) -> None:
+        for slot, (running, _) in list(self._running.items()):
+            if running == request:
+                del self._running[slot]
+                self._notices_changed()
+
+    def _notices_changed(self) -> None:
+        plugins = getattr(self.b, '_desktop_plugins', None)
+        if plugins is not None and hasattr(plugins, 'serverNoticesChanged'):
+            plugins.serverNoticesChanged.emit()
 
     def open(self, remote: dict, server_path: str, mode: str = 'default') -> str:
         """Download ``server_path`` on a worker thread, then open the copy. Returns the request id."""
@@ -38,9 +65,10 @@ class RemoteOpen(QObject):
         snapshot = dict(remote)
         self.b.toast.emit(DOWNLOADING_TEXT)
         # One request per server file: a second click on the same file replaces the first.
-        request = self._requests.submit('remote-open:' + snapshot['environment'] + ':' + server_path,
-                                        snapshot['environment'], lambda: executor.download_server_file(snapshot, server_path))
+        kind = 'remote-open:' + snapshot['environment'] + ':' + server_path
+        request = self._requests.submit(kind, snapshot['environment'], lambda: executor.download_server_file(snapshot, server_path))
         self._jobs[request] = 'openWith' if mode == 'openWith' else 'default'
+        self._track(kind, snapshot['environment'], request, DOWNLOADING_TEXT)
         return request
 
     def preview(self, remote: dict, server_path: str, plugin: str, session_token: str) -> str:
@@ -58,9 +86,11 @@ class RemoteOpen(QObject):
         request = self._requests.submit('remote-preview', session_token,
                                         lambda: _preview_or_whole_image(executor, snapshot, server_path))
         self._jobs[request] = ('preview', plugin)
+        self._track('remote-preview', session_token, request, READING_TEXT)
         return request
 
     def _finished(self, kind, request_id, session_key, result):
+        self._untrack(request_id)
         mode = self._jobs.pop(request_id, None)
         if mode is None:
             return

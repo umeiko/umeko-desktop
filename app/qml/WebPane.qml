@@ -21,7 +21,12 @@ Rectangle {
                                                || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
     // A remote preview is a local copy of a server file: show where it came from.
-    readonly property var documentSource: documentPath ? backend.desktopPlugins.remotePreview(documentPath) : ({})
+    // Read again on every (re)load: a newer copy of the same server file replaces the
+    // copy in place (#477) and may be cut differently.
+    readonly property var documentSource: {
+        void backend.documentPreview.state
+        return documentPath ? backend.desktopPlugins.remotePreview(documentPath) : ({})
+    }
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
@@ -150,11 +155,11 @@ Rectangle {
     }
     Item {
         id: fileToolbar; x: 12; y: heading.height + viewSwitch.height; width: parent.width - 24; height: pane.mode === "document" ? Theme.control(36) : 0; visible: pane.mode === "document"
-        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: truncatedNote.left; anchors.rightMargin: truncatedNote.visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: truncatedNote.visible ? truncatedNote.left : fileActions.left; anchors.rightMargin: truncatedNote.visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text {
             id: truncatedNote; objectName: "documentPreviewTruncated"
             anchors.right: fileActions.left; anchors.rightMargin: visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter
-            visible: !!pane.documentSource.truncated; width: visible ? implicitWidth : 0
+            visible: !!pane.documentSource.truncated
             text: I18n.t("预览只显示了文件的前 %1").arg(pane.documentSource.shown || ""); textFormat: Text.PlainText; color: Theme.danger
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
         }
