@@ -190,7 +190,8 @@ class LineIconTests(unittest.TestCase):
         self.assertEqual(report["checked"], len(icon_paths()))
 
     def test_call_sites_tint_line_icons(self):
-        names = "|".join(re.escape(name) for name in LINE_ICONS + BADGES)
+        plugin_names = [Path(path).stem for path in PLUGIN_ICONS if "/extensions/" not in path]
+        names = "|".join(re.escape(name) for name in LINE_ICONS + BADGES + plugin_names)
         pattern = re.compile(r"[\"/](%s)(?:\.svg)?\"" % names)
         # The sidebar row glyph shows Cowork artwork in colour and tints project folders.
         mixed = {("app/qml/Main.qml", "sidebar-folder"):
@@ -209,7 +210,7 @@ class LineIconTests(unittest.TestCase):
                 exception = mixed.get((relative, match.group(1)))
                 if exception and re.search(exception, body):
                     continue
-                if re.search(r"(?m)^\s*(color|glyphColor)\s*:[^\n]*\"transparent\"", body):
+                if re.search(r"(?m)(?:^|;)\s*(color|glyphColor)\s*:[^\n;]*\"transparent\"", body):
                     problems.append(where + " is drawn untinted")
         # Components that receive line icons by name must tint them.
         tool = (ROOT / "app/qml/ToolIcon.qml").read_text(encoding="utf-8")
@@ -223,6 +224,17 @@ class LineIconTests(unittest.TestCase):
         self.assertIn('color: root.coworkArtwork ? "transparent" : Theme.muted', settings)
         widget = (ROOT / "app/qml/WidgetIcon.qml").read_text(encoding="utf-8")
         self.assertIn('color: root.plugin.builtin ? root.color : "transparent"', widget)
+        # The plugin icons that are picked by name at run time are tinted too.
+        extension = (PLUGINS / "pi-manager/qml/ExtensionIcon.qml").read_text(encoding="utf-8")
+        self.assertRegex(extension, r'IconImage \{[^}]*"assets/extensions/"[^}]*color: parent\.colors\.accent')
+        header = (ROOT / "app/qml/FormDialogHeader.qml").read_text(encoding="utf-8")
+        self.assertRegex(header, r"IconImage \{[^}]*color: root\.tint")
+        self.assertIn("property color tint: Theme.accent", header)
+        for path in qml_sources():
+            text = path.read_text(encoding="utf-8")
+            for match in re.finditer(r"(?m)^\s*tint\s*:\s*\"#[0-9A-Fa-f]{3,8}\"", text):
+                problems.append("%s:%d hard-codes a header tint" % (
+                    path.relative_to(ROOT).as_posix(), text.count("\n", 0, match.start()) + 1))
         self.assertEqual(problems, [])
 
     def test_cowork_artwork_is_not_reused_outside_cowork(self):

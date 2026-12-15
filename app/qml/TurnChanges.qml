@@ -94,7 +94,9 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     source: "../../umeko-plugins/change-review/assets/review.svg"
                     width: Theme.icon(17); height: width
-                    sourceSize: Qt.size(width, height)
+                    sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64)
+                    fillMode: Image.PreserveAspectFit
+                    opacity: enabled ? 0.9 : 0.4
                     color: reviewHit.interactionHovered ? Theme.accent : Theme.muted
                 }
                 Text {

@@ -258,7 +258,9 @@ FocusScope {
         IconImage {
             anchors.horizontalCenter: parent.horizontalCenter
             width: Theme.icon(42); height: width
-            source: "../icons/widget-browser.svg"; sourceSize: Qt.size(width, height)
+            source: "../icons/widget-browser.svg"; sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64)
+            fillMode: Image.PreserveAspectFit
+            opacity: enabled ? 0.9 : 0.4
             color: Theme.muted
         }
         Text {

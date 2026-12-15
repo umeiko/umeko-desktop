@@ -69,7 +69,7 @@ Column {
                 Rectangle {
                     anchors.centerIn: parent; width: Theme.icon(38); height: width; radius: width * .3
                     color: Theme.accentBg
-                    IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Math.round(parent.width * .58); height: width; sourceSize: Qt.size(width, height); fillMode: Image.PreserveAspectFit; color: Theme.accent }
+                    IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Math.round(parent.width * .58); height: width; sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64); fillMode: Image.PreserveAspectFit; opacity: enabled ? 0.9 : 0.4; color: Theme.accent }
                 }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }

@@ -25,8 +25,9 @@ RowLayout {
             anchors.centerIn: parent
             source: "../icons/" + root.artwork + ".svg"
             width: Theme.control(24); height: width
-            sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(64, 64)
+            sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64)
             fillMode: Image.PreserveAspectFit
+            opacity: root.enabled ? 0.9 : 0.4
             color: root.tint
         }
     }

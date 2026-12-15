@@ -199,7 +199,7 @@ FocusScope {
         enabled: !root.restoreId
         RowLayout {
             Layout.fillWidth: true
-            IconImage { source: "../assets/system-prompt.svg"; Layout.preferredWidth: 21 * root.sdk.scale; Layout.preferredHeight: 21 * root.sdk.scale; sourceSize: Qt.size(width, height); color: root.sdk.colors.muted }
+            IconImage { source: "../assets/system-prompt.svg"; Layout.preferredWidth: 21 * root.sdk.scale; Layout.preferredHeight: 21 * root.sdk.scale; sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64); fillMode: Image.PreserveAspectFit; opacity: enabled ? 0.9 : 0.4; color: root.sdk.colors.muted }
             Text {
                 Layout.fillWidth: true
                 text: root.t("系统提示词", "System prompt")
