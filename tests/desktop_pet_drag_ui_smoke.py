@@ -4,14 +4,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import Mock
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 temporary = tempfile.TemporaryDirectory(prefix='umeko-pet-task-ui-')
+# Use a relative config path because Qt splits platform options on colons.
+os.chdir(ROOT)
 os.environ.update(UMEKO_DATA_DIR=str(Path(temporary.name) / 'profile'),
                   PI_CODING_AGENT_DIR=str(Path(temporary.name) / 'agent'),
-                  QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', UMEKO_LANGUAGE='zh')
+                  QT_QPA_PLATFORM='offscreen:configfile=tests/fixtures/desktop-pet-screens.json',
+                  QT_QUICK_BACKEND='software', UMEKO_LANGUAGE='zh')
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QGuiApplication, QInputMethodEvent
 from PySide6.QtQml import QQmlEngine, QQmlExpression
@@ -57,12 +60,13 @@ try:
     bubble = window.findChild(QObject, 'desktopPetSpeechBubble')
     from PySide6.QtGui import QCursor, QMouseEvent
     from PySide6.QtCore import QEvent
-    def dispatch(kind, global_pos, button, buttons):
+    def dispatch(kind, global_pos, button, buttons, *, settle=True):
         QCursor.setPos(global_pos)
         local = window.mapFromGlobal(global_pos)
         event = QMouseEvent(kind, QPointF(local), QPointF(global_pos), button, buttons, Qt.NoModifier)
         QGuiApplication.sendEvent(window, event)
-        QTest.qWait(30)
+        if settle:
+            QTest.qWait(30)
     traces = {}
     for opened in (False, True):
         window.setPosition(350, 250)
@@ -112,6 +116,63 @@ try:
         traces[str(opened)] = trace
     (out / 'drag-result.json').write_text(json.dumps(traces, indent=2))
     print('Global drag regression passed', traces)
+
+    primary, left = sorted(app.screens(), key=lambda screen: screen.geometry().x(), reverse=True)
+    assert left.devicePixelRatio() > primary.devicePixelRatio()
+    native = window.findChild(QObject, 'desktopPetTaskWindow')
+    send = composer.findChild(QObject, 'desktopPetTaskSend')
+    evaluate(window, 'openTaskComposer()')
+    wait(lambda: composer.property('opened'), 'Composer did not reopen')
+    draft = '跨屏移动时保留多行草稿。' * 9
+    field.setProperty('text', draft)
+
+    def check_fit(screen):
+        area = screen.availableGeometry().adjusted(8, 8, -8, -8)
+        wait(lambda: native.screen() is screen and area.contains(native.geometry())
+             and native.width() == composer.property('width') and native.height() == composer.property('height'),
+             'Composer did not fit its display and its content')
+        assert native.width() == 400 and native.height() > 40
+        assert composer.property('desiredOpen') and field.property('text') == draft
+        assert native.contentItem().boundingRect().contains(send.mapRectToScene(send.boundingRect()))
+
+    pointer = window.findChild(QObject, 'desktopPetPointer')
+    pet_size = window.size()
+    grip = window.mask().boundingRect().center()
+    dispatch(QEvent.MouseButtonPress, window.mapToGlobal(grip), Qt.LeftButton, Qt.LeftButton)
+    for step, screen in enumerate((left, primary) * 4):
+        area = screen.availableGeometry()
+        x = area.x() if step % 4 < 2 else area.right() + 1 - window.width()
+        cursor = QPoint(x, area.y() + 64) + grip
+        # The logical silhouette can stay identical. The platform must still
+        # receive it at the new scale before the mouse button is released.
+        with patch.object(window, 'setMask', wraps=window.setMask) as apply_mask:
+            dispatch(QEvent.MouseMove, cursor, Qt.NoButton, Qt.LeftButton, settle=False)
+            assert pointer.property('pressed') and window.screen() is screen
+            assert apply_mask.called and not window.mask().isEmpty()
+        # No event-loop turn here: a deferred fit can leave the old window
+        # clipping the new-scale popup while the first frame is presented.
+        assert native.screen() is screen and native.devicePixelRatio() == window.devicePixelRatio()
+        assert window.size() == pet_size
+        assert area.contains(native.geometry())
+        assert native.width() == composer.property('width') and native.height() == composer.property('height')
+        check_fit(screen)
+        # Simulate a late platform resize after the DPI transition has settled.
+        if step == 0:
+            window.resize(round(pet_size.width() * 1.5), round(pet_size.height() * 1.5))
+            wait(lambda: window.size() == pet_size, 'Pet retained previous display pixel dimensions')
+        native.setGeometry(native.x() + 30, native.y() + 8, 267, 27)
+        check_fit(screen)
+    dispatch(QEvent.MouseButtonRelease, cursor, Qt.LeftButton, Qt.NoButton)
+
+    QTest.keyClick(native, Qt.Key_Escape)
+    wait(lambda: not composer.property('visible'), 'Escape did not close after screen changes')
+    native.resize(267, 27)
+    window.setPosition(left.availableGeometry().topLeft())
+    evaluate(window, 'openTaskComposer()')
+    wait(lambda: composer.property('opened'), 'Composer did not reopen on the left screen')
+    check_fit(left)
+    assert not warnings, warnings
+    print('Mixed DPI task window, delayed native resize and hidden screen change passed')
 finally:
     backend.close()
     import shiboken6

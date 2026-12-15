@@ -37,6 +37,8 @@ Window {
     function updateInputMask() {
         if (visible) pet.inputMask.update(root, spriteSource, artRect, tilt, bubbleRect, reminderRect)
     }
+    readonly property real maskScale: screen ? screen.devicePixelRatio : 1
+    onMaskScaleChanged: pet.inputMask.rescale(root)
     onSpriteSourceChanged: Qt.callLater(updateInputMask)
     onArtRectChanged: Qt.callLater(updateInputMask)
     onBubbleRectChanged: Qt.callLater(updateInputMask)
@@ -111,7 +113,10 @@ Window {
     function viewReminderCard(){const id=reminderCard.length===1?reminderCard[0].id:"";closeReminderCard();pet.openReminders(id,false)}
     function localTime(value){return value?new Date(value).toLocaleString(Qt.locale(),"yyyy-MM-dd HH:mm"):I18n.t("无提醒时间")}
     onReminderCardChanged:syncReminderCard()
+    property bool windowsReady: false
     Component.onCompleted: {
+        pet.prepareWindows(root, taskWindow)
+        windowsReady = true
         syncReminderCard()
         updateInputMask()
     }
@@ -124,10 +129,12 @@ Window {
         : 0
     property real lastExtraHeight: 0
     property real shiftedForBubble: 0
-    width: config.size + 32
-    height: baseHeight + extraBubbleHeight
+    readonly property int petWidth: config.size + 32
+    readonly property int petHeight: Math.round(baseHeight + extraBubbleHeight)
+    width: petWidth
+    height: petHeight
     color: "transparent"
-    visible: pet.visible
+    visible: windowsReady && pet.visible
     transientParent: null
     // macOS hides Tool windows when another app is active. Keep a non-modal panel there.
     flags: (Qt.platform.os === "osx" ? Qt.Dialog : Qt.Tool) | Qt.FramelessWindowHint
@@ -186,8 +193,8 @@ Window {
             constrain()
         }
     }
-    onWidthChanged: if (placed && visible) constrain()
-    onHeightChanged: if (placed && visible) constrain()
+    onWidthChanged: Qt.callLater(screenLayoutChanged)
+    onHeightChanged: Qt.callLater(screenLayoutChanged)
     onClosing: close => { close.accepted = false; pet.ui("hide",{}) }
     Connections {
         target: root.pet
@@ -210,12 +217,24 @@ Window {
         }
         function onResetPositionRequested() { root.place(true) }
     }
+    function screenLayoutChanged() {
+        if (!placed || !visible) return
+        // Windows may retain the previous screen's pixel size at a seam.
+        // Keep the logical size tied to the pet and its current speech bubble.
+        if (width !== petWidth || height !== petHeight)
+            setGeometry(x, y, petWidth, petHeight)
+        if (!pointer.pressed) constrain()
+        taskWindow.scheduleFit()
+    }
+    onScreenChanged: Qt.callLater(screenLayoutChanged)
     Connections {
-        target:root.screen
-        function onWidthChanged(){if(root.visible)root.constrain()}
-        function onHeightChanged(){if(root.visible)root.constrain()}
-        function onVirtualXChanged(){if(root.visible)root.constrain()}
-        function onVirtualYChanged(){if(root.visible)root.constrain()}
+        target: root.screen
+        function onWidthChanged() { Qt.callLater(root.screenLayoutChanged) }
+        function onHeightChanged() { Qt.callLater(root.screenLayoutChanged) }
+        function onVirtualXChanged() { Qt.callLater(root.screenLayoutChanged) }
+        function onVirtualYChanged() { Qt.callLater(root.screenLayoutChanged) }
+        function onDesktopGeometryChanged() { Qt.callLater(root.screenLayoutChanged) }
+        function onDevicePixelRatioChanged() { Qt.callLater(root.screenLayoutChanged) }
     }
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
@@ -412,7 +431,10 @@ Window {
             const dx=cursor.x-root.pressX,dy=cursor.y-root.pressY
             if(!root.dragged && Math.abs(dx)+Math.abs(dy)<7)return
             if(!root.dragged){root.dragged=true;root.pet.interact("drag")}
-            root.x=root.startX+dx;root.y=root.startY+dy
+            // Move both windows before returning to the renderer. Waiting for
+            // xChanged/yChanged can show the old surface at the new scale.
+            root.setGeometry(root.startX + dx, root.startY + dy, root.petWidth, root.petHeight)
+            taskWindow.fit()
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
@@ -429,7 +451,8 @@ Window {
         if (taskComposer.targetId !== root.assistant.id) taskInput.clear()
         taskComposer.targetId = root.assistant.id
         taskComposer.error = ""
-        if (!taskWindow.placement.blocked) taskComposer.open()
+        taskWindow.fit(true)
+        if (!taskComposer.notificationBlocked) taskComposer.open()
     }
     // A non-modal tool window does not grab/rewrite pet mouse events.
     Window {
@@ -439,30 +462,53 @@ Window {
         color: "transparent"
         flags: Qt.Tool | Qt.FramelessWindowHint | (root.config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
         visible: taskComposer.visible
-        width: taskComposer.width
-        height: taskComposer.height
-        readonly property var placement: {
+        // A native DPI change can resize this window without changing the popup.
+        // Always derive its geometry from the content, never from that stale size.
+        property int widthLimit: 400
+        property bool applyingGeometry: false
+        readonly property rect petFrame: Qt.rect(root.x, root.y, root.width, root.height)
+        readonly property var notice: reminder.visible ? reminder : bubble.visible && root.assistantCaption ? bubble : null
+        readonly property real headTop: notice ? notice.y
+            : art.y + art.height - (art.item ? art.item.paintedHeight : art.height) * (1 - (root.state.contentTop || 0))
+        readonly property real noticeBottom: notice ? notice.y + notice.height : 0
+        function fit(opening = false) {
+            if (!visible && !opening) return
             const area = root.bounds()
-            const left = root.x + (root.width - width) / 2
-            const notice = reminder.visible ? reminder : bubble.visible && root.assistantCaption ? bubble : null
-            const top = notice ? root.y + notice.y - height - 8
-                : root.y + art.y + art.height - (art.item ? art.item.paintedHeight : art.height) * (1 - (root.state.contentTop || 0)) - height - 8
+            widthLimit = Math.max(1, area.width - 16)
+            const w = taskComposer.width
+            const h = taskComposer.height
+            const left = root.x + (root.width - w) / 2
+            const top = root.y + headTop - h - 8
             const minimum = area.y + 8
-            const maximum = area.y + area.height - height - 8
-            const below = notice ? root.y + notice.y + notice.height + 8 : top
+            const maximum = area.y + area.height - h - 8
+            const below = root.y + noticeBottom + 8
             const aboveFits = top >= minimum && top <= maximum
             const belowFits = below >= minimum && below <= maximum
             // Prefer above the notice; use below near the top edge. Only
             // hide the capsule if neither placement can leave it readable.
             const preferred = notice && !aboveFits && belowFits ? below : top
-            return {
-                x: Math.round(Math.max(area.x + 8, Math.min(area.x + area.width - width - 8, left))),
-                y: Math.round(Math.max(minimum, Math.min(maximum, preferred))),
-                blocked: !!notice && !aboveFits && !belowFits
-            }
+            const tx = Math.round(Math.max(area.x + 8, Math.min(area.x + area.width - w - 8, left)))
+            const ty = Math.round(Math.max(minimum, Math.min(maximum, preferred)))
+            taskComposer.notificationBlocked = !!notice && !aboveFits && !belowFits
+            if (x === tx && y === ty && width === w && height === h) return
+            applyingGeometry = true
+            setGeometry(tx, ty, w, h)
+            applyingGeometry = false
         }
-        x: placement.x
-        y: placement.y
+        // Coalesce both axes and any scale change from the same move. Ignore
+        // synchronous echoes of setGeometry, but repair late native resizes.
+        function scheduleFit() {
+            if (visible && !applyingGeometry) Qt.callLater(fit)
+        }
+        onPetFrameChanged: scheduleFit()
+        onHeadTopChanged: scheduleFit()
+        onNoticeBottomChanged: scheduleFit()
+        onScreenChanged: scheduleFit()
+        onVisibleChanged: scheduleFit()
+        onXChanged: scheduleFit()
+        onYChanged: scheduleFit()
+        onWidthChanged: scheduleFit()
+        onHeightChanged: scheduleFit()
         onClosing: event => { event.accepted = false; taskComposer.close() }
         // Defer focus checks so pet-to-input transitions and IME composition
         // do not dismiss the draft. No global mouse grab is used.
@@ -481,14 +527,16 @@ Window {
             property string targetId: ""
             property string error: ""
             property bool sending: false
-            readonly property bool notificationBlocked: taskWindow.placement.blocked
+            property bool notificationBlocked: false
             readonly property color inputBlue: Theme.dark ? "#83b7ff" : "#2463c4"
             readonly property bool controlFocused: taskInput.activeFocus || taskSend.activeFocus || taskDesktop.activeFocus
             opacity: notificationBlocked ? 0 : animationProgress
             onNotificationBlockedChanged: if (notificationBlocked && visible) close()
             modal: false
-            width: Math.min(Theme.control(400), root.bounds().width - 16)
-            height: taskScroll.height + Theme.control(12)
+            width: Math.min(Theme.control(400), taskWindow.widthLimit)
+            height: Math.ceil(taskScroll.height + Theme.control(12))
+            onWidthChanged: taskWindow.scheduleFit()
+            onHeightChanged: taskWindow.scheduleFit()
             padding: 0
             // Native popups may extend beyond the small, masked pet window.
             // Fit to the work area ourselves instead of shrinking to its parent.

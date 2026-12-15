@@ -1206,7 +1206,9 @@ Item {
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || !!(reviewLoader.item && reviewLoader.item.expanded) || !!(compactionLoader.item && compactionLoader.item.expanded)
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded
+                        || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
+                        || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
                         rowShell.applyHeight(implicitHeight, expandedLayout)
                     onImplicitHeightChanged: if (rowShell.laidOut)
@@ -1283,6 +1285,21 @@ Item {
                                 sourceComponent: UserMessageBody {
                                     text: modelData.text
                                     scheduledWake: !!modelData.scheduledWake
+                                    origin: modelData.origin || null
+                                    onTogglingText: {
+                                        // Reading the beginning of a long prompt takes priority over following the tail.
+                                        conversation.resetScrollDemand()
+                                        conversation.beginBrowsing()
+                                        if (!expanded) return
+                                        Qt.callLater(() => {
+                                            if (!conversation || !pane.current || conversation.restoring) return
+                                            conversation.forceLayout()
+                                            if (conversation.nearBottom) {
+                                                conversation.followTail = true
+                                                conversation.pinTail()
+                                            }
+                                        })
+                                    }
                                     attachments: modelData.attachments || []
                                     selectionController: chatSelection
                                     messageIndex: messageRow.index

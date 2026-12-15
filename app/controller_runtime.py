@@ -842,10 +842,11 @@ class PiControllerMixin:
             record.messages[-1][field] = record.messages[-1].get(field, "") + event["text"]
             record.tail_characters += len(event['text'])
             transcript = True
-        elif kind == "scheduled_wake":
+        elif kind in ("scheduled_wake", "widget_message"):
             row = event.get("row", {})
             if isinstance(row.get("text"), str) and row["text"].strip():
-                record.messages.append({"role": "user", "text": row["text"], "scheduledWake": True,
+                source = {"scheduledWake": True} if kind == "scheduled_wake" else {"origin": row.get("origin")}
+                record.messages.append({"role": "user", "text": row["text"], **source,
                                         "timestamp": row.get("timestamp")})
                 record.tail_characters += len(row["text"])
                 transcript = True
@@ -1160,7 +1161,9 @@ class PiControllerMixin:
             if record.queue:
                 self._restore_queued(record, [row["text"] for row in record.queue])
                 record.queue = []
-            record.phase, record.tool_status, record.approval = "idle", "", {}
+            record.phase, record.tool_status = "idle", ""
+            if kind == 'exit' or not record.approval.get('subagent'):
+                record.approval = {}
             if getattr(record, 'stop_token', ''):
                 record.stop_token = ''
                 pending, record.prompt_after_stop = record.prompt_after_stop, None
@@ -1240,8 +1243,9 @@ class PiControllerMixin:
                 if record is self._view:
                     self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
-            record.approval = {}
-            self.approvalChanged.emit()
+            if not record.approval.get('subagent'):
+                record.approval = {}
+                self.approvalChanged.emit()
             self.chatChanged.emit()
 
             def finish_unresponsive_stop():

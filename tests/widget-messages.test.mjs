@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createWidgetMessages, scheduledWakeView} from '../runtime/widget-messages.mjs';
+import {createWidgetMessages, scheduledWakeView, widgetMessageView} from '../runtime/widget-messages.mjs';
 const update=(suffix='a')=>({id:suffix.repeat(32),widgetId:'sample',name:'Sample',requestId:'request-one',message:'result ready',data:{count:3},wake:true});
 
 test('Widget push uses native steering, preserves structured data and correlates delivery',async()=>{
@@ -31,6 +31,23 @@ test('timer wake-ups project only the delivered prompt and retain native steerin
   assert.deepEqual(scheduledWakeView(sent[0]), {role:'user', text:'Check progress', scheduledWake:true, timestamp:undefined});
   assert.equal(scheduledWakeView(sent[1]).text, 'Check linked progress');
   assert.equal(scheduledWakeView(sent[2]), null);
+});
+
+test('project only the sender and visible message for desktop chat deliveries', () => {
+  const project = (widgetId,data) => widgetMessageView({customType:'umeko-widget-update',details:{widgetId,data}});
+  assert.equal(project('sample', {groupChat:true,text:'hidden'}), null);
+  assert.equal(project('global-agents', {task:'unrelated'}), null);
+  const group = project('session-group', {groupChat:true,author:'agent:one',sender:'A',text:'Hello',files:[{name:'a.txt',path:'/private'}]});
+  assert.deepEqual(group.origin, {kind:'group',id:'agent:one',name:'A'});
+  assert.equal(group.text,'Hello\na.txt');
+  const bus = {bridgeRequestId:'req',source:'session:s',target:'agent:a',task:'question',result:'answer'};
+  assert.equal(project('global-agents',bus).text,'question');
+  const current = {requestId:'new', source:'session:s', target:'agent:a', task:'question', result:'answer'};
+  assert.equal(project('global-agents',{...current,status:'queued'}).text, 'question');
+  const answer = project('global-agents',{...current,status:'completed',sender:'Agent A'});
+  assert.equal(answer.text, 'answer');
+  assert.deepEqual(answer.origin, {kind:'agent',id:'agent:a',name:'Agent A'});
+  assert.equal(project('session-message',{source:'s',text:'test'}).origin.kind,'session');
 });
 
 test('passive updates do not wake the model and failures have explicit receipts',async()=>{

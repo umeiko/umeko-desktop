@@ -91,6 +91,14 @@ class PetInputMask(QObject):
             self._pending.add_done_callback(finished)
         return self._last_shape if path else None
 
+    @Slot(QWindow)
+    def rescale(self, window):
+        # Qt keeps the mask in logical coordinates, while Windows clips the
+        # whole window with a physical region. Re-submit it at the new DPI.
+        mask = window.mask()
+        if not mask.isEmpty():
+            window.setMask(mask)
+
     @Slot(QWindow, QUrl, QRectF, float, QRectF, QRectF)
     def update(self, window, source, art, tilt, bubble, reminder):
         region = QRegion()

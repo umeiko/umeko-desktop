@@ -32,7 +32,7 @@ Rectangle {
     signal voiceSetupRequested()
     readonly property bool voiceActive: voiceButton.activeHere
     readonly property string voiceStatus: voiceActive ? I18n.t(voiceButton.voice.statusText) : ""
-    readonly property real attachmentHeight: attachments.length ? Theme.control(45) : 0
+    readonly property real attachmentHeight: attachments.length ? Theme.control(45) + attachmentBar.height - Theme.control(36) : 0
     readonly property real footerGap: 8
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
@@ -65,6 +65,7 @@ Rectangle {
         onActivated: root.submit(true)
     }
     ComposerAttachments {
+        id: attachmentBar
         objectName: root.objectName + "Attachments"
         x: 12; y: 9; width: parent.width - 24; height: implicitHeight
         visible: items.length > 0
@@ -74,9 +75,19 @@ Rectangle {
     ScrollView {
         x: 14; y: 11 + root.attachmentHeight; width: parent.width - 28
         height: Theme.control(118) - 58
+        contentWidth: availableWidth
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ChatInput {
             id: input
             objectName: root.inputObjectName
+            pasteFiles: () => {
+                const paste = backend.pastePaneAttachments()
+                if (paste.urls.length) root.filesRequested(paste.urls)
+                return paste.handled
+            }
+            Keys.onPressed: event => {
+                if (event.matches(StandardKey.Paste) && input.pasteFiles()) event.accepted = true
+            }
             font.family: Theme.fontFamily
             font.pixelSize: Theme.font(12, visible)
             color: Theme.ink

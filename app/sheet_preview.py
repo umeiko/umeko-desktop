@@ -53,7 +53,7 @@ def read_first_sheet(stream, info, cancelled):
             raise ValueError('Unsupported worksheet path')
         sheet = xml(member)
         shared = list(xml('xl/sharedStrings.xml').iter(tag('si'))) if 'xl/sharedStrings.xml' in book.NameToInfo else []
-        truncated = len(sheets) > 1
+        truncated = False  # cells cut from the first sheet; the caller adds the other sheets
         values = {}
         for row in sheet.findall(f"{tag('sheetData')}/{tag('row')}"):
             if cancelled():
@@ -86,7 +86,7 @@ def read_first_sheet(stream, info, cancelled):
         row_count = max((pos[0] for pos in values), default=0)
         cols = max((pos[1] for pos in values), default=0)
         rows = [[values.get((r, c), '') for c in range(1, cols + 1)] for r in range(1, row_count + 1)]
-        return first.get('name', '')[:100], rows, cols, truncated
+        return first.get('name', '')[:100], rows, cols, truncated, len(sheets)
 
 
 SHEET_ERRORS = (BadZipFile, ET.ParseError, ValueError, KeyError, OSError, RuntimeError)

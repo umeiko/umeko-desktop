@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Item {
     id: root
     property bool launchMode: false
-    readonly property bool modelConfigured: !!backend.config.selectedModel || backend.modelGroupSelected
+    readonly property bool modelConfigured: !!backend.modelSelection.model || backend.modelGroupSelected
     readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()
@@ -15,7 +15,9 @@ Item {
     readonly property var attachmentItems: backend ? backend.attachments : []
     // Local files attached in a remote project are uploaded first; send waits.
     readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading)
-    height: (launchMode ? 116 : 157) + footer.height - 33 + (attachmentItems.length ? Theme.control(48) : 0) + queueOffset
+    // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
+    readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
+    height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset
     signal openModels()
     property bool modelChooserVisible: false
     signal chooseFiles()
@@ -110,17 +112,31 @@ Item {
         border.color: prompt.activeFocus && (Theme.yanami || Theme.base === "white") ? Theme.accent : prompt.activeFocus ? (Theme.dark ? "#59735e" : "#b3c3b0") : Theme.line
         Behavior on border.color { ColorAnimation { duration: 180 } }
         ComposerAttachments {
+            id: attachmentBar; objectName: "composerAttachments"
             x: 16; y: 12; width: parent.width - 32; height: implicitHeight; visible: items.length > 0
             items: root.attachmentItems
             onRemoveRequested: id => backend.removeAttachment(id)
         }
+        // Only the margins are hit here. The editor handles selection and IME clicks.
+        MouseArea {
+            x: 1; y: root.attachmentItems.length ? promptScroll.y - 3 : 1
+            width: parent.width - 2; height: footer.y - y
+            cursorShape: Qt.IBeamCursor
+            onPressed: {
+                prompt.forceActiveFocus(Qt.MouseFocusReason)
+                Qt.callLater(prompt.refreshCaret)
+            }
+        }
         ScrollView {
-            x: 20; y: root.attachmentItems.length ? Theme.control(48) + 15 : 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
+            id: promptScroll; objectName: "promptScroll"
+            x: 20; y: root.attachmentOffset + 15; width: parent.width - 40; height: root.launchMode ? 40 : 82; clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             ChatInput {
                 id: prompt; objectName: "promptInput"
                 pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
-                placeholderText: root.suggestedQuestion ? root.suggestedQuestion
+                placeholderText: root.suggestedQuestion ? ""
                     : root.launchMode ? (backend.language === "en" ? "Describe the task or drop in a file" : "描述你要做的事，也可以直接拖入文件")
                     : backend.cowork.active && backend.messageCount > 0 ? (backend.language === "en" ? "Add instructions…" : "继续补充要求…")
                     : backend.workspacePath ? I18n.t("在 ") + backend.workspaceName + I18n.t(" 项目下开展工作") : I18n.t("输入任务…")
@@ -128,13 +144,26 @@ Item {
                 padding: 0; topPadding: 3; font.pixelSize: Theme.font(13, visible)
                 font.family: Theme.fontFamily
                 background: null
+                // Basic's built-in placeholder is single-line and contributes its
+                // unwrapped implicit width to the ScrollView, even when elided.
+                implicitHeight: Math.max(contentHeight, suggestion.implicitHeight) + topPadding + bottomPadding
+                Text {
+                    id: suggestion; objectName: "promptSuggestion"
+                    x: prompt.leftPadding; y: prompt.topPadding
+                    width: Math.max(0, prompt.width - prompt.leftPadding - prompt.rightPadding)
+                    visible: text.length > 0 && !prompt.length && !prompt.preeditText
+                    text: root.suggestedQuestion
+                    textFormat: Text.PlainText; wrapMode: Text.Wrap
+                    font: prompt.font; renderType: prompt.renderType
+                    color: prompt.placeholderTextColor
+                }
                 onTextChanged: {
                     if (!root.recallingHistory && !voiceButton.writing) root.resetHistory()
                     root.slashDismissed = false
                     backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
-                    if (event.matches(StandardKey.Paste) && backend.pasteAttachments()) event.accepted = true
+                    if (event.matches(StandardKey.Paste) && prompt.pasteFiles()) event.accepted = true
                     else if (inputMethodComposing) return
                     else if (root.slashVisible) {
                         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
@@ -287,7 +316,8 @@ Item {
                     readonly property bool stopAction: backend.running
                     readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && root.uploadingAttachments) || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
                     Accessible.role: Accessible.Button
-                    Accessible.name: backend.running ? I18n.t("停止当前会话任务") : I18n.t("发送消息")
+                    Accessible.name: !backend.running ? I18n.t("发送消息")
+                        : backend.subagents.activeCount ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
                     Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }
                     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
                     color: !disabled ? Theme.button : Theme.accentBg

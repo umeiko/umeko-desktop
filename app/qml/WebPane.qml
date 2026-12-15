@@ -8,10 +8,9 @@ Rectangle {
     property bool blocked: false
     property bool resizing: false
     property bool passiveResizing: false
-    property bool surfaceReady: false
-    onOpenedChanged: if (!opened) surfaceReady = false
-    property string pageUrl: ""
+    readonly property string pageUrl: browser.current?.location || ""
     property string pageTitle: ""
+    readonly property var backTarget: mode === "web" ? browser.current?.origin : previewConversation
     property string mode: "web"
     readonly property bool subagentInputFocused: !!agentSurface.item && agentSurface.item.inputFocused
     signal sideConfigureProvider()
@@ -36,28 +35,26 @@ Rectangle {
     visible: animatedWidth > 0.5
     color: Theme.surface
     clip: true
-    // Opened by fresh Agent deliveries or an explicit click on a delivered URL card.
     function previewOrigin(conversation) {
         if (mode === "study") return {mode: "study"}
         if (mode === "side" && conversation === backend.sideChat.conversation) return {mode: "side"}
         if (mode === "subagent" && conversation === backend.subagents.conversation) return {mode: "subagent", id: backend.subagents.selected.id}
         return null
     }
-    function submit(url, title, conversation) {
-        if (!backend.webviewAvailable) return
-        previewWidget = ""
-        previewConversation = previewOrigin(conversation)
-        backend.desktopPlugins.closePage()
-        const clean = backend.normalizeWebUrl(url)
-        if (!clean) return
+    function openBrowser() {
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        backend.documentPreview.cancel()
-        pageTitle = title || ""
-        if (mode === "web" && surface.item && pageUrl === clean) surface.item.reload()
-        else { pageUrl = clean; if (surface.item) surface.item.url = clean }
-        mode = "web"
-        opened = true
+        if (mode === "document") backend.documentPreview.cancel()
+        previewWidget = ""; previewConversation = null
+        mode = "web"; opened = true
+    }
+    function submit(url, title, conversation) {
+        const clean = backend.normalizeWebUrl(url)
+        if (!backend.webviewAvailable || !clean) return
+        const origin = previewOrigin(conversation)
+        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
+        openBrowser()
+        browser.submit(clean, title || "", origin)
     }
     function showDocument(item, sourceWidget, conversation) {
         const source = sourceWidget && backend.desktopPlugins.page.id === sourceWidget ? sourceWidget : ""
@@ -66,14 +63,13 @@ Rectangle {
         if (!source) backend.desktopPlugins.closePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        address.focus = false
         documentPath = item.path; pageTitle = item.title || item.name || item.path.split(/[\\/]/).pop()
         mode = "document"; opened = true
         backend.documentPreview.load(documentPath, item.kind || "file")
     }
     function returnFromDocument() {
         const source = previewWidget
-        const agent = previewConversation
+        const agent = backTarget
         previewConversation = null
         if (agent?.mode === "side") backend.sideChat.open()
         else if (agent?.mode === "subagent" && agent.id) backend.subagents.open(agent.id)
@@ -81,14 +77,21 @@ Rectangle {
         else if (source && backend.desktopPlugins.page.id === source) { backend.documentPreview.cancel(); mode = "plugin"; previewWidget = "" }
         else dismiss()
     }
-    function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
-    function showPlugin() { previewWidget = ""; previewConversation = null; if (mode === "subagent") backend.subagents.closeView(); if (mode === "side") backend.sideChat.closeView(); address.focus = false; backend.documentPreview.cancel(); mode = "plugin"; opened = true }
+    function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
+    function showPlugin() {
+        if (backend.desktopPlugins.page.id === "web-browser" && backend.desktopPlugins.page.builtin) {
+            openBrowser()
+            if (!browser.current) browser.addTab()
+            else browser.focusAddress()
+            return
+        }
+        previewWidget = ""; previewConversation = null; if (mode === "subagent") backend.subagents.closeView(); if (mode === "side") backend.sideChat.closeView(); backend.documentPreview.cancel(); mode = "plugin"; opened = true
+    }
     function showStudyBuddy() {
         if (opened && mode === "study") return
         backend.desktopPlugins.closePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        address.focus = false
         backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "study"; opened = true
@@ -96,17 +99,11 @@ Rectangle {
     // Side questions replace any other pane content; a subagent keeps running
     // and can be opened again from its usual entry.
     function focusSideInput() { if (mode === "side" && opened && sideSurface.item) sideSurface.item.focusInput() }
-    function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
-    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); address.focus = false; backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
+    function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
+    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
     function snapWidth() { motion.snap() }
     function snapWidthTo(targetWidth) { motion.snapTo(Qt.rect(0, 0, Math.max(0, targetWidth) + 1, 1)) }
     function startWidthMotion() { motion.moving = true }
-    function navigate() {
-        const url = backend.normalizeWebUrl(address.text)
-        if (!opened || !url) { address.text = pageUrl; return }
-        pageUrl = url
-        if (surface.item) surface.item.url = url
-    }
     PidMotion { id: motion; objectName: "webPaneMotion"; targetRect: Qt.rect(0, 0, pane.opened ? pane.preferredWidth + 1 : 1, 1) }
     Rectangle { width: 1; height: parent.height; color: Theme.line }
     Item {
@@ -114,23 +111,20 @@ Rectangle {
         visible: pane.mode !== "subagent" && pane.mode !== "side" && pane.mode !== "study"
         width: parent.width; height: Theme.control(pane.mode === "plugin" ? 35 : 44)
         WidgetIcon {objectName:"webPaneWidgetIcon";visible:pane.mode==="plugin";plugin:backend.desktopPlugins.page;x:16;anchors.verticalCenter:parent.verticalCenter;width:Theme.icon(15);height:width}
-        ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || !!pane.previewConversation;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.previewConversation ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
-        Glyph {visible:pane.mode!=="plugin";x:previewBack.visible?Theme.control(88):16;anchors.verticalCenter:parent.verticalCenter;name:pane.mode==="web"?"globe":backend.documentPreview.state.kind==="code"?"code":"file";width:Theme.icon(15);height:width}
-        Text { objectName:"webPaneTitle";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - Theme.control(28) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "web" && surface.item && surface.item.title ? surface.item.title : pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
+        ActionButton { id: previewBack; objectName:"backDocumentPreviewButton";visible:pane.mode==="document" || !!pane.backTarget;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t(pane.backTarget ? "返回" : pane.previewWidget ? "返回 Widget" : "收起预览");onClicked:pane.returnFromDocument() }
+        Glyph {visible:pane.mode==="document";x:previewBack.visible?Theme.control(88):16;anchors.verticalCenter:parent.verticalCenter;name:backend.documentPreview.state.kind==="code"?"code":"file";width:Theme.icon(15);height:width}
+        Text { objectName:"webPaneTitle"; visible: pane.mode !== "web";font.family: Theme.fontFamily; x: previewBack.visible?Theme.control(112):16+Theme.icon(15)+9; width: Math.max(0, parent.width - x - Theme.control(28) - 20); anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: pane.mode === "plugin" ? I18n.widgetText(backend.desktopPlugins.page, backend.desktopPlugins.page.title || "") : pane.pageTitle || pane.pageUrl; elide: Text.ElideRight; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
         ActionButton { objectName: "closeWebPaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: width; quiet: true; glyph: "x"; hint: I18n.t("关闭预览"); onClicked: pane.dismiss() }
     }
-    Row {
-        id: toolbar
-        x: 9; y: heading.height; spacing: 3; height: pane.mode === "web" ? Theme.control(42) : 0; visible: pane.mode === "web"
-        WebNavigation { browser: surface.item }
-        TextField { font.family: Theme.fontFamily;
-            id: address; objectName: "webAddress"
-            width: Math.max(80, pane.width - toolbar.x * 2 - Theme.control(96)); height: Theme.control(30)
-            text: pane.pageUrl; selectByMouse: true; font.pixelSize: Theme.font(11, visible); color: Theme.ink; leftPadding: 11; rightPadding: 11
-            background: Rectangle { radius: 15; color: Theme.bg; border.color: address.activeFocus ? Theme.accent : Theme.line }
-            onActiveFocusChanged: if (activeFocus) Qt.callLater(function() { if (address.activeFocus) address.selectAll() })
-            onAccepted: { pane.navigate(); focus = false }
-        }
+    WebBrowser {
+        id: browser
+        anchors.fill: parent
+        visible: pane.mode === "web"
+        opened: pane.opened && pane.mode === "web"
+        live: pane.live && pane.mode === "web"
+        headerHeight: heading.height
+        leftInset: previewBack.visible ? previewBack.x + previewBack.width + 4 : 9
+        onCloseRequested: pane.dismiss()
     }
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32
@@ -170,42 +164,7 @@ Rectangle {
             ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.desktopPlugins.openPreviewFile(pane.documentPath) }
         }
     }
-    Rectangle { x: 1; y: toolbar.y + toolbar.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible }
-    Rectangle { x: 1; y: toolbar.y + toolbar.height; height: 2; color: Theme.accent; width: surface.item ? (parent.width - 1) * surface.item.loadProgress / 100 : 0; visible: !!surface.item && surface.item.loading }
-    // WebView2 must be initialized in a visible, settled native window.
-    // Retain the page through later resizes and temporary overlay blocking.
-    Timer {
-        interval: 0
-        running: pane.opened && pane.mode === "web" && !pane.moving && !pane.blocked && !pane.surfaceReady
-        onTriggered: pane.surfaceReady = true
-    }
-    Loader {
-        id: surface; objectName: "webSurfaceLoader"
-        anchors.left: parent.left; anchors.leftMargin: 6; anchors.right: parent.right; anchors.rightMargin: 12
-        anchors.top: toolbar.bottom; anchors.topMargin: 1; anchors.bottom: parent.bottom; anchors.bottomMargin: 12
-        active: backend.webviewAvailable && pane.opened && pane.mode === "web" && pane.surfaceReady
-        visible: !pane.moving && !pane.blocked && (!item || !item.errorMessage)
-        source: active ? "WebSurface.qml" : ""
-        onLoaded: item.url = pane.pageUrl
-    }
-    Item {
-        objectName: "webLoadError"
-        anchors.fill: surface
-        visible: pane.opened && pane.mode === "web" && !pane.moving && !pane.blocked
-                 && (surface.status === Loader.Error || !!surface.item && !!surface.item.errorMessage)
-        Column {
-            anchors.centerIn: parent; width: Math.max(0, Math.min(parent.width - 48, 420)); spacing: 16
-            Text { font.family: Theme.fontFamily; width: parent.width; text: I18n.t("网页加载失败"); color: Theme.ink; font.pixelSize: Theme.font(15, visible); wrapMode: Text.Wrap }
-            Text { font.family: Theme.fontFamily; width: parent.width; text: surface.item ? surface.item.errorMessage : I18n.t("网页组件加载失败，请重新安装最新版本。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.WrapAnywhere }
-            ActionButton {
-                objectName: "retryWebLoadButton"; text: I18n.t("重试"); glyph: "refresh-cw"
-                onClicked: {
-                    if (surface.item) { surface.item.errorMessage = ""; surface.item.reload() }
-                    else { pane.surfaceReady = false }
-                }
-            }
-        }
-    }
+    Rectangle { x: 1; y: heading.height; width: parent.width - 1; height: 1; color: Theme.line; visible: heading.visible && pane.mode !== "web" }
     Loader {
         id: documentSurface; objectName: "documentSurfaceLoader"
         x: 1; y: fileToolbar.y + fileToolbar.height + 1
@@ -213,10 +172,6 @@ Rectangle {
         active: pane.opened && pane.mode === "document"; visible: !pane.blocked
         source: active ? "DocumentSurface.qml" : ""
         onLoaded: item.browserAllowed = Qt.binding(function() { return pane.live })
-    }
-    Connections {
-        target: surface.item
-        function onUrlChanged() { pane.pageUrl = String(surface.item.url); if (!address.activeFocus) address.text = pane.pageUrl }
     }
     Loader {
         id: pluginSurface; objectName: "desktopPluginSurfaceLoader"
@@ -226,7 +181,7 @@ Rectangle {
         source: active ? "DesktopPluginSurface.qml" : ""
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "plugin" })
     }
-    Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin") { pane.opened = false } } }
+    Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "web") pane.opened = false } }
     Loader {
         id: studySurface
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
