@@ -418,12 +418,15 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
         const result=await agent.streamFunction(...args);
         return {result:async()=>{
           const value=await result.result();
-          validSummary(value);
+          // Pi classifies assistant errors for retry before inspecting the
+          // completed text. Throwing here would bypass its retry lifecycle.
+          if (value.stopReason!=="error" && value.stopReason!=="aborted") validSummary(value);
           return value;
         }};
       };
       const serialized = input=>api.compact(input,request.model,request.apiKey,request.headers,focus||undefined,signal,
-        request.thinkingLevel,stream,request.env,session.settingsManager.getRetrySettings?.());
+        request.thinkingLevel,stream,request.env,session.settingsManager.getRetrySettings?.(),
+        session._summarizationRetryCallbacks?.({source:"compaction",reason}));
       try { return await serialized(prep); }
       catch (error) {
         signal.throwIfAborted();
@@ -529,7 +532,9 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
       return details;
     },
     usage(usage) {
-      if (!usage || (usage.tokens!=null && (!restoreCost || lastUsage))) return usage;
+      // Preserve Pi's unknown state after compaction unless we added material
+      // outside its projection. A later provider count already includes it.
+      if (!usage || !restoreCost || (usage.tokens!=null && lastUsage)) return usage;
       const window=session.model?.contextWindow;
       const messages=manager.buildSessionProjection().messages;
       const tokens=api.estimateMessagesTokens(messages)+restoreCost;
