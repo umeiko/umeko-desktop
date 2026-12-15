@@ -4,6 +4,7 @@ import QtQuick.Controls
 TextArea {
     id: input
     property bool pasteClipboardAttachments: false
+    property var pasteFiles: pasteClipboardAttachments ? () => backend.pasteAttachments() : null
     signal submitted()
 
     ContextMenu.menu: FloatingMenu {
@@ -11,7 +12,7 @@ TextArea {
         property bool hasClipboardAttachments: false
         onAboutToShow: {
             input.persistentSelection = true
-            hasClipboardAttachments = input.pasteClipboardAttachments && backend.hasClipboardAttachments()
+            hasClipboardAttachments = !!input.pasteFiles && backend.hasClipboardAttachments()
         }
         onClosed: input.persistentSelection = false
 
@@ -32,7 +33,7 @@ TextArea {
             text: I18n.t("粘贴")
             enabled: !input.readOnly && (input.canPaste || menu.hasClipboardAttachments)
             onTriggered: {
-                if (!input.pasteClipboardAttachments || !backend.pasteAttachments())
+                if (!input.pasteFiles || !input.pasteFiles())
                     input.paste()
             }
         }

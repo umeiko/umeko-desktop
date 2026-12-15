@@ -132,7 +132,7 @@ Item {
                     backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
-                    if (event.matches(StandardKey.Paste) && backend.pasteAttachments()) event.accepted = true
+                    if (event.matches(StandardKey.Paste) && prompt.pasteFiles()) event.accepted = true
                     else if (inputMethodComposing) return
                     else if (root.slashVisible) {
                         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {

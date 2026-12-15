@@ -76,6 +76,14 @@ Rectangle {
         ChatInput {
             id: input
             objectName: root.inputObjectName
+            pasteFiles: () => {
+                const paste = backend.pastePaneAttachments()
+                if (paste.urls.length) root.filesRequested(paste.urls)
+                return paste.handled
+            }
+            Keys.onPressed: event => {
+                if (event.matches(StandardKey.Paste) && input.pasteFiles()) event.accepted = true
+            }
             font.family: Theme.fontFamily
             font.pixelSize: Theme.font(12, visible)
             color: Theme.ink

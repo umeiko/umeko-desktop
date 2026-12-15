@@ -28,7 +28,7 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
-import { createWidgetMessages, createLoopReview, scheduledWakeView } from "./widget-messages.mjs";
+import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
@@ -776,8 +776,8 @@ async function bindSession(session) {
       if (event.message.role === "user")
         emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
       else if (event.message.role === "custom") {
-        const wake = scheduledWakeView(event.message);
-        if (wake) emit({type:"scheduled_wake", row:wake});
+        const row = widgetMessageView(event.message);
+        if (row) emit({type:row.scheduledWake ? "scheduled_wake" : "widget_message", row});
       }
     }
     // Keep the retry indicator visible as "Reconnecting..." while the retry
@@ -1403,7 +1403,7 @@ async function state() {
   const compactions = new Map();
   const candidates = branch.flatMap(e => {
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
-    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && scheduledWakeView(e))) return [e];
+    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && widgetMessageView(e))) return [e];
     if (e.type !== "custom" || e.customType !== "umeko-compaction" || ![1, 2].includes(e.data?.version)) return [];
     if (e.data.version === 1) return [e];
     if (compactions.has(e.data.eventId)) {
@@ -1421,7 +1421,7 @@ async function state() {
     if (e.customType === AUTO_VISION_ENTRY) return automaticVisionView(e);
     if (e.customType === backgroundResultType) return backgroundResultView(e);
     if (e.type === "custom_message")
-      return {...scheduledWakeView(e), entryId:e.id, timestamp:e.timestamp};
+      return {...widgetMessageView(e), entryId:e.id, timestamp:e.timestamp};
     if (e.type === "custom") return { role: "assistant", text: e.data.version === 1 ? compactionText(e.data) : "", customType: e.customType,
       compaction: e.data, entryId: e.id, timestamp: e.timestamp };
     const message = e.message;
