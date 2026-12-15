@@ -26,12 +26,34 @@ FocusScope {
         address.forceActiveFocus()
         address.selectAll()
     }
+    // A disappearing WebView2 child can take native focus with it. Give the
+    // new address field focus immediately and check once after the handoff.
+    Timer {
+        id: blankTabFocus
+        interval: 80
+        property Item targetTab
+        onTriggered: {
+            if (!browser.opened || !targetTab || browser.current !== targetTab || targetTab.location
+                    || address.activeFocus || !address.focus) return
+            backend.activateChatWindow()
+            address.forceActiveFocus()
+        }
+    }
     function select(tab) {
         if (!tab || tab === current) return
+        blankTabFocus.stop()
         address.focus = false
         current = tab
         address.text = tab.draft !== null ? tab.draft : tab.location
-        if (!tab.location) Qt.callLater(function() { if (current === tab) focusAddress() })
+        if (!tab.location) Qt.callLater(function() {
+            if (current !== tab || tab.location || !opened) return
+            if (Qt.platform.os === "windows") {
+                backend.activateChatWindow()
+                blankTabFocus.targetTab = tab
+                blankTabFocus.restart()
+            }
+            browser.focusAddress()
+        })
     }
     function addTab(url = "", title = "", origin = null) {
         if (!opened || count >= tabLimit) {
@@ -95,6 +117,7 @@ FocusScope {
     }
     onOpenedChanged: {
         if (opened) return
+        blankTabFocus.stop()
         address.focus = false
         address.text = ""
         current = null

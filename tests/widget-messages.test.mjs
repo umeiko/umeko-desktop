@@ -89,3 +89,18 @@ test('disconnected review hooks have a bounded wait and shutdown releases pendin
   review.extension({on:(name,handler)=>handlers[name]=handler});
   await handlers.agent_start();const end=handlers.agent_end({messages:[]});review.clear();await end;
 });
+
+test('ordinary sessions see a named agent bubble without exposing the Widget envelope', () => {
+  const data = {requestId:'task-id',source:'agent:a',target:'session:s',status:'queued',task:'Write a poem',sender:'Kimi'};
+  const project = (values, widgetId='global-agents') => widgetMessageView({
+    customType:'umeko-widget-update', timestamp:8, details:{widgetId,data:{...data,...values}},
+    content:'Private metadata\nIncoming message from Legacy. Read data.task.\nStructured data:'
+  });
+  assert.deepEqual(project({}), {role:'user',text:'Write a poem',origin:{kind:'agent',id:'agent:a',name:'Kimi'},timestamp:8});
+  assert.equal(project({sender:undefined}).origin.name, 'Legacy');
+  assert.equal(project({source:'session:s',target:'agent:a',status:'completed',result:'Done'}).text,'Done');
+  assert.equal(project({sender:undefined,senderName:'Older'}).origin.name, 'Older');
+  assert.equal(project({requestId:undefined}),null);
+  assert.equal(project({groupChat:true}),null);
+  assert.equal(project({},'unrelated'),null);
+});

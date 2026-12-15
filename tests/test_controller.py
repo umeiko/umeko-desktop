@@ -46,6 +46,12 @@ class KernelUpdateTests(unittest.TestCase):
         bundles = patch("app.provider_plugins.BundledProviders.sync", return_value=[])
         bundles.start()
         self.addCleanup(bundles.stop)
+        # First sends should never create a workspace on the developer's own drives.
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        roots = patch("app.platform_support._conversation_workspace_roots", return_value=[Path(root.name)])
+        roots.start()
+        self.addCleanup(roots.stop)
 
     def test_delete_session_removes_only_recent_image_sidecar(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"UMEKO_DATA_DIR": temp}):
@@ -418,6 +424,8 @@ class KernelUpdateTests(unittest.TestCase):
                     command.assert_not_called()
                 self.assertEqual(controller._view.messages, [])
                 self.assertIn('检查点', controller._last_send_error)
+                self.assertEqual(controller._view.workspace, '')
+                self.assertFalse(controller.store.data['projects'])
             finally:
                 controller.close()
 
