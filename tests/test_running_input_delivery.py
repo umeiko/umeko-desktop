@@ -132,6 +132,22 @@ ApplicationWindow {
             self.assertTrue(c.steer('priority under ' + mode))
             self.assertEqual(self.sent()[-1]['type'], 'steer')
 
+    def test_idle_prompt_carries_the_delivery_a_report_run_should_use(self):
+        c = self.controller
+        self.record.phase = 'idle'
+        command = Mock(return_value=True)
+        expected = {'afterTools': 'afterTools', 'sendNow': 'sendNow', 'afterTask': None}
+        with patch.object(c, '_command_pi', command):
+            for mode, delivery in expected.items():
+                self.choose(mode)
+                command.reset_mock()
+                self.assertTrue(c._send('enter under ' + mode))
+                self.assertEqual(command.call_args.kwargs.get('runningDelivery'), delivery)
+                command.reset_mock()
+                self.assertTrue(c._send('ctrl+s under ' + mode, steering=True))
+                self.assertEqual(command.call_args.kwargs.get('runningDelivery'), 'sendNow')
+        self.record.phase = 'running'
+
     def test_send_during_stop_keeps_only_send_now_as_priority(self):
         c = self.controller
         for mode, priority in (('afterTools', False), ('sendNow', True), ('afterTask', False)):

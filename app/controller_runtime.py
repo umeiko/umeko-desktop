@@ -553,7 +553,7 @@ class PiControllerMixin:
         tracking = {"trackTask": True} if record.task_attempt else {}
         if terminal_record is not None and text.startswith("/"):
             tracking["literalSlash"] = True
-        delivery = getattr(self, "runningInputDelivery", "afterTask")
+        delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
             # A background report run can start before the desktop sees it;
             # the bridge then delivers this prompt the way Enter would.

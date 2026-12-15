@@ -145,6 +145,15 @@ test("a prompt that crossed agent_run follows the running-input setting", { time
   assert.ok(run.parents.at(-1).some(text => text.includes("steer during report")));
 });
 
+test("a send-now prompt that crossed agent_run interrupts the report run", { timeout: 90000 }, async t => {
+  const run = await reportRun(t);
+  run.send({ type: "prompt", text: "send now during report", runningDelivery: "sendNow" });
+  const done = await run.until((e, index) => index > run.start && e.type === "done", "done after send-now");
+  assert.deepEqual(run.events.slice(run.finished).filter(e => e.type === "error"), []);
+  assert.ok(run.parents.at(-1).some(text => text.includes("send now during report")));
+  assert.equal(done.action, "agent-run", "The report run ended without releasing its stream");
+});
+
 test("Stop ends a background subagent report run and the next prompt starts normally", { timeout: 90000 }, async t => {
   const run = await reportRun(t);
   run.send({ type: "abort" });

@@ -490,7 +490,7 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),images:items.flatMap(item=>item.images || [])}),
-  beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
+  beforeInterrupt:()=>{clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear();}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
