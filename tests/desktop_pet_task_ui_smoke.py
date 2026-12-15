@@ -108,6 +108,20 @@ try:
         speak.assert_not_called()
         pet.assistantSpeech.emit('')
 
+    assert pet.ui('selectAppearance', {'id': 'kurocat'})['ok']
+    animation = window.findChild(QObject, 'desktopPetAnimation')
+    wait(lambda: animation.property('ready') and '/kurocat/' in animation.property('source').toString(),
+         'KuroCat sprite did not load')
+    for gesture, y_fraction in [('head', .30), ('nose', .36)]:
+        width = pointer.width()
+        image_height = width * 352 / 336
+        point = pointer.mapToScene(QPointF(width * .47, pointer.height() - image_height * (1 - y_fraction))).toPoint()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+        wait(lambda: animation.property('ready') and animation.property('source').toString().endswith('/' + gesture + '.webp'),
+             'KuroCat gesture did not play: ' + gesture)
+        wait(lambda: not window.property('kuroGesture'), 'KuroCat gesture did not finish')
+        assert animation.property('source').toString() == pet.state['source']
+
     composer = window.findChild(QObject, 'desktopPetTaskComposer')
     field = composer.findChild(QObject, 'desktopPetTaskInput')
     send = composer.findChild(QObject, 'desktopPetTaskSend')

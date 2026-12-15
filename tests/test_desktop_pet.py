@@ -142,6 +142,16 @@ class PetTests(unittest.TestCase):
         self.assertEqual(self.pet._packs['whale-girl']['directory'], pack)
         self.manager.close();second=DesktopPlugins(self.host);self.addCleanup(second.close)
         self.assertEqual(second.pet.config['appearance'],'whale-girl')
+    def test_kurocat_is_opt_in_and_persists_across_restart(self):
+        self.assertEqual(self.pet.config['appearance'], 'yanami')
+        self.pet.configure({'appearance': 'kurocat'})
+        self.manager.close()
+        second = DesktopPlugins(self.host)
+        self.addCleanup(second.close)
+        self.assertEqual(second.pet.config['appearance'], 'kurocat')
+        second.pet.configure({'appearance': 'yanami'})
+        self.assertEqual(second.pet.state['appearance'], 'yanami')
+
     def test_doubao_has_seven_animated_states_and_protected_persistent_selection(self):
         from PySide6.QtGui import QImageReader
         folder = self.host.root/'umeko-plugins/desktop-pet/assets/doubao'

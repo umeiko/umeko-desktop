@@ -27,7 +27,13 @@ Window {
     readonly property real tilt: 0
     readonly property var reminderCard: pet.reminderCard || []
     property string reminderKeys: ""
-    readonly property url spriteSource: state.source
+    // Short gestures overlay the active task pose without changing the agent state.
+    property string kuroGesture: ""
+    readonly property url spriteSource: kuroGesture && state.appearance === "kurocat"
+        ? String(state.source).replace(/[^/]+$/, kuroGesture + ".webp") : state.source
+    property string appearanceId: state.appearance
+    onAppearanceIdChanged: kuroGesture = ""
+
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
@@ -161,6 +167,7 @@ Window {
     onVisibleChanged: {
         if (visible) { if (!placed) place(false); else constrain(); Qt.callLater(updateInputMask) }
         else {
+            kuroGesture = ""
             if (speech) clearCaption()
             if (taskComposer) taskComposer.close()
         }
@@ -385,13 +392,15 @@ Window {
                         property int previousFrame: -1
                         onSourceChanged: previousFrame = -1
                         onCurrentFrameChanged: {
-                            if (previousFrame > currentFrame && root.visible && !root.config.paused)
-                                idleCycleCompletion.restart()
+                            if (previousFrame > currentFrame && root.visible && !root.config.paused) {
+                                if (root.kuroGesture) root.kuroGesture = ""
+                                else idleCycleCompletion.restart()
+                            }
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready;source:root.spriteSource;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
                 }
-                Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
+                Component {id:still;Image {source:root.spriteSource;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }
         }
     }
@@ -417,7 +426,18 @@ Window {
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
             if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
-            else root.pet.interact("tap")
+            else {
+                if (root.appearanceId === "kurocat" && !root.config.paused) {
+                    const imageHeight = width * 352 / 336
+                    const x = mouse.x / width
+                    const y = (mouse.y - height + imageHeight) / imageHeight
+                    if (x >= 0.35 && x <= 0.59 && y >= 0.24 && y <= 0.42) {
+                        root.kuroGesture = y < 0.34 ? "head" : "nose"
+                        return
+                    }
+                }
+                root.pet.interact("tap")
+            }
         }
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()

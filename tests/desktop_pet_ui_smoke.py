@@ -382,6 +382,14 @@ try:
     assert animation.property('frameCount')==107
     window.grabWindow().save(str(out/'tiara-idle-rare.png'))
     pet._rare_idle=False;pet.changed.emit()
+    assert pet.ui('selectAppearance', {'id': 'kurocat'})['ok']
+    for state in ('idle', 'thinking', 'working', 'waiting', 'done', 'error'):
+        pet.motion.state = state
+        pet.changed.emit()
+        wait(lambda: animation.property('ready') and animation.property('source').toString().endswith('/kurocat/' + state + '.webp'),
+             'KuroCat state did not decode: ' + state)
+        assert animation.property('frameCount') > 1
+        assert window.grabWindow().save(str(out / ('kurocat-' + state + '.png')))
     pet.ui('selectAppearance',{'id':'doubao'})
     for state in ('idle','thinking','working','waiting','done','error'):
         pet.motion.state=state;pet.changed.emit()

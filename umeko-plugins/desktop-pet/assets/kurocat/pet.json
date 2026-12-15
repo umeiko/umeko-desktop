@@ -1,0 +1,58 @@
+{
+  "format": "umeko-pet",
+  "version": 1,
+  "id": "kurocat",
+  "name": "KuroCat",
+  "states": {
+    "idle": "idle.webp",
+    "thinking": "thinking.webp",
+    "working": "working.webp",
+    "waiting": "waiting.webp",
+    "done": "done.webp",
+    "error": "error.webp"
+  },
+  "images": {
+    "idle.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    },
+    "thinking.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    },
+    "working.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    },
+    "waiting.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    },
+    "done.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    },
+    "error.webp": {
+      "animated": true,
+      "width": 336,
+      "height": 352,
+      "frames": 40,
+      "contentTop": 0.22
+    }
+  }
+}
