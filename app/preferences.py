@@ -270,18 +270,33 @@ class PreferencesMixin:
         from .desktop_preferences import normalize
         from .webview import configuration
         old = self.store.data['desktop']
+        patch = dict(patch)
+        policy = patch.pop('agent', {}).get('compaction')
+        agent = self.store.data.get('agent', {})
+        previous = agent.get('compaction')
         try:
             value = normalize({**old, **patch})
             if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
                 from .git_for_windows import find_git_bash
                 if not find_git_bash(value['gitBashPath']):
                     raise ValueError('找不到 Git for Windows 的 bash.exe。请将 Git Bash 加入 PATH，或填写 bash.exe 的完整路径。')
-            if value == old: return True
+            if policy is not None:
+                from .compaction_policy import DEFAULTS
+                agent['compaction'] = {**DEFAULTS, **(previous or {}), **policy}
+            if value == old and previous == agent.get('compaction'): return True
             self.store.data['desktop'] = value
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
             self.store.data['desktop'] = old
+            if previous is None:
+                agent.pop('compaction', None)
+            else:
+                agent['compaction'] = previous
             self.toast.emit(str(error)); return False
+        if policy is not None and (pool := getattr(self, '_pool', None)):
+            for record in tuple(pool.records.values()):
+                if record.process:
+                    pool.write(record, {'type':'compaction_settings', 'settings':agent['compaction']})
         if any(value[key] != old[key] for key in ('autoOpenSubmissions', 'webDisplay')):
             self.documentPreview.refreshWebPolicy()
             pool = getattr(self, '_pool', None)

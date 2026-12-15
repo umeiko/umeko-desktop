@@ -306,6 +306,7 @@ class PiControllerMixin:
         sandbox = getattr(self, 'windowsSandbox', None)
         from .generation import generation_config
         from .remote_environments import network_config
+        from .compaction_policy import routes
         action = payload["type"]
         payload.update(gateway=f"http://127.0.0.1:{self.private_server.port}/", token=self.private_token,
             workspace=record.workspace, defaultCwd=str(default_cwd),
@@ -317,7 +318,7 @@ class PiControllerMixin:
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
             boundWidgetTools=self._desktop_plugins.widget_tools.runtime_tools(record),
-            legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
+            legacyHistory=record.history if not record.file else [], models=routes(self.gateway.models(include_hidden=True), self.store.data.get("providers", [])), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
             windowsSandbox=sandbox.policy() if sandbox is not None else {"enabled": False},

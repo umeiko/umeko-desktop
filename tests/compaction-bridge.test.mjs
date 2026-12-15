@@ -165,3 +165,20 @@ for(const failure of ["cancel","error"]){
     assert.equal(events.find(e=>e.type==="state").messages.find(m=>m.compaction?.eventId===result.eventId).compaction.state,"failure");
   });
 }
+
+test("desktop public hook replays the exact healed OpenAI prefix and output limit", async t=>{
+  const f=await fixture(t);
+  Object.assign(f.init.models[0],{providerApi:"openai",wireApi:"openai",prefixCacheMode:"automatic"});
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"latest ".repeat(80)});
+  const prior=f.calls.at(-1);
+  const output=await f.command({type:"compact",customInstructions:"KEEP_HANDOFF"});
+  lifecycle(output,"manual","success");
+  const summary=f.calls.at(-1);
+  assert.ok(summary.tools?.length, "expected cached summary with tools");
+  assert.deepEqual(summary.messages.slice(0,-1),prior.messages);
+  assert.deepEqual(summary.tools,prior.tools);
+  assert.equal(summary.max_tokens,prior.max_tokens);
+  assert.match(JSON.stringify(summary.messages.at(-1)),/KEEP_HANDOFF/);
+});

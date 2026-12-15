@@ -1500,6 +1500,8 @@ Item {
                                             lines.push(I18n.t("压缩前：") + detail.before + " tokens");
                                         if (typeof detail.after === "number")
                                             lines.push(I18n.t("压缩后：") + detail.after + " tokens");
+                                        for (const note of (detail.desktopNotes || []))
+                                            lines.push(I18n.t("TODO-TEXT:compaction-" + note));
                                         if (detail.summary)
                                             lines.push("\n" + I18n.t("压缩摘要") + "\n" + detail.summary);
                                         if (detail.error)
