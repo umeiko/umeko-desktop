@@ -38,6 +38,30 @@ class TranscriptIndexTests(unittest.TestCase):
             result.append(row)
         return result
 
+    def test_incoming_widget_questions_survive_both_history_readers(self):
+        def update(identifier, parent, widget, **data):
+            return {'id': identifier, 'type': 'custom_message', 'customType': 'umeko-widget-update',
+                    'parentId': parent, 'content': 'hidden transport instructions',
+                    'details': {'widgetId': widget, 'data': data}}
+        self.write([
+            self.message('user', None, 'user', '原始问题'),
+            update('a', 'user', 'session-group', groupChat=True, text='群里的问题', sender='测试',
+                   files=[{'name':'参考.txt','path':'private'}]),
+            update('b', 'a', 'global-agents', source='agent:one', target='session:two',
+                   bridgeRequestId='x', status='queued', task='检查文档'),
+            update('c', 'b', 'session-message', source='other', sender='同事', text='报告进度'),
+            update('d', 'c', 'sample', text='不展示', groupChat=True),
+            update('e', 'd', 'global-agents', source='session:two', target='agent:one',
+                   requestId='y', status='completed', task='校对', result='已校对', sender='校对助手'),
+        ])
+        snapshot = self.repo.open(self.file)
+        for rows in (self.rows(snapshot), preview(self.file)[0]):
+            self.assertEqual([r['text'] for r in rows], ['原始问题','群里的问题\n参考.txt','检查文档','报告进度','已校对'])
+            self.assertEqual([r['origin']['kind'] for r in rows[1:]], ['group','agent','session','agent'])
+            self.assertEqual(rows[-2]['origin']['name'], '同事')
+            self.assertEqual(rows[-1]['origin'], {'kind':'agent', 'id':'agent:one', 'name':'校对助手'})
+        self.assertEqual([r['text'] for r in snapshot.composer_messages(10, users_only=True)], ['原始问题'])
+
     def test_composer_history_restores_full_user_text_from_the_selected_branch(self):
         from app.message_attachments import attachment_prompt
 
