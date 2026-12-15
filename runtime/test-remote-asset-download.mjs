@@ -8,6 +8,9 @@ import http from "node:http";
 import { ASSET_DOWNLOAD_RETRY_DELAYS_MS, ASSET_STALL_TIMEOUT_MS, DEFAULT_RECONNECT_DELAYS_MS, RemoteConnection, downloadReleaseAsset, remoteExecAsset } from "./remote-transport.mjs";
 import { updateRequest } from "./update-engine.mjs";
 
+// The upload lease (remote-bootstrap-lock.mjs uploadLeaseScript) is granted at once by a fake server.
+const leaseReply = source => source.includes("upload.lease") && source.includes("acquired") ? "acquired" : undefined;
+
 const manifest = JSON.parse(await readFile(new URL("./remote-exec-assets.json", import.meta.url), "utf8"));
 const linuxAsset = manifest.assets["linux-x64"];
 
@@ -137,6 +140,7 @@ test("a failed executor download ends the connection in the error state, not in 
   });
   connection._selectSsh = async () => {};
   connection._ssh = async source => {
+    if (leaseReply(source)) return leaseReply(source);
     assert.ok(!source.includes("cat >"), "nothing is uploaded without an asset");
     return ["x64", "/home/test/.local/share/umeko/remote-exec/rust", "/home/test/.local/share/umeko/remote-exec/rust/codex-exec-server", "false", "false"].join("\n");
   };
@@ -266,7 +270,7 @@ test("an unreachable host ends within the idle limit through the connection's er
     onState: (state, detail) => states.push({ state, ...detail }),
   });
   connection._selectSsh = async () => {};
-  connection._ssh = async () => ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false"].join("\n");
+  connection._ssh = async source => leaseReply(source) ?? ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false"].join("\n");
   const started = Date.now();
   try {
     const error = await connection.ready().then(() => null, failure => failure);
@@ -426,7 +430,7 @@ test("the connection state carries download progress while connecting", async ()
     onState: (state, detail) => states.push({ state, ...detail }),
   });
   connection._selectSsh = async () => {};
-  connection._ssh = async () => ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false"].join("\n");
+  connection._ssh = async source => leaseReply(source) ?? ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false"].join("\n");
   try {
     await connection.ready().then(() => null, failure => failure);
     const downloads = states.filter(row => row.download);
@@ -451,6 +455,7 @@ test("once the asset is ready the state goes back to connecting without download
   });
   connection._selectSsh = async () => {};
   connection._ssh = async (source, options = {}) => {
+    if (leaseReply(source)) return leaseReply(source);
     if (source.includes("uname -m")) return ["x64", "/home/test/r", "/home/test/r/codex-exec-server", "false", "false", "-1"].join("\n");
     // The upload step: by now the picker must no longer show download progress.
     if (options.inputFile) throw Object.assign(new Error("stop here"), { fatal: true });

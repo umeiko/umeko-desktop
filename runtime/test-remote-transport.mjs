@@ -14,6 +14,9 @@ import { RemoteConnection, RemoteRpcError, sshArguments, discoveryScript, listen
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
 import { windowsSessionScript } from "./remote-windows-session.mjs";
 
+// The upload lease (remote-bootstrap-lock.mjs uploadLeaseScript) is granted at once by a fake server.
+const leaseReply = source => source.includes("upload.lease") && source.includes("acquired") ? "acquired" : undefined;
+
 const info = { cwd: "file:///C:/Users/test", userHomeDir: "file:///C:/Users/test", platformOs: "windows", shell: { name: "powershell", path: "powershell.exe" } };
 class FakeSocket extends EventEmitter {
   readyState = 1;
@@ -249,6 +252,7 @@ test("executor bootstrap starts a new upload, then resumes the same staging file
   const staging = [], uploads = [];
   const listener = { port: 41000, token: "x".repeat(48) };
   connection._ssh = async source => {
+    if (leaseReply(source)) return leaseReply(source);
     if (!source.includes("$arch=")) return JSON.stringify(listener);
     staging.push(source.match(/'upload-([a-f0-9]+)'/)?.[1]);
     return JSON.stringify({ arch: "x64", root, binary, present: false, staged: staging.length > 1 });
@@ -546,6 +550,7 @@ async function stagedBootstrap({ stagedSize, remoteDigest, failInstallOnce = fal
   const calls = { uploads: [], digests: 0, installs: 0 };
   let failInstall = failInstallOnce, size = stagedSize;
   connection._ssh = async (source, options = {}) => {
+    if (leaseReply(source)) return leaseReply(source);
     if (source.includes("uname -m") || source.includes("$arch=")) {
       const staged = size >= 0;
       return platform === "windows"
@@ -624,65 +629,95 @@ test("discovery reports the staging file size on Linux and Windows", () => {
   assert.match(windows, /staged=\(\$stagedSize -ge 0\);stagedSize=\$stagedSize/);
 });
 
-test("two connections to a server without the executor upload it once; the other waits and uses it", async () => {
-  // The desktop service and a Pi session each have their own RemoteConnection
-  // (remote-service.mjs, bridge.mjs). block30: two staging files grew at once.
-  const manifest = JSON.parse(await readFile(new URL("./remote-exec-assets.json", import.meta.url), "utf8"));
-  const directory = await mkdtemp(join(tmpdir(), "umeko-upload-once-"));
-  await writeFile(join(directory, manifest.assets["windows-x64"].name), "synthetic payload");
+// A fake Windows server that keeps the executor folder's state for several
+// connections: the bootstrap lock is one at a time (as the native mutex), the
+// upload lease and the installed executor are shared.
+function sharedWindowsServer({ staleSeconds = 90 } = {}) {
   const root = "C:\\Users\\test\\remote";
   const binary = `${root}\\codex-exec-server.exe`;
   const listener = { port: 41000, token: "x".repeat(48) };
-  const server = { present: false, uploads: [], installs: 0 };
+  const server = { present: false, lease: null, uploads: [], installs: 0, refreshes: 0, root, binary, listener };
+  server.ssh = async source => {
+    if (source.includes("$arch=")) return JSON.stringify({ arch: "x64", root, binary, present: server.present, staged: false });
+    const owner = source.match(/ReadAllText\(\$umekoLease\) -(?:ne|eq) '([^']+)'/)?.[1];
+    if (source.includes("WriteLine('acquired')")) {
+      if (server.present) return "present";
+      if (server.lease && server.lease.owner !== owner && Date.now() - server.lease.at < staleSeconds * 1000) return "wait";
+      server.lease = { owner, at: Date.now() };
+      return "acquired";
+    }
+    if (source.includes("Move-Item")) {
+      server.installs++; server.present = true;
+      if (server.lease?.owner === owner) server.lease = null;
+      return "";
+    }
+    if (source.includes("SetLastWriteTimeUtc")) { if (server.lease?.owner === owner) { server.lease.at = Date.now(); server.refreshes++; } return ""; }
+    if (source.includes("Remove-Item -LiteralPath $umekoLease")) { if (server.lease?.owner === owner) server.lease = null; return ""; }
+    return JSON.stringify(listener);
+  };
+  return server;
+}
+
+async function windowsAssets() {
+  const manifest = JSON.parse(await readFile(new URL("./remote-exec-assets.json", import.meta.url), "utf8"));
+  const directory = await mkdtemp(join(tmpdir(), "umeko-upload-once-"));
+  await writeFile(join(directory, manifest.assets["windows-x64"].name), "synthetic payload");
+  return directory;
+}
+
+test("two connections to a fresh server upload the executor once; the other waits and uses it", async () => {
+  // The desktop service and a Pi session each have their own RemoteConnection
+  // (remote-service.mjs, bridge.mjs). block30: two staging files grew at once.
+  const directory = await windowsAssets();
+  const server = sharedWindowsServer();
   let releaseUpload;
   const uploading = new Promise(resolve => { releaseUpload = resolve; });
   const connect = () => {
     const connection = new RemoteConnection({ host: "shared-alias", platform: "windows" },
-      { assetsDir: directory, uploadLockDir: join(directory, "locks") });
-    connection._ssh = async source => {
-      if (source.includes("$arch=")) return JSON.stringify({ arch: "x64", root, binary, present: server.present, staged: false });
-      if (source.includes("Move-Item")) { server.installs++; server.present = true; return ""; }
-      return JSON.stringify(listener);
-    };
+      { assetsDir: directory, uploadLeasePollMs: 10, uploadLeaseRefreshMs: 20 });
+    connection._ssh = server.ssh;
     connection._sftpUpload = async (_local, remote) => { server.uploads.push(remote); await uploading; };
     return connection;
   };
   const first = connect(), second = connect();
   try {
     const both = Promise.all([first._bootstrap(), second._bootstrap()]);
-    // Let both connections reach the upload step before the first finishes.
-    for (let i = 0; i < 50 && server.uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    for (let i = 0; i < 100 && server.uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    // Both have asked for the lease several times by now; one uploads, one waits.
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(server.uploads.length, 1, "only one connection uploads while the other waits");
+    assert.ok(server.refreshes > 0, "the uploader keeps its lease fresh");
     releaseUpload();
-    assert.deepEqual(await both, [listener, listener]);
+    assert.deepEqual(await both, [server.listener, server.listener]);
     assert.equal(server.uploads.length, 1);
     assert.equal(server.installs, 1);
+    assert.equal(server.lease, null, "the install step removes the lease");
   } finally {
     first.close(); second.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
 
-test("an upload lock left by a process that is gone is taken over", async () => {
-  const { acquireUploadLock, uploadLockPath } = await import("./remote-upload-lock.mjs");
-  const directory = await mkdtemp(join(tmpdir(), "umeko-upload-lock-"));
-  const path = uploadLockPath("alias", "/home/test/remote", directory);
+test("a failed upload frees the lease, and a lease that is not refreshed is taken over", async () => {
+  const directory = await windowsAssets();
+  const server = sharedWindowsServer({ staleSeconds: 0.05 });
+  const connection = new RemoteConnection({ host: "shared-alias", platform: "windows" }, { assetsDir: directory, uploadLeasePollMs: 10 });
+  connection._ssh = server.ssh;
+  let fail = true;
+  connection._sftpUpload = async remote => {
+    server.uploads.push(remote);
+    if (fail) { fail = false; throw Object.assign(new Error("Connection reset"), { transport: true }); }
+  };
   try {
-    assert.notEqual(path, uploadLockPath("other-alias", "/home/test/remote", directory));
-    await fs.mkdir(path);
-    const old = new Date(Date.now() - 60_000);
-    await fs.utimes(path, old, old);
-    const lock = await acquireUploadLock(path, { staleMs: 30_000, pollMs: 10 });
-    assert.equal(lock.waited, false);
-    const abort = new AbortController();
-    const waiting = acquireUploadLock(path, { staleMs: 30_000, pollMs: 10, signal: abort.signal });
-    await new Promise(resolve => setTimeout(resolve, 50));
-    abort.abort();
-    await assert.rejects(waiting, { name: "AbortError" });
-    await lock.release();
-    const next = await acquireUploadLock(path, { pollMs: 10 });
-    assert.equal(next.waited, false);
-    await next.release();
-  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+    await assert.rejects(connection._bootstrap(), /Connection reset/);
+    assert.equal(server.lease, null, "a failed upload releases its lease");
+    // A lease left by an uploader that is gone (never refreshed) goes stale.
+    server.lease = { owner: "gone00000000", at: Date.now() };
+    assert.deepEqual(await connection._bootstrap(), server.listener);
+    assert.equal(server.installs, 1);
+    assert.equal(server.uploads.length, 2);
+  } finally {
+    connection.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
