@@ -11,7 +11,9 @@ Flickable {
     property int maxRows: 2
     readonly property real chipHeight: Theme.control(33)
     readonly property real rowGap: 7
-    readonly property real rowsHeight: Math.min(attachmentFlow.implicitHeight, maxRows * chipHeight + (maxRows - 1) * rowGap)
+    // At least one row: the Flow measures its chips only on the next frame, and a row that
+    // starts collapsed makes the composer jump under the pointer.
+    readonly property real rowsHeight: Math.min(Math.max(chipHeight, attachmentFlow.implicitHeight), maxRows * chipHeight + (maxRows - 1) * rowGap)
     readonly property bool overflowing: attachmentFlow.implicitHeight > rowsHeight + 0.5
     implicitHeight: rowsHeight + Theme.control(36) - chipHeight
     contentWidth: width

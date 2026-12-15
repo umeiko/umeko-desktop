@@ -283,6 +283,11 @@ try:
         # Main composer.
         heights = {}
         assert backend.addAttachments(json.dumps(urls[:3]))
+        # Before the next frame lays the chips out, the row already has its one-row height,
+        # so the composer does not jump (and a click aimed at a chip still lands on it).
+        row = find("composerAttachments")
+        assert row is not None and row.property("implicitHeight") >= row.property("chipHeight") + 2, \
+            ("the first attachment row starts collapsed", row and row.property("implicitHeight"))
         heights[3] = check_surface("main", "composerAttachments", "promptInput", None, 3, None)
         single = heights[3][0]
         for count, chunk in ((4, urls[3:4]), (5, urls[4:5]), (8, urls[5:8])):
