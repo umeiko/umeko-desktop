@@ -17,6 +17,7 @@ import WebSocket from "ws";
 import { updateRequest } from "./update-engine.mjs";
 import { selectSshClient, sshDiagnostic } from "./remote-ssh-client.mjs";
 import { withBootstrapLock } from "./remote-bootstrap-lock.mjs";
+import { acquireUploadLock, uploadLockPath } from "./remote-upload-lock.mjs";
 import { networkProbeUrl, networkTestScript, outboundLabels, remoteForwardStatus, remoteOutbound, serverNetwork } from "./remote-network.mjs";
 import { prepareRemoteShellProcess } from "./remote-network-command.mjs";
 import { windowsSessionScript } from "./remote-windows-session.mjs";
@@ -676,33 +677,52 @@ export class RemoteConnection {
     // A connection owns its staging name across retries. Other sessions use
     // different names, so their partial uploads cannot be mistaken for ours.
     const uploadId = sftp ? (this.sftpUploadId ||= randomBytes(6).toString("hex")) : undefined;
-    const infoText = await this._ssh(discoveryScript(this.config.platform, uploadId));
-    let info;
-    if (this.config.platform === "windows") info = JSON.parse(infoText);
-    else {
+    const discover = async () => {
+      const infoText = await this._ssh(discoveryScript(this.config.platform, uploadId));
+      if (this.config.platform === "windows") return JSON.parse(infoText);
       const [arch, root, binary, present, staged, stagedSize] = infoText.split(/\r?\n/);
-      info = { arch, root, binary, present: present === "true", staged: staged === "true",
+      return { arch, root, binary, present: present === "true", staged: staged === "true",
         ...(stagedSize !== undefined && /^-?\d+$/.test(stagedSize) ? { stagedSize: Number(stagedSize) } : {}) };
-    }
-    if (!info.present) {
-      const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
-      let downloading = false;
-      const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
-        onProgress: download => { downloading = true; this._state(this.state, { ...details(), download }); } });
-      // The asset is ready (downloaded or placed by hand): the status goes back
-      // to connecting and preparing while it is uploaded and started.
-      if (downloading) this._state(this.state, details());
-      const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
-      // First deployment can take minutes over a jump host. This is a single
-      // scoped transfer, not a background retry or a server-wide operation.
-      const timeout = 30 * 60_000;
-      if (sftp) {
-        const upload = await this._stagedUpload(asset, temporary, info);
-        if (upload !== "complete") await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
-      } else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
-      const install = this.config.platform === "windows"
-        ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} }`
-        : `set -eu
+    };
+    let info = await discover();
+    // The desktop service and each Pi session connect from their own process.
+    // Only one of them uploads to a server at a time; the others wait, then
+    // find the executor installed (remote-upload-lock.mjs).
+    const lock = info.present ? null : await acquireUploadLock(
+      uploadLockPath(this.config.host, info.root, this.options.uploadLockDir), { signal: this.controller.signal });
+    try {
+      if (lock?.waited) info = await discover();
+      if (!info.present) await this._install(info, uploadId, sftp);
+    } finally { await lock?.release(); }
+    this.sftpUploadId = undefined;
+    const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
+      listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
+    let result;
+    if (this.config.platform === "windows") result = JSON.parse(listener);
+    else { const [port, token] = listener.split(/\r?\n/); result = { port: Number(port), token }; }
+    if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535 || !/^[A-Za-z0-9+/=_-]{32,128}$/.test(result.token)) throw Object.assign(new Error("Invalid private executor listener"), { fatal: true });
+    return result;
+  }
+
+  async _install(info, uploadId, sftp) {
+    const details = () => this.outageStartedAt === undefined ? {} : this._outageDetails();
+    let downloading = false;
+    const asset = await remoteExecAsset(this.config.platform, info.arch, { ...this.options, signal: this.controller.signal,
+      onProgress: download => { downloading = true; this._state(this.state, { ...details(), download }); } });
+    // The asset is ready (downloaded or placed by hand): the status goes back
+    // to connecting and preparing while it is uploaded and started.
+    if (downloading) this._state(this.state, details());
+    const temporary = `${info.root}/upload-${uploadId || randomBytes(6).toString("hex")}`;
+    // First deployment can take minutes over a jump host. This is a single
+    // scoped transfer, not a background retry or a server-wide operation.
+    const timeout = 30 * 60_000;
+    if (sftp) {
+      const upload = await this._stagedUpload(asset, temporary, info);
+      if (upload !== "complete") await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
+    } else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
+    const install = this.config.platform === "windows"
+      ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} }`
+      : `set -eu
 if [ ! -x ${quoteSh(info.binary)} ]; then
   unpack=${quoteSh(temporary + ".unpack")}
   mkdir -p "$unpack"
@@ -714,16 +734,7 @@ if [ ! -x ${quoteSh(info.binary)} ]; then
   mv "$found" ${quoteSh(info.binary)}
 fi
 rm -f ${quoteSh(temporary)}`;
-      await this._ssh(withBootstrapLock(this.config.platform, info.root, install), { timeout: 90_000 });
-    }
-    this.sftpUploadId = undefined;
-    const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
-      listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
-    let result;
-    if (this.config.platform === "windows") result = JSON.parse(listener);
-    else { const [port, token] = listener.split(/\r?\n/); result = { port: Number(port), token }; }
-    if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535 || !/^[A-Za-z0-9+/=_-]{32,128}$/.test(result.token)) throw Object.assign(new Error("Invalid private executor listener"), { fatal: true });
-    return result;
+    await this._ssh(withBootstrapLock(this.config.platform, info.root, install), { timeout: 90_000 });
   }
 
   async _forward(remotePort, route) {
