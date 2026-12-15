@@ -36,6 +36,10 @@ class _Server:
         self.calls.append(params)
         if params.get('op') == 'home':
             return {'ok': True, 'home': self.home}
+        if params.get('op') == 'stat':
+            data = self.files.get(params['path'])
+            return {'ok': True, 'exists': data is not None, 'path': params['path'],
+                    **({'isFile': True, 'size': len(data)} if data is not None else {})}
         if params.get('op') == 'readFile':
             data = self.files.get(params['path'])
             if data is None:
@@ -113,7 +117,7 @@ class ExplicitPathTests(unittest.TestCase):
             local = Path(result['localPath'])
             self.assertEqual(local.read_bytes(), data)
             self.assertFalse(os.access(local, os.W_OK))
-            self.assertEqual([call.get('offset') for call in server.calls], [0, 4096, 8192, 12288])
+            self.assertEqual([call.get('offset') for call in server.calls if call.get('op') == 'readFile'], [0, 4096, 8192, 12288])
             # A newer copy replaces the read-only one.
             server.files['/srv/report.docx'] = b'v2'
             again = executor.download_server_file(LINUX, '/srv/report.docx')
@@ -129,6 +133,7 @@ class ExplicitPathTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertTrue(result['tooLarge'])
         self.assertEqual((result['size'], result['limit']), (100, 50))
+        self.assertNotIn('readFile', [call.get('op') for call in server.calls])
 
     def test_attachments_dir_and_home_cache(self):
         server = _Server({}, home='/home/umeko-dev/')
