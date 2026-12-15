@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import Mock, patch
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -70,6 +71,28 @@ class PetTests(unittest.TestCase):
         self.assertTrue(value['ok'],value)
         self.wait(lambda:self.manager.bridge.calls[value['requestId']]['status']!='running')
         return control.execute({'operation':'widgets.result','arguments':{'requestId':value['requestId']}})['result']
+    def test_only_moving_d3d11_windows_skip_the_frame_wait(self):
+        from PySide6.QtGui import QSurfaceFormat
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+        api = QSGRendererInterface.GraphicsApi
+        windows = (Mock(), Mock())
+        for window in windows:
+            surface = QSurfaceFormat()
+            surface.setSwapInterval(1)
+            surface.setAlphaBufferSize(8)
+            window.requestedFormat.return_value = surface
+        with patch.object(QQuickWindow, 'graphicsApi', return_value=api.Software):
+            self.pet.prepareWindows(*windows)
+        for window in windows:
+            window.setFormat.assert_not_called()
+        with patch.object(QQuickWindow, 'graphicsApi', return_value=api.Direct3D11):
+            self.pet.prepareWindows(*windows)
+        for window in windows:
+            window.setFormat.assert_called_once()
+            updated = window.setFormat.call_args.args[0]
+            self.assertEqual(updated.swapInterval(), 0)
+            self.assertEqual(updated.alphaBufferSize(), 8)
+
     def test_default_visible_and_pinned_no_process_and_application_lifetime(self):
         self.assertTrue(self.manager.enabled('desktop-pet'));self.assertTrue(self.pet.running);self.assertTrue(self.pet.visible)
         self.assertTrue(self.pet.config['alwaysOnTop'])

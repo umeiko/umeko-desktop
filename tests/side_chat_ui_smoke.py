@@ -118,6 +118,15 @@ try:
         wait(lambda: backend.sideChat.state["model"]["alias"] == "side-fixture", "Side model choice was not applied")
         assert backend.config["selectedModel"] == main_model
         wait(lambda: find("sidePromptInput").hasActiveFocus(), "Model picker did not restore side input focus")
+        if app.platformName() == "offscreen":
+            app.clipboard().setText("侧聊" * 1100)
+            QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
+            wait(lambda: backend.sideChat.state["attachments"], "Long paste did not create a side attachment")
+            pasted = Path(backend.sideChat.state["attachments"][0]["path"])
+            assert pasted.read_text(encoding="utf-8") == "侧聊" * 1100
+            assert not backend.attachments and not find("sidePromptInput").property("text")
+            click("removeComposerAttachment")
+            app.clipboard().clear()
         attachment = Path(os.environ["UMEKO_DATA_DIR"]) / "侧聊资料.txt"
         attachment.write_text("The entry point is main.py.", encoding="utf-8")
         drop_side_file(attachment)

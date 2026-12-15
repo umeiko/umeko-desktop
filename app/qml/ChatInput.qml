@@ -4,14 +4,30 @@ import QtQuick.Controls
 TextArea {
     id: input
     property bool pasteClipboardAttachments: false
+    property var pasteFiles: pasteClipboardAttachments ? () => backend.pasteAttachments() : null
     signal submitted()
+
+    // A repeat click need not change focus. Repair an idle, hidden caret without
+    // moving the insertion point or resetting a live IME composition.
+    function refreshCaret() {
+        if (!activeFocus || readOnly || !visible || !enabled || inputMethodComposing || preeditText.length)
+            return
+        if (!cursorVisible && selectionStart === selectionEnd) cursorVisible = true
+        if (Qt.platform.os === "windows")
+            Qt.inputMethod.update(Qt.ImEnabled | Qt.ImCursorRectangle | Qt.ImAnchorRectangle)
+    }
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        gesturePolicy: TapHandler.DragThreshold
+        onTapped: Qt.callLater(input.refreshCaret)
+    }
 
     ContextMenu.menu: FloatingMenu {
         objectName: input.objectName + "ContextMenu"
         property bool hasClipboardAttachments: false
         onAboutToShow: {
             input.persistentSelection = true
-            hasClipboardAttachments = input.pasteClipboardAttachments && backend.hasClipboardAttachments()
+            hasClipboardAttachments = !!input.pasteFiles && backend.hasClipboardAttachments()
         }
         onClosed: input.persistentSelection = false
 
@@ -32,7 +48,7 @@ TextArea {
             text: I18n.t("粘贴")
             enabled: !input.readOnly && (input.canPaste || menu.hasClipboardAttachments)
             onTriggered: {
-                if (!input.pasteClipboardAttachments || !backend.pasteAttachments())
+                if (!input.pasteFiles || !input.pasteFiles())
                     input.paste()
             }
         }

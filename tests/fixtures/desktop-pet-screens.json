@@ -1,0 +1,6 @@
+{
+  "screens": [
+    {"name": "Primary", "x": 0, "y": 0, "width": 1920, "height": 1080, "logicalDpi": 96, "logicalBaseDpi": 96},
+    {"name": "Secondary", "x": -2560, "y": -250, "width": 2560, "height": 1440, "logicalDpi": 144, "logicalBaseDpi": 96}
+  ]
+}

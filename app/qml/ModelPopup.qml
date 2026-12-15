@@ -14,8 +14,8 @@ AnchoredPidPopup {
     signal effortRequested(string effort)
     signal groupRequested()
     readonly property var selection: sideChat ? sideChat.state.model : scopedModel
-    readonly property string selectedProvider: selection ? selection.provider : backend.config.selectedProvider
-    readonly property string selectedModel: selection ? selection.alias : backend.config.selectedModel
+    readonly property string selectedProvider: selection ? selection.provider : backend.modelSelection.provider
+    readonly property string selectedModel: selection ? selection.alias : backend.modelSelection.model
     readonly property bool groupSelected: selection ? !!selection.group : backend.modelGroupSelected === true
     readonly property string currentEffort: selection ? selection.effort : backend.reasoningEffort
     function setEffort(value) {

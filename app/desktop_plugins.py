@@ -18,6 +18,7 @@ class DesktopPlugins(QObject):
     sessionChanged=Signal()
     pageChanged=Signal()
     reviewCardsChanged=Signal()
+    scheduledSessionsChanged=Signal()
     requested=Signal()
     importRequested=Signal()
     dismissed=Signal()
@@ -40,6 +41,7 @@ class DesktopPlugins(QObject):
             if m.get('kind')=='umeko-plugin' and m.get('apiVersion')==1 and m.get('id')==folder.name:self.entries[folder.name]={**m,'builtin':True}
         self._review_loops={};self._review_requests={}
         self._review_cards = {}
+        self._scheduled_sessions = set()
         self._cards_request = ''
         self._cards_refresh = QTimer(self)
         self._cards_refresh.setSingleShot(True)
@@ -130,6 +132,15 @@ class DesktopPlugins(QObject):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})
 
+    @Property('QVariantMap', notify=scheduledSessionsChanged)
+    def scheduledSessions(self):
+        return dict.fromkeys(self._scheduled_sessions, True)
+
+    def _set_scheduled_sessions(self, sessions):
+        if sessions != self._scheduled_sessions:
+            self._scheduled_sessions = sessions
+            self.scheduledSessionsChanged.emit()
+
     @Property('QVariantMap', notify=reviewCardsChanged)
     def reviewCards(self):
         return self._review_cards
@@ -202,6 +213,8 @@ class DesktopPlugins(QObject):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
     def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+    def _native_browser(self, identifier):
+        return identifier == 'web-browser' and self.entries.get(identifier, {}).get('builtin', False)
     def enabled(self,identifier):
         if identifier not in self.entries:return False
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
@@ -305,6 +318,9 @@ class DesktopPlugins(QObject):
     def page(self):
         if not self._page:return {}
         e=self.entries[self._page];worker=self.workers.get(self._page)
+        if self._native_browser(self._page):
+            return {'id': self._page, 'title': e['name'], 'builtin': True,
+                    **self.icon_for(self._page), 'loading': False, 'error': ''}
         return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error,'loading':not worker or not worker['ready']}
     @Property(bool,notify=changed)
     def busy(self):return self._busy
@@ -405,7 +421,9 @@ class DesktopPlugins(QObject):
         was_enabled = self.session_enabled(identifier)
         selected=[k for k in self.entries if not self.application(k) and self.session_enabled(k) and k!=identifier]
         if value:selected.append(identifier)
-        if len(selected)>8:self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
+        # The browser reuses the existing web pane and never starts a plugin worker.
+        if sum(not self._native_browser(k) for k in selected) > 8:
+            self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
         old=copy.deepcopy(self.settings);self.settings.setdefault('sessions',{})[self.storage_key]=selected
         if not self.save():self.settings=old;return
         if not value:
@@ -440,13 +458,17 @@ class DesktopPlugins(QObject):
                 recent[self.recent_key()]=identifier;self.save();self.changed.emit()
             self.b.sideChat.open()
             return True
-        if self._page==identifier and not self._error and identifier in self.workers:return True
+        native_browser = self._native_browser(identifier)
+        if self._page==identifier and not self._error and (native_browser or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
         recent=self.settings.setdefault('recentPages',{})
         if recent.get(self.recent_key())!=identifier:
             recent[self.recent_key()]=identifier;self.save();self.changed.emit()
-        self.start(identifier);self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}});self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
+        if not native_browser:
+            self.start(identifier)
+            self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
+        self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
     @Slot()
     def closePage(self):
         if not self._page:return
@@ -481,6 +503,7 @@ class DesktopPlugins(QObject):
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         def failed(*_):
             if self.workers.get(identifier) is not w:return
+            if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
             self.workers.pop(identifier);self._host_services.stop(identifier);error='插件进程已停止，重新启用可重试'
             if self.application(identifier):self._failed_services.add(identifier)
             if self._page==identifier:self._error=error
@@ -507,6 +530,7 @@ class DesktopPlugins(QObject):
             return
         w['process'].write(self.frame(request))
     def stop(self,identifier):
+        if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
         if identifier == 'change-review':
             self._cards_refresh.stop()
             self._cards_request = ''
@@ -644,6 +668,14 @@ class DesktopPlugins(QObject):
             if 'session.write' in perms:self.bridge.notify(identifier,args)
             return
         if kind=='widget.event':
+            if (identifier == 'scheduled-tasks' and self.entries[identifier].get('builtin')
+                    and args.get('topic') == 'scheduledTasks.sessions'):
+                data = args.get('data')
+                if isinstance(data, dict) and isinstance(data.get('ids'), list) and type(data.get('enabled')) is bool:
+                    ids = {key for key in data['ids'] if isinstance(key, str) and key}
+                    self._set_scheduled_sessions(self._scheduled_sessions | ids if data['enabled']
+                                                 else self._scheduled_sessions - ids)
+                return
             if (identifier == 'change-review' and args.get('topic') == 'review.changed'
                     and isinstance(args.get('data'), dict) and not args['data'].get('active')):
                 # A background turn can evict an old temporary review.
