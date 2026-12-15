@@ -10,6 +10,7 @@ ApplicationWindow {
     objectName: "mainWindow"
     readonly property bool paneResizing: sidebarResizeHandle.resizing || webResizeHandle.resizing
     readonly property var appWindow: window
+    readonly property var scheduledSessions: backend.desktopPlugins.scheduledSessions
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
     property bool wallpaperDialogVisible: false
     readonly property var sharedRequestInspector: requestInspector
@@ -1212,6 +1213,7 @@ ApplicationWindow {
                         TaskStatus {
                             id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                            scheduled: modelData.kind === "session" && window.scheduledSessions[modelData.id] === true
                             compact: true
                             boldIcons: true
                             hideUnreadIcon: !!modelData.cowork
