@@ -118,6 +118,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         surface = find('webSurfaceLoader').property('item')
         state = {
             'warnings': warnings,
+            'windowActive': window.isActive(),
+            'focusItem': window.activeFocusItem().objectName() if window.activeFocusItem() else None,
+            'addressFocus': find('webAddress').hasFocus(),
             'requests': dict(Handler.counts),
             'children': browser_children(window),
             'surface': None if surface is None else {

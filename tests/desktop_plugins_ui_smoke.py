@@ -60,7 +60,7 @@ try:
     assert {row['id'] for row in backend.desktopPlugins.rows} == {
         'file-tree', 'git-viewer', 'desktop-pet', 'terminal', 'global-agents', 'pi-manager',
         'change-review', 'skill-manager', 'widget-market', 'system-prompt',
-        'scheduled-tasks', 'side-chat', 'web-browser',
+        'scheduled-tasks', 'side-chat', 'web-browser', 'im-bot',
     }
     assert backend.desktopPlugins.enabled('scheduled-tasks')
     assert backend.desktopPlugins.enabled('terminal')

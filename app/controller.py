@@ -27,6 +27,7 @@ from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, node_executable, npm_command, project_runtime, verify_runtime
 from .npm_config import npm_environment
 from .storage import Store
+from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
@@ -2506,13 +2507,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                        if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not p.get('remote')), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
-        path = self.store.default_workspace
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-            return str(path.resolve())
-        except OSError:
-            home = Path.home()
-            return str(home.resolve()) if home.is_dir() else ''
+        path = conversation_workspace(self.store.default_workspace)
+        return str(path) if path else ''
 
     @Slot(result=str)
     def projectPickerDefaultPath(self):

@@ -18,7 +18,7 @@ Column {
     }
 
     function entryKey(entry) { return entry.kind + ":" + entry.blockOffset }
-    function expandableStep(entry) { return entry.kind === "thinking" || entry.kind === "tools" }
+    function expandableStep(entry) { return entry.kind === "thinking" || (entry.kind === "tools" && !entry.imReply) }
     function activitySections() {
         const rows = []
         for (let start = 0; start < activity.length;) {

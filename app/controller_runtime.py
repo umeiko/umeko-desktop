@@ -316,7 +316,7 @@ class PiControllerMixin:
             skillsEnabled=self._desktop_plugins.skills_enabled(record),
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
-            boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
+            boundWidgetTools=self._desktop_plugins.widget_tools.runtime_tools(record),
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
@@ -476,14 +476,33 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
+        if (not text and not attachments) or (record.busy and record.phase != "running"):
+            return False
+        # The welcome composer can start the first chat without opening the picker.
+        workspace = record.workspace
+        if (sys.platform in ('win32', 'darwin') and use_composer and not self._cowork.active
+                and not workspace and not record.id and not record.file and not record.busy
+                and not self._sessions and not self.store.data['projects'] and not self.store.data['removedProjects']):
+            workspace = self.defaultWorkspace()
+            if not workspace:
+                self._last_send_error = ("The default workspace is unavailable. Please choose a folder."
+                                         if self.language == 'en' else "默认工作目录不可用，请选择工作目录后重试。")
+                self.toast.emit(self._last_send_error)
+                return False
         locked = getattr(self.desktopPlugins, 'checkpoint_locked', None)
-        if callable(locked) and locked(record.workspace):
+        if callable(locked) and locked(workspace):
             self._last_send_error = "该工作目录正在恢复代码检查点，完成后即可发送消息。"
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
-        if (not text and not attachments) or (record.busy and record.phase != "running"):
-            return False
+        if workspace != record.workspace:
+            # Keep this draft's attachments and model selection when binding its first project.
+            self._project_drafts.pop(record.workspace, None)
+            record.workspace = workspace
+            self._project_drafts[workspace] = record
+            if record.process:
+                record.stale = True
+            self._activate(record)
         if record.busy and getattr(record, 'stop_token', ''):
             if terminal_record is not None or record.prompt_after_stop is not None:
                 return False
