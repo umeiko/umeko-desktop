@@ -116,15 +116,36 @@ def automatic_vision_view(entry):
             'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
 
 
-def scheduled_wake_view(entry):
+def widget_message_view(entry):
+    """Match widgetMessageView in the bridge when replaying Pi JSONL without Node."""
     if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-widget-update':
         return None
     details = entry.get('details')
-    prompt = details.get('scheduledWakePrompt') if isinstance(details, dict) else None
-    if not isinstance(prompt, str) or not prompt.strip():
+    if not isinstance(details, dict):
         return None
-    return {'role': 'user', 'text': prompt, 'scheduledWake': True, 'entryId': entry['id'],
-            'timestamp': entry.get('timestamp')}
+    base = {'role': 'user', 'entryId': entry['id'], 'timestamp': entry.get('timestamp')}
+    prompt = details.get('scheduledWakePrompt')
+    if isinstance(prompt, str) and prompt.strip():
+        return {**base, 'text': prompt, 'scheduledWake': True}
+    widget, data = details.get('widgetId'), details.get('data')
+    if not isinstance(data, dict) or widget not in ('session-group', 'global-agents', 'session-message'):
+        return None
+    group = data.get('groupChat') is True
+    agent_message = widget == 'global-agents' and (data.get('requestId') or data.get('bridgeRequestId'))
+    if not group and widget != 'session-message' and not agent_message:
+        return None
+    reply = not group and data.get('status') in ('running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused')
+    sender = data.get('senderId') or (group and data.get('author')) or data.get('target' if reply else 'source')
+    identifier = sender[:128] if isinstance(sender, str) and sender != 'user' else ''
+    name = data.get('sender')
+    origin = {'kind': 'group' if group else 'agent' if identifier.startswith('agent:') else 'session',
+              'id': identifier, 'name': name[:128] if isinstance(name, str) else ''}
+    body = data.get('text' if group or widget == 'session-message' else 'result' if reply else 'task')
+    parts = [body] if isinstance(body, str) and body else []
+    if group and isinstance(data.get('files'), list):
+        parts.extend(f['name'] for f in data['files'] if isinstance(f, dict) and isinstance(f.get('name'), str) and f['name'])
+    text = '\n'.join(parts)
+    return {**base, 'text': text, 'origin': origin} if text.strip() else None
 
 
 def background_job_view(entry):
@@ -251,7 +272,7 @@ def present(entries, cwd, active_compactions=()):
         and data["subagentId"].startswith("subagent:")
     }
     for entry in valid_entries:
-        wake = scheduled_wake_view(entry)
+        wake = widget_message_view(entry)
         if wake:
             messages.append(wake)
             tree.append({'id': entry['id'], 'role': 'user', 'text': wake['text'][:80]})

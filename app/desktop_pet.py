@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
+from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
@@ -511,6 +512,18 @@ class DesktopPet(QObject):
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()
+
+    @Slot(QWindow, QWindow)
+    def prepareWindows(self, pet, composer):
+        # Resizing a D3D11 swap chain on a DPI switch can block Qt's GUI
+        # thread for a second. Avoid this wait only for the two moving windows.
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+        if QQuickWindow.graphicsApi() != QSGRendererInterface.GraphicsApi.Direct3D11:
+            return
+        for window in (pet, composer):
+            surface = window.requestedFormat()
+            surface.setSwapInterval(0)
+            window.setFormat(surface)
 
     @Slot(result='QVariantMap')
     def cursorPosition(self):

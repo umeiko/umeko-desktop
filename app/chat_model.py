@@ -805,7 +805,7 @@ class ChatModel(QAbstractListModel):
                         previous['compaction'] = dict(details)
                         continue
                     compactions[details.get('eventId')] = current
-            if current.get("role") == "user" and not current.get('scheduledWake'):
+            if current.get("role") == "user" and not current.get('scheduledWake') and not current.get('origin'):
                 current["text"], attachments = split_attachments(current.get("text", ""))
                 if attachments:
                     current["attachments"] = attachments

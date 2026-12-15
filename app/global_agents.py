@@ -86,6 +86,9 @@ class GlobalAgents(QObject):
             row = {key:str(value.get(key,''))[:6000] for key in ('role','text','thinking','name')}
             if value.get('scheduledWake') is True:
                 row.update(scheduledWake=True, text=str(value.get('text', ''))[:8000])
+            elif isinstance(value.get('origin'), dict):
+                row.update(origin={key: str(value['origin'].get(key, ''))[:128] for key in ('kind','name','id')},
+                           text=str(value.get('text', ''))[:8000])
             if value.get('errorMessage'): row['errorMessage'] = str(value['errorMessage'])[:6000]
             for key in ('timestamp','stopReason','entryId'):
                 if key in value: row[key] = value[key] if key=='timestamp' else str(value[key])[:128]
@@ -1045,6 +1048,7 @@ class GlobalAgents(QObject):
         except (ValueError,OSError):sender=''
         order=max([v.get('queueOrder',v['created']) for v in self.outbox.values()]+[v.get('queueOrder',v['created']) for v in self.requests.values()]+[time.time()])+1
         self.outbox[identifier]={'sourceTitle':sender,'queueOrder':order,'id':identifier,'target':target,'requestId':row['id'],'message':message[:8000],'wake':wake,'sent':0,'created':time.time(),'data':{'requestId':row['id'],'source':row['source'],'target':row['target'],'status':row['status'],'task':row['text'],'result':row.get('result','')}}
+        self.outbox[identifier]['data'].update(sender=sender, senderId=row['source'] if target == row['target'] else row['target'])
         if target == row['target'] and row.get('timerRunId'):
             self.outbox[identifier]['data']['timerRunId'] = row['timerRunId']
         if row.get('access'):
@@ -1145,8 +1149,8 @@ class GlobalAgents(QObject):
                     if row[field] in before:row[field]=after;self.changed()
             for item in self.outbox.values():
                 if item['target'] in before:item['target']=after
-                for field in ('source','target'):
-                    if item['data'][field] in before:item['data'][field]=after
+                for field in ('source','target','senderId'):
+                    if item['data'].get(field) in before:item['data'][field]=after
         kind=event.get('type')
         if kind in ('done', 'exit'):
             self.group_chat.active.pop(record.key, None)

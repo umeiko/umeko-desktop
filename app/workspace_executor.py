@@ -28,6 +28,14 @@ MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 _SESSION_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
 
 
+class _Download:
+    """One whole-file download in flight; later requests for the same file wait on ``done``."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result: dict = {}
+
+
 def _safe_file_name(name: str) -> str:
     return ''.join(ch if ch not in '<>:"/\\|?*' else '_' for ch in name)[:120] or 'preview.txt'
 
@@ -68,6 +76,9 @@ class WorkspaceExecutor:
         self._controller = controller
         self._home_cache: dict = {}
         self._home_lock = threading.Lock()
+        # Whole-file downloads in flight: (environment, server path, limit) -> _Download.
+        self._downloads: dict = {}
+        self._downloads_lock = threading.Lock()
         if transcript_lookup and callable(getattr(controller, '_remote_project_for_workspace', None)):
             # Tool rows of remote sessions are presented with server paths
             # (transcripts.tool_view); the desktop's executor answers which
@@ -156,8 +167,13 @@ class WorkspaceExecutor:
         return self._controller.store.directory / 'cache' / 'remote-previews'
 
     def _handed_out(self, path: Path) -> None:
-        """The copy is shown or opened now: keep it, then bring the cache under its cap."""
-        remote_cache.mark_in_use(path)
+        """The copy is shown or opened now: it becomes the most recently used one, then the cache is brought under its cap.
+
+        Viewers that keep showing the copy hold it with ``remote_cache.mark_in_use``
+        and let go with ``remote_cache.release``; a copy nobody holds is cleaned
+        up least recently used first.
+        """
+        remote_cache.touch(path)
         remote_cache.trim(self._cache_root())
 
     def preview_server_file(self, remote: dict, server_path: str, *, max_bytes: int | None = None) -> dict:
@@ -191,13 +207,52 @@ class WorkspaceExecutor:
         """Download a whole server file in chunks into a read-only cache copy.
 
         Never returns a truncated copy: a file larger than ``max_total`` or one
-        that changes size during the transfer is an error.
+        that changes size during the transfer is an error. The size is checked
+        with ``stat`` before any data is read. Only one download per server
+        file runs at a time: a request for a file that is already being
+        downloaded waits for that transfer and gets its result (Go's
+        ``singleflight.Group.Do`` works the same way).
         """
         try:
             target = self._explicit_target(remote, server_path)
         except ValueError as error:
             return {'ok': False, 'error': str(error)}
+        key = (remote['environment'], target, int(max_total))
+        with self._downloads_lock:
+            flight = self._downloads.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._downloads[key] = _Download()
+        if not leader:
+            flight.done.wait()
+            return dict(flight.result)
+        try:
+            flight.result = self._download_server_file(remote, target, max_total)
+        except BaseException as error:
+            flight.result = {'ok': False, 'error': str(error) or type(error).__name__}
+            raise
+        finally:
+            with self._downloads_lock:
+                self._downloads.pop(key, None)
+            flight.done.set()
+        return dict(flight.result)
+
+    def _download_server_file(self, remote: dict, target: str, max_total: int) -> dict:
         env_name, platform = remote['environment'], remote.get('platform', 'linux')
+        info = self._service().call('workspaceOp', {
+            'name': env_name, 'op': 'stat', 'cwd': remote['remotePath'], 'path': target, 'followSymlinks': True,
+        }, timeout=30.0)
+        if not info.get('ok'):
+            return info
+        if info.get('exists') is False:
+            return {'ok': False, 'missing': True, 'error': 'No such file on the server', 'serverPath': target}
+        if info.get('isFile') is False:
+            return {'ok': False, 'error': 'Remote path is not a regular file.', 'serverPath': target}
+        known = info.get('size')
+        if isinstance(known, (int, float)) and known > max_total:
+            # Refuse before any data is transferred.
+            return {'ok': False, 'error': f'File is too large to download ({int(known)} bytes, limit {max_total} bytes)',
+                    'size': int(known), 'limit': max_total, 'tooLarge': True}
         destination = self._cache_path(env_name, target, platform, full_copy=True)
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Each chunk goes straight to this request's own temp file: memory use

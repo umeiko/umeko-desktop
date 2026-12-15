@@ -127,6 +127,25 @@ def check_turn_lifecycle():
     assert dot.property("color").name().lower() in ("#2563eb", "#60a5fa")
     assert not backend.running
 
+    # A clock is independent of the last outcome and of the unread marker.
+    def clocks(enabled):
+        backend.desktopPlugins.host_event('scheduled-tasks', {'event': 'widget.event', 'arguments': {
+            'topic': 'scheduledTasks.sessions', 'data': {'enabled': enabled,
+            'ids': ['ui-background', 'ui-stopped', 'ui-failed']}}})
+        settle()
+    clocks(True)
+    for name, marker in [('ui-background', 'taskStatusDot'), ('ui-stopped', 'taskStatusIcon'),
+                         ('ui-failed', 'taskStatusIcon')]:
+        status = find('sessionStatus_' + name)
+        clock, original = find('taskScheduledClock', status), find(marker, status)
+        assert clock.isVisible() and original.isVisible()
+        assert clock.property('name') == 'scheduled-clock'
+        assert clock.property('color').alpha() == 0  # Glyph preserves the SVG palette at display size.
+        assert clock.width() == clock.height() == find('taskStatusDotSlot', status).width()
+        assert clock.mapToScene(clock.boundingRect().topRight()).x() < original.mapToScene(original.boundingRect().topLeft()).x()
+    clocks(False)
+    assert not find('taskScheduledClock', sidebar).isVisible() and dot.isVisible()
+
     # Recreate the view from history and the real saved metadata, with no Pi launch.
     row = next(row for row in backend._sessions if row["id"] == background.id)
     row["messages"] = copy.deepcopy(background.messages)

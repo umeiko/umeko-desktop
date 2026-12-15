@@ -1,4 +1,5 @@
 """Selected models survive completion and session changes with an offline runtime."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -146,6 +147,166 @@ class ModelSelectionTests(unittest.TestCase):
         self.controller._activate(first)
         self.assert_selected("choice-b")
         self.assert_next_send("choice-b")
+
+    def test_switch_notifies_selection_only_and_saves_last_choice_once(self):
+        """A switch must not re-read the whole configuration or write settings per click."""
+        counts = {"changed": 0, "selection": 0, "saves": 0}
+        self.controller.changed.connect(lambda: counts.__setitem__("changed", counts["changed"] + 1))
+        selection_signal = getattr(self.controller, "modelSelectionChanged", None)
+        if selection_signal is not None:
+            selection_signal.connect(lambda: counts.__setitem__("selection", counts["selection"] + 1))
+        save = self.controller.store.save
+
+        def counted_save():
+            counts["saves"] += 1
+            save()
+        replacement = patch.object(self.controller.store, "save", side_effect=counted_save)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        self.controller._viewport_save.timeout.disconnect()
+        self.controller._viewport_save.timeout.connect(self.controller.store.save)
+        for name in ("choice-b", "choice-c", "choice-b"):
+            self.select(name)
+        self.assertEqual(counts, {"changed": 0, "selection": 3, "saves": 0})
+        self.assert_selected("choice-b")
+        deadline = time.monotonic() + 5
+        while counts["saves"] == 0 and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        self.assertEqual(counts["saves"], 1)
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
+
+    def count_refreshes(self):
+        """Count full refreshes, selection notifications and settings writes."""
+        counts = {"changed": 0, "selection": 0, "saves": 0}
+        self.controller.changed.connect(lambda: counts.__setitem__("changed", counts["changed"] + 1))
+        self.controller.modelSelectionChanged.connect(
+            lambda: counts.__setitem__("selection", counts["selection"] + 1))
+        save = self.controller.store.save
+
+        def counted_save():
+            counts["saves"] += 1
+            save()
+        replacement = patch.object(self.controller.store, "save", side_effect=counted_save)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        self.controller._viewport_save.timeout.disconnect()
+        self.controller._viewport_save.timeout.connect(self.controller.store.save)
+        return counts
+
+    def test_switch_during_reply_commits_at_turn_end_without_full_refresh(self):
+        """The turn end must not move the stall: no full refresh, no extra synchronous write."""
+        counts = self.count_refreshes()
+        record = self.start()
+        self.complete(record)
+        baseline_saves = counts["saves"]
+        self.assertEqual(counts["changed"], 0)
+        record = self.start()
+        self.select("choice-b")
+        counts.update(changed=0, selection=0, saves=0)
+        self.complete(record)
+        self.assertEqual((record.provider, record.model), ("selection-fixture", "choice-b"))
+        self.assertEqual(counts["changed"], 0)
+        self.assertGreaterEqual(counts["selection"], 1)
+        self.assertEqual(counts["saves"], baseline_saves)
+        self.assertTrue(self.controller._viewport_save.isActive())
+        deadline = time.monotonic() + 5
+        while self.controller._viewport_save.isActive() and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-b"))
+        self.assert_next_send("choice-b")
+
+    def test_pending_reasoning_effort_commits_at_turn_end_without_full_refresh(self):
+        """An effort chosen during a reply (terminal `/effort`) applies at the turn end like a model switch."""
+        model = self.controller.store.data["providers"][0]["models"][0]
+        model.update(reasoningLevels=["low", "high"], reasoningLevelsAuto=False)
+        counts = self.count_refreshes()
+        record = self.start()
+        # A saved session id makes the turn end record the effort in sessionMeta.
+        record.id = "effort-fixture"
+        self.complete(record)
+        baseline_saves = counts["saves"]
+        efforts = []
+        self.controller.reasoningChanged.connect(lambda: efforts.append(self.controller.reasoningEffort))
+        record = self.start()
+        self.assertEqual(record.id, "effort-fixture")
+        record.pending_reasoning_effort = "high"
+        counts.update(changed=0, selection=0, saves=0)
+        self.complete(record)
+        self.assertEqual((record.reasoning_effort, record.pending_reasoning_effort), ("high", None))
+        self.assertIn("high", efforts)
+        self.assertEqual(counts["changed"], 0)
+        self.assertEqual(counts["saves"], baseline_saves)
+        self.assertEqual(self.controller.store.data["sessionMeta"]["effort-fixture"]["reasoningEffort"], "high")
+        self.assertTrue(self.controller._viewport_save.isActive())
+        deadline = time.monotonic() + 5
+        while self.controller._viewport_save.isActive() and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.02)
+        self.assertFalse(self.controller._viewport_save.isActive())
+        saved = Store()
+        self.assertEqual(saved.data["sessionMeta"]["effort-fixture"]["reasoningEffort"], "high")
+
+    def test_provider_names_follow_provider_changes(self):
+        """The selector's provider name refreshes when a provider is renamed (`changed` notifies it)."""
+        self.assertEqual(self.controller.providerNames["selection-fixture"], "Selection Fixture")
+        seen = []
+        self.controller.changed.connect(lambda: seen.append(self.controller.providerNames.get("selection-fixture")))
+        for target in ("_restart_pi",):
+            replacement = patch.object(self.controller, target)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        replacement = patch.object(self.controller._reasoning_discovery, "refresh")
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        rows = json.dumps([{"upstream": name, "alias": name} for name in ("choice-a", "choice-b", "choice-c")])
+        self.assertTrue(self.controller.saveProvider("selection-fixture", "Renamed Fixture", "openai",
+                                                     "https://selection.invalid/v1", "unit-test-key", rows))
+        self.assertEqual(seen[-1:], ["Renamed Fixture"])
+        self.assertEqual(self.controller.providerNames["selection-fixture"], "Renamed Fixture")
+
+    def test_quit_right_after_switch_keeps_last_choice(self):
+        """Quitting before the 800 ms write still stores the last selection."""
+        self.select("choice-b")
+        self.select("choice-c")
+        self.assertTrue(self.controller._viewport_save.isActive())
+        self.controller.close()
+        saved = Store()
+        self.assertEqual((saved.data["selectedProvider"], saved.data["selectedModel"]), ("selection-fixture", "choice-c"))
+
+    def attached_terminal_host(self):
+        from app.terminal_host import TerminalHost
+        host = TerminalHost(self.controller)
+        self.addCleanup(host.close)
+        record = self.controller._view
+        record.terminal_clients = 1
+        self.addCleanup(setattr, record, "terminal_clients", 0)
+        host.flush.stop()
+        host.dirty.clear()
+        return host, record
+
+    def test_attached_terminal_sees_idle_switch_with_same_effort(self):
+        host, record = self.attached_terminal_host()
+        effort = record.reasoning_effort
+        self.select("choice-b")
+        self.assertEqual(record.reasoning_effort, effort)
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["model"], "choice-b")
+
+    def test_attached_terminal_sees_switch_during_reply(self):
+        record = self.start()
+        host, attached = self.attached_terminal_host()
+        self.assertIs(attached, record)
+        self.select("choice-b")
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["pendingModel"], "choice-b")
+        host.dirty.clear()
+        self.complete(record)
+        self.assertIn(record.key, host.dirty)
+        self.assertEqual(host._state(record, include_messages=False)["model"], "choice-b")
 
     def test_background_done_preserves_both_session_selections(self):
         self.session_switch(return_before_done=False)

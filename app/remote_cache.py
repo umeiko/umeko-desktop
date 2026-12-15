@@ -11,9 +11,12 @@ system program may hold an older copy open, so:
   ``PermissionError``), the old copy is left as it was (read-only stays
   read-only) and the new one is installed next to it as ``name (2).ext``,
   ``name (3).ext`` ... the way browsers number a download whose name is taken;
-* the folder is kept under :data:`CACHE_LIMIT_BYTES` by deleting the oldest
-  copies first, never a copy handed out in this run, one still being written,
-  or one Windows reports as open.
+* the folder is kept under :data:`CACHE_LIMIT_BYTES` by deleting the least
+  recently used copies first (Firefox's disk cache evicts the same way), never
+  a copy a viewer holds now (:func:`mark_in_use` until :func:`release`), one
+  used or written in the last :data:`RECENT_SECONDS`, or one Windows reports as
+  open. Cleanup and installs take the same lock, so a cleanup never deletes or
+  changes the mode of a copy while it is being replaced.
 """
 from __future__ import annotations
 
@@ -33,9 +36,14 @@ RECENT_SECONDS = 10 * 60
 MAX_NUMBERED = 99
 
 _lock = threading.Lock()
-_in_use: set[str] = set()
-# Installs run one at a time: on Windows a replace over a copy another thread
-# has just made read-only fails, which would look like a locked copy.
+# Viewers holding a copy now: key -> number of holders. Released on close.
+_in_use: dict[str, int] = {}
+# Last time a copy was handed out in this run (key -> time.time()); the cleanup
+# orders by the later of this and the file's mtime (least recently used first).
+_last_used: dict[str, float] = {}
+# Installs and the cleanup run one at a time: on Windows a replace over a copy
+# another thread has just made read-only fails, which would look like a locked
+# copy, and a cleanup must not delete a copy in the middle of a replace.
 _install_lock = threading.Lock()
 
 
@@ -44,14 +52,39 @@ def _key(path) -> str:
 
 
 def mark_in_use(path) -> None:
-    """Protect ``path`` from the cleanup for the rest of this run (shown in a pane or opened by a program)."""
+    """A viewer shows ``path`` now: the cleanup keeps it until :func:`release`."""
+    key = _key(path)
     with _lock:
-        _in_use.add(_key(path))
+        _in_use[key] = _in_use.get(key, 0) + 1
+        _last_used[key] = time.time()
+
+
+def release(path) -> None:
+    """The viewer closed ``path`` (or shows another file): the copy may be cleaned up again."""
+    key = _key(path)
+    with _lock:
+        count = _in_use.get(key, 0) - 1
+        if count > 0:
+            _in_use[key] = count
+        else:
+            _in_use.pop(key, None)
+        _last_used[key] = time.time()
+
+
+def touch(path) -> None:
+    """``path`` was used now (handed out again): it moves to the end of the cleanup order."""
+    with _lock:
+        _last_used[_key(path)] = time.time()
 
 
 def in_use(path) -> bool:
     with _lock:
         return _key(path) in _in_use
+
+
+def _last_use(path, mtime: float) -> float:
+    with _lock:
+        return max(mtime, _last_used.get(_key(path), 0.0))
 
 
 def temp_path(target: Path) -> Path:
@@ -113,9 +146,16 @@ def write_bytes(target: Path, raw: bytes, *, read_only: bool = False) -> Path:
 
 
 def trim(root: Path, limit: int | None = None, *, now: float | None = None) -> list[Path]:
-    """Delete the oldest copies under ``root`` until it holds at most ``limit`` bytes (default :data:`CACHE_LIMIT_BYTES`)."""
-    limit = CACHE_LIMIT_BYTES if limit is None else limit
-    now = time.time() if now is None else now
+    """Delete the least recently used copies under ``root`` until it holds at most ``limit`` bytes.
+
+    ``limit`` defaults to :data:`CACHE_LIMIT_BYTES`. Holds the install lock, so
+    it never runs while :func:`install` replaces a copy.
+    """
+    with _install_lock:
+        return _trim(root, CACHE_LIMIT_BYTES if limit is None else limit, time.time() if now is None else now)
+
+
+def _trim(root: Path, limit: int, now: float) -> list[Path]:
     files = []
     total = 0
     try:
@@ -130,14 +170,14 @@ def trim(root: Path, limit: int | None = None, *, now: float | None = None) -> l
         if not stat.S_ISREG(info.st_mode):
             continue
         total += info.st_size
-        files.append((info.st_mtime, info.st_size, path))
+        files.append((_last_use(path, info.st_mtime), info.st_size, path))
     removed = []
     if total <= limit:
         return removed
-    for mtime, size, path in sorted(files, key=lambda row: row[0]):
+    for used, size, path in sorted(files, key=lambda row: row[0]):
         if total <= limit:
             break
-        if now - mtime < RECENT_SECONDS or in_use(path):
+        if now - used < RECENT_SECONDS or in_use(path):
             continue
         was_read_only = _read_only(path)
         try:
@@ -154,6 +194,8 @@ def trim(root: Path, limit: int | None = None, *, now: float | None = None) -> l
             continue
         total -= size
         removed.append(path)
+        with _lock:
+            _last_used.pop(_key(path), None)
         parent = path.parent
         while parent != Path(root):
             try:
