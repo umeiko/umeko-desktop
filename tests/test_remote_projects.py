@@ -61,6 +61,8 @@ class FakeEnvironments:
 
 class FakeController(QObject):
     toast = Signal(str)
+    toastWithdrawn = Signal(str)
+    viewChanged = Signal()
 
     def __init__(self, executor, active='remote1'):
         super().__init__()
@@ -68,6 +70,8 @@ class FakeController(QObject):
         self.store = SimpleNamespace(data={'activeProject': active})
         self.toasts = []
         self.toast.connect(self.toasts.append)
+        self.withdrawn = []
+        self.toastWithdrawn.connect(self.withdrawn.append)
 
     def _remote_project_for_workspace(self, path):
         return {'environment': 'devbox', 'host': 'devbox.example', 'platform': 'linux', 'remotePath': '/srv/app'}
@@ -210,6 +214,50 @@ class FolderCheckTests(unittest.TestCase):
         gate.set()
         self.assertTrue(wait_until(lambda: not checker._latest))
 
+    def test_switching_to_a_local_project_clears_the_connecting_status_at_once(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connecting'})
+        remote_projects.check_folder(controller, REMOTE)
+        checker = controller._remote_folder_check
+        self.assertEqual(controller.toasts, ['正在连接服务器：devbox.example'])
+        # Controller._activate updates activeProject, then emits viewChanged.
+        controller.store.data['activeProject'] = 'local1'
+        controller.viewChanged.emit()
+        self.assertEqual(controller.withdrawn, ['正在连接服务器：devbox.example'])
+        self.assertFalse(checker._status.isActive())
+        checker._show_status()
+        self.assertEqual(controller.withdrawn, ['正在连接服务器：devbox.example'], 'withdrawn once')
+        self.assertEqual(controller.toasts, ['正在连接服务器：devbox.example'])
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+
+    def test_switching_project_leaves_a_message_that_replaced_the_status(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connecting'})
+        remote_projects.check_folder(controller, REMOTE)
+        checker = controller._remote_folder_check
+        controller.toast.emit('已复制到剪贴板')
+        controller.store.data['activeProject'] = 'local1'
+        controller.viewChanged.emit()
+        self.assertEqual(controller.withdrawn, [])
+        self.assertFalse(checker._status.isActive())
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+
+    def test_opening_another_chat_in_the_same_project_keeps_the_status(self):
+        gate = threading.Event()
+        controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}, gate))
+        controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connecting'})
+        remote_projects.check_folder(controller, REMOTE)
+        checker = controller._remote_folder_check
+        controller.viewChanged.emit()
+        self.assertEqual(controller.withdrawn, [])
+        self.assertTrue(checker._status.isActive())
+        gate.set()
+        self.assertTrue(wait_until(lambda: not checker._latest))
+
     def test_a_connected_server_shows_no_connecting_status(self):
         controller = FakeController(FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}))
         controller._remote_environments = FakeEnvironments({'name': 'devbox', 'state': 'connected'})
@@ -327,6 +375,20 @@ class ControllerRemoteProjectTests(unittest.TestCase):
             self.assertTrue(self.controller.openProject('remote1'))
             self.assertTrue(self.controller.openProject('local1'))
         self.assertEqual(checks, ['remote1'])
+
+    def test_opening_a_local_project_withdraws_the_connecting_status(self):
+        gate = threading.Event()
+        withdrawn, toasts = [], []
+        self.controller.toastWithdrawn.connect(withdrawn.append)
+        self.controller.toast.connect(toasts.append)
+        self.controller._workspace_executor = FakeExecutor({'ok': True, 'exists': True, 'isDirectory': True}, gate)
+        with patch.object(self.controller._remote_environments, 'rows', lambda: [{'name': 'devbox', 'state': 'connecting'}]):
+            self.assertTrue(self.controller.openProject('remote1'))
+            self.assertEqual(toasts, ['正在连接服务器：devbox.example'])
+            self.assertTrue(self.controller.openProject('local1'))
+        self.assertEqual(withdrawn, ['正在连接服务器：devbox.example'])
+        gate.set()
+        self.assertTrue(wait_until(lambda: not self.controller._remote_folder_check._latest))
 
     def test_sidebar_rows_carry_the_remote_fields_the_badge_uses(self):
         rows = {row['id']: row for row in self.controller.projectRows if row['kind'] == 'project'}

@@ -57,7 +57,12 @@ class RemoteFolderCheck(QObject):
         self._closed = False
         self._emitting = False
         self._other_toast_at = None
+        self._shown = ''  # the connecting status, while it is the latest message
         controller.toast.connect(self._saw_toast)
+        # Opening another project clears the connecting status at once instead
+        # of leaving it until toastTimer (4.2 s) ends; viewChanged follows the
+        # activeProject update in Controller._activate.
+        controller.viewChanged.connect(self._view_changed)
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.close)
@@ -78,6 +83,21 @@ class RemoteFolderCheck(QObject):
     def _saw_toast(self, message):
         if not self._emitting:
             self._other_toast_at = time.monotonic()
+            self._shown = ''
+
+    def _view_changed(self):
+        waiting = self._waiting
+        if waiting and self._controller.store.data.get('activeProject') != waiting[0]:
+            self._stop_status()
+            self._withdraw()
+
+    def _withdraw(self):
+        # Only the connecting status is taken back, and only while no other
+        # message has replaced it; Main.qml also clears the toast only when it
+        # still shows this text, so a message such as 已复制到剪贴板 stays.
+        message, self._shown = self._shown, ''
+        if message:
+            self._controller.toastWithdrawn.emit(message)
 
     def start(self, project) -> int:
         if not is_remote_project(project):
@@ -120,9 +140,12 @@ class RemoteFolderCheck(QObject):
     def _show_status(self, first=False):
         waiting = self._waiting
         controller = self._controller
-        if (not waiting or self._latest.get(waiting[0]) != waiting[1]
-                or controller.store.data.get('activeProject') != waiting[0]):
+        if not waiting or self._latest.get(waiting[0]) != waiting[1]:
             self._stop_status()
+            return
+        if controller.store.data.get('activeProject') != waiting[0]:
+            self._stop_status()
+            self._withdraw()
             return
         # The first status answers the user's click on the project; a repeat
         # leaves another message on screen until that message clears.
@@ -136,6 +159,7 @@ class RemoteFolderCheck(QObject):
                 controller.toast.emit(message)
             finally:
                 self._emitting = False
+            self._shown = message
 
     def _stop_status(self):
         self._waiting = None

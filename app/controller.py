@@ -320,6 +320,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     sidebarChanged = Signal()
     layoutChanged = Signal()
     toast = Signal(str)
+    # Takes back a toast that no longer applies; Main.qml clears it only while it still shows that text.
+    toastWithdrawn = Signal(str)
     requestDetailsRequested = Signal(str)
     webRequested = Signal(str, str)
     documentRequested = Signal(str, str, str)

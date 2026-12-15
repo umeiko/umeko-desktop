@@ -542,6 +542,7 @@ ApplicationWindow {
     }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
     Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
+    Connections { target: backend; function onToastWithdrawn(message) { if (window.notification === message) { toastTimer.stop(); window.notification = "" } } }
     RequestDetails { id: requestInspector }
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {
