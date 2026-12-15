@@ -8,6 +8,7 @@ import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
 
 export const SUPER_AGENT = 'super_agent';
+const SELF_ACTIONS = ['self_status', 'create_skill', 'mount', 'unmount', 'compact', 'reload'];
 export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
 export const REMINDER = 'reminder';
@@ -80,29 +81,41 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters, exposure: 'direct',
           execute: async (_id, args, signal) => {
             const result = await this.request('widget_tools.call', {name: tool.name, arguments: args}, signal);
-            return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
+            // A delivered final IM reply is already the user-visible answer.
+            // Pi stops only if every call in this batch requests termination.
+            const terminate = tool.name === 'IM_reply' && result.ok === true && result.status === 'sent' && !args.progress;
+            return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false, terminate};
           },
         });
       }
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
       pi.registerTool({
         name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
         description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
-          (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list.'
+          (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list. self_status lists your available and loaded Skills and tools. create_skill saves and mounts a new plain Skill (name, description, content). mount/unmount take arrays of skills (exact IDs) and/or tools (native names). compact optionally takes instructions. reload refreshes your runtime. These actions apply to yourself only, without targetId. Run changes alone and wait for the runtime result.'
             : ' create optionally takes name, instructions, model, character and a stable requestKey for retries. delete removes the specified agent: targetId only when requested by the user.'),
         parameters: Type.Object({
-          action: Type.String({enum: globalCoordinator ? actions : [...actions, 'create', 'delete']}),
+          action: Type.String({enum: globalCoordinator ? [...actions, ...SELF_ACTIONS] : [...actions, 'create', 'delete']}),
           targetId: optionalText(80), text: optionalText(8000), requestId: optionalText(40), result: optionalText(8000),
           status: Type.Optional(Type.String({enum:['progress', 'completed', 'failed', 'cancelled']})),
           access: Type.Optional(Type.String({enum:['read','write'], description:'Optional Git worktree task mode. Omit for normal chat.'})),
           model: optionalText(200), reasoningEffort: optionalText(64),
-          ...(globalCoordinator ? {} : {name:optionalText(60), instructions:optionalText(8000),
+          ...(globalCoordinator ? {
+            name:optionalText(64), description:optionalText(1024), content:optionalText(65536), instructions:optionalText(2000),
+            skills:Type.Optional(Type.Array(Type.String({maxLength: 169}), {maxItems: 32})),
+            tools:Type.Optional(Type.Array(Type.String({enum:CORE_TOOLS}), {maxItems: CORE_TOOLS.length})),
+          } : {name:optionalText(60), instructions:optionalText(8000),
             character:optionalText(80), requestKey:optionalText(80)}),
         }, {additionalProperties:false}),
         execute: async (_id, args, signal) => {
+          if (globalCoordinator && SELF_ACTIONS.includes(args.action)) {
+            const result = await manageSelf(args, signal);
+            return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false,
+              terminate: result.status === 'queued'};
+          }
           const result = await this.request(SUPER_AGENT, args, signal);
           return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false};
         },
@@ -234,7 +247,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 export function coordinatorToolGate(event, {petAssistant = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
   nativeTools = [], getChannelTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
-  if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn()))) return;
+  if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
   if (petAssistant && event.toolName === SEND_TO_USER) return;
   if (desktopReminders && event.toolName === REMINDER) return;
@@ -242,8 +255,14 @@ export function coordinatorToolGate(event, {petAssistant = false, desktopReminde
   if (petAssistant && event.toolName === UMEKO_TOOL &&
       (['widgets.docs','widgets.call'].includes(event.input?.operation) && event.input?.arguments?.id === 'scheduled-tasks' ||
        event.input?.operation === 'widgets.result')) return;
-  if (event.toolName === SUPER_AGENT && ['list','chat','reply','requests','set_model'].includes(event.input?.action)) return;
+  if (event.toolName === SUPER_AGENT && ['list','chat','reply','requests','set_model', ...SELF_ACTIONS].includes(event.input?.action)) return;
   if (event.toolName !== UMEKO_TOOL || !['help','models.list'].includes(event.input?.operation))
     return { block: true, reason: 'Use super_agent to talk to other agents or ordinary sessions. Only ordinary sessions can create or delete Super Agents.' };
 }
-export function coordinatorExtension(pi, options = {}) { pi.on('tool_call', event => coordinatorToolGate(event, options)); }
+export function coordinatorExtension(pi, options = {}) {
+  pi.on('tool_call', event => coordinatorToolGate(event, options));
+  if (options.getDirectImPrompt) pi.on('before_agent_start', event => {
+    const prompt = options.getDirectImPrompt();
+    if (prompt) return {systemPrompt: event.systemPrompt + prompt};
+  });
+}
