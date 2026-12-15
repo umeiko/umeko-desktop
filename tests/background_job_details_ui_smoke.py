@@ -82,6 +82,7 @@ def run(base):
     try:
         seed = Store()
         seed.default_workspace.mkdir(exist_ok=True)
+        seed.data["workspace"] = str(seed.default_workspace)
         (seed.default_workspace / "build-preview.cjs").write_text(code, encoding="utf-8")
         seed.data["agent"].update(agentDir=os.environ["PI_CODING_AGENT_DIR"], safeMode=True)
         seed.data.update(selectedProvider="local", selectedModel="fixture", providers=[{
