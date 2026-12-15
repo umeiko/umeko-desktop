@@ -7,6 +7,8 @@ with the scroll bar and the mouse wheel, and the text input is never covered. A 
 user dragged up with the scroll bar stays there when the window is resized. A terminal
 chip (main composer only) keeps its folder, hover tip and remove button, alone or among
 wrapped images. A large paste saved as a .txt attachment wraps with images like any other chip.
+With one and two attachment rows, the margin that returns focus to the main input starts below
+the chips, so a click on a chip or its remove button never lands on it.
 """
 import json
 import os
@@ -272,6 +274,32 @@ def check_large_paste(width):
     assert not backend.attachments
 
 
+def check_margin(width):
+    """The main composer's margin area sits below the chips and gives the input focus back."""
+    prompt = find("promptInput")
+    scroll = find("promptScroll")
+    for count, rows in ((3, 1), (5, 2)):
+        assert backend.addAttachments(json.dumps(urls[:count]))
+        wait(lambda: find("composerAttachments") is not None and len(buttons(find("composerAttachments"))) == count
+             and len({round(b.mapToScene(QPointF(0, 0)).y()) for b in buttons(find("composerAttachments"))}) == rows,
+             f"margin {width}: {rows} row(s)")
+        QTest.qWait(50)
+        row = find("composerAttachments")
+        areas = [item for item in row.parentItem().childItems()
+                 if item.metaObject().className().startswith("QQuickMouseArea") and item.property("cursorShape") == Qt.IBeamCursor]
+        assert len(areas) == 1, f"margin {width}: no margin area"
+        top = areas[0].mapToScene(QPointF(0, 0)).y()
+        chips_bottom = max(b.mapToScene(QPointF(0, b.height())).y() for b in buttons(row) if inside(b, row))
+        row_bottom = row.mapToScene(QPointF(0, row.height())).y()
+        assert top >= row_bottom and top >= chips_bottom, (f"margin {width}: the margin overlaps the chips", rows, top, row_bottom, chips_bottom)
+        window.contentItem().forceActiveFocus()
+        wait(lambda: not prompt.property("activeFocus"), f"margin {width}: input lost focus")
+        gap = scroll.mapToScene(QPointF(scroll.width() / 2, -1.5))
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, gap.toPoint())
+        wait(lambda: prompt.property("activeFocus"), f"margin {width}: the margin click did not focus the input")
+        check_removal("margin", "composerAttachments", count)
+
+
 results = []
 try:
     QTest.qWait(300)
@@ -297,6 +325,7 @@ try:
         check_removal("main", "composerAttachments", 8)
         check_terminal(width)
         check_large_paste(width)
+        check_margin(width)
 
         # Side chat.
         backend.desktopPlugins.openPage("side-chat")
