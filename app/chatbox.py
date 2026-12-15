@@ -51,8 +51,12 @@ def media_view(items):
                 row["display"] = (row["host"] or row["environment"]) + ":" + row["serverPath"]
             if item.get("previewNote") and not row["previewNote"]:
                 row["previewNote"] = str(item["previewNote"])[:300]
-            if isinstance(item.get("bytes"), (int, float)) and not row["bytes"]:
-                row["bytes"] = int(item["bytes"])
+            # serverBytes: size of the server file; set when the runtime holds a whole copy here.
+            if isinstance(item.get("serverBytes"), (int, float)):
+                row["serverBytes"] = int(item["serverBytes"])
+            known = item.get("serverBytes", item.get("bytes"))
+            if isinstance(known, (int, float)) and not row["bytes"]:
+                row["bytes"] = int(known)
         out.append(row)
     return out
 

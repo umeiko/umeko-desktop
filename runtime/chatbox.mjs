@@ -58,7 +58,10 @@ async function remoteChatboxItem(remoteFs, input, raw, ctx, signal) {
   const path = info.isFile && !tooLarge ? await remoteFs.download(serverPath, signal) : remoteFs.cachePath(serverPath);
   const title = input.title?.trim() || name;
   return {path, name, kind: info.isDirectory ? "folder" : documentKind(serverPath, input.kind) || (input.kind !== "file" && image ? "image" : input.kind !== "file" && audio ? "audio" : "file"),
-    title, caption: input.caption || "", bytes: size, ...(Number.isFinite(info.modifiedAtMs) ? {modified: info.modifiedAtMs} : {}),
+    // serverBytes marks a whole copy held here: the desktop shows it as is (with
+    // the other delivered images) instead of reading the server file again.
+    title, caption: input.caption || "", bytes: size, ...(info.isFile && !tooLarge ? {serverBytes: size} : {}),
+    ...(Number.isFinite(info.modifiedAtMs) ? {modified: info.modifiedAtMs} : {}),
     ...remoteFs.sourceFields(serverPath),
     ...(tooLarge ? {previewNote: `文件超过 ${REMOTE_PREVIEW_DOWNLOAD_LIMIT / 1024 / 1024} MiB，聊天中不生成预览，打开时从服务器下载`} : {})};
 }

@@ -123,6 +123,32 @@ class ToolViewTests(unittest.TestCase):
         self.assertEqual(tools[0]['path'], '/home/umeko-dev/app/README.md')
         self.assertEqual(tools[0]['display'], 'dev-host:/home/umeko-dev/app/README.md')
 
+    def test_index_written_by_schema_11_is_rebuilt_with_server_paths(self):
+        # Upstream f0b2ef02 already moved the index to schema 11 without these
+        # fields; an index stamped 11 must be rebuilt so old remote chats show
+        # server paths after the update.
+        import json
+        from app.transcript_index import TranscriptRepository, connect
+        session = Path(self.tmp.name) / 'old.jsonl'
+        session.write_text('\n'.join([
+            json.dumps({'type': 'session', 'id': 'old', 'cwd': self.mirror}),
+            '{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"look"}}',
+            '{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"read","arguments":{"path":"README.md"}}]}}',
+        ]) + '\n', encoding='utf-8')
+        repo = TranscriptRepository(Path(self.tmp.name) / 'index')
+        transcripts.set_remote_lookup(None)  # the version before: rows without server fields
+        old = repo.open(session)
+        old_text = json.dumps([old.row(i) for i in range(old.count)], ensure_ascii=False)
+        self.assertNotIn('/home/umeko-dev/app/README.md', old_text)
+        with connect(old.database) as db:
+            db.execute("UPDATE meta SET value='11' WHERE key='schema'")
+        transcripts.set_remote_lookup(lambda cwd: {**LINUX, 'home': '/home/umeko-dev'} if cwd == self.mirror else None)
+        self.assertFalse(TranscriptRepository(Path(self.tmp.name) / 'index').current(session))
+        rebuilt = TranscriptRepository(Path(self.tmp.name) / 'index').open(session)
+        text = json.dumps([rebuilt.row(i) for i in range(rebuilt.count)], ensure_ascii=False)
+        self.assertIn('"serverPath": "/home/umeko-dev/app/README.md"', text)
+        self.assertIn('dev-host:/home/umeko-dev/app/README.md', text)
+
     def test_media_view_keeps_source_fields(self):
         cache = Path(self.tmp.name) / 'cache' / 'logo.png'
         cache.parent.mkdir(parents=True)
@@ -301,6 +327,58 @@ class RemoteChatFilesTests(unittest.TestCase):
         self.files.reveal(self.tool_item('/home/umeko-dev/app/src/main.py'))
         self.assertEqual(self.reveals, ['/home/umeko-dev/app/src/main.py'])
         self.assertFalse(self.files.attach({'kind': 'file', 'path': 'C:\\local.txt'}))
+
+
+    def delivered(self, name, data, server_bytes=True):
+        """A delivered item as chatbox.mjs writes it: the cache copy plus the server identity."""
+        server = '/home/umeko-dev/app/docs/' + name
+        copy = self.controller.store.directory / 'cache' / 'remote-previews' / '0123456789abcdef' / name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(data)
+        item = {'path': str(copy), 'kind': 'markdown', 'title': name, 'bytes': len(data), 'source': 'remote',
+                'environment': 'dev-linux', 'host': 'dev-host', 'platform': 'linux', 'serverPath': server,
+                'display': 'dev-host:' + server}
+        if server_bytes:
+            item['serverBytes'] = len(data)
+        return copy, item
+
+    def test_delivered_copy_is_registered_with_server_identity(self):
+        from app import remote_previews
+        copy, item = self.delivered('设计 说明.md', b'# doc')
+        self.assertTrue(self.files.remember_copy(item))
+        info = remote_previews.lookup(copy)
+        self.assertEqual((info['display'], info['serverPath'], info['truncated']),
+                         ('dev-host:/home/umeko-dev/app/docs/设计 说明.md', '/home/umeko-dev/app/docs/设计 说明.md', False))
+        self.assertEqual(info['remote']['environment'], 'dev-linux')
+        # Only copies inside the preview cache, never a local file that only claims to be remote.
+        outside = Path(self.tmp.name) / 'elsewhere.md'
+        outside.write_bytes(b'x')
+        self.assertFalse(self.files.remember_copy({**item, 'path': str(outside)}))
+        self.assertIsNone(remote_previews.lookup(outside))
+        self.assertFalse(self.files.remember_copy({**item, 'source': 'local'}))
+
+    def test_use_copy_needs_server_bytes_and_an_existing_copy(self):
+        copy, item = self.delivered('a.md', b'# a')
+        self.assertTrue(self.files.useCopy(item))
+        _, old_row = self.delivered('b.md', b'# b', server_bytes=False)  # written before serverBytes existed
+        self.assertFalse(self.files.useCopy(old_row))
+        copy.unlink()  # cleaned up from the cache since
+        self.assertFalse(self.files.useCopy(item))
+        self.assertEqual(self.server.calls, [])
+
+    def test_use_copy_keeps_a_cut_preview_entry(self):
+        from app import remote_previews
+        copy, item = self.delivered('big.md', b'# start')
+        remote_previews.remember(copy, LINUX, item['serverPath'], display=item['display'], truncated=True, size=10_000_000)
+        self.assertTrue(self.files.useCopy({**item, 'serverBytes': 10_000_000}))
+        self.assertTrue(remote_previews.lookup(copy)['truncated'])
+
+    def test_media_rows_keep_server_bytes(self):
+        copy, item = self.delivered('pic.png', b'png bytes')
+        row = media_view([{**item, 'kind': 'image'}])[0]
+        self.assertEqual(row['serverBytes'], len(b'png bytes'))
+        _, legacy = self.delivered('old.png', b'png', server_bytes=False)
+        self.assertNotIn('serverBytes', media_view([{**legacy, 'kind': 'image'}])[0])
 
 
 if __name__ == '__main__':

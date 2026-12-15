@@ -397,7 +397,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
                 const cached = await remoteFs.writeCache(target, item.data);
                 items.push({path: cached, name: basename(cached), title: basename(cached), caption: "",
                   kind: kind === "image" ? "image" : kind === "speech" && isInlineAudio(target) ? "audio" : "file", bytes: item.data.length,
-                  ...remoteFs.sourceFields(target)});
+                  serverBytes: item.data.length, ...remoteFs.sourceFields(target)});
               }
               signal?.throwIfAborted();
               const delivery = deliverChatboxItems(pi, id, items, {paths, provider: result.provider, model: result.model,

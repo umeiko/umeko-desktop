@@ -481,10 +481,11 @@ ApplicationWindow {
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
-        // path can name a different file on this PC. A copy already read from
-        // the server (serverBytes set: remote_chat_files opened rows, preview
-        // copies from remote_previews.chatbox_fields) is shown as is.
-        if (backend.remoteFiles && item.serverBytes === undefined && backend.remoteFiles.describe(item).serverPath) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
+        // path can name a different file on this PC. A whole copy already here
+        // (serverBytes set by the runtime on delivered items, by remote_chat_files
+        // on fetched rows) is shown as is, with its siblings; otherwise the
+        // server file is fetched.
+        if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath && !backend.remoteFiles.useCopy(item)) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])

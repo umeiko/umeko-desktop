@@ -763,6 +763,35 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
+    @Slot(str,result='QVariantMap')
+    def remotePreview(self,path):
+        """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        return {key:info[key] for key in ('display','serverPath','truncated','size','shown')} if info else {}
+    @Slot(str)
+    def openPreviewFile(self,path):
+        """Open the full file behind a preview: a remote copy downloads the whole server file first."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        if info:
+            from . import remote_paths
+            item={**remote_paths.source_fields(info['remote'],info['serverPath']),'display':info['display'],'kind':'file'}
+            self.b._remote_chat_files().open(item,'external')
+        else:self.b.openChatboxPath(path,False)
+    @Slot(str,str)
+    def holdPreviewCopy(self,owner,path):
+        """``owner`` (a viewer) shows ``path`` now, ``''`` once it closed: a remote copy it shows is kept out of the cache cleanup."""
+        from . import remote_cache
+        held=self.__dict__.setdefault('_held_copies',{})
+        previous=held.pop(owner,'')
+        if previous:remote_cache.release(previous)
+        if not path:return
+        root=(Path(self.b.store.directory)/'cache'/'remote-previews').resolve()
+        try:local=Path(path).resolve()
+        except (OSError,ValueError):return
+        if local.is_relative_to(root):
+            remote_cache.mark_in_use(local);held[owner]=str(local)
     @Slot(str,result=bool)
     def revealServerPath(self,path):
         """Open the file-tree page and select ``path`` there.

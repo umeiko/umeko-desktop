@@ -21,7 +21,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from . import remote_paths
+from . import remote_paths, remote_previews
 from .chatbox import AUDIO_SUFFIXES, media_view
 from .document_preview import document_kind
 from .remote_requests import RemoteRequests
@@ -108,6 +108,42 @@ class RemoteChatFiles(QObject):
         info['name'] = remote_paths.base_name(info['serverPath'])
         return info
 
+    def _cache_root(self) -> Path:
+        return Path(self.c.store.directory) / 'cache' / 'remote-previews'
+
+    def remember_copy(self, item, *, replace: bool = True) -> bool:
+        """Register the local copy behind a delivered server file in ``remote_previews``.
+
+        ``submit_to_chatbox`` and the generation tools download or write the
+        copy in the runtime (``chatbox.mjs``, ``generation.mjs``), so the
+        executor never recorded it. Once registered, the preview pane shows
+        ``host:server path`` and "open the full file" fetches the server file,
+        the same as for copies the executor reads. Only an existing file in the
+        preview cache is accepted. ``replace=False`` keeps an entry the
+        executor already recorded for this copy (it knows whether it is cut).
+        """
+        item = dict(item or {})
+        path = item.get('path')
+        if item.get('source') != 'remote' or not isinstance(path, str) or not path:
+            return False
+        info = self.describe_item(item)
+        if not info:
+            return False
+        try:
+            local = Path(path).resolve()
+            if not local.is_relative_to(self._cache_root().resolve()) or not local.is_file():
+                return False
+            size = item.get('serverBytes')
+            size = int(size) if isinstance(size, (int, float)) else local.stat().st_size
+        except (OSError, ValueError):
+            return False
+        known = remote_previews.lookup(local)
+        if not replace and known and known.get('serverPath') == info['serverPath']:
+            return True
+        remote_previews.remember(local, self._remote_of(info), info['serverPath'], display=info['display'],
+                                 truncated=False, size=size)
+        return True
+
     # ----- QML API -----------------------------------------------------------
     @Property(bool, notify=loadingChanged)
     def loading(self):
@@ -116,6 +152,20 @@ class RemoteChatFiles(QObject):
     @Slot('QVariantMap', result='QVariantMap')
     def describe(self, item):
         return self.describe_item(dict(item or {}))
+
+    @Slot('QVariantMap', result=bool)
+    def useCopy(self, item):
+        """True when the whole server file is already copied here and can be shown as is.
+
+        The runtime sets ``serverBytes`` on delivered items whose copy it holds,
+        and :meth:`open` on rows it fetched. The copy is registered so the
+        preview pane shows the server path. Items without ``serverBytes`` or
+        whose copy was cleaned up are fetched again with :meth:`open`.
+        """
+        item = dict(item or {})
+        if not isinstance(item.get('serverBytes'), (int, float)):
+            return False
+        return self.remember_copy(item, replace=False)
 
     @Slot('QVariantMap', str, result=str)
     def open(self, item, mode):

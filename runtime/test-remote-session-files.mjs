@@ -119,7 +119,7 @@ test("submit_to_chatbox shows a server file named by a relative path and by a se
   assert.equal(logo.path, expectedCache(f.dataDir, "/home/u/proj/assets/logo.png", "linux"));
   assert.equal(await readFile(logo.path, "utf8"), "server logo");
   assert.deepEqual({ ...logo, path: undefined }, {
-    path: undefined, name: "logo.png", kind: "image", title: "logo.png", caption: "", bytes: 11, modified: 1700000000000,
+    path: undefined, name: "logo.png", kind: "image", title: "logo.png", caption: "", bytes: 11, serverBytes: 11, modified: 1700000000000,
     source: "remote", environment: "lab", host: "devbox", platform: "linux",
     serverPath: "/home/u/proj/assets/logo.png", display: "devbox:/home/u/proj/assets/logo.png",
   });
@@ -166,6 +166,9 @@ test("submit_to_chatbox: server folders, missing files and files above 64 MiB", 
   assert.equal(folder.path, expectedCache(f.dataDir, "/home/u/proj/src", "linux"));
   assert.equal(big.kind, "file");
   assert.equal(big.bytes, 64 * 1024 * 1024 + 1);
+  // No whole copy here: the desktop fetches it from the server when opened.
+  assert.equal(big.serverBytes, undefined);
+  assert.equal(folder.serverBytes, undefined);
   assert.match(big.previewNote, /64 MiB/);
   await assert.rejects(stat(big.path), { code: "ENOENT" });
   assert.ok(!f.calls.some(([action]) => action === "download"), "neither the folder nor the large file is downloaded");
@@ -246,6 +249,8 @@ test("image_gen in a remote session writes to the server with unique names and s
   assert.equal(items[0].serverPath, "/home/u/proj/plum-2.png");
   assert.equal(items[0].source, "remote");
   assert.equal(items[0].kind, "image");
+  // The whole generated file is cached: the desktop shows it without reading the server again.
+  assert.equal(items[0].serverBytes, Buffer.byteLength("generated image"));
   assert.deepEqual(await readdir(f.mirror), [], "nothing is written into the local mirror");
   assert.ok(Number.isInteger(summary.seed), "the seed is reported like in a local session");
 
