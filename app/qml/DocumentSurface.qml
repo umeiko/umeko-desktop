@@ -91,6 +91,20 @@ Item {
             width: scroll.width
             height: Math.max(scroll.height, contentHeight + topPadding + bottomPadding)
             readOnly: true; selectByMouse: true; persistentSelection: true
+            ContextMenu.menu: TextEditMenu {
+                field: editor
+                ContextAction {
+                    objectName: "attachDocumentSelection"
+                    text: I18n.t("附加到聊天")
+                    enabled: editor.selectionStart !== editor.selectionEnd && !backend.selectionAttachmentBusy
+                             && !backend.historyOnly && !root.Window.window?.groupPageOpen
+                    onTriggered: {
+                        const win = root.Window.window
+                        if (backend.attachPreviewSelection(editor.selectedText) && win?.focusChatInput)
+                            Qt.callLater(win.focusChatInput)
+                    }
+                }
+            }
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
             color: Theme.ink; selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText

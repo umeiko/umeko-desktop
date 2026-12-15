@@ -1109,7 +1109,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._attach_selection(read, current)
 
     @Slot(str, result=bool)
-    def attachWebSelection(self, text):
+    def attachPreviewSelection(self, text):
         if not text.strip() or len(text) > 262144 or self.historyOnly or (self._cowork.active and not self._view.cowork):
             return False
         return self._attach_selection(lambda: text)

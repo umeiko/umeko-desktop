@@ -1,5 +1,5 @@
 """Local artifact preview needs no WebEngine: render, bounded fallback, close and session isolation."""
-import os,sys,tempfile
+import os,sys,tempfile,time
 from unittest.mock import patch
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
@@ -39,7 +39,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-document-ui-') as temporary:
                 and not pane.property('moving') and any(i.property('length') for i in find_all('documentBlockText_')))
     def wait(check):
         for _ in range(400):
-            QTest.qWait(25)
+            # Give the Python reader a turn even when Qt has no UI events to dispatch.
+            QTest.qWait(20)
+            time.sleep(.005)
             if check():return
         raise AssertionError('Timeout: '+str(warnings))
     def click(name):

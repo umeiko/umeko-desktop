@@ -11,6 +11,10 @@ Widget 扩展 Umeko 的桌面界面和当前会话，例如文件管理器、版
 
 ## 开发与使用
 
+### 网页浏览器
+
+内置会话 Widget `web-browser` 使用侧栏的内置网页预览。通过 `widgets.open` 传入 `id: "web-browser"` 打开浏览器，或用 `submit_to_chatbox` 提交 HTTP(S) 网址。启用自动预览时，不同网页分别打开为标签页，重复地址会定位到已有标签，再次打开当前地址会刷新。用户可以在地址栏导航，点 ＋ 新建，点标签上的 × 关闭。每个面板最多打开 16 个标签，关闭面板或切换会话时释放。网页打开方式和自动预览开关见 [设置](settings.md)。
+
 ### 官方桌面小宠物
 
 `desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面小宠物”调整显示或导入形象。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持透明 WebP / GIF / PNG 或 `umeko-pet` ZIP，独立于聊天角色配置。

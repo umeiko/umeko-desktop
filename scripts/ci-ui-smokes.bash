@@ -191,6 +191,7 @@ smokes=(
   tests/subagent_queue_ui_smoke.py
   tests/sidebar_highlight_ui_smoke.py
   tests/clipboard_paste_ui_smoke.py
+  tests/browser_menus_ui_smoke.py
   tests/desktop_pet_drag_ui_smoke.py
   tests/provider_error_ui_smoke.py
   tests/task_state_ui_smoke.py
