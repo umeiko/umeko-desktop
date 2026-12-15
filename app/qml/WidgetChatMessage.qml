@@ -50,6 +50,7 @@ Column {
                 id: userBody
                 width: parent.width; visible: root.user; text: root.user ? root.message.text || "" : ""
                 scheduledWake: !!root.message.scheduledWake
+                origin: root.message.origin || null
                 attachments: root.message.attachments || []; messageIndex: root.messageIndex
             }
             MessageBody {

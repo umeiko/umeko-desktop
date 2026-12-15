@@ -298,6 +298,7 @@ class SessionGroup(QObject):
                 continue
             message = item['message']
             data = {'source': 'user' if message['author'] == 'user' else 'agent', 'groupChat': True,
+                    'sender': message.get('authorName', ''),
                     'author': message['author'], 'text': message['text'], 'sequence': message['id'],
                     'files': [{'name': file['name'], 'path': file['path']} for file in message['files']],
                     'members': self.runtime_config(record)['sessionGroup']}

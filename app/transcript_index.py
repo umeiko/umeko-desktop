@@ -21,9 +21,9 @@ from pathlib import Path
 
 from .chat_model import ChatModel
 from .message_attachments import split_attachments
-from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, scheduled_wake_view
+from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, widget_message_view
 
-SCHEMA = 10
+SCHEMA = 11
 LARGE_FILE = 256 * 1024
 PAGE_ROWS = 24
 GROUP_MESSAGES = 16
@@ -225,6 +225,8 @@ def estimated_height(row):
         headers = sum(1 for step in activity if step['kind'] != 'text')
     else:
         text, headers = row.get('text', ''), 0
+        if row.get('role') == 'user' and (len(text) > 512 or text.count('\n') >= 8):
+            text, headers = '\n'.join(text[:240].split('\n')[:5]), 1
     return max(80, min(50000, 70 + headers * 24 +
                        max(text.count('\n'), len(text) / 70) * 22))
 
@@ -339,6 +341,8 @@ class Snapshot:
             previous = None
             for row in rows:
                 body = json.loads(zlib.decompress(row['body']))
+                if users_only and body.get('origin'):
+                    continue
                 if users_only and row['logical'] == previous:
                     messages[-1]['text'] += body.get('text', '')
                 else:
@@ -409,7 +413,7 @@ class Snapshot:
                 entry = json.loads(source.read(value['length']))
                 receipt = compaction_view(entry)
                 message = entry.get('message', {})
-                projected = receipt or scheduled_wake_view(entry)
+                projected = receipt or widget_message_view(entry)
                 text = projected['text'] if projected else content_text(message.get('content', ''))
                 if message.get('role') == 'user':
                     text, attachments = split_attachments(text)
@@ -742,7 +746,7 @@ class TranscriptRepository:
                             raw_err = message.get('errorMessage', '')
                             error_message = raw_err if isinstance(raw_err, str) else ('' if raw_err is None else str(raw_err))
                             text = text or ('' if stop_reason == 'aborted' else error_message)
-                            wake = scheduled_wake_view(entry)
+                            wake = widget_message_view(entry)
                             if wake:
                                 role, text = 'user', wake['text']
                             receipt = compaction_view(entry)

@@ -66,6 +66,8 @@ class TerminalHost(QObject):
         controller.jobDone.connect(self._index_updated)
         controller.reasoningChanged.connect(self._visible_changed)
         controller.changed.connect(self._visible_changed)
+        # A model switch notifies only the selection view, not `changed`.
+        controller.modelSelectionChanged.connect(self._visible_changed)
 
     def _accept(self):
         while self.server.hasPendingConnections():

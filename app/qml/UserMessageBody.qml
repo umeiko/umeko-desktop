@@ -6,6 +6,17 @@ Item {
     id: root
     property string text: ""
     property bool scheduledWake: false
+    property var origin: null
+    property bool expanded: false
+    signal togglingText()
+    onTextChanged: expanded = false
+    readonly property string summary: {
+        // Bound the work even when opening an old conversation with a huge paste.
+        const lines = text.slice(0, 512).split("\n")
+        if (text.length <= 512 && lines.length <= 8) return text
+        return lines.slice(0, 5).join("\n").slice(0, 240).replace(/[\uD800-\uDBFF]$/, "").replace(/\s+$/, "") + "…"
+    }
+    readonly property bool foldable: summary !== text
     property var attachments: []
     function attachmentLabel(item) {
         if (item.kind !== "terminal") return item.name
@@ -13,15 +24,32 @@ Item {
     }
     property var selectionController: null
     property int messageIndex: -1
-    implicitWidth: Math.max(wakeLabel.visible ? wakeLabel.implicitWidth : 0,
+    implicitWidth: Math.max(wakeLabel.visible ? wakeLabel.implicitWidth : 0, foldable ? Theme.control(112) : 0,
         Math.ceil(textMeasure.advanceWidth) + attachmentMeasure.implicitWidth + Math.max(0, attachments.length - (text.length ? 0 : 1)) * 6 + 1)
-    implicitHeight: content.y + content.implicitHeight
+    implicitHeight: content.y + content.implicitHeight + (foldable ? toggle.height + 4 : 0)
     Text {
         id: wakeLabel
-        objectName: "scheduledWakeLabel_" + root.messageIndex
-        visible: root.scheduledWake
+        objectName: (root.scheduledWake ? "scheduledWakeLabel_" : "messageOrigin_") + root.messageIndex
+        visible: root.scheduledWake || !!root.origin
         width: root.width
-        text: I18n.t("由定时任务唤醒")
+        textFormat: Text.PlainText
+        text: {
+            if (root.scheduledWake) return I18n.t("由定时任务唤醒")
+            if (!root.origin) return ""
+            const kind = root.origin.kind
+            const label = kind === "group" ? I18n.t("来自群聊")
+                : kind === "agent" ? I18n.t("来自全局智能体") : I18n.t("来自会话")
+            const sender = root.origin.name || root.origin.id || ""
+            return sender ? label + " · " + sender : label
+        }
+        maximumLineCount: 2
+        elide: Text.ElideRight
+        HoverHandler { id: senderHover; enabled: !!root.origin }
+        HoverTip {
+            active: senderHover.hovered
+            heading: root.origin ? root.origin.name || "" : ""
+            text: root.origin ? root.origin.id || "" : ""
+        }
         color: Theme.accent
         font.family: Theme.fontFamily
         font.pixelSize: Theme.font(11, visible, root.selectionController)
@@ -45,7 +73,7 @@ Item {
         SelectableText {
             id: prose; visible: root.text.length > 0
             width: Math.min(root.width, Math.max(1, Math.ceil(textMeasure.advanceWidth) + 1))
-            text: root.text; color: Theme.ink; textFormat: TextEdit.PlainText
+            text: root.expanded ? root.text : root.summary; color: Theme.ink; textFormat: TextEdit.PlainText
             font.pixelSize: Theme.font(13, visible, root.selectionController); wrapMode: TextEdit.Wrap; topPadding: 3; bottomPadding: 3
             TextSpacing { document: prose.textDocument; factor: Theme.proseLineHeight }
             selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: 0
@@ -85,6 +113,23 @@ Item {
                     onClicked: mouse => { if (mouse.button === Qt.RightButton) fileMenu.popup(mouse.x, mouse.y); else if (root.Window.window) root.Window.window.previewChatImage(attachment.modelData) }
                 }
                 MediaContextMenu { id: fileMenu; item: attachment.modelData; itemKey: "user_" + root.messageIndex + "_" + attachment.index; chatWindow: root.Window.window }
+            }
+        }
+    }
+    Loader {
+        id: toggle
+        active: root.foldable
+        y: content.y + content.implicitHeight + 4
+        height: Theme.control(26)
+        sourceComponent: ActionButton {
+            objectName: "toggleUserText_" + root.messageIndex
+            width: Math.min(root.width, implicitWidth)
+            quiet: true; textColor: Theme.accent
+            selectionController: root.selectionController
+            text: root.expanded ? I18n.t("收起全文") : I18n.t("展开全文")
+            onClicked: {
+                root.togglingText()
+                root.expanded = !root.expanded
             }
         }
     }

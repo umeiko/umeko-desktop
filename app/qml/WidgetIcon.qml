@@ -20,6 +20,7 @@ Item {
         case "pi-manager":      return "../icons/widget-tools.svg"
         case "scheduled-tasks": return "../icons/widget-alarm.svg"
         case "side-chat":       return "../icons/widget-chat.svg"
+        case "web-browser":     return "../icons/widget-browser.svg"
         case "widget-market":   return "../icons/widget-market.svg"
         default: return ""
         }

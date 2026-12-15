@@ -112,6 +112,32 @@ Item {
             }
         }
     }
+    // Keep the first visible block and the offset into it when the file is reloaded.
+    Connections {
+        target: root.preview
+        property int topIndex: -1
+        property real topOffset: 0
+        function onRefreshing() {
+            // The top edge can fall in the spacing between blocks; then use the block
+            // below it, with a negative offset.
+            const y = documentList.contentY
+            topIndex = documentList.indexAt(0, y + 1)
+            if (topIndex < 0) topIndex = documentList.indexAt(0, y + documentList.spacing + 2)
+            const item = topIndex >= 0 ? documentList.itemAtIndex(topIndex) : null
+            topOffset = item ? y - item.y : 0
+        }
+        function onRefreshed() {
+            if (topIndex < 0 || documentList.count === 0) return
+            const index = Math.min(topIndex, documentList.count - 1), offset = topOffset
+            Qt.callLater(() => {
+                documentList.positionViewAtIndex(index, ListView.Beginning)
+                const item = documentList.itemAtIndex(index)
+                if (item) documentList.contentY = item.y + offset
+                // The file may have become shorter.
+                documentList.scrollBy(0)
+            })
+        }
+    }
     Shortcut {sequences:[StandardKey.Copy];enabled:root.visible && selection.activeFocus && selection.hasSelection;onActivated:Qt.callLater(selection.copy)}
     Shortcut {sequences:[StandardKey.SelectAll];enabled:root.visible && selection.activeFocus;onActivated:selection.selectAll()}
     Shortcut {sequence:"Ctrl+End";enabled:root.visible && selection.activeFocus;onActivated:documentList.positionViewAtEnd()}

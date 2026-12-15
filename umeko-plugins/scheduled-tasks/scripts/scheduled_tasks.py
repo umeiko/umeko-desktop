@@ -273,8 +273,9 @@ class Schedule:
 
 
 class ScheduledTasks:
-    def __init__(self, database):
+    def __init__(self, database, *, on_schedule_change=None):
         self.database = database
+        self.on_schedule_change = on_schedule_change
         with self._write() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS schedules (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, message TEXT NOT NULL,
@@ -302,10 +303,21 @@ class ScheduledTasks:
         return db
 
     @contextmanager
-    def _write(self):
+    def _write(self, *, schedules=False):
         with closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             yield db
+            changed = schedules and db.total_changes > 0
+        if changed and self.on_schedule_change:
+            self.on_schedule_change()
+
+    def scheduled_sessions(self):
+        # Shared Super Agent timers belong to their creator, not every session
+        # that can see them. No prompts, titles or run history leave the worker.
+        with closing(self._connect()) as db:
+            return {row['owner'].removeprefix('session:') for row in db.execute(
+                """SELECT DISTINCT owner FROM schedules WHERE enabled=1 AND next_at IS NOT NULL
+                   AND owner LIKE 'session:%'""")}
 
     def bind_session(self, session):
         token, identifier = session.get('token'), session.get('id')
@@ -316,18 +328,21 @@ class ScheduledTasks:
         owner = 'agent:' + agent if agent else 'session:' + identifier if identifier else 'draft:' + token
         source = {key: session.get(key, '') for key in ('token', 'id', 'workspace')}
         if agent:source['timerAgentId'] = agent
+        promoted = False
         with self._write() as db:
             previous = db.execute('SELECT owner FROM session_owners WHERE token=?', (token,)).fetchone()
             if previous:
                 if not identifier:owner = previous['owner']
                 elif previous['owner'] != owner:
-                    db.execute('UPDATE schedules SET owner=? WHERE owner=?', (owner, previous['owner']))
+                    promoted = db.execute('UPDATE schedules SET owner=? WHERE owner=?', (owner, previous['owner'])).rowcount > 0
             if not identifier and owner.startswith('session:'):
                 source['id'] = owner.removeprefix('session:')
             db.execute('INSERT INTO session_owners VALUES (?,?) ON CONFLICT(token) DO UPDATE SET owner=excluded.owner', (token, owner))
             # Persist promotion from a draft to a native ID for app restarts.
             if identifier or not previous:
                 db.execute('UPDATE schedules SET source=? WHERE owner=?', (json.dumps(source), owner))
+        if promoted and self.on_schedule_change:
+            self.on_schedule_change()
         return owner, source
 
     def save(self, *, name, message, schedule, enabled, now, task_id=None, profile='', owner='', source=None, target='main', model_oneshot=False):
@@ -337,7 +352,7 @@ class ScheduledTasks:
         if enabled and next_at is None:
             raise ValueError('Schedule has no future occurrence')
         model_oneshot = bool(model_oneshot and enabled and schedule.frequency == 'once')
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             if task_id is None and model_oneshot:
                 # Reuse only a proven model-created, automatically expired slot.
                 # The same transaction protects quota and concurrent create/claim.
@@ -364,7 +379,7 @@ class ScheduledTasks:
         return task_id
 
     def set_enabled(self, task_id, enabled, now, *, owner=None):
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             task = self._task(db, task_id, owner)
             # An explicit pause transfers control back to the user/ordinary API.
             if not enabled:db.execute('UPDATE schedules SET model_oneshot=0 WHERE id=?', (task_id,))
@@ -406,7 +421,7 @@ class ScheduledTasks:
         per task per poll so a long absence cannot block the dispatcher indefinitely.
         """
         claimed = []
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             tasks = db.execute('''SELECT * FROM schedules WHERE enabled=1 AND next_at<=?
                                   ORDER BY next_at, id''', (now,)).fetchall()
             for task in tasks:
@@ -429,7 +444,7 @@ class ScheduledTasks:
         return claimed
 
     def delete(self, task_id, *, owner):
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             self._task(db, task_id, owner)
             # Already submitted messages cannot be retracted. Keep their run
             # history and stop all future occurrences by removing the timer.
@@ -481,7 +496,7 @@ class ScheduledTasks:
 
     def reconcile_global_targets(self, targets):
         """A missing global Agent pauses its timers; identity and history survive."""
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             missing = [row['id'] for row in db.execute(
                 "SELECT id,target FROM schedules WHERE target LIKE 'agent:%' AND (enabled!=0 OR next_at IS NOT NULL OR model_oneshot!=0)")
                 if row['target'] not in targets]

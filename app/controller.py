@@ -101,6 +101,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
+    modelSelectionChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -428,6 +429,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self.desktopSettingsChanged)
         self.changed.connect(self.auxiliaryVisionSettingsChanged)
         self.changed.connect(self.workspaceChanged)
+        self.changed.connect(self.modelSelectionChanged)
         from .login_session import LoginStartupSettings
         self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
         self._init_characters()
@@ -1107,7 +1109,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._attach_selection(read, current)
 
     @Slot(str, result=bool)
-    def attachWebSelection(self, text):
+    def attachPreviewSelection(self, text):
         if not text.strip() or len(text) > 262144 or self.historyOnly or (self._cowork.active and not self._view.cowork):
             return False
         return self._attach_selection(lambda: text)
@@ -1728,10 +1730,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result=bool)
     def pasteAttachments(self):
-        if self._view.busy and self._view.phase != "running":
-            return False
         return self._paste_attachments(
             lambda urls: self.addAttachments(json.dumps(urls)), lambda: self.store.directory / "attachments")
+
+    @Slot(result="QVariantMap")
+    def pastePaneAttachments(self):
+        urls = []
+
+        def collect(items):
+            urls.extend(items)
+            return True
+
+        handled = self._paste_attachments(collect, lambda: self.store.directory / "attachments")
+        return {"handled": handled, "urls": urls}
 
     def _paste_attachments(self, accept, clipboard_folder):
         mime = QGuiApplication.clipboard().mimeData()
@@ -1746,9 +1757,30 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "\n".join(os.path.normpath(url.toLocalFile()) for url in urls),
         }
         clipboard_text = mime.text()
-        text = clipboard_text.replace("\r\n", "\n").rstrip("\n")
-        if clipboard_text and (not urls or text not in file_texts):
-            return False
+        if clipboard_text and (not urls or clipboard_text.replace("\r\n", "\n").rstrip("\n") not in file_texts):
+            if len(clipboard_text) < 2000 and clipboard_text.count("\n") < 79:
+                return False
+            # Keep the original line endings. Pi receives the path just like any other file.
+            created = False
+            try:
+                folder = clipboard_folder()
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / ("clipboard-" + uuid.uuid4().hex[:12] + ".txt")
+                with path.open("x", encoding="utf-8", newline="") as stream:
+                    created = True
+                    stream.write(clipboard_text)
+                if accept([QUrl.fromLocalFile(str(path)).toString()]):
+                    created = False
+            except (OSError, UnicodeError):
+                self.toast.emit("无法保存粘贴的文本，请检查磁盘空间和目录权限")
+            finally:
+                if created:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        self.toast.emit("无法清理未添加的文本附件")
+            # A rejected attachment must not fall through to a huge inline paste.
+            return True
         if urls and accept([url.toString() for url in urls]):
             return True
         if mime.hasImage():
@@ -2922,9 +2954,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return bool(self.store.data.get("modelGroup", {}).get("enabled") and any(
             model for _, _, model in configured_members(self.store.data, internal_ready=getattr(self.adapter, "ready", True))))
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=modelSelectionChanged)
     def modelGroupSelected(self):
         return self._view.provider == GROUP_PROVIDER
+
+    @Property("QVariantMap", notify=modelSelectionChanged)
+    def modelSelection(self):
+        """The composer's provider and model, as `config` exposes them.
+
+        A model switch notifies only this view: re-reading `config` copies and
+        normalizes every provider and model once per QML binding."""
+        provider, model = self.store.data["selectedProvider"], self.store.data["selectedModel"]
+        if provider == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
+            provider = model = ""
+        return {"provider": provider, "model": model}
+
+    @Property("QVariantMap", notify=changed)
+    def providerNames(self):
+        """Provider display names by id, read without copying the configuration."""
+        hide_internal = isinstance(self.adapter, UnconfiguredAdapter)
+        return {provider["id"]: provider["name"] for provider in self.store.data["providers"]
+                if not (hide_internal and provider["api"] == "internal")}
 
     def _remember_model_selection(self, provider, model):
         group = provider == GROUP_PROVIDER
@@ -3036,9 +3086,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self._index_record(record)
                 self.store.save_sessions(self._sessions)
             self._reconcile_reasoning(record)
-        self.store.save()
+        # The last choice is kept in memory at once and written with the
+        # viewport debounce; quitting the app (tray quit included) saves it.
+        self._viewport_save.start()
         self.reasoningDetectionChanged.emit()
-        self.changed.emit()
+        self.modelSelectionChanged.emit()
         self.chatChanged.emit()
         self.contextUsageChanged.emit()
 
@@ -3058,17 +3110,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.reasoning_effort, record.pending_reasoning_effort = record.pending_reasoning_effort, None
             if record.id:
                 self.store.data["sessionMeta"].setdefault(record.id, {})["reasoningEffort"] = record.reasoning_effort
-            self.store.save()
+            if record is self._view:
+                self.reasoningChanged.emit()
         self._reconcile_reasoning(record)
         if record.id:
             self._index_record(record)
             self.store.save_sessions(self._sessions)
         if record is self._view:
             self._remember_model_selection(record.provider, record.model)
-            self.store.save()
             self.reasoningDetectionChanged.emit()
-            self.changed.emit()
+            self.modelSelectionChanged.emit()
             self.contextUsageChanged.emit()
+        # As with a switch while idle, the committed choice is written with
+        # the viewport debounce instead of a synchronous save on the UI thread.
+        self._viewport_save.start()
 
     def _validate_model_mappings(self, rows, previous_models, taken, *, plugin=False):
         """Share the mapping editor's alias rules with the provider editor."""
