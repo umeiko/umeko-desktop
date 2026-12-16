@@ -1,5 +1,9 @@
 .pragma library
 var strings = {
+  "切换表情": "Expressions",
+  "自动表情": "Automatic",
+  "随任务和回复变化": "Follows tasks and replies",
+  "选择自动表情可恢复联动": "Select Automatic to follow tasks again",
   "已发送": "Sent",
   "发送失败": "Send failed",
   "发送中": "Sending",

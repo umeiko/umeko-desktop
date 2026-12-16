@@ -27,7 +27,11 @@ Window {
     readonly property real tilt: 0
     readonly property var reminderCard: pet.reminderCard || []
     property string reminderKeys: ""
-    readonly property url spriteSource: state.source
+    property bool rigFailed: false
+    property string chosenExpression: ""
+    readonly property bool usePuppet: !!state.spineDirectory && !state.rareIdle && !rigFailed
+    readonly property url spriteSource: usePuppet ? state.spineDirectory + "hit.png" : state.source
+    onUsePuppetChanged: if (!usePuppet && expressions) expressions.close()
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
@@ -170,6 +174,7 @@ Window {
         else {
             if (speech) clearCaption()
             if (taskComposer) taskComposer.close()
+            if (expressions) expressions.close()
         }
     }
     onAssistantChanged: {
@@ -263,6 +268,12 @@ Window {
     }
     // Owned by the window so hiding it cancels pending loop callbacks.
     Timer { id:idleCycleCompletion; interval:0; onTriggered:root.pet.idleCycle() }
+    // The puppet has no GIF loop boundary. Keep the original idle lottery.
+    Timer {
+        interval: 1800; repeat: true
+        running: root.usePuppet && !root.chosenExpression && !expressions.visible && root.visible && !root.config.paused && root.state.action === "idle"
+        onTriggered: root.pet.idleCycle()
+    }
     // Compatibility for imported still images; built-in rare scenes are animated.
     Timer {
         interval: 4200; repeat: true
@@ -392,11 +403,39 @@ Window {
             Item {
                 rotation:root.tilt
                 transform: Translate { y:root.speechLift }
+                function dragBy(x,y) {
+                    if (root.usePuppet && picture.item) picture.item.dragBy(x,y)
+                }
+                function tap(x, y) {
+                    if (root.usePuppet && picture.item)
+                        picture.item.tap(x / width, (y - height + width) / width)
+                }
                 readonly property real paintedHeight:picture.item && picture.item.paintedHeight>0?picture.item.paintedHeight:height
                 Loader {
                     id:picture
                     anchors.fill:parent
-                    sourceComponent:root.state.animated ? animation : still
+                    sourceComponent:root.usePuppet ? puppet : root.state.animated ? animation : still
+                }
+                Component {
+                    id: puppet
+                    YanamiPuppet {
+                        skeleton: root.pet.petSkeleton()
+                        directory: root.state.spineDirectory
+                        action: root.state.action
+                        paused: root.config.paused || !root.visible
+                        dragging: pointer.pressed && root.dragged
+                        tracking: pointer.containsMouse && !pointer.pressed && !paused
+                        gazeTarget: tracking ? Qt.point(pointer.mouseX / pointer.width - .48,
+                            (pointer.mouseY - pointer.height) / pointer.width + .52) : Qt.point(0,0)
+                        cursorSampler: () => root.pet.cursorPosition()
+                        amplitudeSampler: () => root.pet.speechAmplitude()
+                        windowOrigin: Qt.point(root.x + art.x, root.y + art.y)
+                        selectedFace: expressions.preview || root.chosenExpression
+                        reply: root.assistantCaption ? root.caption : ""
+                        spokenText: root.assistantCaption ? root.revealedCaption : ""
+                        failedReply: root.modelFailureCaption
+                        onFailed: Qt.callLater(() => { root.rigFailed = true })
+                    }
                 }
                 Component {
                     id:animation
@@ -433,13 +472,17 @@ Window {
             if(!root.dragged){root.dragged=true;root.pet.interact("drag")}
             // Move both windows before returning to the renderer. Waiting for
             // xChanged/yChanged can show the old surface at the new scale.
+            if (art.item) art.item.dragBy(root.startX+dx-root.x,root.startY+dy-root.y)
             root.setGeometry(root.startX + dx, root.startY + dy, root.petWidth, root.petHeight)
             taskWindow.fit()
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
             if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
-            else root.pet.interact("tap")
+            else {
+                if (art.item) art.item.tap(mouse.x, mouse.y)
+                root.pet.interact("tap")
+            }
         }
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
@@ -714,6 +757,12 @@ Window {
             function onHeightChanged() { if (petMenu.visible) Qt.callLater(petMenu.fitPopupToScreen) }
         }
     }
+    PetExpressionPicker {
+        id: expressions
+        directory: root.state.spineDirectory || ""
+        chosen: root.chosenExpression
+        onPicked: name => root.chosenExpression = name
+    }
     component PetSeparator: MenuSeparator {
         contentItem: Rectangle { implicitHeight: 1; color: Theme.line }
     }
@@ -769,6 +818,13 @@ Window {
                     }
                 }
             }
+        }
+        ContextAction {
+            objectName: "desktopPetExpressionsAction"
+            visible: root.usePuppet
+            text: I18n.t("切换表情")
+            glyph: "pet"
+            onTriggered: Qt.callLater(() => expressions.showBeside(root, root.bounds()))
         }
         ContextAction { text: I18n.t("重置位置"); glyph: "refresh"; onTriggered: root.pet.ui("resetPosition", {}) }
         PetSeparator {}

@@ -318,11 +318,24 @@ try:
     wait(lambda:window.isVisible() and window.findChild(QObject,'desktopPetAnimation') is not None,'Pet did not show')
     animation=window.findChild(QObject,'desktopPetAnimation')
     wait(lambda:animation.property('ready'),'Animation did not decode')
-    assert animation.property('frameCount')>1 and not animation.property('cache')
-    assert animation.property('source').toString().endswith('/yanami/idle.gif')
-    assert animation.property('frameCount')==32
-    first=animation.property('currentFrame')
-    wait(lambda:animation.property('currentFrame')!=first,'Yanami GIF is static')
+    assert window.property('usePuppet') and animation.property('face') == 'smile'
+    assert animation.property('loaded') == menu_object(animation, 'rig.layers.length')
+    assert menu_object(animation, 'rig.layers.length') >= 40
+    # Sample the live 2.5D rig pose channels. A static image cannot pass this test.
+    poses = []
+    for _ in range(22):
+        QTest.qWait(50)
+        poses.append([
+            menu_object(animation, 'pose.headY'),
+            menu_object(animation, 'pose.armLAng'),
+            menu_object(animation, 'pose.armRAng'),
+            menu_object(animation, 'pose.skirt'),
+            menu_object(animation, 'pose.legDropY'),
+            menu_object(animation, 'pose.legLAng'),
+        ])
+    movement = [max(v) - min(v) for v in zip(*poses)]
+    assert movement[0] > 1.5 and min(movement[1:3]) > 0.2 and movement[3] > 0.15, movement
+    assert max(movement[4:]) < 0.05, 'Slipping soles: ' + str(movement)
     wait(lambda:window.mask().boundingRect().height()>50,'Yanami input region did not load')
     region=window.mask()
     sprite=region.boundingRect()
@@ -331,19 +344,59 @@ try:
     assert not region.contains(QPoint(20,sprite.center().y())),'Invisible area left of Yanami accepts input'
     assert not region.contains(QPoint(window.width()-20,sprite.center().y())),'Invisible area right of Yanami accepts input'
     window.grabWindow().save(str(out/'yanami-idle.png'))
+    QTest.mouseMove(window,sprite.center()-QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() < 0,'Eyes did not follow the pointer to the left')
+    QTest.mouseMove(window,sprite.center()+QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() > 0,'Eyes did not follow the pointer to the right')
+    QTest.mouseMove(window,QPoint(0,0))
+    picker=window.findChild(QObject,'desktopPetExpressionPicker')
+    pet_menu=window.findChild(QObject,'desktopPetContextMenu')
+    menu_object(window,'openContextMenu(Qt.point(70,140))')
+    wait(lambda:pet_menu.property('opened'),'Pet menu did not open')
+    window.findChild(QObject,'desktopPetExpressionsAction').click()
+    wait(lambda:picker.property('opened'),'Expression popup did not open')
+    native_picker=menu_object(picker,'contentItem.Window.window')
+    def picker_tile(name):
+        stack=[native_picker.contentItem()]
+        while stack:
+            item=stack.pop()
+            if item.objectName()==name:return item
+            stack.extend(item.childItems())
+    wait(lambda:picker_tile('expression_adore') is not None,'Expression grid missing')
+    assert_menu_on_screen(picker,window.screen().availableGeometry())
+    QTest.qWait(120)
+    native_picker.grabWindow().save(str(out/'yanami-expressions.png'))
+    tile=picker_tile('expression_adore')
+    QTest.mouseClick(native_picker,Qt.LeftButton,Qt.NoModifier,tile.mapToScene(tile.boundingRect().center()).toPoint())
+    wait(lambda:not picker.property('visible') and animation.property('face')=='adore','Expression did not stick')
+    window.findChild(QObject,'desktopPetExpressionsAction').click()
+    wait(lambda:picker.property('opened'),'Expression grid did not reopen')
+    picker_tile('desktopPetAutoExpression').click()
+    wait(lambda:not window.property('chosenExpression'),'Automatic expressions did not resume')
     pet.ui('configure',{'paused':True})
-    for state in ('thinking','working','waiting','done','error'):
+    faces=variant(picker.property('faces'))
+    assert len(faces)==20 and len({row[0] for row in faces})==20
+    rendered=[]
+    for name,*_ in faces:
+        window.setProperty('chosenExpression',name)
+        wait(lambda:animation.property('face')==name,'Missing expression '+name)
+        frame=window.grabWindow()
+        assert not frame.isNull() and all(frame!=old for old in rendered), name
+        rendered.append(frame)
+    window.setProperty('chosenExpression','')
+    for state,face in [('thinking','thinking'),('working','focused'),('waiting','expect'),('done','amazed'),('error','nervous')]:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/'+state+'.gif'),'Yanami state did not decode: '+state)
-        assert animation.property('frameCount')==46,state
+        wait(lambda:animation.property('ready') and animation.property('face')==face,'Yanami did not react to '+state)
         window.grabWindow().save(str(out/('yanami-'+state+'.png')))
     pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
+    wait(lambda:not window.property('usePuppet') and window.findChild(QObject,'desktopPetAnimation') is not None,'Rare animation missing')
+    animation=window.findChild(QObject,'desktopPetAnimation')
     wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/idle-rare.gif'),'Yanami rare idle did not decode')
     assert animation.property('frameCount')==88
     window.grabWindow().save(str(out/'yanami-idle-rare.png'))
-    pet._rare_idle=False;pet.changed.emit()
-    pet.ui('configure',{'paused':False})
     pet.ui('selectAppearance',{'id':'whale-girl'})
+    pet.ui('configure',{'paused':False})
+    animation=window.findChild(QObject,'desktopPetAnimation')
     wait(lambda:animation.property('ready') and '/whale-girl/idle.webp' in str(animation.property('source')),'Whale animation did not decode')
     reminder_card_smoke()
     pet.ui('selectAppearance',{'id':'komari'})

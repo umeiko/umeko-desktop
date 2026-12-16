@@ -98,6 +98,8 @@ try:
         reply = '我已经检查完这项任务，结果已经准备好了。'
         pet.assistantSpeech.emit(reply)
         wait(lambda: window.property('speechLift') < 0, 'Assistant reply did not bounce')
+        puppet = window.findChild(QObject, 'desktopPetAnimation')
+        wait(lambda: puppet.property('viseme'), 'Speech did not animate the mouth')
         speak.assert_called_once_with(reply, pet.speechBoundaries(reply), 'fish', 0, 95)
         pet.configure({'speechSoundEnabled': False})
         assert window.property('speechLift') == 0, 'Muting did not stop the active bounce'
@@ -107,6 +109,7 @@ try:
         assert not any(lifts), 'Muted reply bounced'
         speak.assert_not_called()
         pet.assistantSpeech.emit('')
+        wait(lambda: not puppet.property('viseme'), 'Mouth stayed open after clearing speech')
 
     composer = window.findChild(QObject, 'desktopPetTaskComposer')
     field = composer.findChild(QObject, 'desktopPetTaskInput')
@@ -171,9 +174,11 @@ try:
     assert not send.property('enabled'), 'Empty input can be sent'
     check_newline_and_ime(native, field)
     assert not command.called
-    first = window.findChild(QObject, 'desktopPetAnimation').property('currentFrame')
-    wait(lambda: window.findChild(QObject, 'desktopPetAnimation').property('currentFrame') != first,
-         'Opening task input stopped the animation')
+    puppet = window.findChild(QObject, 'desktopPetAnimation')
+    assert window.property('usePuppet')
+    evaluate(puppet, 'tap(.3,.5)')
+    wait(lambda: 0 < puppet.property('tapTime') < .68, 'Opening task input stopped bone playback')
+    wait(lambda: puppet.property('tapTime') < 0, 'Tap did not return to the setup pose')
     field.setProperty('text', '检查项目状态')
     assert native.grabWindow().save(str(out / 'composer-zh.png'))
     send.setProperty('down',True);QTest.qWait(30)

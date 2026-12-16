@@ -117,6 +117,16 @@ class DesktopPet(QObject):
     def load_packs(self):
         self._input_mask.clear()
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
+        # Only the bundled puppet is trusted. Imported ZIPs keep the data-only
+        # image contract, including when their metadata has extra fields.
+        live_folder = assets / 'yanami' / 'live'
+        self._skeleton = self._spine_directory = ''
+        try:
+            if (live_folder / 'rig.json').is_file() and (live_folder / 'atlas.png').is_file() and (live_folder / 'hit.png').is_file():
+                self._skeleton = (live_folder / 'rig.json').read_text(encoding='utf-8')
+                self._spine_directory = QUrl.fromLocalFile(str(live_folder)).toString() + '/'
+        except (OSError, UnicodeError):
+            pass  # Older / incomplete installations can still play the GIFs.
         self._packs = {}
         for path, builtin_flag in [*((assets / name, True) for name in BUILTIN_APPEARANCES), *((p, False) for p in self.pack_directory.glob('*') if p.is_dir() and not p.name.startswith('.'))]:
             try:
@@ -130,6 +140,10 @@ class DesktopPet(QObject):
     @Property('QVariantMap', notify=changed)
     def config(self):
         return copy.deepcopy(self._config)
+
+    @Slot(result=str)
+    def petSkeleton(self):
+        return self._skeleton
 
     @Property(bool, notify=changed)
     def visible(self):
@@ -180,6 +194,10 @@ class DesktopPet(QObject):
     def speechElapsedMs(self):
         return self._voice.elapsed()
 
+    @Slot(result=float)
+    def speechAmplitude(self):
+        return self._voice.amplitude()
+
     @Slot()
     def stopSpeechSound(self):
         self._voice.stop()
@@ -199,6 +217,7 @@ class DesktopPet(QObject):
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
         return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not self._rare_idle),
                 'rareIdle': self._rare_idle,
+                'spineDirectory': self._spine_directory if pack.get('builtin') and pack.get('id') == 'yanami' else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
