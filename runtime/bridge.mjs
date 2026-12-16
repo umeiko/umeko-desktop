@@ -1371,7 +1371,7 @@ async function init(input) {
     manager = Pi.SessionManager.open(file, input.sessionDir, input.cowork ? cwd : undefined);
   } else {
     manager = Pi.SessionManager.create(cwd, input.sessionDir, input.initialSessionId ? {id: input.initialSessionId} : undefined);
-    if (input.cowork && input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
+    if (input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
     // One-time import into the native append-only transcript; old files remain intact.
     for (const message of input.legacyHistory || []) if (["user", "assistant", "toolResult"].includes(message.role)) manager.appendMessage(message);
   }
