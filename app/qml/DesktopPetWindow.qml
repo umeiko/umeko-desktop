@@ -11,6 +11,121 @@ Window {
     readonly property var config: pet.config
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
+    readonly property bool idleBlocked: !visible || config.paused || !!caption || !!reminderCard.length
+        || taskComposer.visible || pointer.pressed || menu.visible
+    readonly property var idleCue: idleBlocked ? ({}) : (pet.idleCue || {})
+    readonly property string displayedCaption: caption || (idleCue.text || "")
+    onIdleBlockedChanged: pet.setIdleBlocked(idleBlocked)
+    onIdleCueChanged: {
+        const token = idleCue.token
+        if (token) Qt.callLater(function() {
+            if (root.idleCue.token === token && bubble.visible) pet.playIdleVoice(token)
+        })
+    }
+    property real moveStamp: 0
+    property real moveX: 0
+    property real moveY: 0
+    property real velocityX: 0
+    property real velocityY: 0
+    property real leanX: 0
+    property real leanY: 0
+    property real lift: 0
+    property real dropAt: 0
+    property real dropX: 0
+    property real dropY: 0
+    property real dropLift: 0
+    property real lastVisualTick: 0
+    property real nextBlink: 0
+    property real blinkStart: 0
+    property real nextMood: 0
+    property real moodUntil: 0
+    property int moodIndex: 0
+    property real eyeX: 0
+    property real eyeY: 0
+    property point eyeCursor: Qt.point(0, 0)
+    property real eyeMoveAt: 0
+    property string atlasKey: ""
+    property int atlasRow: 0
+    property int atlasCol: 0
+    readonly property url atlasSource: atlasKey
+        ? "image://petatlas/" + state.atlasRevision + "/" + atlasKey + "/" + atlasRow + "/" + atlasCol : ""
+    function clampValue(v, low, high) { return Math.min(high, Math.max(low, v)) }
+    function smoothAmount(v) { const t = clampValue(v, 0, 1); return t*t*(3-2*t) }
+    function drawAtlas(kind, row, col) { atlasKey=kind; atlasRow=row; atlasCol=col }
+    function resetDragVisual() {
+        dropAt=moveStamp=0; lift=leanX=leanY=velocityX=velocityY=0; atlasKey=""
+    }
+    function dragSample(cursor) {
+        const now=Date.now(), dt=clampValue(now-(moveStamp||now-16),6,42)
+        const vx=clampValue((cursor.x-moveX)/dt,-3,3), vy=clampValue((cursor.y-moveY)/dt,-3,3)
+        velocityX += (vx-velocityX)*(vx*velocityX<0?.84:.58)
+        velocityY += (vy-velocityY)*(vy*velocityY<0?.84:.58)
+        moveX=cursor.x; moveY=cursor.y; moveStamp=now
+    }
+    function dragPose(x,y) {
+        const vertical=Math.abs(y)>Math.abs(x)
+        const col=Math.round(clampValue(Math.abs(vertical?y:x),0,1)*9)
+        if (vertical) drawAtlas("vertical",y<0?0:1,col)
+        else drawAtlas("base",x<0?0:3,col)
+    }
+    function tickPetVisual() {
+        const now=Date.now(), dt=clampValue(now-(lastVisualTick||now-16),1,42)
+        lastVisualTick=now
+        if (state.dragAtlas && pointer.pressed && dragged) {
+            const fresh=Math.exp(-Math.max(0,now-moveStamp-45)/43)
+            const v=Math.abs(velocityY)>1.55*Math.abs(velocityX)
+            const tx=!v && Math.abs(velocityX)>.065 ? (velocityX<0?-.98:.72)*fresh : 0
+            const ty=v && Math.abs(velocityY)>.065 ? Math.sign(velocityY)*.98*fresh : 0
+            leanX+=(tx-leanX)*(1-Math.exp(-dt/30));leanY+=(ty-leanY)*(1-Math.exp(-dt/32))
+            lift+=(1-lift)*(1-Math.exp(-dt/45))
+            dragPose(leanX,leanY); return
+        }
+        if (state.dragAtlas && dropAt) {
+            const elapsed=now-dropAt
+            if (elapsed<80) {
+                const k=1-smoothAmount(elapsed/80)
+                lift=dropLift*k; dragPose(dropX*k,dropY*k); return
+            }
+            lift=0
+            if (elapsed<312) {
+                const knee=elapsed<158?smoothAmount((elapsed-80)/78):1-smoothAmount((elapsed-158)/154)
+                drawAtlas("base",2,Math.round(9*knee));return
+            }
+            if (elapsed<1245 && state.action==="idle" && !state.idleCueAction) {
+                drawAtlas("base",4,0); return
+            }
+            resetDragVisual()
+        }
+        atlasKey=""
+        if (!state.eyeAtlas || state.action!=="idle" || state.idleCueAction || pointer.pressed) return
+        const c=pet.cursorPosition()
+        if (c.x!==eyeCursor.x || c.y!==eyeCursor.y) {eyeCursor=Qt.point(c.x,c.y);eyeMoveAt=now}
+        const dx=c.x-root.x-art.x-art.width*.48,dy=c.y-root.y-art.y-art.height*.235
+        const d=Math.hypot(dx,dy),radius=Math.max(88,art.width)
+        const nearby=now-eyeMoveAt<1100 && d<radius ? 1-smoothAmount((d-radius*.8)/(radius*.2)):0
+        const gx=nearby*clampValue(dx/Math.max(1,art.width*.26),-1,1)
+        const gy=nearby*clampValue(dy/Math.max(1,art.width*.20),-1,1)
+        eyeX+=(gx-eyeX)*(1-Math.exp(-dt/80));eyeY+=(gy-eyeY)*(1-Math.exp(-dt/90))
+        if (!nextBlink) nextBlink=now+2450
+        if (now>=nextBlink) {blinkStart=now;nextBlink=now+3600+Math.random()*2500}
+        const b=now-blinkStart
+        if (b>=0 && b<174) {
+            const lid=Math.round(5*(b<55?smoothAmount(b/55):b<87?1:1-smoothAmount((b-87)/87)))
+            if (lid) {drawAtlas("eyes",5,lid);return}
+        }
+        let col=3+Math.round(eyeX*3),row=2+Math.round(eyeY*2)
+        if (row!==2 || col!==3) {drawAtlas("eyes",row,col);return}
+        if (!nextMood) nextMood=now+25000
+        if (now>=nextMood) {moodIndex=1-moodIndex;moodUntil=now+1550;nextMood=now+30000+Math.random()*21000}
+        if (state.moodAtlas && now<moodUntil) drawAtlas("moods",0,moodIndex)
+    }
+    Timer {
+        interval: 20
+        running: root.visible && !root.config.paused && (root.state.dragAtlas || root.state.eyeAtlas)
+        repeat: true
+        onTriggered: root.tickPetVisual()
+        onRunningChanged: if (!running) root.resetDragVisual()
+    }
     property bool assistantCaption: false
     property bool modelFailureCaption: false
     property var captionBoundaries: []
@@ -27,8 +142,8 @@ Window {
     readonly property real tilt: 0
     readonly property var reminderCard: pet.reminderCard || []
     property string reminderKeys: ""
-    readonly property url spriteSource: state.source
-    readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
+    readonly property url spriteSource: atlasKey ? atlasSource : state.source
+    readonly property rect artRect: Qt.rect(art.x, art.y - lift * Math.min(13,art.height*.045), art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
     readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
@@ -286,15 +401,15 @@ Window {
                                                     root.assistantCaption ? soundToggle.height + 8 : 0)
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        z: root.assistantCaption ? 2 : 0
+        z: root.assistantCaption || root.idleCue.actionable ? 2 : 0
         width: Math.min(root.width, paddingX * 2 + Math.max(Math.ceil(captionUnwrapped.implicitWidth) + firstLineInset,
                                                             root.modelFailureCaption ? modelSettings.implicitWidth : 0))
         height: bodyHeight + (root.modelFailureCaption ? modelSettings.height + 6 : 0)
         radius:12
-        color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
+        color:Theme.surface;border.color:Theme.line;visible:!!root.displayedCaption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
         Text {
             id:captionUnwrapped; visible:false
-            text:root.caption;textFormat:Text.PlainText
+            text:root.displayedCaption;textFormat:Text.PlainText
             font.family:Theme.fontFamily;font.pixelSize:Theme.font(11)
         }
         Text {
@@ -303,7 +418,7 @@ Window {
             // Measure against the window limit before the bubble has a width.
             // Measuring against its old width can briefly displace the pet and composer.
             width: Math.max(1, root.width - bubble.paddingX * 2)
-            text: root.caption
+            text: root.displayedCaption
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font: captionUnwrapped.font
@@ -313,12 +428,21 @@ Window {
             objectName: "desktopPetSpeechText"
             x: bubble.paddingX; y: 8
             width: bubble.textWidth
-            text: root.revealedCaption
+            text: root.idleCue.token ? root.idleCue.text : root.revealedCaption
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.ink
             font: captionUnwrapped.font
             onLineLaidOut: line => bubble.wrapCaption(line, width)
+        }
+        MouseArea {
+            objectName: "desktopPetIdleCueClick"
+            anchors.fill: parent
+            visible: enabled
+            enabled: !!root.idleCue.actionable
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.pet.acceptIdleCue(root.idleCue.token)
         }
         ActionButton {
             id: soundToggle
@@ -391,12 +515,12 @@ Window {
         sourceComponent:Component {
             Item {
                 rotation:root.tilt
-                transform: Translate { y:root.speechLift }
+                transform: Translate { y:root.speechLift-root.lift*Math.min(13,art.height*.045) }
                 readonly property real paintedHeight:picture.item && picture.item.paintedHeight>0?picture.item.paintedHeight:height
                 Loader {
                     id:picture
                     anchors.fill:parent
-                    sourceComponent:root.state.animated ? animation : still
+                    sourceComponent:root.atlasKey ? atlasTile : (root.state.animated ? animation : still)
                 }
                 Component {
                     id:animation
@@ -411,6 +535,32 @@ Window {
                         readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
+                Component {
+                    id: atlasTile
+                    Item {
+                        readonly property var spec: root.state.atlasSpecs[root.atlasKey] || ({})
+                        readonly property real ratio: spec.w ? spec.w / spec.h : 1
+                        readonly property real paintedHeight: Math.min(height, width / ratio)
+                        Item {
+                            id: tile
+                            anchors.bottom: parent.bottom
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            height: parent.paintedHeight
+                            width: height * parent.ratio
+                            clip: true
+                            Image {
+                                source: parent.parent.spec.source || ""
+                                width: tile.width * (parent.parent.spec.cols || 1)
+                                height: tile.height * (parent.parent.spec.rows || 1)
+                                x: -root.atlasCol * tile.width
+                                y: -root.atlasRow * tile.height
+                                cache: true
+                                asynchronous: false
+                                smooth: true
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -419,8 +569,9 @@ Window {
         acceptedButtons:Qt.LeftButton | Qt.RightButton;hoverEnabled:true;cursorShape:pressed?Qt.ClosedHandCursor:Qt.PointingHandCursor
         onEntered:root.pet.interact("hover")
         onPressed:mouse => {
-            root.dragged=false
+            root.dragged=false;root.resetDragVisual()
             const cursor = root.pet.cursorPosition()
+            root.moveX=cursor.x;root.moveY=cursor.y
             root.pressX=cursor.x;root.pressY=cursor.y;root.startX=root.x;root.startY=root.y
             if (mouse.button === Qt.RightButton)
                 root.openContextMenu(mapToItem(menu.parent, mouse.x, mouse.y))
@@ -431,6 +582,7 @@ Window {
             const dx=cursor.x-root.pressX,dy=cursor.y-root.pressY
             if(!root.dragged && Math.abs(dx)+Math.abs(dy)<7)return
             if(!root.dragged){root.dragged=true;root.pet.interact("drag")}
+            if(root.state.dragAtlas)root.dragSample(cursor)
             // Move both windows before returning to the renderer. Waiting for
             // xChanged/yChanged can show the old surface at the new scale.
             root.setGeometry(root.startX + dx, root.startY + dy, root.petWidth, root.petHeight)
@@ -438,13 +590,13 @@ Window {
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
-            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+            if(root.dragged){if(root.state.dragAtlas){root.dropAt=Date.now();root.dropX=root.leanX;root.dropY=root.leanY;root.dropLift=root.lift}root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
             else root.pet.interact("tap")
         }
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
         }
-        onCanceled:if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+        onCanceled:if(root.dragged){root.resetDragVisual();root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
     }
     function openTaskComposer() {
         if (!root.assistant.bound) return

@@ -7,10 +7,13 @@ import shutil
 import stat
 import tempfile
 import uuid
+import wave
 import zipfile
 from pathlib import Path
 
 from PySide6.QtGui import QImageReader
+
+from .pet_atlas import ATLAS_DIMS, atlas_assets
 
 STATES = ('idle', 'thinking', 'working', 'waiting', 'done', 'error')
 BUILTIN_APPEARANCES = ('yanami', 'komari', 'tiara', 'whale-girl', 'doubao')
@@ -20,6 +23,60 @@ MAX_BYTES = 128 * 1024 * 1024
 def image_files(value):
     return dict.fromkeys([*value['states'].values(),
                           *([value['rareIdle']['image']] if 'rareIdle' in value else [])])
+
+
+def validate_interactive(value):
+    req = value.get('requiresFeatures', [])
+    if not isinstance(req, list) or any(v != 'interactive-idle-v1' for v in req):
+        raise ValueError('此形象需要新版 Umeko')
+    rows = value.get('idleCues', [])
+    if not isinstance(rows, list) or len(rows) > 12:
+        raise ValueError('idleCues 最多支持 12 项')
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get('kind') not in ('invite', 'line', 'motion'):
+            raise ValueError('无效的空闲动作')
+        k = row['kind']
+        fields = {'id','kind'} | ({'text','audio'} if k != 'motion' else set()) | ({'image','durationMs'} if k != 'line' else set())
+        id = row.get('id')
+        if fields - row.keys() or row.keys() - fields - {'weight'} or not isinstance(id, str) or not re.fullmatch('[a-z][a-z0-9-]{0,31}', id) or id in seen:
+            raise ValueError('空闲动作字段或 ID 无效')
+        seen.add(id)
+        if 'text' in row and (not isinstance(row['text'], str) or not row['text'].strip() or len(row['text']) > 100 or Path(relative(row['audio'])).suffix.lower() != '.wav'):
+            raise ValueError('气泡需要正文和本地 WAV')
+        if 'image' in row and (not relative(row['image']) or type(row['durationMs']) is not int or not 500 <= row['durationMs'] <= 12000):
+            raise ValueError('空闲动画时长须为 0.5–12 秒')
+        if type(row.get('weight', 1)) is not int or not 1 <= row.get('weight',1) <= 12:
+            raise ValueError('空闲动作权重无效')
+    for section,keys in (('dragAtlas',{'base','vertical','columns'}),('idleAtlas',{'eyes','moods'})):
+        if section not in value:
+            continue
+        spec=value[section]
+        if (not isinstance(spec,dict) or spec.keys()!=keys|{'tileWidth','tileHeight'}
+                or any(type(spec[k]) is not int or not 32<=spec[k]<=512 for k in ('tileWidth','tileHeight'))
+                or ('columns' in keys and spec['columns']!=10)):
+            raise ValueError('桌宠图集尺寸或字段无效')
+        for key in keys-{'columns'}:
+            if Path(relative(spec[key])).suffix.lower() not in ('.webp','.png'):
+                raise ValueError('桌宠图集需要 WebP 或 PNG')
+
+
+def pack_files(value):
+    return dict.fromkeys([*image_files(value), *(r['image'] for r in value.get('idleCues',[]) if 'image' in r),
+                          *(r['audio'] for r in value.get('idleCues',[]) if 'audio' in r),
+                          *(path for _,path,_,_ in atlas_assets(value))])
+
+
+def verify_audio(path):
+    if path.stat().st_size>1024*1024:
+        raise ValueError('单句桌宠音频不能超过 1 MiB')
+    try:
+        with wave.open(str(path),'rb') as clip:
+            n,rate=clip.getnframes(),clip.getframerate()
+            if clip.getnchannels()!=1 or clip.getsampwidth()!=2 or not 16000<=rate<=48000 or not 0<n<=8*rate or len(clip.readframes(n))!=2*n:
+                raise ValueError('台词须为单声道 16 位 PCM，最长 8 秒')
+    except (wave.Error, EOFError) as exc:
+        raise ValueError('台词 WAV 无法解码') from exc
 
 
 def relative(name):
@@ -56,8 +113,10 @@ def read_pack(folder, check=False):
     if manifest.stat().st_size > 65536:
         raise ValueError('pet.json 不能超过 64 KiB')
     value = json.loads(manifest.read_text(encoding='utf-8-sig'))
-    if not isinstance(value, dict) or value.get('format') != 'umeko-pet' or type(value.get('version')) is not int or value['version'] != 1:
-        raise ValueError('需要 format 为 umeko-pet、version 为 1 的 pet.json')
+    if not isinstance(value, dict) or value.get('format') != 'umeko-pet' or type(value.get('version')) is not int or value['version'] not in (1, 2):
+        raise ValueError('需要 format 为 umeko-pet、version 为 1 或 2 的 pet.json')
+    if value['version'] == 1 and value.keys() & {'idleCues', 'dragAtlas', 'idleAtlas', 'requiresFeatures'}:
+        raise ValueError('交互桌宠资源需要 version 为 2 的 pet.json')
     if not isinstance(value.get('id'), str) or not re.fullmatch('[a-z][a-z0-9-]{0,47}', value['id']):
         raise ValueError('形象 id 需要 1–48 位小写字母、数字或短横线，以字母开头')
     if not isinstance(value.get('name'), str) or not value['name'].strip() or len(value['name']) > 48:
@@ -76,12 +135,27 @@ def read_pack(folder, check=False):
     info = {}
     total = 0
     pixels = 0
-    for name in image_files(value):
+    validate_interactive(value)
+    spec={name:(kind,w,h) for kind,name,w,h in atlas_assets(value)}
+    audio={r['audio'] for r in value.get('idleCues',[]) if 'audio' in r}
+    sprites={*image_files(value), *(r['image'] for r in value.get('idleCues',[]) if 'image' in r)}
+    if audio & sprites or sprites & spec.keys() or len(spec) != sum(1 for _ in atlas_assets(value)):
+        raise ValueError('图集、台词和动作文件不能混用')
+    for name in pack_files(value):
         path = folder / relative(name)
         if not path.resolve().is_relative_to(folder) or any(p.is_symlink() for p in (path, *path.parents) if p != folder and p.is_relative_to(folder)):
             raise ValueError('形象不能使用链接或指向包外：' + name)
         total += path.stat().st_size
-        if check:
+        if name in audio:
+            verify_audio(path)
+        elif name in spec:
+            kind,w,h=spec[name]
+            cols,rows=ATLAS_DIMS[kind]
+            reader=QImageReader(str(path))
+            if (reader.size().width(),reader.size().height())!=(w*cols,h*rows) or reader.imageCount()!=1 or w*h*cols*rows>5_000_000 or (check and reader.read().isNull()):
+                raise ValueError('桌宠图集与声明的网格不符')
+            pixels+=w*h*cols*rows
+        elif check:
             info[name] = inspect_image(path)
             pixels += info[name]['width'] * info[name]['height'] * info[name]['frames']
     if total > MAX_BYTES or pixels > 220_000_000:
@@ -136,7 +210,7 @@ def import_pack(source, destination):
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
             (stage / 'pet.json').write_bytes(source.read_bytes())
-            for name in image_files(value):
+            for name in pack_files(value):
                 target = stage / relative(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source.parent / name, target)
@@ -150,7 +224,7 @@ def import_pack(source, destination):
         if value['id'] in BUILTIN_APPEARANCES or (destination / value['id']).exists():
             raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
         # Retain only declared data files, never Python/QML/HTML from the ZIP.
-        keep = {'pet.json', *image_files(value)}
+        keep = {'pet.json', *pack_files(value)}
         for path in stage.rglob('*'):
             if path.is_file() and path.relative_to(stage).as_posix() not in keep:
                 path.unlink()

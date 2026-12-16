@@ -17,6 +17,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
 from PySide6.QtGui import QWindow
 
+from .pet_atlas import PetAtlas
+from .pet_idle_cues import IdleCues
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
@@ -64,6 +66,7 @@ class PetMotion:
 class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
+    idleCueChanged = Signal()
     assistantSpeech = Signal(str)
     assistantModelUnavailable = Signal(bool)
     restoreRequested = Signal()
@@ -91,13 +94,19 @@ class DesktopPet(QObject):
         self._packs = {}
         self._config = dict(DEFAULTS)
         self._voice = PetVoice(self)
+        self.atlas = PetAtlas()
+        self._idle = IdleCues()
+        self._idle_blocked = False
+        self._idle_voice = None
+        self._pending_voice = ''
+        self._last_voice = ''
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
         self._last_interaction = -10.0
         self._last_interaction_kind = ''
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-import')
-        self._input_mask = PetInputMask(self)
+        self._input_mask = PetInputMask(self, self.atlas)
         self._future = None
         self.directory = manager.root / 'state' / ID
         self._reminder_card = []
@@ -209,17 +218,92 @@ class DesktopPet(QObject):
     def appearances(self):
         return [{'id': p['id'], 'name': p['name'], 'builtin': p['builtin']} for p in self._packs.values()]
 
+    def _active_pack(self):
+        return self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
+
+    def _idle_eligible(self):
+        if not (self.visible and self.running and not self._idle_blocked and not self._config['paused']
+                and not self._config['soulDnd'] and not self._reminder_card and not self._rare_idle
+                and self.motion.state == self.motion.target == self._activity['state'] == 'idle'
+                and not self.motion.interaction):
+            return False
+        pool = getattr(getattr(self.b, '_pool', None), 'records', {})
+        return not any(getattr(v,'busy',False) or getattr(v,'approval',None)
+                       for v in (list(pool.values()) or [self.b._view]))
+
+    def _stop_idle_audio(self):
+        self._pending_voice = ''
+        if self._idle_voice is not None:
+            self._idle_voice.stop()
+
+    def _interrupt_idle(self):
+        self._stop_idle_audio()
+        if self._idle.interrupt():
+            self.idleCueChanged.emit()
+            self.changed.emit()
+
+    @Property('QVariantMap', notify=idleCueChanged)
+    def idleCue(self):
+        item = self._idle.cue
+        return {} if item is None else {'text':item['text'],'token':item['token'],'actionable':item['kind']=='invite'}
+
+    @Slot(bool)
+    def setIdleBlocked(self, blocked):
+        if self._idle_blocked != blocked:
+            self._idle_blocked = blocked
+            if blocked:
+                self._interrupt_idle()
+
+    @Slot(str)
+    def playIdleVoice(self, token):
+        item = self._idle.cue
+        if (not item or item['token'] != token or self._last_voice == token
+                or not self._idle_eligible() or not self._config['speechSoundEnabled']):
+            return
+        self._last_voice = token
+        if self._idle_voice is None:
+            try:
+                from PySide6.QtMultimedia import QSoundEffect
+                self._idle_voice = QSoundEffect(self)
+                self._idle_voice.statusChanged.connect(self._idle_audio_ready)
+            except (ImportError, OSError):
+                return
+        self._stop_idle_audio()
+        self._pending_voice = token
+        self._idle_voice.setSource(QUrl.fromLocalFile(str(self._active_pack()['directory']/item['audio'])))
+        self._idle_audio_ready()
+
+    def _idle_audio_ready(self):
+        if not self._pending_voice or self._idle_voice.status() != type(self._idle_voice).Status.Ready:
+            return
+        item = self._idle.cue or self._idle.action
+        if (item and item['token'] == self._pending_voice and item['until'] > time.monotonic()
+                and self._idle_eligible() and self._config['speechSoundEnabled']):
+            self._idle_voice.play()
+        self._pending_voice = ''
+
+    @Slot(str)
+    def acceptIdleCue(self, token):
+        if self._idle_eligible() and self._idle.accept(token):
+            self.idleCueChanged.emit()
+            self.changed.emit()
+
     @Property('QVariantMap', notify=changed)
     def state(self):
         pack = self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
         asset = pack.get('states', {}).get(self.motion.state) or pack.get('states', {}).get('idle', '')
         if self._rare_idle:
             asset = pack['rareIdle']['image']
+        if self._idle.action is not None and self.motion.state == 'idle':
+            asset = self._idle.action['image']
         source = QUrl.fromLocalFile(str(pack['directory'] / asset)).toString() if asset else ''
         top = pack.get('images', {}).get(asset, {}).get('contentTop', 0)
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
         return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not self._rare_idle),
-                'rareIdle': self._rare_idle,
+                'rareIdle': self._rare_idle, 'idleCueAction': bool(self._idle.action),
+                'dragAtlas': 'base' in self.atlas.images and 'vertical' in self.atlas.images,
+                'eyeAtlas': 'eyes' in self.atlas.images, 'moodAtlas': 'moods' in self.atlas.images,
+                'atlasRevision': self.atlas.revision, 'atlasSpecs': self.atlas.specs,
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
@@ -236,6 +320,7 @@ class DesktopPet(QObject):
 
     def stop(self):
         self.running = False
+        self._interrupt_idle()
         self._voice.stop()
         self._rare_idle = False
         self.reaction.emit('')
@@ -286,8 +371,13 @@ class DesktopPet(QObject):
             self._rare_idle = False
         if not value['visible'] or not value['speechSoundEnabled']:
             self._voice.stop()
+            self._stop_idle_audio()
+        if not value['visible'] or value['paused'] or value['soulDnd'] or value['appearance'] != self._config['appearance']:
+            self._interrupt_idle()
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
+        if 'appearance' in patch or not self.atlas.revision:
+            self.atlas.replace(self._active_pack())
         if (self.assistant and 'soulPersona' in patch
                 and value['soulPersona'] != previous_soul_persona):
             self.assistant.apply_soul_persona(value['soulPersona'])
@@ -340,6 +430,11 @@ class DesktopPet(QObject):
             self.reaction.emit('')
             changed = True
         changed = self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']) or changed
+        if self._idle.step(self._active_pack().get('idleCues', []), self._idle_eligible()):
+            if not self._idle.cue and not self._idle.action:
+                self._stop_idle_audio()
+            self.idleCueChanged.emit()
+            changed = True
         if announce:
             self._speak(target)
         if changed:
@@ -380,6 +475,7 @@ class DesktopPet(QObject):
         current = {item['id']: item for item in self._reminder_card}
         current.update({item['id']: item for item in items})
         self._reminder_card = list(current.values())
+        self._interrupt_idle()
         self.reminderCardChanged.emit()
         self.reminderPresented.emit(copy.deepcopy(items))
 
@@ -447,6 +543,10 @@ class DesktopPet(QObject):
 
     @Slot(str)
     def interact(self, kind):
+        if kind in ('hover', 'tap', 'drag') and self._active_pack().get('idleCues'):
+            if kind != 'hover':
+                self._interrupt_idle()
+            return
         now = time.monotonic()
         if not self.running or kind == self._last_interaction_kind and now - self._last_interaction < .4:
             return
@@ -464,6 +564,8 @@ class DesktopPet(QObject):
 
     @Slot()
     def idleCycle(self):
+        if self._active_pack().get('idleCues'):
+            return
         rare = self._packs.get(self._config['appearance'], {}).get('rareIdle')
         if (not self.visible or self._config['paused'] or self.motion.state != 'idle'
                 or self.motion.target != 'idle' or self.motion.interaction or not rare):

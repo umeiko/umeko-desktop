@@ -36,8 +36,9 @@ class PetInputMask(QObject):
     changed = Signal()
     _decoded = Signal(object)
 
-    def __init__(self, parent):
+    def __init__(self, parent, atlas=None):
         super().__init__(parent)
+        self._atlas = atlas
         self._cache = OrderedDict()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-input-mask')
         self._pending = None
@@ -102,7 +103,20 @@ class PetInputMask(QObject):
     @Slot(QWindow, QUrl, QRectF, float, QRectF, QRectF)
     def update(self, window, source, art, tilt, bubble, reminder):
         region = QRegion()
-        shape = self._shape(source.toLocalFile())
+        if self._atlas is not None and source.scheme() == 'image' and source.host() == 'petatlas':
+            key = source.path().lstrip('/')
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                shape = self._cache[key]
+            else:
+                image = self._atlas.frame(key)
+                shape = None if image.isNull() else (image.size(), QRegion(QBitmap.fromImage(image.createAlphaMask())))
+                if shape is not None:
+                    self._cache[key] = shape
+                    if len(self._cache) > 48:
+                        self._cache.popitem(last=False)
+        else:
+            shape = self._shape(source.toLocalFile())
         if shape is not None:
             size, silhouette = shape
             if not silhouette.isEmpty() and not art.isEmpty():
