@@ -1,0 +1,519 @@
+.pragma library
+
+// YanamiLiveRig.js — Live2D-class 2.5D Parametric Physics & Animation Kernel
+// Drives 24 continuous orthogonal VTuber parameters + 8 second-order spring chains
+// in canonical 1254x1254 Y-down pixel coordinates.
+
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v }
+function lerp(a, b, t) { return a + (b - a) * t }
+function smoothstep(v) { v = clamp(v, 0, 1); return v * v * (3 - 2 * v) }
+function damp(cur, target, rate, dt) {
+    return cur + (target - cur) * (1 - Math.exp(-rate * dt))
+}
+
+function spring(st, target, k, c, dt, limit) {
+    // Semi-implicit Euler in substeps (called at 120Hz) for unconditional stability
+    const f = k * (target - st.p) - c * st.v
+    st.v += f * dt
+    st.p += st.v * dt
+    if (limit > 0) {
+        if (st.p > limit) { st.p = limit; if (st.v > 0) st.v *= -0.25 }
+        else if (st.p < -limit) { st.p = -limit; if (st.v < 0) st.v *= -0.25 }
+    }
+}
+
+// 20 curated, 100% hand-painted VTuber expressions (continuous orthogonal parameter targets!)
+// Fields:
+//   eL, eR: eye open (0=shut, 1=normal, 1.12=wide)
+//   sL, sR: eye smile crescent (0..1)
+//   bL, bR: brow Y offset (-1=raised, +1=lowered)
+//   baL, baR: brow tilt (-1=worried outer down, +1=fierce inner down)
+//   mRest: resting mouth sprite ("closed"|"open"|"wide"|"oh"|"cat"|"tongue"|"pout")
+//   mArch: closed-mouth smile curvature (-1=frown, 0=neutral, +1=happy)
+//   cheek: rosy blush glow (0..1)
+//   star, tear: glistening eye overlay opacity (0..1)
+//   pupil: subtle iris scale (0.88..1.06)
+//   fx: optional hand-painted comic accent (""|"sparkle"|"music"|"heart"|"sweat"|"question"|"anger")
+//   tilt: subtle emotional head tilt bias in degrees
+const EXPRESSIONS = {
+    smile:    { eL:1.00, eR:1.00, sL:0.10, sR:0.10, bL: 0.00, bR: 0.00, baL: 0.00, baR: 0.00, mRest:"closed", mArch: 0.25, cheek:0.22, star:0.0, tear:0.0, pupil:1.00, fx:"",         tilt: 0.0 },
+    happy:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.45, bR:-0.45, baL:-0.15, baR:-0.15, mRest:"open",   mArch: 0.85, cheek:0.65, star:0.0, tear:0.0, pupil:1.03, fx:"music",    tilt: 2.2 },
+    laugh:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.65, bR:-0.65, baL:-0.20, baR:-0.20, mRest:"wide",   mArch: 1.00, cheek:0.82, star:0.0, tear:0.0, pupil:1.04, fx:"sparkle",  tilt:-2.5 },
+    wink:     { eL:0.00, eR:1.02, sL:1.00, sR:0.22, bL:-0.20, bR:-0.35, baL:-0.10, baR:-0.15, mRest:"tongue", mArch: 0.70, cheek:0.55, star:0.0, tear:0.0, pupil:1.03, fx:"sparkle",  tilt: 4.5 },
+    adore:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.30, bR:-0.30, baL:-0.35, baR:-0.35, mRest:"cat",    mArch: 0.90, cheek:0.95, star:0.0, tear:0.0, pupil:1.06, fx:"heart",    tilt: 3.5 },
+    amazed:   { eL:1.12, eR:1.12, sL:0.15, sR:0.15, bL:-0.70, bR:-0.70, baL:-0.10, baR:-0.10, mRest:"wide",   mArch: 0.85, cheek:0.58, star:1.0, tear:0.0, pupil:1.05, fx:"sparkle",  tilt:-1.8 },
+    playful:  { eL:0.00, eR:1.00, sL:1.00, sR:0.18, bL:-0.25, bR:-0.20, baL: 0.05, baR:-0.10, mRest:"cat",    mArch: 0.80, cheek:0.48, star:0.0, tear:0.0, pupil:1.02, fx:"music",    tilt:-4.0 },
+    shy:      { eL:0.86, eR:0.86, sL:0.20, sR:0.20, bL: 0.25, bR: 0.25, baL:-0.65, baR:-0.65, mRest:"pout",   mArch:-0.15, cheek:0.98, star:0.0, tear:0.45,pupil:1.04, fx:"",         tilt:-3.2 },
+    proud:    { eL:0.00, eR:0.00, sL:0.35, sR:0.35, bL:-0.35, bR:-0.35, baL: 0.25, baR: 0.25, mRest:"closed", mArch: 0.75, cheek:0.48, star:0.0, tear:0.0, pupil:1.00, fx:"sparkle",  tilt: 3.0 },
+    thinking: { eL:0.84, eR:0.92, sL:0.00, sR:0.00, bL: 0.25, bR:-0.25, baL:-0.25, baR: 0.35, mRest:"pout",   mArch:-0.20, cheek:0.12, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt: 4.2 },
+    puzzled:  { eL:0.90, eR:0.98, sL:0.00, sR:0.00, bL: 0.30, bR:-0.40, baL:-0.35, baR: 0.25, mRest:"oh",     mArch:-0.10, cheek:0.18, star:0.0, tear:0.0, pupil:0.98, fx:"question", tilt: 5.0 },
+    focused:  { eL:0.82, eR:0.82, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL: 0.45, baR: 0.45, mRest:"closed", mArch:-0.25, cheek:0.08, star:0.0, tear:0.0, pupil:0.92, fx:"",         tilt:-1.2 },
+    expect:   { eL:1.08, eR:1.08, sL:0.12, sR:0.12, bL:-0.50, bR:-0.50, baL:-0.15, baR:-0.15, mRest:"oh",     mArch: 0.35, cheek:0.52, star:0.85,tear:0.0, pupil:1.05, fx:"sparkle",  tilt: 1.5 },
+    sleepy:   { eL:0.28, eR:0.28, sL:0.00, sR:0.00, bL: 0.35, bR: 0.35, baL:-0.35, baR:-0.35, mRest:"oh",     mArch:-0.10, cheek:0.28, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt:-4.5 },
+    smug:     { eL:0.70, eR:0.72, sL:0.35, sR:0.35, bL:-0.15, bR: 0.20, baL: 0.30, baR:-0.15, mRest:"cat",    mArch: 0.75, cheek:0.38, star:0.0, tear:0.0, pupil:0.98, fx:"sparkle",  tilt: 3.4 },
+    pouting:  { eL:0.78, eR:0.78, sL:0.00, sR:0.00, bL: 0.55, bR: 0.55, baL: 0.65, baR: 0.65, mRest:"pout",   mArch:-0.65, cheek:0.75, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt:-2.8 },
+    nervous:  { eL:1.04, eR:1.04, sL:0.00, sR:0.00, bL: 0.35, bR: 0.35, baL:-0.75, baR:-0.75, mRest:"pout",   mArch:-0.45, cheek:0.35, star:0.0, tear:0.20,pupil:0.90, fx:"sweat",    tilt:-2.0 },
+    angry:    { eL:0.76, eR:0.76, sL:0.00, sR:0.00, bL: 0.72, bR: 0.72, baL: 0.90, baR: 0.90, mRest:"pout",   mArch:-0.85, cheek:0.82, star:0.0, tear:0.0, pupil:0.92, fx:"anger",    tilt:-2.2 },
+    sad:      { eL:0.82, eR:0.82, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL:-0.85, baR:-0.85, mRest:"pout",   mArch:-0.75, cheek:0.42, star:0.0, tear:1.0, pupil:1.02, fx:"",         tilt:-3.8 },
+    startled: { eL:1.14, eR:1.14, sL:0.00, sR:0.00, bL:-0.75, bR:-0.75, baL:-0.35, baR:-0.35, mRest:"oh",     mArch:-0.20, cheek:0.30, star:0.0, tear:0.0, pupil:0.88, fx:"sweat",    tilt: 2.0 },
+}
+
+const ALIASES = {
+    grin: "laugh", serious: "focused", dozing: "sleepy", blank: "thinking",
+    deadpan: "pouting", pleading: "sad", crying: "sad", ouch: "startled",
+    dizzy: "nervous", panic: "startled"
+}
+
+function resolveExpression(name) {
+    const key = EXPRESSIONS[name] ? name : (ALIASES[name] || "smile")
+    return EXPRESSIONS[key]
+}
+
+function createState() {
+    return {
+        t: 0,
+        // Current smoothed continuous parameters
+        angleX: 0, angleY: 0, angleZ: 0,
+        bodyX: 0, bodyY: 0, bodyZ: 0,
+        breath: 0,
+        eyeLOpen: 1, eyeROpen: 1, eyeLSmile: 0.1, eyeRSmile: 0.1,
+        ballX: 0, ballY: 0,
+        browLY: 0, browRY: 0, browLAngle: 0, browRAngle: 0,
+        mouthOpen: 0, mouthArch: 0.25, mouthVowel: 0,
+        cheek: 0.22, star: 0, tear: 0, pupil: 1.0,
+        fxName: "", fxAlpha: 0, fxAge: 0,
+        dragLift: 0,
+        dragShock: 0,
+        // Autonomous micro-life timers
+        blinkTimer: 1.4,
+        blinkPhase: -1,
+        blinkDouble: false,
+        blinkSoft: false,
+        saccadeTimer: 2.1,
+        saccadeX: 0, saccadeY: 0,
+        idlePoseTimer: 5.5,
+        idleTiltTarget: 0,
+        // Global gaze input + idle-return tracking
+        gazeRawX: 0, gazeRawY: 0,
+        gazeActive: false,
+        gazeIdleAge: 0,
+        lastCursorX: -99999, lastCursorY: -99999,
+        // Tap & Landing impulses
+        tapTimer: -1, tapZone: 0, tapSide: 1,
+        landTimer: -1, landStrength: 0,
+        // Drag impulses (consumed per step)
+        dragImpX: 0, dragImpY: 0,
+        // 8 Second-order spring chains
+        sAhoge:   { p: 0, v: 0 },
+        sBangs:   { p: 0, v: 0 },
+        sSideL:   { p: 0, v: 0 },
+        sSideR:   { p: 0, v: 0 },
+        sBackH:   { p: 0, v: 0 },
+        sRibbon:  { p: 0, v: 0 },
+        sSkirt:   { p: 0, v: 0 },
+        sJellyX:  { p: 0, v: 0 },
+        sJellyY:  { p: 0, v: 0 },
+        sDragX:   { p: 0, v: 0 },
+        sDragY:   { p: 0, v: 0 },
+        prevAngleX: 0,
+        prevAngleZ: 0,
+        prevBallX: 0,
+        prevBallY: 0,
+        // Muted syllable lip-sync state
+        textPulse: 0,
+        textVowel: 0,
+    }
+}
+
+function injectDrag(st, dxArt, dyArt) {
+    st.dragImpX += clamp(dxArt, -90, 90)
+    st.dragImpY += clamp(dyArt, -90, 90)
+}
+
+function triggerTap(st, zone, side) {
+    // zone: 0=head pat, 1=cheek poke, 2=body/bow tap
+    st.tapTimer = 0
+    st.tapZone = zone
+    st.tapSide = side >= 0 ? 1 : -1
+    // Inject crisp physical sparkle into ahoge, hair, ribbon & jelly eyes!
+    if (zone === 0) {
+        st.sAhoge.v += 28 * st.tapSide
+        st.sSideL.v -= 14
+        st.sSideR.v += 14
+        st.sJellyY.v += 9
+    } else if (zone === 1) {
+        st.sAhoge.v -= 22 * st.tapSide
+        st.sSideL.v += 18 * st.tapSide
+        st.sSideR.v += 18 * st.tapSide
+        st.sJellyX.v += 11 * st.tapSide
+    } else {
+        st.sRibbon.v += 32
+        st.sSkirt.v += 18 * st.tapSide
+        st.sAhoge.v += 16
+    }
+}
+
+function triggerSpokenChar(st, ch, len) {
+    if (!ch || /[\s.,!?，。！？、…—~]/.test(ch)) {
+        st.textPulse = Math.min(st.textPulse, 0.12)
+        return
+    }
+    st.textPulse = 0.88
+    if (/[oOuU哦喔呜唔噢啊]/.test(ch)) st.textVowel = 1 // rounded 'oh'
+    else if (/[aAeE哈呀啦哇啊！!]/.test(ch)) st.textVowel = 2 // wide 'ah'
+    else st.textVowel = (len % 5 === 0) ? 1 : 0 // natural open
+}
+
+function setGlobalCursor(st, relX, relY, rawScreenX, rawScreenY) {
+    const moved = Math.hypot(rawScreenX - st.lastCursorX, rawScreenY - st.lastCursorY)
+    if (moved > 2.5) {
+        st.lastCursorX = rawScreenX
+        st.lastCursorY = rawScreenY
+        st.gazeIdleAge = 0
+        st.gazeActive = true
+    }
+    // Smooth hyperbolic-tangent falloff: responsive near pet, gentle across wide monitors
+    const nx = Math.tanh(relX / 340.0)
+    const ny = Math.tanh(relY / 280.0)
+    st.gazeRawX = clamp(nx, -1, 1)
+    st.gazeRawY = clamp(ny, -1, 1)
+}
+
+function step(st, dt, inputs) {
+    dt = clamp(dt, 0.001, 0.05)
+    st.t += dt
+    const t = st.t
+    const expr = resolveExpression(inputs.face || "smile")
+    const dragging = !!inputs.dragging
+    const speaking = !!inputs.speaking
+    const calm = inputs.action === "idle" ? 1.0 : 0.72
+
+    // 1. Asymmetric organic breathing (3.85s period, 42% inhale / 58% exhale)
+    const bPhase = (t / 3.85) % 1.0
+    const bWave = bPhase < 0.42
+        ? 0.5 - 0.5 * Math.cos(Math.PI * (bPhase / 0.42))
+        : 0.5 + 0.5 * Math.cos(Math.PI * ((bPhase - 0.42) / 0.58))
+    st.breath = bWave
+
+    // 2. Non-repeating slow organic sway (irrational frequencies -> never feels like a loop!)
+    const sway1 = Math.sin(t * 0.63) * 0.55 + Math.sin(t * 0.37 + 1.1) * 0.30 + Math.sin(t * 0.19 + 2.4) * 0.15
+    const sway2 = Math.cos(t * 0.47 + 0.5) * 0.60 + Math.sin(t * 0.29 + 1.8) * 0.40
+
+    // Occasional gentle curious head tilt every 5..10s
+    st.idlePoseTimer -= dt
+    if (st.idlePoseTimer <= 0) {
+        st.idlePoseTimer = 4.8 + Math.random() * 5.2
+        st.idleTiltTarget = (Math.random() < 0.38) ? 0 : (Math.random() * 2 - 1) * 3.8
+    }
+
+    // 3. Global cursor gaze with gentle 3.5s idle return + natural micro-saccades
+    st.gazeIdleAge += dt
+    const gazeWeight = (st.gazeActive && !dragging)
+        ? clamp(1.0 - (st.gazeIdleAge - 3.2) / 1.4, 0, 1)
+        : 0.0
+
+    st.saccadeTimer -= dt
+    if (st.saccadeTimer <= 0) {
+        st.saccadeTimer = 1.8 + Math.random() * 3.4
+        if (Math.random() < 0.45) {
+            st.saccadeX = 0; st.saccadeY = 0
+        } else {
+            st.saccadeX = (Math.random() * 2 - 1) * 0.42
+            st.saccadeY = (Math.random() * 2 - 1) * 0.26
+        }
+    }
+
+    const targetBallX = lerp(st.saccadeX * calm, st.gazeRawX, gazeWeight)
+    const targetBallY = lerp(st.saccadeY * calm, st.gazeRawY, gazeWeight)
+
+    // 4. Drag lift & landing release choreography
+    if (dragging) {
+        const wasLifted = st.dragLift > 0.2
+        st.dragLift = Math.min(1.0, st.dragLift + dt * 5.5)
+        st.landTimer = -1
+        if (!wasLifted && st.dragLift >= 0.2) {
+            st.dragShock = 0.34
+            st.sAhoge.v += 24
+            st.sRibbon.v += 22
+        }
+        if (st.dragShock > 0) st.dragShock = Math.max(0, st.dragShock - dt)
+    } else {
+        if (st.dragLift > 0.01 && st.landTimer < 0) {
+            st.landTimer = 0
+            st.landStrength = smoothstep(st.dragLift)
+            st.sAhoge.v -= 28 * st.landStrength
+            st.sRibbon.v += 30 * st.landStrength
+            st.sSkirt.v += 16 * st.landStrength
+            st.sSideL.v -= 18 * st.landStrength
+            st.sSideR.v += 18 * st.landStrength
+        }
+        st.dragLift = Math.max(0.0, st.dragLift - dt * 6.5)
+        st.dragShock = 0
+    }
+    if (st.landTimer >= 0) {
+        st.landTimer += dt
+        if (st.landTimer > 0.72) st.landTimer = -1
+    }
+    const held = smoothstep(st.dragLift)
+    const ground = 1.0 - held
+
+    // Landing damped bounce pulse (foot -> body -> head cascade)
+    let landSquash = 0
+    if (st.landTimer >= 0) {
+        const lt = st.landTimer
+        landSquash = st.landStrength * Math.exp(-lt * 6.8) * Math.sin(lt * 13.5)
+    }
+
+    // Tap envelope (0..0.85s)
+    let tapPulse = 0
+    let tapHeadDip = 0
+    let tapTilt = 0
+    if (st.tapTimer >= 0) {
+        st.tapTimer += dt
+        const tt = st.tapTimer
+        if (tt > 0.85) {
+            st.tapTimer = -1
+        } else {
+            tapPulse = Math.exp(-tt * 5.2) * Math.sin(tt * 10.5)
+            if (st.tapZone === 0) { // head pat: affectionate dip & cozy tilt
+                tapHeadDip = Math.sin(clamp(tt / 0.55, 0, 1) * Math.PI) * 1.0
+                tapTilt = st.tapSide * 5.5 * tapHeadDip
+            } else if (st.tapZone === 1) { // cheek poke: cute shy dodge
+                tapTilt = -st.tapSide * 7.5 * Math.sin(clamp(tt / 0.45, 0, 1) * Math.PI)
+            } else { // chest/bow tap: cheerful little bounce
+                tapHeadDip = -0.7 * tapPulse
+            }
+        }
+    }
+
+    // 5. Natural non-symmetric blinking (65ms close -> 22ms hold -> 115ms open, occasional double blink!)
+    let blinkMod = 1.0
+    const eyesNaturallyOpen = (expr.eL > 0.45 || expr.eR > 0.45)
+    if (st.blinkPhase >= 0) {
+        st.blinkPhase += dt
+        const hold = st.blinkSoft ? 0.08 : 0.022
+        if (st.blinkPhase < 0.065) {
+            blinkMod = 1.0 - smoothstep(st.blinkPhase / 0.065)
+        } else if (st.blinkPhase < 0.065 + hold) {
+            blinkMod = 0.0
+        } else if (st.blinkPhase < 0.18 + hold) {
+            blinkMod = smoothstep((st.blinkPhase - 0.065 - hold) / 0.115)
+            if (st.blinkPhase - dt < 0.065 + hold) {
+                // Trigger subtle jelly-eye highlight shimmer on eye open!
+                st.sJellyY.v -= 7.5
+            }
+        } else {
+            st.blinkPhase = -1
+            if (st.blinkDouble) {
+                st.blinkDouble = false
+                st.blinkTimer = 0.16
+            }
+        }
+    } else {
+        st.blinkTimer -= dt
+        if (st.blinkTimer <= 0) {
+            if (eyesNaturallyOpen && st.dragShock <= 0) {
+                st.blinkPhase = 0
+                st.blinkDouble = Math.random() < 0.18
+                st.blinkSoft = Math.random() < 0.20
+            }
+            st.blinkTimer = 2.4 + Math.random() * 3.6
+        }
+    }
+
+    // 6. Target Head 2.5D XYZ & Body coordinates
+    const headPatSmile = (st.tapTimer >= 0 && st.tapZone === 0) ? tapHeadDip : 0
+    const shockBlend = clamp(st.dragShock / 0.34, 0, 1)
+
+    const targetAngleX = clamp(targetBallX * 0.78 + sway1 * 0.14 * ground * calm, -1, 1)
+    const targetAngleY = clamp(targetBallY * 0.62 + (bWave - 0.5) * 0.14 + sway2 * 0.08 * ground - headPatSmile * 0.25, -1, 1)
+    const targetAngleZ = clamp(
+        expr.tilt + st.idleTiltTarget * ground * calm + sway1 * 2.1 * ground * calm + tapTilt + targetBallX * 2.8 - st.sDragX.p * 0.65,
+        -14, 14
+    )
+
+    st.angleX = damp(st.angleX, targetAngleX, 9.5, dt)
+    st.angleY = damp(st.angleY, targetAngleY, 9.5, dt)
+    st.angleZ = damp(st.angleZ, targetAngleZ, 8.5, dt)
+
+    st.bodyX = damp(st.bodyX, targetBallX * 0.25 + sway1 * 0.28 * ground * calm, 5.5, dt)
+    st.bodyY = damp(st.bodyY, (bWave - 0.5) * 1.0 - landSquash * 1.2 - tapPulse * 0.5, 11.0, dt)
+    st.bodyZ = damp(st.bodyZ, sway1 * 1.6 * ground * calm + tapTilt * 0.22 + st.sDragX.p * 0.45, 7.0, dt)
+
+    // Smoothly interpolate orthogonal facial parameters
+    const rawEyeL = lerp(expr.eL, 1.14, shockBlend) * (headPatSmile > 0.25 ? (1 - headPatSmile) : 1.0)
+    const rawEyeR = lerp(expr.eR, 1.14, shockBlend) * (headPatSmile > 0.25 ? (1 - headPatSmile) : 1.0)
+    st.eyeLOpen = damp(st.eyeLOpen, clamp(rawEyeL * blinkMod, 0, 1.16), 24, dt)
+    st.eyeROpen = damp(st.eyeROpen, clamp(rawEyeR * blinkMod, 0, 1.16), 24, dt)
+    st.eyeLSmile = damp(st.eyeLSmile, Math.max(expr.sL, headPatSmile), 14, dt)
+    st.eyeRSmile = damp(st.eyeRSmile, Math.max(expr.sR, headPatSmile), 14, dt)
+
+    st.ballX = damp(st.ballX, targetBallX, 18, dt)
+    st.ballY = damp(st.ballY, targetBallY, 18, dt)
+
+    st.browLY = damp(st.browLY, lerp(expr.bL, -0.75, shockBlend) - (bWave - 0.5) * 0.08, 13, dt)
+    st.browRY = damp(st.browRY, lerp(expr.bR, -0.75, shockBlend) - (bWave - 0.5) * 0.08, 13, dt)
+    st.browLAngle = damp(st.browLAngle, expr.baL, 13, dt)
+    st.browRAngle = damp(st.browRAngle, expr.baR, 13, dt)
+
+    st.cheek = damp(st.cheek, Math.max(expr.cheek, headPatSmile * 0.72), 9, dt)
+    st.star = damp(st.star, expr.star, 12, dt)
+    st.tear = damp(st.tear, expr.tear, 10, dt)
+    st.pupil = damp(st.pupil, lerp(expr.pupil, 0.88, shockBlend), 14, dt)
+    st.mouthArch = damp(st.mouthArch, expr.mArch, 12, dt)
+
+    // Hand-painted FX accent fade
+    if (expr.fx) {
+        if (st.fxName !== expr.fx) { st.fxName = expr.fx; st.fxAge = 0 }
+        st.fxAlpha = damp(st.fxAlpha, 1.0, 11, dt)
+        st.fxAge += dt
+    } else {
+        st.fxAlpha = damp(st.fxAlpha, 0.0, 12, dt)
+        if (st.fxAlpha < 0.02) st.fxName = ""
+    }
+
+    // 7. Orthogonal Lip-Sync (real pet-speech PCM amplitude OR smooth muted syllable cadence!)
+    st.textPulse = Math.max(0, st.textPulse - dt * 5.2)
+    let rawMouth = 0
+    if (speaking) {
+        const amp = clamp(inputs.speechAmp || 0, 0, 1)
+        rawMouth = amp > 0.02 ? amp : st.textPulse
+        if (rawMouth > 0.05) {
+            // Subtle speaking head-nod liveliness!
+            st.angleY = clamp(st.angleY + rawMouth * 0.05, -1, 1)
+        }
+    }
+    st.mouthOpen = damp(st.mouthOpen, rawMouth, rawMouth > st.mouthOpen ? 28 : 16, dt)
+
+    // 8. Integrate all 8 Second-Order Spring Chains at fixed 120Hz substeps!
+    const dAngleX = (st.angleX - st.prevAngleX) / dt
+    const dAngleZ = (st.angleZ - st.prevAngleZ) / dt
+    const dBallX = (st.ballX - st.prevBallX) / dt
+    const dBallY = (st.ballY - st.prevBallY) / dt
+    st.prevAngleX = st.angleX
+    st.prevAngleZ = st.angleZ
+    st.prevBallX = st.ballX
+    st.prevBallY = st.ballY
+
+    // Feed drag velocity impulse (only when actively dragging; holding still injects ZERO energy!)
+    if (dragging) {
+        st.sDragX.v -= st.dragImpX * 0.72
+        st.sDragY.v += st.dragImpY * 0.95
+    }
+    st.dragImpX = 0
+    st.dragImpY = 0
+
+    // Excite hair, ribbon, skirt, and jelly highlights from real head & gaze accelerations!
+    st.sAhoge.v  -= dAngleZ * 0.34 + dAngleX * 1.4
+    st.sBangs.v  -= dAngleZ * 0.16 + dAngleX * 0.8
+    st.sSideL.v  -= dAngleZ * 0.24 + dAngleX * 1.1
+    st.sSideR.v  -= dAngleZ * 0.24 + dAngleX * 1.1
+    st.sBackH.v  -= dAngleZ * 0.22 + dAngleX * 1.0
+    st.sRibbon.v -= dAngleZ * 0.18
+    st.sJellyX.v -= dBallX * 1.6
+    st.sJellyY.v -= dBallY * 1.6
+
+    const subDt = 1 / 120
+    let rem = dt
+    while (rem > 0.0001) {
+        const h = Math.min(rem, subDt)
+        rem -= h
+        spring(st.sDragX, 0, 78, 10.8, h, 14)
+        spring(st.sDragY, 0, 96, 13.0, h, 22)
+
+        const dragWindX = held * st.sDragX.p * 2.1
+        spring(st.sAhoge,  dragWindX * 1.15 - st.angleZ * 0.45, 165, 11.2, h, 28)
+        spring(st.sBangs,  dragWindX * 0.55 - st.angleZ * 0.25, 145, 14.5, h, 14)
+        spring(st.sSideL,  dragWindX * 1.10 - st.angleZ * 0.65 - (bWave - 0.5) * 2.0, 112, 11.5, h, 26)
+        spring(st.sSideR,  dragWindX * 1.10 - st.angleZ * 0.65 + (bWave - 0.5) * 2.0, 112, 11.5, h, 26)
+        spring(st.sBackH,  dragWindX * 1.25 - st.angleZ * 0.55, 86, 10.5, h, 28)
+        spring(st.sRibbon, dragWindX * 0.85, 175, 13.5, h, 16)
+        spring(st.sSkirt,  dragWindX * 1.35 + sway1 * 3.5 * ground, 95, 11.2, h, 24)
+        spring(st.sJellyX, 0, 360, 15.0, h, 1.0)
+        spring(st.sJellyY, 0, 360, 15.0, h, 1.0)
+    }
+
+    // 9. Compute final pose bundle consumed by YanamiPuppet.qml
+    // Choose active mouth sprite smoothly without breaking emotion!
+    let mouthId = expr.mRest
+    if (shockBlend > 0.35) {
+        mouthId = "oh"
+    } else if (st.mouthOpen > 0.14) {
+        if (st.textVowel === 1 && st.mouthOpen < 0.72) mouthId = "oh"
+        else if (st.mouthOpen > 0.68 || st.textVowel === 2) mouthId = "wide"
+        else mouthId = "open"
+    }
+
+    // Legs: grounded subtle squash vs hip-pivoted soft dangle when picked up!
+    const dragSwing = held * st.sDragX.p
+    const legLAng = held * (-7.5 + dragSwing * 1.15)
+    const legRAng = held * ( 6.5 + dragSwing * 1.15)
+
+    // Arms: lively soft breath + reaction lift + cute drag balance!
+    const happyLift = (expr.sL > 0.7 && expr.sR > 0.7) ? 9.0 : 0.0
+    const tapArm = tapPulse * 11.0
+    const armLAng = -(2.5 * bWave + happyLift + tapArm + held * (14 - dragSwing * 0.9) + sway1 * 2.2 * ground)
+    const armRAng =  (2.5 * bWave + happyLift + tapArm + held * (14 + dragSwing * 0.9) - sway1 * 2.2 * ground)
+
+    return {
+        // Global body hierarchy (Y-down pixels in 1254x1254 space)
+        rootX: st.bodyX * 14,
+        rootY: -st.bodyY * 9 + held * (st.sDragY.p * 0.65 - 12),
+        bodyRot: st.bodyZ,
+        bodySquash: landSquash * 0.75 + tapPulse * 0.35 + (bWave - 0.5) * 0.25,
+        held: held,
+        ground: ground,
+        breath: bWave,
+
+        // Head 2.5D transform & parallax drivers
+        headX: st.bodyX * 10 + st.angleX * 14,
+        headY: -st.bodyY * 12 + st.angleY * 10 + tapHeadDip * 18 + landSquash * 16 + held * (st.sDragY.p * 0.35 - 6),
+        headRot: st.angleZ,
+        angleX: st.angleX,
+        angleY: st.angleY,
+
+        // Eyes (continuous blink + smile + masked gaze + jelly highlights!)
+        eyeLOpen: st.eyeLOpen,
+        eyeROpen: st.eyeROpen,
+        eyeLSmile: st.eyeLSmile,
+        eyeRSmile: st.eyeRSmile,
+        ballX: st.ballX,
+        ballY: st.ballY,
+        jellyX: st.sJellyX.p,
+        jellyY: st.sJellyY.p,
+        pupil: st.pupil,
+        star: st.star,
+        tear: st.tear,
+
+        // Brows & Blush & Mouth & FX
+        browLY: st.browLY,
+        browRY: st.browRY,
+        browLAngle: st.browLAngle,
+        browRAngle: st.browRAngle,
+        cheek: st.cheek,
+        mouthId: mouthId,
+        mouthOpen: st.mouthOpen,
+        mouthArch: st.mouthArch,
+        fxName: st.fxName,
+        fxAlpha: st.fxAlpha,
+        fxBob: Math.sin(st.fxAge * 5.0) * 7.0,
+
+        // Limbs & Secondary Physics outputs
+        armLAng: armLAng,
+        armRAng: armRAng,
+        legLAng: legLAng,
+        legRAng: legRAng,
+        legDropY: held * 12,
+        ahoge:  st.sAhoge.p,
+        bangs:  st.sBangs.p,
+        sideL:  st.sSideL.p,
+        sideR:  st.sSideR.p,
+        backH:  st.sBackH.p,
+        ribbon: st.sRibbon.p,
+        skirt:  st.sSkirt.p,
+        dragSwing: st.sDragX.p,
+        dragSpeed: st.sDragX.v,
+        tapTime: st.tapTimer,
+        wave:   t * 2.4,
+    }
+}
