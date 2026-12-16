@@ -14,6 +14,14 @@ ColumnLayout {
     property var pending: ({})
     readonly property var cfg:snapshot.config || ({})
     readonly property var packs:snapshot.appearances || []
+    readonly property var soulPresets:snapshot.soulPresets || [
+        {id:"yanami",name:root.sdk.t("八奈见杏菜（默认）"),description:root.sdk.t("原作气口 · 嘴硬护短 · 鲜明好恶与真实嫌弃边界")},
+        {id:"komari",name:root.sdk.t("小鞠知花"),description:root.sdk.t("内向别扭 · 认真细心 · 偶尔犀利小声吐槽")},
+        {id:"tiara",name:root.sdk.t("马剃天爱星"),description:root.sdk.t("端正认真 · 原则清晰 · 干脆利落又真诚")},
+        {id:"companion",name:root.sdk.t("自然桌面伙伴"),description:root.sdk.t("通用原味 · 克制自然 · 不抢戏且有独立边界")},
+        {id:"custom",name:root.sdk.t("自定义人格"),description:root.sdk.t("自由编辑 SOUL.md，完全按你的设定运行")}
+    ]
+    readonly property string selectedSoulPersona:root.cfg.soulPersona || "yanami"
     implicitHeight:childrenRect.height
     spacing:14
     component PetButton:Button {
@@ -174,18 +182,115 @@ ColumnLayout {
         Label {objectName:"desktopPetAssistantBinding";text:root.sdk.t((root.snapshot.assistant || {}).bound?"已绑定":"显示桌宠并启用全局智能体后自动绑定");wrapMode:Text.Wrap;Layout.maximumWidth:300*root.sdk.scale;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     }
     Label {Layout.fillWidth:true;visible:!!text;text:(root.snapshot.assistant || {}).error || "";wrapMode:Text.Wrap;color:root.sdk.colors.danger}
-    Label {text:root.sdk.t("人物设定");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-    ScrollView {
-        Layout.fillWidth:true;Layout.preferredHeight:88*root.sdk.scale
-        TextArea {id:personaField;objectName:"desktopPetPersona";placeholderText:root.sdk.t("可选，影响性格和说话方式");wrapMode:TextEdit.Wrap;textFormat:Text.PlainText;selectByMouse:true;color:root.sdk.colors.ink
-            onTextChanged:if(activeFocus)root.personaDirty=true
-            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:personaField.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+    Rectangle {
+        Layout.fillWidth:true
+        radius:10
+        color:root.sdk.colors.surface
+        border.color:root.cfg.soulEnabled ? root.sdk.colors.accent : root.sdk.colors.line
+        implicitHeight:soulCardCol.implicitHeight + 20
+        ColumnLayout {
+            id:soulCardCol
+            anchors.fill:parent
+            anchors.margins:10
+            spacing:8
+            RowLayout {
+                Layout.fillWidth:true
+                spacing:8
+                Label {text:root.sdk.t("为小宠物注入人格");color:root.sdk.colors.ink;font.pixelSize:13.5*root.sdk.scale;font.weight:Font.DemiBold}
+                Rectangle {
+                    radius:999
+                    color:root.sdk.colors.accentBg
+                    border.color:root.sdk.colors.accent
+                    implicitWidth:soulExpText.implicitWidth + 12
+                    implicitHeight:19*root.sdk.scale
+                    Text {
+                        id:soulExpText
+                        anchors.centerIn:parent
+                        text:root.sdk.t("实验性")
+                        color:root.sdk.colors.accent
+                        font.pixelSize:10.5*root.sdk.scale
+                        font.weight:Font.DemiBold
+                    }
+                }
+                Item {Layout.fillWidth:true}
+                Switch {
+                    objectName:"desktopPetSoulEnabledSwitch"
+                    checked:!!root.cfg.soulEnabled
+                    enabled:root.sdk.active
+                    onToggled:root.call("configure",{soulEnabled:checked})
+                }
+            }
+            Label {
+                Layout.fillWidth:true
+                wrapMode:Text.Wrap
+                text:root.sdk.t("在内置「悬浮小助手」的 Pi 会话上叠加情绪惯性、长期记忆与内部事件门控，兼容原有上下文与工具。")
+                color:root.sdk.colors.muted
+                font.pixelSize:11.5*root.sdk.scale
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                spacing:8
+                Label {text:root.sdk.t("人格选择");color:root.sdk.colors.ink;font.pixelSize:12.5*root.sdk.scale}
+                ComboBox {
+                    id:soulPersonaPicker
+                    objectName:"desktopPetSoulPersonaPicker"
+                    Layout.fillWidth:true
+                    model:root.soulPresets
+                    textRole:"name"
+                    valueRole:"id"
+                    font.pixelSize:12*root.sdk.scale
+                    palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
+                    background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:soulPersonaPicker.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+                    currentIndex:Math.max(0, root.soulPresets.findIndex(p=>p.id===root.selectedSoulPersona))
+                    enabled:root.sdk.active
+                    onActivated:root.call("configure",{soulPersona:currentValue})
+                }
+                PetButton {
+                    objectName:"desktopPetPersonaManagerButton"
+                    text:root.sdk.t("人格管理")
+                    enabled:root.sdk.active
+                    onClicked:root.call("openPersonaManager",{})
+                }
+            }
         }
     }
-    RowLayout {
-        PetButton {text:root.sdk.t("恢复形象设定");enabled:root.sdk.active;onClicked:root.call("setPersona",{id:root.cfg.appearance,reset:true})}
-        Item {Layout.fillWidth:true}
-        PetButton {objectName:"desktopPetPersonaSave";text:root.sdk.t("保存");enabled:root.sdk.active && root.personaDirty && personaField.text.length<=1000;onClicked:root.call("setPersona",{id:root.cfg.appearance,persona:personaField.text})}
+    ColumnLayout {
+        id:legacyPersonaSection
+        objectName:"desktopPetLegacyPersonaSection"
+        Layout.fillWidth:true
+        spacing:8
+        opacity:root.cfg.soulEnabled ? 0.45 : 1.0
+        RowLayout {
+            Layout.fillWidth:true
+            Label {text:root.sdk.t("人物设定");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+            Label {
+                visible:!!root.cfg.soulEnabled
+                Layout.fillWidth:true
+                wrapMode:Text.Wrap
+                text:root.sdk.t("已开启人格注入，当前由「人格管理」接管（关闭后恢复生效）")
+                color:root.sdk.colors.muted
+                font.pixelSize:11.5*root.sdk.scale
+            }
+        }
+        ScrollView {
+            Layout.fillWidth:true;Layout.preferredHeight:88*root.sdk.scale
+            TextArea {
+                id:personaField
+                objectName:"desktopPetPersona"
+                enabled:root.sdk.active && !root.cfg.soulEnabled
+                readOnly:!!root.cfg.soulEnabled
+                placeholderText:root.sdk.t("可选，影响性格和说话方式")
+                wrapMode:TextEdit.Wrap;textFormat:Text.PlainText;selectByMouse:!root.cfg.soulEnabled
+                color:root.sdk.colors.ink
+                onTextChanged:if(activeFocus && !root.cfg.soulEnabled)root.personaDirty=true
+                background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:personaField.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+            }
+        }
+        RowLayout {
+            PetButton {text:root.sdk.t("恢复形象设定");enabled:root.sdk.active && !root.cfg.soulEnabled;onClicked:root.call("setPersona",{id:root.cfg.appearance,reset:true})}
+            Item {Layout.fillWidth:true}
+            PetButton {objectName:"desktopPetPersonaSave";text:root.sdk.t("保存");enabled:root.sdk.active && !root.cfg.soulEnabled && root.personaDirty && personaField.text.length<=1000;onClicked:root.call("setPersona",{id:root.cfg.appearance,persona:personaField.text})}
+        }
     }
     Flow {
         Layout.fillWidth:true;spacing:8

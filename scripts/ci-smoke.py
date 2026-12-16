@@ -460,6 +460,10 @@ def main():
                   "libumeko_pet_speech.dylib" if sys.platform == "darwin" else "libumeko_pet_speech.so")
     if not (resources / "pet-speech" / pet_speech).is_file():
         raise RuntimeError("打包产物缺少桌宠语音合成库")
+    pet_soul = ("umeko_pet_soul.dll" if sys.platform == "win32" else
+                "libumeko_pet_soul.dylib" if sys.platform == "darwin" else "libumeko_pet_soul.so")
+    if not (resources / "pet-soul" / pet_soul).is_file():
+        raise RuntimeError("打包产物缺少桌宠人格灵魂库")
     umeko_core = ("umeko_core.dll" if sys.platform == "win32" else
                   "libumeko_core.dylib" if sys.platform == "darwin" else "libumeko_core.so")
     if not (resources / "umeko-core" / umeko_core).is_file():

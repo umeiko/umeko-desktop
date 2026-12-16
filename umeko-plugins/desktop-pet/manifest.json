@@ -55,6 +55,14 @@
           "additionalProperties": false
         }
       },
+      "openPersonaManager": {
+        "description": "打开桌宠人格管理窗口（实验性）",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
       "configure": {
         "description": "局部更新桌宠设置并立即生效，不需要重启 Widget",
         "parameters": {
@@ -107,6 +115,15 @@
               "type": "integer",
               "minimum": 3000,
               "maximum": 30000
+            },
+            "soulEnabled": {
+              "type": "boolean"
+            },
+            "soulDnd": {
+              "type": "boolean"
+            },
+            "soulHooksEnabled": {
+              "type": "boolean"
             },
             "personas": {
               "type": "object",

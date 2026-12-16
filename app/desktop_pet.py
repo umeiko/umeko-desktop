@@ -19,13 +19,18 @@ from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
+from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
+from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
-            'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
+            'speechIntervalMs': 95, 'speechVoice': 'fish',
+            'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
+            'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
+            'personas': {}}
 
 
 class PetMotion:
@@ -65,6 +70,8 @@ class DesktopPet(QObject):
     settingsRequested = Signal()
     assistantSettingsRequested = Signal()
     remindersRequested = Signal()
+    personaManagerRequested = Signal()
+    soulChanged = Signal()
     resetPositionRequested = Signal()
     imported = Signal(str, object)
     reminderCardChanged = Signal()
@@ -106,10 +113,24 @@ class DesktopPet(QObject):
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
+            stored = dict(stored)
             stored.pop('taskCompletionSoundEnabled', None)
             stored.pop('taskCompletionSoundPath', None)
+        else:
+            stored = {}
+        is_new_user = not (
+            bool(stored)
+            or manager.registry.is_file()
+            or (self.b.store.directory / 'global-agents' / 'state.json').is_file()
+            or bool(getattr(self.b.store, 'data', {}).get('providers'))
+            or bool(getattr(self.b.store, 'data', {}).get('projects'))
+        )
+        effective_appearance = stored.get('appearance', DEFAULTS['appearance'])
+        auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
+        if auto_enable_soul:
+            stored['soulEnabled'] = True
         try:
-            self.configure(stored, persist=False)
+            self.configure(stored, persist=auto_enable_soul)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
@@ -234,15 +255,19 @@ class DesktopPet(QObject):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
             raise ValueError('未知的桌宠配置项')
         value = {**self._config, **patch}
-        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled'):
+        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled',
+                     'soulEnabled', 'soulDnd', 'soulHooksEnabled', 'soulSleepEnabled'):
             if type(value[name]) is not bool:
                 raise ValueError(name + ' 必须是布尔值')
+        value['soulSleepTime'] = validate_hhmm(value['soulSleepTime'])
         for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000),
                                 ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
+        if value['soulPersona'] not in persona_preset_ids():
+            raise ValueError('所选人格预设不可用。')
         if not isinstance(value['appearance'], str) or value['appearance'] not in self._packs:
             raise ValueError('形象不存在，请先导入并通过 appearances 查询可用 id')
         if (not isinstance(value['personas'], dict) or len(value['personas']) > 128
@@ -261,12 +286,17 @@ class DesktopPet(QObject):
             self._rare_idle = False
         if not value['visible'] or not value['speechSoundEnabled']:
             self._voice.stop()
+        previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
+        if (self.assistant and 'soulPersona' in patch
+                and value['soulPersona'] != previous_soul_persona):
+            self.assistant.apply_soul_persona(value['soulPersona'])
         if not self.visible or not value['reminderNotificationsEnabled']:
             self.dismissReminders()
         self._reminders_changed()
         self.timer.setInterval(value['sampleIntervalMs'])
         self.changed.emit()
+        self.soulChanged.emit()
         self.manager.changed.emit()
         if self.assistant: self.assistant.reconcile()
         return self.status()
@@ -318,6 +348,7 @@ class DesktopPet(QObject):
     def status(self):
         return {'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
+                'soulPresets': persona_presets_meta(),
                 'assistant': self.assistant.status() if self.assistant else {},
                 'reminders': self.reminders.summary(), 'reminderSelection': self.reminderSelection,
                 **self.reminders.time_info()}
@@ -351,6 +382,42 @@ class DesktopPet(QObject):
         self._reminder_card = list(current.values())
         self.reminderCardChanged.emit()
         self.reminderPresented.emit(copy.deepcopy(items))
+
+    @Slot()
+    def openPersonaManager(self):
+        self.personaManagerRequested.emit()
+
+    @Property('QVariantMap', notify=soulChanged)
+    def soulState(self):
+        return self.assistant.soul_snapshot() if self.assistant else {'enabled': False, 'degraded': True, 'state': {}, 'memories': [], 'thoughts': [], 'diary': []}
+
+    @Slot(str, 'QVariantMap', result='QVariantMap')
+    def soulAction(self, action, arguments):
+        if not self.assistant:
+            return {'ok': False, 'error': '桌宠助手尚未就绪'}
+        try:
+            args = dict(arguments) if isinstance(arguments, dict) else {}
+            if action == 'snapshot':
+                return {'ok': True, 'result': self.assistant.soul_snapshot()}
+            if action == 'update':
+                return {'ok': True, 'result': self.assistant.soul_update(args)}
+            if action == 'reset':
+                return {'ok': True, 'result': self.assistant.soul_update({'reset_all': True, 'keep_soul_on_reset': bool(args.get('keepSoul', True))})}
+            if action == 'save_hook':
+                return {'ok': True, 'result': self.assistant.save_time_hook(args)}
+            if action == 'toggle_hook':
+                return {'ok': True, 'result': self.assistant.toggle_time_hook(str(args.get('id', '')), bool(args.get('enabled', True)))}
+            if action == 'delete_hook':
+                return {'ok': True, 'result': self.assistant.delete_time_hook(str(args.get('id', '')))}
+            if action == 'reset_hooks':
+                return {'ok': True, 'result': self.assistant.reset_time_hooks()}
+            if action == 'test_hook':
+                return self.assistant.test_time_hook(str(args.get('id', '')))
+            if action == 'run_sleep':
+                return self.assistant.trigger_sleep_consolidation(manual=True)
+            return {'ok': False, 'error': '未知的人格管理操作'}
+        except (ValueError, OSError) as error:
+            return {'ok': False, 'error': str(error)}
 
     @Slot(str, bool)
     def openReminders(self, identifier, create):
@@ -481,6 +548,9 @@ class DesktopPet(QObject):
         if method == 'resetPosition':
             self.resetPositionRequested.emit()
             self.savePosition(-1, -1)
+            return self.status()
+        if method == 'openPersonaManager':
+            self.personaManagerRequested.emit()
             return self.status()
         raise ValueError('未知的桌宠方法，请读取 widgets.docs')
 

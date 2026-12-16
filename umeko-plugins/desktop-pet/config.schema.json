@@ -32,6 +32,32 @@
       "minimum": 3000,
       "maximum": 30000
     },
+    "soulEnabled": {
+      "type": "boolean"
+    },
+    "soulPersona": {
+      "type": "string",
+      "enum": [
+        "yanami",
+        "komari",
+        "tiara",
+        "companion",
+        "custom"
+      ]
+    },
+    "soulDnd": {
+      "type": "boolean"
+    },
+    "soulHooksEnabled": {
+      "type": "boolean"
+    },
+    "soulSleepEnabled": {
+      "type": "boolean"
+    },
+    "soulSleepTime": {
+      "type": "string",
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+    },
     "personas": {
       "type": "object",
       "maxProperties": 128,

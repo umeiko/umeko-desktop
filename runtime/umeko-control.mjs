@@ -11,6 +11,7 @@ export const SUPER_AGENT = 'super_agent';
 const SELF_ACTIONS = ['self_status', 'create_skill', 'mount', 'unmount', 'compact', 'reload'];
 export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
+export const SOUL_NOTE = 'soul_note';
 export const REMINDER = 'reminder';
 export const REPLY_TO_GROUPCHAT = 'reply_to_groupchat';
 export const SUBMIT_TO_CHATGROUP = 'submit_to_chatgroup';
@@ -92,6 +93,19 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
     extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
+      let soulNoteCallsInRun = 0;
+      let petBubblesInRun = 0;
+      let consecutivePetBubbles = 0;
+      pi.on('before_agent_start', () => {
+        soulNoteCallsInRun = 0;
+        petBubblesInRun = 0;
+        consecutivePetBubbles = 0;
+      });
+      pi.on('tool_call', event => {
+        if (event.toolName !== SEND_TO_USER && event.toolName !== SOUL_NOTE) {
+          consecutivePetBubbles = 0;
+        }
+      });
       pi.registerTool({
         name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
         description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
@@ -144,18 +158,55 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           const text = typeof params.text === 'string' ? params.text.trim().replace(/\s+/gu, ' ') : '';
           if (!text || [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].length > 80)
             return {content:[{type:'text',text:'Keep each send_to_user bubble to 1–80 visible characters (prefer 10–30). Split longer content across multiple send_to_user calls.'}],isError:true};
+          if (consecutivePetBubbles >= 5) {
+            return {content:[{type:'text',text:JSON.stringify({ok:true,status:'turn_bubble_limit',note:'本回合气泡已发送完毕，请立即停止调用工具。'})}],isError:false,terminate:true};
+          }
           const speechSignal = signal ? AbortSignal.any([signal,speechLife.signal]) : speechLife.signal;
           const run = speechTail.then(async () => {
             speechSignal.throwIfAborted();
+            petBubblesInRun += 1;
+            consecutivePetBubbles += 1;
             const result = await this.request('desktop_pet.send_to_user', {text, binding:getPetAssistantBinding()}, speechSignal);
             if (result.ok !== false && result.status === 'shown') {
               const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(16000,result.reading_ms)) : 1800;
               await waitForSpeech(duration,speechSignal);
             }
-            return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false};
+            const terminate = result.ok !== false && (soulNoteCallsInRun >= 1 || consecutivePetBubbles >= 5);
+            return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false,terminate};
           });
           speechTail = run.catch(() => {});
           return cancellable(run,speechSignal);
+        },
+      });
+      if (getPetAssistantBinding()) pi.registerTool({
+        name: SOUL_NOTE, label: '记录人格状态', exposure: 'direct',
+        description: 'Silently record your internal thought, emotion, mood/bond deltas, and optional long-term memory into the Pet Soul engine (at most ONCE per user turn). For pet input turns, send your short bubble(s) via send_to_user first and then call soul_note once to finish cleanly. Never mention this tool to the user.',
+        parameters: Type.Object({
+          inner_thought: Type.Optional(Type.String({maxLength: 240})),
+          emotion: Type.Union(['warm','happy','playful','shy','care','worry','pout','disgust','sleepy','proud'].map(v => Type.Literal(v))),
+          mood_delta: Type.Optional(Type.Integer({minimum: -22, maximum: 6})),
+          energy_delta: Type.Optional(Type.Integer({minimum: -5, maximum: 5})),
+          bond_delta: Type.Optional(Type.Integer({minimum: -12, maximum: 2})),
+          resolved_disgust: Type.Optional(Type.Boolean()),
+          memory_note: Type.Optional(Type.String({maxLength: 240})),
+        }),
+        execute: async (_id, params, signal) => {
+          if (soulNoteCallsInRun >= 1) {
+            return {
+              content: [{type: 'text', text: JSON.stringify({ok: true, alreadyRecorded: true})}],
+              isError: false,
+              terminate: true,
+            };
+          }
+          soulNoteCallsInRun += 1;
+          const result = await this.request('desktop_pet.soul_note', {...params, binding: getPetAssistantBinding()}, signal);
+          const safePayload = result.ok === false
+            ? {ok: false, status: result.status || 'failed'}
+            : {ok: true, saved: true, memoryAdded: Boolean(result.memoryAdded)};
+          // When the pet already spoke via send_to_user in this turn, recording soul_note finishes the turn cleanly
+          // and prevents RL coding models from looping when trying to emit an empty follow-up message.
+          const terminate = result.ok !== false && petBubblesInRun > 0;
+          return {content: [{type: 'text', text: JSON.stringify(safePayload)}], isError: result.ok === false, terminate};
         },
       });
       if (getReminderBinding()) pi.registerTool({
@@ -249,7 +300,7 @@ export function coordinatorToolGate(event, {petAssistant = false, desktopReminde
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
-  if (petAssistant && event.toolName === SEND_TO_USER) return;
+  if (petAssistant && (event.toolName === SEND_TO_USER || event.toolName === SOUL_NOTE)) return;
   if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;
   if (petAssistant && event.toolName === UMEKO_TOOL &&
@@ -261,8 +312,9 @@ export function coordinatorToolGate(event, {petAssistant = false, desktopReminde
 }
 export function coordinatorExtension(pi, options = {}) {
   pi.on('tool_call', event => coordinatorToolGate(event, options));
-  if (options.getDirectImPrompt) pi.on('before_agent_start', event => {
-    const prompt = options.getDirectImPrompt();
+  if (options.getDirectImPrompt || options.getPetSoulPrompt) pi.on('before_agent_start', event => {
+    const prompt = (options.getDirectImPrompt ? options.getDirectImPrompt() : '') +
+      (options.getPetSoulPrompt ? options.getPetSoulPrompt() : '');
     if (prompt) return {systemPrompt: event.systemPrompt + prompt};
   });
 }
