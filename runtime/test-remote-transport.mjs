@@ -667,7 +667,7 @@ async function windowsAssets() {
 
 test("two connections to a fresh server upload the executor once; the other waits and uses it", async () => {
   // The desktop service and a Pi session each have their own RemoteConnection
-  // (remote-service.mjs, bridge.mjs). block30: two staging files grew at once.
+  // (remote-service.mjs, bridge.mjs). Observed: two staging files grew at the same time during one first connect.
   const directory = await windowsAssets();
   const server = sharedWindowsServer();
   let releaseUpload;
