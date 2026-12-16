@@ -377,7 +377,7 @@ Column {
             id: runningInput
             width: parent.width; spacing: 6
             readonly property string mode: backend.desktopSettings.runningInputDelivery || "afterTask"
-            Text { text: I18n.t("任务运行中按回车发送"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { text: I18n.t("任务运行中发送消息"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
             Repeater {
                 model: [{mode:"afterTools",label:I18n.t("当前这轮工具调用结束后插入")},
                         {mode:"sendNow",label:I18n.t("立即发送，停止当前输出")},

@@ -38,7 +38,7 @@ Rectangle {
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
     readonly property bool hasDraft: input.text.trim().length > 0 || attachments.length > 0
     readonly property bool canSubmit: canSend && hasDraft
-    readonly property bool showStop: root.stoppable && !(hasDraft && root.canSubmit)
+    readonly property bool showStop: root.stoppable && !root.canSubmit
     implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
     height: implicitHeight
     radius: 14
@@ -116,7 +116,7 @@ Rectangle {
         }
         ActionButton {
             objectName: "paneSecondaryStopButton"
-            visible: root.stoppable && root.hasDraft
+            visible: root.stoppable && !root.showStop
             width: sendButton.width; height: sendButton.height
             quiet: true; glyph: "stop"
             hint: root.stopHint

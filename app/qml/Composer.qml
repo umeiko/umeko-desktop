@@ -313,6 +313,7 @@ Item {
                 ActionButton {
                     id: secondaryStopButton; objectName: "secondaryStopButton"
                     visible: backend.running && sendButton.hasDraft
+                    enabled: !backend.loading && !backend.kernelBusy
                     width: sendButton.width; height: sendButton.height
                     quiet: true; glyph: "stop"
                     hint: sendButton.stopHint

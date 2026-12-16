@@ -126,6 +126,9 @@ def main_chat():
             backend.chatChanged.emit()
             backend.changed.emit()
             assert backend.running and primary.property("disabled")
+            primary.parentItem().forceLayout()
+            assert secondary.isVisible() and not secondary.isEnabled()
+            click(secondary)
             invoke(primary)
             send.assert_not_called()
             stop.assert_not_called()
@@ -172,8 +175,8 @@ def panes():
             assert primary.isEnabled()
             assert label(primary) == primary.property("hint") == (send_hint if submit else stop_hint)
             secondary = find(root, "paneSecondaryStopButton")
-            assert secondary.isVisible() == draft
-            if draft:
+            assert secondary.isVisible() == submit
+            if submit:
                 assert label(secondary) == secondary.property("hint") == stop_hint
                 assert secondary.x() + secondary.width() + secondary.parentItem().property("spacing") == primary.x()
                 before = stopped.count()
