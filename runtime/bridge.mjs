@@ -495,7 +495,10 @@ let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),images:items.flatMap(item=>item.images || [])}),
+  // A text-only model can receive an image path without its bytes. Preserve
+  // that empty row so the next message's image cannot be assigned to it.
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+    imagesByMessage:items.map(item=>item.images || [])}),
   beforeInterrupt:()=>{clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };

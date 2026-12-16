@@ -603,11 +603,16 @@ class PiControllerMixin:
             return False
         return True
 
-    def _restore_queued(self, record, texts, images=None):
+    def _restore_queued(self, record, texts, images=None, *, images_by_message=None):
         drafts = [record.draft] if record.draft else []
-        media = iter(images or [])
-        for raw in texts:
-            text, attachments = split_attachments(raw)
+        rows = [split_attachments(raw) for raw in texts]
+        # A legacy flat list is safe only if every image path has a payload.
+        if images and len(images) != sum(item["kind"] == "image" for _, items in rows for item in items):
+            images = None
+        flat = iter(images or [])
+        grouped = iter(images_by_message) if images_by_message is not None else None
+        for text, attachments in rows:
+            media = flat if grouped is None else iter(next(grouped, []))
             if text: drafts.append(text)
             for item in attachments:
                 # Images arrive in prompt order, so take one per image line even
@@ -907,7 +912,8 @@ class PiControllerMixin:
             if visible:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
-            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])], event.get("images"))
+            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])],
+                                 event.get("images"), images_by_message=event.get("imagesByMessage"))
         elif kind == "async_compaction":
             state = event.get("state", "")
             if state == "running":

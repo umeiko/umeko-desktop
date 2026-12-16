@@ -43,6 +43,7 @@ class RunningInputDeliveryTests(unittest.TestCase):
         seed = Store()
         seed.data['agent'].update(agentDir=str(self.directory / 'agent'))
         seed.data['ui']['language'] = 'zh'
+        seed.data['desktop']['composerSuggestions'] = False
         seed.data['providers'] = [
             {'id': 'demo', 'name': '示例供应商', 'api': 'openai', 'baseUrl': 'https://example.invalid',
              'key': '', 'models': [{'alias': 'demo-model', 'upstream': 'demo-model'}]}]
@@ -191,6 +192,19 @@ ApplicationWindow {
                                                     {'type': 'image', 'data': 'b3RoZXI=', 'mimeType': 'image/jpeg'}]})
         self.assertEqual([(Path(item['path']).name, item['kind'], item.get('data'), item.get('mime')) for item in self.record.attachments],
                          [('shared.png', 'image', 'c2hhcmVk', 'image/png'), ('other.png', 'image', 'b3RoZXI=', 'image/jpeg')])
+
+    def test_stop_keeps_image_bytes_with_their_own_message_after_switching_models(self):
+        paths = [str(self.directory / name) for name in ('first.png', 'second.png')]
+        texts = [attachment_prompt('look', [{'kind': 'image', 'path': path}]) for path in paths]
+        image = {'type': 'image', 'data': 'c2Vjb25k', 'mimeType': 'image/png'}
+        self.controller._handle_pi_event(self.record, {
+            'type': 'queue_returned', 'followUp': texts, 'imagesByMessage': [[], [image]]})
+        self.assertEqual([(item['path'], item['kind'], item.get('data')) for item in self.record.attachments],
+                         [(paths[0], 'file', None), (paths[1], 'image', image['data'])])
+        self.record.attachments = []
+        self.controller._handle_pi_event(self.record, {
+            'type': 'queue_returned', 'followUp': texts, 'images': [image]})
+        self.assertTrue(all('data' not in item for item in self.record.attachments))
 
     def test_interrupt_closes_only_the_dialog_pi_resolved(self):
         c = self.controller

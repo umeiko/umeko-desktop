@@ -167,6 +167,23 @@ test("insert-after-tools waits for every tool call of a round", { timeout: 90000
   assert.deepEqual(run.events.filter(event => event.type === "error" || event.type === "queue_rejected"), []);
 });
 
+test("stop preserves empty image rows before a deferred vision prompt", { timeout: 90000 }, async t => {
+  const run = await startBridge(t);
+  await run.wait(() => run.requests.length === 1, "the first model request");
+  run.requests[0].partial("Working");
+  const first = "Path only\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: first.png";
+  const second = first.replace("first.png", "second.png");
+  const image = {type:"image", data:"c2Vjb25k", mimeType:"image/png"};
+  run.input("follow-up", first);
+  run.send({type:"follow-up", text:second, model:"vision", images:[image], messageId:"vision-row"});
+  await run.wait(() => run.queued().length === 2, "both messages queued");
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(event => event.type === "queue_returned"), "queue returned");
+  const returned = run.events.find(event => event.type === "queue_returned");
+  assert.deepEqual(returned.followUp, [first, second]);
+  assert.deepEqual(returned.imagesByMessage, [[], [image]]);
+});
+
 test("send-now stops the text stream and goes next", { timeout: 90000 }, async t => {
   const run = await startBridge(t);
   await run.wait(() => run.requests.length === 1, "the first model request");
