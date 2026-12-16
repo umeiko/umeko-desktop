@@ -82,17 +82,17 @@ try:
         pet.configure({'speechSoundEnabled': True})
         with patch('app.desktop_pet.random.random', return_value=0):
             pet.idleCycle()
-        easter_egg = pet._packs['yanami']['rareIdle']['line']
-        wait(lambda: window.property('revealedCaption') == easter_egg, 'Easter egg did not reveal its text')
-        assert not any(lifts), 'Easter egg bounced'
+        QTest.qWait(80)
+        assert not pet.state['rareIdle'], 'Live 2.5D Yanami should not swap into rareIdle GIF'
+        assert not window.property('caption'), 'Live 2.5D Yanami should not emit rareIdle caption'
+        assert not any(lifts)
         speak.assert_not_called()
 
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, pet_click_point())
-        wait(lambda: window.property('revealedCaption') and
-             window.property('caption') != easter_egg and
-             window.property('revealedCaption') == window.property('caption'), 'Tap did not show its reaction')
+        QTest.qWait(80)
+        assert not window.property('caption'), 'Live 2.5D Yanami should not emit legacy mouse reaction bubble'
         assert not window.property('assistantCaption')
-        assert not any(lifts), 'Mouse reaction bounced'
+        assert not any(lifts), 'Mouse tap bounced'
         speak.assert_not_called()
 
         reply = '我已经检查完这项任务，结果已经准备好了。'
@@ -221,9 +221,14 @@ try:
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: not composer.property('visible'), 'Enter did not close the successful input')
     assert field.property('text') == ''
-    command.assert_called_once_with('prompt', record, text='(input from pet)\n检查项目状态')
+    assert command.call_count == 1
+    args, kwargs = command.call_args
+    assert args == ('prompt', record)
+    assert kwargs.get('text') == '(input from pet)\n检查项目状态'
+    assert isinstance(kwargs.get('petSoulPrompt', ''), str) and len(kwargs.get('petSoulPrompt', '')) > 0
     assert backend._view is before_view and bus.selected_conversation == selected
 
+    pet.ui('configure', {'soulEnabled': False})
     command.reset_mock()
     native = open_composer()
     field.setProperty('text', '发送按钮验证')
@@ -231,6 +236,37 @@ try:
     QTest.mouseClick(native, Qt.LeftButton, Qt.NoModifier, click_point)
     wait(lambda: not composer.property('visible'), 'Send button did not submit')
     command.assert_called_once_with('prompt', record, text='(input from pet)\n发送按钮验证')
+
+    # Attachment UI button + pasting image, file, and folder path into companion composer
+    command.reset_mock()
+    native = open_composer()
+    attach_btn = composer.findChild(QObject, 'desktopPetTaskAttach')
+    assert attach_btn is not None and attach_btn.isVisible(), 'Companion composer attachment button missing'
+    sample_dir = Path(os.environ['UMEKO_DATA_DIR']).parent / 'pet-attach-folder'
+    sample_dir.mkdir(exist_ok=True)
+    sample_file = sample_dir / 'notes.txt'
+    sample_file.write_text('hello pet attachment', encoding='utf-8')
+    sample_img = QImage(32, 32, QImage.Format_ARGB32)
+    sample_img.fill(QColor('#3b82f6'))
+    QGuiApplication.clipboard().setImage(sample_img)
+    assert pet.pasteTaskAttachments(), 'Pasting clipboard image failed'
+    QGuiApplication.clipboard().setText(str(sample_dir))
+    assert pet.pasteTaskAttachments(), 'Pasting folder path text failed'
+    assert pet.addTaskAttachments([str(sample_file)]), 'Adding local file attachment failed'
+    wait(lambda: len(pet.taskAttachments) == 3, 'Task attachments did not stage all 3 items')
+    kinds = {row['kind'] for row in pet.taskAttachments}
+    assert kinds == {'image', 'folder', 'file'}, kinds
+    assert send.property('enabled'), 'Send should enable for attachments even without text'
+    with patch.object(backend.gateway, 'supports_vision', return_value=True):
+        QTest.keyClick(native, Qt.Key_Return)
+        wait(lambda: not composer.property('visible'), 'Attachment-only send did not submit')
+    assert len(pet.taskAttachments) == 0, 'Task attachments did not clear after submit'
+    assert command.call_count == 1
+    args, kwargs = command.call_args
+    assert args == ('prompt', record)
+    assert str(sample_dir) in kwargs.get('text', '') and str(sample_file) in kwargs.get('text', '')
+    assert len(kwargs.get('images', [])) == 1 and kwargs['images'][0]['type'] == 'image'
+    QGuiApplication.clipboard().clear()
 
     command.reset_mock()
     native = open_composer()

@@ -5,6 +5,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
+import shutil
 import time
 import uuid
 
@@ -37,6 +38,8 @@ send_to_user 没有固定的每秒发言配额，可以放心在同一个回合�
 
 class PetAssistant(QObject):
     sleepCompleted = Signal(object)
+    LEGACY_SOUL_FILES = ('SOUL.md', 'USER.md', 'state.json', 'memory.json', 'thoughts.json', 'diary.json', 'episodes.json', 'sleep_state.json')
+    CUSTOM_SOUL_STARTER_MD = '# SOUL.md — 自定义人格\n\n在这里写下你想要的角色性格、说话方式、生活感与红线边界。\n'
 
     def __init__(self, pet, clock=time.monotonic):
         super().__init__(pet)
@@ -53,11 +56,13 @@ class PetAssistant(QObject):
         self._sleep_running = False
         self._startup_hook_scheduled = False
         self._sleep_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-soul-sleep')
-        soul_dir = pet.directory / 'soul'
-        self.soul = PetSoul(soul_dir)
-        self.time_hooks = TimeHookStore(soul_dir)
-        self.sleep_state = SleepStateStore(soul_dir)
-        self._ensure_default_persona_doc()
+        self._soul_root = pet.directory / 'soul'
+        self.time_hooks = TimeHookStore(self._soul_root)
+        self.soul = None
+        self.sleep_state = None
+        self._active_soul_persona = ''
+        self._migrate_legacy_soul_dir(self.soul_persona)
+        self._activate_soul_space(self.soul_persona)
         self.sleepCompleted.connect(self._on_sleep_completed)
         self.sync_timer = QTimer(self); self.sync_timer.setSingleShot(True)
         self.sync_timer.timeout.connect(self.reconcile)
@@ -106,10 +111,57 @@ class PetAssistant(QObject):
     def soul_sleep_time(self):
         return str(self.pet._config.get('soulSleepTime', '03:00') or '03:00')
 
+    def _persona_dir(self, persona_id):
+        pid = str(persona_id or DEFAULT_SOUL_PERSONA).strip()
+        if pid not in persona_preset_ids():
+            pid = DEFAULT_SOUL_PERSONA
+        return self._soul_root / 'personas' / pid
+
+    def _migrate_legacy_soul_dir(self, initial_persona):
+        legacy = [self._soul_root / name for name in self.LEGACY_SOUL_FILES if (self._soul_root / name).is_file()]
+        if not legacy:
+            return
+        target_dir = self._persona_dir(initial_persona)
+        if (target_dir / 'state.json').exists() or (target_dir / 'SOUL.md').exists():
+            return
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for src in legacy:
+            dst = target_dir / src.name
+            if not dst.exists():
+                try:
+                    shutil.move(str(src), str(dst))
+                except OSError:
+                    pass
+
+    def _activate_soul_space(self, persona_id, *, sync_preset_soul=False):
+        pid = str(persona_id or DEFAULT_SOUL_PERSONA).strip()
+        if pid not in persona_preset_ids():
+            pid = DEFAULT_SOUL_PERSONA
+        target_dir = self._persona_dir(pid)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        preset = persona_preset(pid)
+        soul_file = target_dir / 'SOUL.md'
+        if not soul_file.exists():
+            seed = (preset or {}).get('soul_md') or self.CUSTOM_SOUL_STARTER_MD
+            try:
+                soul_file.write_text(seed, encoding='utf-8')
+            except OSError:
+                pass
+        if self._active_soul_persona != pid or self.soul is None:
+            if self.soul is not None:
+                self.soul.close()
+            self.soul = PetSoul(target_dir)
+            self.sleep_state = SleepStateStore(target_dir)
+            self._active_soul_persona = pid
+        if sync_preset_soul and preset and preset.get('soul_md'):
+            self.soul.update_docs(soul_md=preset['soul_md'])
+        self._ensure_default_persona_doc()
+
     def _ensure_default_persona_doc(self):
         snap = self.soul.snapshot()
         updates = {}
-        if self.soul_persona == DEFAULT_SOUL_PERSONA:
+        active = self._active_soul_persona or self.soul_persona
+        if active == DEFAULT_SOUL_PERSONA:
             preset = persona_preset(DEFAULT_SOUL_PERSONA)
             if preset and preset.get('soul_md'):
                 current = (snap.get('soul_md') or '').strip()
@@ -123,19 +175,31 @@ class PetAssistant(QObject):
         if updates:
             self.soul.update_docs(**updates)
 
-    def apply_soul_persona(self, persona_id):
-        preset = persona_preset(persona_id)
-        if not preset:
-            return
-        template = preset.get('soul_md', '')
-        if template:
-            self.soul.update_docs(soul_md=template)
+    def apply_soul_persona(self, persona_id, previous_persona=None):
+        prev = str(previous_persona or self._active_soul_persona or DEFAULT_SOUL_PERSONA)
+        target = str(persona_id or DEFAULT_SOUL_PERSONA).strip()
+        if target not in persona_preset_ids():
+            target = DEFAULT_SOUL_PERSONA
+        self._activate_soul_space(target, sync_preset_soul=(target != 'custom'))
+        self._last_user_text = ''
+        if prev != target and hasattr(self.m, 'global_agents'):
+            self.m.global_agents.switch_pet_persona_session(prev, target)
 
     def _default_sleep_hook(self):
         return self.time_hooks.get('daily_sleep_consolidation') or {}
 
     def soul_snapshot(self):
-        snap = self.soul.snapshot()
+        try:
+            snap = self.soul.snapshot()
+            if not isinstance(snap, dict):
+                snap = {}
+        except Exception:
+            snap = {'degraded': True, 'state': {}, 'memories': [], 'thoughts': [], 'diary': []}
+        snap.setdefault('degraded', bool(getattr(self.soul, 'degraded', False)))
+        snap.setdefault('state', {})
+        snap.setdefault('memories', [])
+        snap.setdefault('thoughts', [])
+        snap.setdefault('diary', [])
         snap['enabled'] = self.soul_enabled
         snap['persona'] = self.soul_persona
         snap['presets'] = persona_presets_meta()
@@ -182,6 +246,9 @@ class PetAssistant(QObject):
                 doc_kwargs['soul_md'] = preset['soul_md']
 
         if args.get('reset_all') and not args.get('keep_soul_on_reset'):
+            if self._active_soul_persona != DEFAULT_SOUL_PERSONA:
+                self.soul.update_docs(reset_all=True, keep_soul_on_reset=False)
+                self.sleep_state.reset()
             cfg_patch['soulPersona'] = DEFAULT_SOUL_PERSONA
 
         for key in ('soul_md', 'user_md', 'add_memory', 'delete_memory_id', 'intensity', 'reset_backoff', 'reset_all', 'keep_soul_on_reset'):
@@ -198,6 +265,10 @@ class PetAssistant(QObject):
             self.pet.configure(cfg_patch)
         if doc_kwargs:
             self.soul.update_docs(**doc_kwargs)
+            if doc_kwargs.get('reset_all'):
+                self.sleep_state.reset()
+                if not doc_kwargs.get('keep_soul_on_reset'):
+                    self._ensure_default_persona_doc()
         self.pet.soulChanged.emit()
         return self.soul_snapshot()
 
@@ -214,6 +285,16 @@ class PetAssistant(QObject):
         self.soul.prepare_chat(cleaned)
         self.pet.soulChanged.emit()
 
+    @staticmethod
+    def _safe_delta(value, lo=-30, hi=30):
+        if value is None or isinstance(value, bool):
+            return 0
+        try:
+            num = int(round(float(value)))
+        except (ValueError, TypeError, OverflowError):
+            return 0
+        return max(lo, min(hi, num))
+
     def record_soul_note(self, record, args):
         if not self.owns(record):
             return {'ok': False, 'status': 'unavailable'}
@@ -221,16 +302,19 @@ class PetAssistant(QObject):
             return {'ok': False, 'status': 'binding_changed'}
         if not self.soul_enabled:
             return {'ok': True, 'status': 'ignored_disabled'}
+        valid_emotions = {'warm', 'happy', 'playful', 'shy', 'care', 'worry', 'pout', 'disgust', 'sleepy', 'proud'}
+        raw_emotion = str(args.get('emotion', 'warm') or 'warm').strip().lower()
+        emotion = raw_emotion if raw_emotion in valid_emotions else 'warm'
         payload = {
             'inner_thought': str(args.get('inner_thought', '') or '').strip()[:240],
             'action': 'speak',
-            'emotion': str(args.get('emotion', 'warm') or 'warm').strip(),
+            'emotion': emotion,
             'bubbles': ['（已同步）'],
             'quick_replies': [],
             'state_delta': {
-                'mood': int(args.get('mood_delta', 0) or 0),
-                'energy': int(args.get('energy_delta', 0) or 0),
-                'bond': int(args.get('bond_delta', 0) or 0),
+                'mood': self._safe_delta(args.get('mood_delta', 0), -22, 6),
+                'energy': self._safe_delta(args.get('energy_delta', 0), -5, 5),
+                'bond': self._safe_delta(args.get('bond_delta', 0), -12, 2),
             },
             'resolved_disgust': bool(args.get('resolved_disgust', False)),
             'memory_note': str(args.get('memory_note', '') or '').strip()[:240],
@@ -356,13 +440,14 @@ class PetAssistant(QObject):
         if extra_note:
             prompt = f'{prompt}\n\n附加整理重点：{extra_note}'
         hook_id = str((active_hook or {}).get('id') or 'daily_sleep_consolidation')
+        persona_id = self._active_soul_persona or self.soul_persona
         gateway, provider_id, model_id = route
         self._sleep_running = True
         self.pet.soulChanged.emit()
-        self._sleep_executor.submit(self._run_sleep_worker, gateway, provider_id, model_id, prompt, hook_id, manual)
+        self._sleep_executor.submit(self._run_sleep_worker, gateway, provider_id, model_id, prompt, hook_id, manual, persona_id)
         return {'ok': True, 'result': self.soul_snapshot()}
 
-    def _run_sleep_worker(self, gateway, provider_id, model_id, prompt, hook_id='daily_sleep_consolidation', manual=False):
+    def _run_sleep_worker(self, gateway, provider_id, model_id, prompt, hook_id='daily_sleep_consolidation', manual=False, persona_id=''):
         messages = [
             {'role': 'system', 'content': prompt},
             {'role': 'user', 'content': '请安静完成今天的整理，仅输出单个合法 JSON。'},
@@ -373,22 +458,30 @@ class PetAssistant(QObject):
             else:
                 events = gateway.events(model_id, messages, max_tokens=2048, provider_id=provider_id, first_packet_timeout=45)
             raw = gateway._completion(events).text.strip()
-            self.sleepCompleted.emit({'ok': True, 'raw': raw, 'hookId': hook_id, 'manual': manual})
+            self.sleepCompleted.emit({'ok': True, 'raw': raw, 'hookId': hook_id, 'manual': manual, 'personaId': persona_id})
         except Exception as exc:
-            self.sleepCompleted.emit({'ok': False, 'error': str(exc)[:300], 'hookId': hook_id, 'manual': manual})
+            self.sleepCompleted.emit({'ok': False, 'error': str(exc)[:300], 'hookId': hook_id, 'manual': manual, 'personaId': persona_id})
 
     def _on_sleep_completed(self, payload):
         self._sleep_running = False
+        target_persona = str((payload or {}).get('personaId') or self._active_soul_persona or self.soul_persona)
+        same_persona = (target_persona == self._active_soul_persona)
+        target_sleep = self.sleep_state if same_persona else SleepStateStore(self._persona_dir(target_persona))
         if not isinstance(payload, dict) or not payload.get('ok'):
-            self.sleep_state.record_error(str((payload or {}).get('error') or '睡眠整理调用失败'))
+            target_sleep.record_error(str((payload or {}).get('error') or '睡眠整理调用失败'))
             self.pet.soulChanged.emit()
             return
         try:
-            outcome = self.soul.commit_sleep(str(payload.get('raw') or ''))
+            raw = str(payload.get('raw') or '')
+            if same_persona:
+                outcome = self.soul.commit_sleep(raw)
+            else:
+                with PetSoul(self._persona_dir(target_persona)) as target_soul:
+                    outcome = target_soul.commit_sleep(raw)
             now = datetime.now()
             day_key = now.strftime('%Y-%m-%d')
             diary_entry = outcome.get('diary_entry') or {}
-            self.sleep_state.record_success(
+            target_sleep.record_success(
                 day_key=day_key,
                 at_iso=now.strftime('%Y-%m-%d %H:%M'),
                 added_memories=int(outcome.get('added_memories') or 0),
@@ -399,7 +492,7 @@ class PetAssistant(QObject):
             if hook_id and not payload.get('manual'):
                 self.time_hooks.mark_triggered(hook_id, day_key)
         except Exception as exc:
-            self.sleep_state.record_error(str(exc)[:300])
+            target_sleep.record_error(str(exc)[:300])
         self.pet.soulChanged.emit()
 
     def _soul_time_tick(self, now=None):
@@ -555,13 +648,14 @@ class PetAssistant(QObject):
         return {'id': self.identifier, 'name': '悬浮小助手', 'bound': bound,
                 'pending': len(self.pending), 'additionalCompleted': self.overflow, 'error': self.error}
 
-    def submit(self, text, identifier):
+    def submit(self, text, identifier, attachments=None):
         """Native user input only; never choose a different agent while sending."""
         if not self.status()['bound']:
             return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
         if identifier != self.identifier:
             return {'ok': False, 'status': 'binding_changed', 'error': '桌宠绑定已变化，请重新打开输入框'}
-        if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+        urls = [str(u) for u in (attachments or []) if isinstance(u, str) and u.strip()]
+        if not isinstance(text, str) or len(text) > 16000 or (not text.strip() and not urls):
             return {'ok': False, 'status': 'invalid_text', 'error': '请输入 1–16000 字符的任务'}
         bus = self.m.global_agents
         try:
@@ -571,7 +665,10 @@ class PetAssistant(QObject):
                 self.model_notice_shown = True
                 self.pet.assistantModelUnavailable.emit(not configured)
                 return {'ok': False, 'status': 'model_unavailable'}
-            result = bus.handle('send', {'id': identifier, 'text': text.strip()}, input_from_pet=True)
+            payload = {'id': identifier, 'text': text.strip()}
+            if urls:
+                payload['attachments'] = urls
+            result = bus.handle('send', payload, input_from_pet=True)
             return {'ok': True, **result}
         except (ValueError, OSError) as error:
             return {'ok': False, 'status': 'failed', 'error': str(error)}

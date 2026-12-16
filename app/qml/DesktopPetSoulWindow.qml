@@ -378,9 +378,9 @@ Window {
                         onActivated: {
                             const val = currentValue
                             if (val === "custom") {
-                                root.mutate({ persona: "custom" }, I18n.t("已切换为自定义人格，可在「灵魂与手账」中编辑 SOUL.md"), false)
+                                root.mutate({ persona: "custom" }, I18n.t("已切换为自定义人格，已切入其独立记忆空间"), true)
                             } else {
-                                root.mutate({ persona: val }, I18n.t("已切换人格预设并加载对应 SOUL.md"), true)
+                                root.mutate({ persona: val }, I18n.t("已切换人格并切入其独立记忆空间"), true)
                             }
                         }
                     }
@@ -389,7 +389,7 @@ Window {
                     visible: !!(root.activePresetObj && root.activePresetObj.description)
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: (root.activePresetObj && root.activePresetObj.description) ? root.activePresetObj.description : ""
+                    text: ((root.activePresetObj && root.activePresetObj.description) ? root.activePresetObj.description : "") + " · " + I18n.t("每个人格拥有独立记忆、情绪与对话空间")
                     color: Theme.muted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(11, visible)

@@ -9,31 +9,26 @@ Popup {
     required property string chosen
     signal picked(string name)
     property string preview: ""
-    // Exact order matching the 5x4 hand-painted portrait sheet (faces.png).
+    // Curated open-eyed expressions matching faces.png 5x4 portrait sheet indices.
     readonly property var faces: [
-        ["smile",    "微笑",   "Smile"],
-        ["happy",    "开心",   "Happy"],
-        ["laugh",    "大笑",   "Laugh"],
-        ["wink",     "眨眼",   "Wink"],
-        ["adore",    "心动",   "Love"],
-        ["amazed",   "星星眼", "Starry"],
-        ["playful",  "调皮",   "Playful"],
-        ["shy",      "害羞",   "Shy"],
-        ["proud",    "得意",   "Proud"],
-        ["thinking", "思考",   "Thinking"],
-        ["puzzled",  "疑惑",   "Puzzled"],
-        ["focused",  "专注",   "Focused"],
-        ["expect",   "期待",   "Hopeful"],
-        ["sleepy",   "犯困",   "Sleepy"],
-        ["smug",     "偷笑",   "Smug"],
-        ["pouting",  "嘟嘴",   "Pouting"],
-        ["nervous",  "冒汗",   "Nervous"],
-        ["angry",    "生气",   "Angry"],
-        ["sad",      "委屈",   "Sad"],
-        ["startled", "吓一跳", "Startled"]
+        ["smile",    "微笑",   "Smile",    0],
+        ["amazed",   "星星眼", "Starry",   5],
+        ["shy",      "害羞",   "Shy",      7],
+        ["thinking", "思考",   "Thinking", 9],
+        ["puzzled",  "疑惑",   "Puzzled",  10],
+        ["focused",  "专注",   "Focused",  11],
+        ["expect",   "期待",   "Hopeful",  12],
+        ["smug",     "偷笑",   "Smug",     14],
+        ["pouting",  "嘟嘴",   "Pouting",  15],
+        ["nervous",  "冒汗",   "Nervous",  16],
+        ["angry",    "生气",   "Angry",    17],
+        ["sad",      "委屈",   "Sad",      18],
+        ["startled", "吓一跳", "Startled", 19]
     ]
+    readonly property int sheetCols: 5
+    readonly property int sheetRows: 4
     readonly property int cols: 5
-    readonly property int rows: 4
+    readonly property int rows: Math.ceil(faces.length / cols)
     readonly property int cell: Math.min(68, Theme.control(58))
     property point origin
     popupType: Popup.Window
@@ -123,12 +118,13 @@ Popup {
                         anchors.fill: parent; anchors.margins: 3
                         clip: true
                         Image {
+                            readonly property int sheetIndex: tile.modelData.length > 3 ? tile.modelData[3] : tile.index
                             source: picker.directory + "faces.png"
                             asynchronous: true; mipmap: true; smooth: true
-                            width: parent.width * picker.cols
-                            height: parent.height * picker.rows
-                            x: -(tile.index % picker.cols) * parent.width
-                            y: -Math.floor(tile.index / picker.cols) * parent.height
+                            width: parent.width * picker.sheetCols
+                            height: parent.height * picker.sheetRows
+                            x: -(sheetIndex % picker.sheetCols) * parent.width
+                            y: -Math.floor(sheetIndex / picker.sheetCols) * parent.height
                         }
                     }
                 }

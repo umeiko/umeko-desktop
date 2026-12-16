@@ -76,6 +76,7 @@ class DesktopPet(QObject):
     imported = Signal(str, object)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
+    taskAttachmentsChanged = Signal()
 
     def __init__(self, manager):
         super().__init__(manager)
@@ -102,6 +103,7 @@ class DesktopPet(QObject):
         self.directory = manager.root / 'state' / ID
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
+        self._task_attachments = []
         self.reminders = manager.reminders
         self.reminders.changed.connect(self._reminders_changed)
         self.reminders.due.connect(self._present_reminders)
@@ -178,11 +180,103 @@ class DesktopPet(QObject):
     def assistantStatus(self):
         return self.assistant.status() if self.assistant else {}
 
+    @Property('QVariantList', notify=taskAttachmentsChanged)
+    def taskAttachments(self):
+        return [{k: item[k] for k in ('id', 'name', 'path', 'kind', 'preview', 'url') if k in item}
+                for item in self._task_attachments]
+
+    def _normalize_attachment_url(self, value):
+        if isinstance(value, QUrl):
+            return value.toString() if value.isLocalFile() else ''
+        if not isinstance(value, str):
+            return ''
+        text = value.strip()
+        if not text:
+            return ''
+        parsed = QUrl(text)
+        if parsed.isLocalFile():
+            return parsed.toString()
+        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
+            text = text[1:-1].strip()
+        if not text:
+            return ''
+        try:
+            candidate = Path(text).expanduser()
+            if candidate.is_absolute() and (candidate.is_file() or candidate.is_dir()):
+                return QUrl.fromLocalFile(str(candidate.resolve())).toString()
+        except OSError:
+            pass
+        return ''
+
+    @Slot('QVariantList', result=bool)
+    def addTaskAttachments(self, raw_urls):
+        accepted = False
+        if not isinstance(raw_urls, (list, tuple)):
+            return False
+        for raw in raw_urls:
+            url = self._normalize_attachment_url(raw)
+            if not url:
+                continue
+            try:
+                item = self.b._file_attachment(url, encode_image=False)
+            except (ValueError, OSError):
+                continue
+            if item is None:
+                continue
+            if any(existing['path'] == item['path'] for existing in self._task_attachments):
+                accepted = True
+                continue
+            if len(self._task_attachments) >= 20:
+                self.b.toast.emit('一次最多添加 20 个附件')
+                break
+            self._task_attachments.append({**item, 'url': url})
+            accepted = True
+        if accepted:
+            self.taskAttachmentsChanged.emit()
+        return accepted
+
+    @Slot(result=bool)
+    def pasteTaskAttachments(self):
+        if self.b._paste_attachments(
+            lambda urls: self.addTaskAttachments(urls),
+            lambda: self.b.store.directory / 'attachments',
+        ):
+            return True
+        from PySide6.QtGui import QGuiApplication
+        mime = QGuiApplication.clipboard().mimeData()
+        if mime is None or not mime.hasText():
+            return False
+        lines = [line.strip() for line in mime.text().replace('\r\n', '\n').split('\n') if line.strip()]
+        if not lines or len(lines) > 20:
+            return False
+        urls = [self._normalize_attachment_url(line) for line in lines]
+        if all(urls):
+            return self.addTaskAttachments(urls)
+        return False
+
+    @Slot(str)
+    def removeTaskAttachment(self, attachment_id):
+        before = len(self._task_attachments)
+        self._task_attachments = [item for item in self._task_attachments if item.get('id') != attachment_id]
+        if len(self._task_attachments) != before:
+            self.taskAttachmentsChanged.emit()
+
+    @Slot()
+    def clearTaskAttachments(self):
+        if self._task_attachments:
+            self._task_attachments = []
+            self.taskAttachmentsChanged.emit()
+
     @Slot(str, str, result='QVariantMap')
     def sendTask(self, text, identifier):
         if not self.assistant:
             return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
-        return self.assistant.submit(text, identifier)
+        urls = [item['url'] for item in self._task_attachments]
+        result = self.assistant.submit(text, identifier, attachments=urls)
+        if result.get('ok') and self._task_attachments:
+            self._task_attachments = []
+            self.taskAttachmentsChanged.emit()
+        return result
 
     @Slot(str, result=int)
     def speechDuration(self, text):
@@ -230,14 +324,16 @@ class DesktopPet(QObject):
     @Property('QVariantMap', notify=changed)
     def state(self):
         pack = self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
+        use_live_yanami = bool(pack.get('builtin') and pack.get('id') == 'yanami' and self._skeleton)
+        rare_active = bool(self._rare_idle and not use_live_yanami and 'rareIdle' in pack)
         asset = pack.get('states', {}).get(self.motion.state) or pack.get('states', {}).get('idle', '')
-        if self._rare_idle:
+        if rare_active:
             asset = pack['rareIdle']['image']
         source = QUrl.fromLocalFile(str(pack['directory'] / asset)).toString() if asset else ''
         top = pack.get('images', {}).get(asset, {}).get('contentTop', 0)
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
-        return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not self._rare_idle),
-                'rareIdle': self._rare_idle,
+        return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not rare_active),
+                'rareIdle': rare_active,
                 'spineDirectory': self._spine_directory if pack.get('builtin') and pack.get('id') == 'yanami' else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
@@ -309,7 +405,7 @@ class DesktopPet(QObject):
         self._config = value
         if (self.assistant and 'soulPersona' in patch
                 and value['soulPersona'] != previous_soul_persona):
-            self.assistant.apply_soul_persona(value['soulPersona'])
+            self.assistant.apply_soul_persona(value['soulPersona'], previous_persona=previous_soul_persona)
         if not self.visible or not value['reminderNotificationsEnabled']:
             self.dismissReminders()
         self._reminders_changed()
@@ -483,6 +579,8 @@ class DesktopPet(QObject):
 
     @Slot()
     def idleCycle(self):
+        if self._config.get('appearance') == 'yanami' and self._skeleton:
+            return
         rare = self._packs.get(self._config['appearance'], {}).get('rareIdle')
         if (not self.visible or self._config['paused'] or self.motion.state != 'idle'
                 or self.motion.target != 'idle' or self.motion.interaction or not rare):
@@ -494,6 +592,14 @@ class DesktopPet(QObject):
             self.changed.emit()
 
     def _speak(self, kind):
+        if kind in ('tap', 'hover', 'drag') and self._config.get('appearance') == 'yanami' and self._skeleton:
+            return
+        if kind in ('tap', 'hover', 'drag') and self.assistant.soul_enabled:
+            st = (self.assistant.soul_snapshot().get('state') or {})
+            if ((st.get('disgust_turns') or 0) > 0 or (st.get('upset_turns') or 0) > 0
+                    or (st.get('mood') if isinstance(st.get('mood'), (int, float)) else 76) <= 48
+                    or st.get('last_emotion') in ('disgust', 'pout', 'worry')):
+                return
         pack = self._packs.get(self._config['appearance'], {})
         lines = pack.get('dialogue', {}).get(kind, [])
         if lines:
@@ -513,7 +619,7 @@ class DesktopPet(QObject):
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'previewSpeech':
             if self.visible and self._config['speechSoundEnabled']:
-                self.assistantSpeech.emit('你好，我是桌面小宠物。')
+                self.assistantSpeech.emit('你好，我是桌面伴侣。')
             return self.status()
         specification=self.manager.entries[ID].get('agent',{}).get('methods',{}).get(method)
         if not specification or not isinstance(args,dict):

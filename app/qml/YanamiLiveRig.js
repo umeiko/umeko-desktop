@@ -35,31 +35,29 @@ function spring(st, target, k, c, dt, limit) {
 //   pupil: subtle iris scale (0.88..1.06)
 //   fx: optional hand-painted comic accent (""|"sparkle"|"music"|"heart"|"sweat"|"question"|"anger")
 //   tilt: subtle emotional head tilt bias in degrees
+// Curated open-eyed hand-painted VTuber expressions (closed-eye poses omitted
+// so chibi proportions stay expressive and bright).
 const EXPRESSIONS = {
     smile:    { eL:1.00, eR:1.00, sL:0.10, sR:0.10, bL: 0.00, bR: 0.00, baL: 0.00, baR: 0.00, mRest:"closed", mArch: 0.25, cheek:0.22, star:0.0, tear:0.0, pupil:1.00, fx:"",         tilt: 0.0 },
-    happy:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.45, bR:-0.45, baL:-0.15, baR:-0.15, mRest:"open",   mArch: 0.85, cheek:0.65, star:0.0, tear:0.0, pupil:1.03, fx:"music",    tilt: 2.2 },
-    laugh:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.65, bR:-0.65, baL:-0.20, baR:-0.20, mRest:"wide",   mArch: 1.00, cheek:0.82, star:0.0, tear:0.0, pupil:1.04, fx:"sparkle",  tilt:-2.5 },
-    wink:     { eL:0.00, eR:1.02, sL:1.00, sR:0.22, bL:-0.20, bR:-0.35, baL:-0.10, baR:-0.15, mRest:"tongue", mArch: 0.70, cheek:0.55, star:0.0, tear:0.0, pupil:1.03, fx:"sparkle",  tilt: 4.5 },
-    adore:    { eL:0.00, eR:0.00, sL:1.00, sR:1.00, bL:-0.30, bR:-0.30, baL:-0.35, baR:-0.35, mRest:"cat",    mArch: 0.90, cheek:0.95, star:0.0, tear:0.0, pupil:1.06, fx:"heart",    tilt: 3.5 },
-    amazed:   { eL:1.12, eR:1.12, sL:0.15, sR:0.15, bL:-0.70, bR:-0.70, baL:-0.10, baR:-0.10, mRest:"wide",   mArch: 0.85, cheek:0.58, star:1.0, tear:0.0, pupil:1.05, fx:"sparkle",  tilt:-1.8 },
-    playful:  { eL:0.00, eR:1.00, sL:1.00, sR:0.18, bL:-0.25, bR:-0.20, baL: 0.05, baR:-0.10, mRest:"cat",    mArch: 0.80, cheek:0.48, star:0.0, tear:0.0, pupil:1.02, fx:"music",    tilt:-4.0 },
-    shy:      { eL:0.86, eR:0.86, sL:0.20, sR:0.20, bL: 0.25, bR: 0.25, baL:-0.65, baR:-0.65, mRest:"pout",   mArch:-0.15, cheek:0.98, star:0.0, tear:0.45,pupil:1.04, fx:"",         tilt:-3.2 },
-    proud:    { eL:0.00, eR:0.00, sL:0.35, sR:0.35, bL:-0.35, bR:-0.35, baL: 0.25, baR: 0.25, mRest:"closed", mArch: 0.75, cheek:0.48, star:0.0, tear:0.0, pupil:1.00, fx:"sparkle",  tilt: 3.0 },
-    thinking: { eL:0.84, eR:0.92, sL:0.00, sR:0.00, bL: 0.25, bR:-0.25, baL:-0.25, baR: 0.35, mRest:"pout",   mArch:-0.20, cheek:0.12, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt: 4.2 },
-    puzzled:  { eL:0.90, eR:0.98, sL:0.00, sR:0.00, bL: 0.30, bR:-0.40, baL:-0.35, baR: 0.25, mRest:"oh",     mArch:-0.10, cheek:0.18, star:0.0, tear:0.0, pupil:0.98, fx:"question", tilt: 5.0 },
-    focused:  { eL:0.82, eR:0.82, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL: 0.45, baR: 0.45, mRest:"closed", mArch:-0.25, cheek:0.08, star:0.0, tear:0.0, pupil:0.92, fx:"",         tilt:-1.2 },
+    amazed:   { eL:1.10, eR:1.10, sL:0.15, sR:0.15, bL:-0.65, bR:-0.65, baL:-0.10, baR:-0.10, mRest:"closed", mArch: 0.92, cheek:0.62, star:1.0, tear:0.0, pupil:1.05, fx:"sparkle",  tilt:-1.8 },
+    shy:      { eL:0.88, eR:0.88, sL:0.20, sR:0.20, bL: 0.25, bR: 0.25, baL:-0.65, baR:-0.65, mRest:"pout",   mArch:-0.15, cheek:0.98, star:0.0, tear:0.30,pupil:1.04, fx:"",         tilt:-3.2 },
+    thinking: { eL:0.86, eR:0.92, sL:0.00, sR:0.00, bL: 0.25, bR:-0.25, baL:-0.25, baR: 0.35, mRest:"pout",   mArch:-0.20, cheek:0.12, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt: 4.2 },
+    puzzled:  { eL:0.92, eR:0.98, sL:0.00, sR:0.00, bL: 0.30, bR:-0.40, baL:-0.35, baR: 0.25, mRest:"oh",     mArch:-0.10, cheek:0.18, star:0.0, tear:0.0, pupil:0.98, fx:"question", tilt: 5.0 },
+    focused:  { eL:0.84, eR:0.84, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL: 0.45, baR: 0.45, mRest:"closed", mArch:-0.25, cheek:0.08, star:0.0, tear:0.0, pupil:0.92, fx:"",         tilt:-1.2 },
     expect:   { eL:1.08, eR:1.08, sL:0.12, sR:0.12, bL:-0.50, bR:-0.50, baL:-0.15, baR:-0.15, mRest:"oh",     mArch: 0.35, cheek:0.52, star:0.85,tear:0.0, pupil:1.05, fx:"sparkle",  tilt: 1.5 },
-    sleepy:   { eL:0.28, eR:0.28, sL:0.00, sR:0.00, bL: 0.35, bR: 0.35, baL:-0.35, baR:-0.35, mRest:"oh",     mArch:-0.10, cheek:0.28, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt:-4.5 },
-    smug:     { eL:0.70, eR:0.72, sL:0.35, sR:0.35, bL:-0.15, bR: 0.20, baL: 0.30, baR:-0.15, mRest:"cat",    mArch: 0.75, cheek:0.38, star:0.0, tear:0.0, pupil:0.98, fx:"sparkle",  tilt: 3.4 },
-    pouting:  { eL:0.78, eR:0.78, sL:0.00, sR:0.00, bL: 0.55, bR: 0.55, baL: 0.65, baR: 0.65, mRest:"pout",   mArch:-0.65, cheek:0.75, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt:-2.8 },
-    nervous:  { eL:1.04, eR:1.04, sL:0.00, sR:0.00, bL: 0.35, bR: 0.35, baL:-0.75, baR:-0.75, mRest:"pout",   mArch:-0.45, cheek:0.35, star:0.0, tear:0.20,pupil:0.90, fx:"sweat",    tilt:-2.0 },
-    angry:    { eL:0.76, eR:0.76, sL:0.00, sR:0.00, bL: 0.72, bR: 0.72, baL: 0.90, baR: 0.90, mRest:"pout",   mArch:-0.85, cheek:0.82, star:0.0, tear:0.0, pupil:0.92, fx:"anger",    tilt:-2.2 },
-    sad:      { eL:0.82, eR:0.82, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL:-0.85, baR:-0.85, mRest:"pout",   mArch:-0.75, cheek:0.42, star:0.0, tear:1.0, pupil:1.02, fx:"",         tilt:-3.8 },
+    smug:     { eL:0.78, eR:0.80, sL:0.32, sR:0.32, bL:-0.15, bR: 0.20, baL: 0.30, baR:-0.15, mRest:"cat",    mArch: 0.75, cheek:0.42, star:0.0, tear:0.0, pupil:0.98, fx:"sparkle",  tilt: 3.4 },
+    pouting:  { eL:0.82, eR:0.82, sL:0.00, sR:0.00, bL: 0.55, bR: 0.55, baL: 0.65, baR: 0.65, mRest:"pout",   mArch:-0.65, cheek:0.75, star:0.0, tear:0.0, pupil:0.96, fx:"",         tilt:-2.8 },
+    nervous:  { eL:1.04, eR:1.04, sL:0.00, sR:0.00, bL: 0.35, bR: 0.35, baL:-0.75, baR:-0.75, mRest:"pout",   mArch:-0.45, cheek:0.35, star:0.0, tear:0.15,pupil:0.90, fx:"sweat",    tilt:-2.0 },
+    angry:    { eL:0.80, eR:0.80, sL:0.00, sR:0.00, bL: 0.72, bR: 0.72, baL: 0.90, baR: 0.90, mRest:"pout",   mArch:-0.85, cheek:0.82, star:0.0, tear:0.0, pupil:0.92, fx:"anger",    tilt:-2.2 },
+    sad:      { eL:0.86, eR:0.86, sL:0.00, sR:0.00, bL: 0.45, bR: 0.45, baL:-0.85, baR:-0.85, mRest:"pout",   mArch:-0.75, cheek:0.42, star:0.0, tear:1.0, pupil:1.02, fx:"",         tilt:-3.8 },
     startled: { eL:1.14, eR:1.14, sL:0.00, sR:0.00, bL:-0.75, bR:-0.75, baL:-0.35, baR:-0.35, mRest:"oh",     mArch:-0.20, cheek:0.30, star:0.0, tear:0.0, pupil:0.88, fx:"sweat",    tilt: 2.0 },
 }
 
 const ALIASES = {
-    grin: "laugh", serious: "focused", dozing: "sleepy", blank: "thinking",
+    happy: "amazed", laugh: "amazed", grin: "amazed", wink: "smug",
+    adore: "expect", proud: "smug", playful: "smug",
+    sleepy: "thinking", dozing: "thinking",
+    serious: "focused", blank: "thinking",
     deadpan: "pouting", pleading: "sad", crying: "sad", ouch: "startled",
     dizzy: "nervous", panic: "startled"
 }
@@ -67,6 +65,53 @@ const ALIASES = {
 function resolveExpression(name) {
     const key = EXPRESSIONS[name] ? name : (ALIASES[name] || "smile")
     return EXPRESSIONS[key]
+}
+
+// Map Pet Soul runtime state (10 emotions + mood/energy/bond/inertia) into the
+// 20 hand-painted Yanami expressions. Returns "" when Soul is disabled so the
+// puppet preserves its default task-driven / regex behavior untouched.
+function soulExpression(soulState) {
+    if (!soulState || !soulState.enabled) return ""
+    const st = soulState.state
+    if (!st || typeof st !== "object") return ""
+    const emo = String(st.last_emotion || "warm").toLowerCase()
+    const mood = typeof st.mood === "number" ? st.mood : 76
+    const energy = typeof st.energy === "number" ? st.energy : 80
+    const bond = typeof st.bond === "number" ? st.bond : 35
+    const upset = typeof st.upset_turns === "number" ? st.upset_turns : 0
+    const disgust = typeof st.disgust_turns === "number" ? st.disgust_turns : 0
+
+    if (disgust > 0 || emo === "disgust") return mood <= 48 ? "angry" : "pouting"
+    if (upset > 0 || emo === "pout") return mood <= 42 ? "sad" : "pouting"
+    if (emo === "sleepy" || energy <= 35) return "thinking"
+    if (emo === "worry") return mood <= 48 ? "sad" : "nervous"
+    if (emo === "shy") return "shy"
+    if (emo === "proud" || emo === "playful") return "smug"
+    if (emo === "happy") return "amazed"
+    if (emo === "care") return (bond >= 60 && mood >= 72) ? "expect" : "smile"
+    if (mood <= 48) return "pouting"
+    if (mood >= 88) return "amazed"
+    return "smile"
+}
+
+function soulIsNegative(soulState) {
+    if (!soulState || !soulState.enabled || !soulState.state) return false
+    const st = soulState.state
+    const emo = String(st.last_emotion || "warm").toLowerCase()
+    const mood = typeof st.mood === "number" ? st.mood : 76
+    const upset = typeof st.upset_turns === "number" ? st.upset_turns : 0
+    const disgust = typeof st.disgust_turns === "number" ? st.disgust_turns : 0
+    return disgust > 0 || upset > 0 || mood <= 48 || emo === "disgust" || emo === "pout" || emo === "worry"
+}
+
+function soulEnergyScale(soulState) {
+    if (!soulState || !soulState.enabled || !soulState.state) return 1.0
+    const energy = typeof soulState.state.energy === "number" ? soulState.state.energy : 80
+    const mood = typeof soulState.state.mood === "number" ? soulState.state.mood : 76
+    if (energy <= 35) return 0.68
+    if (mood <= 45) return 0.80
+    if (energy >= 85 && mood >= 82) return 1.08
+    return 1.0
 }
 
 function createState() {
@@ -122,7 +167,24 @@ function createState() {
         // Muted syllable lip-sync state
         textPulse: 0,
         textVowel: 0,
+        // Autonomous tearful sniffle + flustered double-blink to hide tears when user talks!
+        sniffleTimer: 5.5,
+        sniffleAge: -1,
+        hideTearAge: -1,
+        tearCleared: 0,
+        prevEngaged: false,
     }
+}
+
+function triggerHideTears(st) {
+    if (!st) return
+    st.hideTearAge = 0
+    st.sniffleAge = -1
+    // Crisp hurried double-blink + tiny startled ahoge bounce to blink tears away cleanly
+    st.blinkPhase = 0
+    st.blinkDouble = true
+    st.blinkSoft = false
+    st.sAhoge.v += 16
 }
 
 function injectDrag(st, dxArt, dyArt) {
@@ -186,7 +248,8 @@ function step(st, dt, inputs) {
     const expr = resolveExpression(inputs.face || "smile")
     const dragging = !!inputs.dragging
     const speaking = !!inputs.speaking
-    const calm = inputs.action === "idle" ? 1.0 : 0.72
+    const energyScale = clamp(inputs.energyScale === undefined ? 1.0 : inputs.energyScale, 0.55, 1.15)
+    const calm = (inputs.action === "idle" ? 1.0 : 0.72) * energyScale
 
     // 1. Asymmetric organic breathing (3.85s period, 42% inhale / 58% exhale)
     const bPhase = (t / 3.85) % 1.0
@@ -286,27 +349,26 @@ function step(st, dt, inputs) {
         }
     }
 
-    // 5. Natural non-symmetric blinking (65ms close -> 22ms hold -> 115ms open, occasional double blink!)
+    // 5. Crisp natural blinking (fast 150ms flick; never lingers half-closed)
     let blinkMod = 1.0
     const eyesNaturallyOpen = (expr.eL > 0.45 || expr.eR > 0.45)
     if (st.blinkPhase >= 0) {
         st.blinkPhase += dt
-        const hold = st.blinkSoft ? 0.08 : 0.022
-        if (st.blinkPhase < 0.065) {
-            blinkMod = 1.0 - smoothstep(st.blinkPhase / 0.065)
-        } else if (st.blinkPhase < 0.065 + hold) {
+        const hold = 0.015
+        if (st.blinkPhase < 0.055) {
+            blinkMod = 1.0 - smoothstep(st.blinkPhase / 0.055)
+        } else if (st.blinkPhase < 0.055 + hold) {
             blinkMod = 0.0
-        } else if (st.blinkPhase < 0.18 + hold) {
-            blinkMod = smoothstep((st.blinkPhase - 0.065 - hold) / 0.115)
-            if (st.blinkPhase - dt < 0.065 + hold) {
-                // Trigger subtle jelly-eye highlight shimmer on eye open!
+        } else if (st.blinkPhase < 0.145 + hold) {
+            blinkMod = smoothstep((st.blinkPhase - 0.055 - hold) / 0.09)
+            if (st.blinkPhase - dt < 0.055 + hold) {
                 st.sJellyY.v -= 7.5
             }
         } else {
             st.blinkPhase = -1
             if (st.blinkDouble) {
                 st.blinkDouble = false
-                st.blinkTimer = 0.16
+                st.blinkTimer = 0.14
             }
         }
     } else {
@@ -314,19 +376,70 @@ function step(st, dt, inputs) {
         if (st.blinkTimer <= 0) {
             if (eyesNaturallyOpen && st.dragShock <= 0) {
                 st.blinkPhase = 0
-                st.blinkDouble = Math.random() < 0.18
-                st.blinkSoft = Math.random() < 0.20
+                st.blinkDouble = Math.random() < 0.14
+                st.blinkSoft = false
             }
-            st.blinkTimer = 2.4 + Math.random() * 3.6
+            st.blinkTimer = 2.8 + Math.random() * 3.8
         }
     }
 
+    // 5b. Subtle idle sniffle when tearful & flustered double-blink to hide tears when user talks!
+    const engaged = Boolean(speaking || (inputs.reply && inputs.reply.length > 0)
+        || inputs.action === "thinking" || inputs.action === "working" || st.tapTimer >= 0)
+    const visibleTear = st.tear * (1.0 - st.tearCleared * 0.96)
+    if (engaged && !st.prevEngaged && visibleTear > 0.22 && st.hideTearAge < 0) {
+        triggerHideTears(st)
+    }
+    st.prevEngaged = engaged
+
+    if (!engaged && !dragging && expr.tear >= 0.45 && visibleTear > 0.30 && st.sniffleAge < 0 && st.hideTearAge < 0) {
+        st.sniffleTimer -= dt
+        if (st.sniffleTimer <= 0) {
+            st.sniffleAge = 0
+            st.sniffleTimer = 6.5 + Math.random() * 4.5
+            st.sAhoge.v -= 7
+        }
+    } else if (expr.tear < 0.25) {
+        st.sniffleTimer = 5.5
+    }
+
+    let sniffleWave = 0
+    if (st.sniffleAge >= 0) {
+        st.sniffleAge += dt
+        if (st.sniffleAge >= 0.55) {
+            st.sniffleAge = -1
+        } else {
+            sniffleWave = Math.sin((st.sniffleAge / 0.55) * Math.PI)
+        }
+    }
+
+    let hidePerk = 0
+    let hideBlush = 0
+    if (st.hideTearAge >= 0) {
+        st.hideTearAge += dt
+        const u = st.hideTearAge / 0.62
+        if (u >= 1.0) {
+            st.hideTearAge = -1
+        } else {
+            hidePerk = Math.sin(clamp(u / 0.55, 0, 1) * Math.PI)
+            hideBlush = smoothstep(u / 0.25) * smoothstep((1.0 - u) / 0.35)
+            // Tears clear smoothly right across the hurried double-blink
+            st.tearCleared = Math.max(st.tearCleared, smoothstep((u - 0.12) / 0.42))
+        }
+    }
+    if (expr.tear < 0.1) {
+        st.tearCleared = damp(st.tearCleared, 0, 2.5, dt)
+    } else if (st.hideTearAge < 0 && st.tearCleared > 0) {
+        // Stay composed while conversing; gently well back up if left alone & still sad
+        st.tearCleared = Math.max(0, st.tearCleared - dt * (engaged ? 0.04 : 0.14))
+    }
+
     // 6. Target Head 2.5D XYZ & Body coordinates
-    const headPatSmile = (st.tapTimer >= 0 && st.tapZone === 0) ? tapHeadDip : 0
+    const headPatSmile = (st.tapTimer >= 0 && st.tapZone === 0 && expr.mArch >= 0) ? tapHeadDip : 0
     const shockBlend = clamp(st.dragShock / 0.34, 0, 1)
 
     const targetAngleX = clamp(targetBallX * 0.78 + sway1 * 0.14 * ground * calm, -1, 1)
-    const targetAngleY = clamp(targetBallY * 0.62 + (bWave - 0.5) * 0.14 + sway2 * 0.08 * ground - headPatSmile * 0.25, -1, 1)
+    const targetAngleY = clamp(targetBallY * 0.62 + (bWave - 0.5) * 0.14 + sway2 * 0.08 * ground - headPatSmile * 0.18 + sniffleWave * 0.14 - hidePerk * 0.16, -1, 1)
     const targetAngleZ = clamp(
         expr.tilt + st.idleTiltTarget * ground * calm + sway1 * 2.1 * ground * calm + tapTilt + targetBallX * 2.8 - st.sDragX.p * 0.65,
         -14, 14
@@ -337,16 +450,16 @@ function step(st, dt, inputs) {
     st.angleZ = damp(st.angleZ, targetAngleZ, 8.5, dt)
 
     st.bodyX = damp(st.bodyX, targetBallX * 0.25 + sway1 * 0.28 * ground * calm, 5.5, dt)
-    st.bodyY = damp(st.bodyY, (bWave - 0.5) * 1.0 - landSquash * 1.2 - tapPulse * 0.5, 11.0, dt)
+    st.bodyY = damp(st.bodyY, (bWave - 0.5) * 1.0 - landSquash * 1.2 - tapPulse * 0.5 + sniffleWave * 0.65 - hidePerk * 0.4, 11.0, dt)
     st.bodyZ = damp(st.bodyZ, sway1 * 1.6 * ground * calm + tapTilt * 0.22 + st.sDragX.p * 0.45, 7.0, dt)
 
-    // Smoothly interpolate orthogonal facial parameters
-    const rawEyeL = lerp(expr.eL, 1.14, shockBlend) * (headPatSmile > 0.25 ? (1 - headPatSmile) : 1.0)
-    const rawEyeR = lerp(expr.eR, 1.14, shockBlend) * (headPatSmile > 0.25 ? (1 - headPatSmile) : 1.0)
+    // Smoothly interpolate orthogonal facial parameters (keep eyes bright & open; never awkward half-shut slits)
+    const rawEyeL = lerp(expr.eL, 1.14, shockBlend)
+    const rawEyeR = lerp(expr.eR, 1.14, shockBlend)
     st.eyeLOpen = damp(st.eyeLOpen, clamp(rawEyeL * blinkMod, 0, 1.16), 24, dt)
     st.eyeROpen = damp(st.eyeROpen, clamp(rawEyeR * blinkMod, 0, 1.16), 24, dt)
-    st.eyeLSmile = damp(st.eyeLSmile, Math.max(expr.sL, headPatSmile), 14, dt)
-    st.eyeRSmile = damp(st.eyeRSmile, Math.max(expr.sR, headPatSmile), 14, dt)
+    st.eyeLSmile = damp(st.eyeLSmile, expr.sL, 14, dt)
+    st.eyeRSmile = damp(st.eyeRSmile, expr.sR, 14, dt)
 
     st.ballX = damp(st.ballX, targetBallX, 18, dt)
     st.ballY = damp(st.ballY, targetBallY, 18, dt)
@@ -356,9 +469,10 @@ function step(st, dt, inputs) {
     st.browLAngle = damp(st.browLAngle, expr.baL, 13, dt)
     st.browRAngle = damp(st.browRAngle, expr.baR, 13, dt)
 
-    st.cheek = damp(st.cheek, Math.max(expr.cheek, headPatSmile * 0.72), 9, dt)
+    st.cheek = damp(st.cheek, clamp(Math.max(expr.cheek, headPatSmile * 0.72) + hideBlush * 0.30, 0, 1), 9, dt)
     st.star = damp(st.star, expr.star, 12, dt)
     st.tear = damp(st.tear, expr.tear, 10, dt)
+    const renderedTear = clamp(st.tear * (1.0 - st.tearCleared * 0.96), 0, 1)
     st.pupil = damp(st.pupil, lerp(expr.pupil, 0.88, shockBlend), 14, dt)
     st.mouthArch = damp(st.mouthArch, expr.mArch, 12, dt)
 
@@ -435,13 +549,44 @@ function step(st, dt, inputs) {
 
     // 9. Compute final pose bundle consumed by YanamiPuppet.qml
     // Choose active mouth sprite smoothly without breaking emotion!
+    // Happy/laughing expressions use open/wide smiles; neutral, calm, and negative
+    // expressions (angry/pouting/sad/nervous/shy/smile) speak with neutral "oh" so
+    // lip-sync never flashes an uncanny grin while talking or upset.
     let mouthId = expr.mRest
+    let mouthScaleX = 1.0
+    let mouthScaleY = 1.0
+    const joyful = expr.mArch >= 0.75
     if (shockBlend > 0.35) {
         mouthId = "oh"
+        mouthScaleX = 0.94
+        mouthScaleY = 0.94
     } else if (st.mouthOpen > 0.14) {
-        if (st.textVowel === 1 && st.mouthOpen < 0.72) mouthId = "oh"
-        else if (st.mouthOpen > 0.68 || st.textVowel === 2) mouthId = "wide"
-        else mouthId = "open"
+        const open = clamp(st.mouthOpen, 0, 1)
+        if (!joyful) {
+            mouthId = "oh"
+            if (expr.mArch <= -0.5) {
+                mouthScaleX = 0.86 + 0.24 * open
+                mouthScaleY = 0.36 + 0.56 * open
+            } else {
+                mouthScaleX = 0.74 + 0.22 * open
+                mouthScaleY = 0.30 + 0.56 * open
+            }
+        } else if (st.textVowel === 1 && open < 0.72) {
+            mouthId = "oh"
+            mouthScaleX = 0.78 + 0.18 * open
+            mouthScaleY = 0.36 + 0.50 * open
+        } else {
+            mouthId = "open"
+            mouthScaleX = 0.76 + 0.14 * open
+            mouthScaleY = 0.38 + 0.48 * open
+        }
+    } else if (mouthId === "oh") {
+        mouthScaleX = 0.84
+        mouthScaleY = 0.82
+    } else if (mouthId === "open") {
+        const bigLaugh = expr.mArch >= 0.95
+        mouthScaleX = bigLaugh ? 0.88 : 0.78
+        mouthScaleY = bigLaugh ? 0.84 : 0.72
     }
 
     // Legs: grounded subtle squash vs hip-pivoted soft dangle when picked up!
@@ -449,11 +594,12 @@ function step(st, dt, inputs) {
     const legLAng = held * (-7.5 + dragSwing * 1.15)
     const legRAng = held * ( 6.5 + dragSwing * 1.15)
 
-    // Arms: lively soft breath + reaction lift + cute drag balance!
-    const happyLift = (expr.sL > 0.7 && expr.sR > 0.7) ? 9.0 : 0.0
+    // Arms: lively soft breath + reaction lift + cute drag balance + tiny natural shoulder tuck on sniffle (always inside sleeve!)
+    const happyLift = (expr.star > 0.7) ? 6.5 : 0.0
     const tapArm = tapPulse * 11.0
-    const armLAng = -(2.5 * bWave + happyLift + tapArm + held * (14 - dragSwing * 0.9) + sway1 * 2.2 * ground)
-    const armRAng =  (2.5 * bWave + happyLift + tapArm + held * (14 + dragSwing * 0.9) - sway1 * 2.2 * ground)
+    const shyTuck = sniffleWave * 5.5 + hidePerk * 6.0
+    const armLAng = -(2.5 * bWave + happyLift + tapArm + held * (14 - dragSwing * 0.9) + sway1 * 2.2 * ground - shyTuck)
+    const armRAng =  (2.5 * bWave + happyLift + tapArm + held * (14 + dragSwing * 0.9) - sway1 * 2.2 * ground - shyTuck)
 
     return {
         // Global body hierarchy (Y-down pixels in 1254x1254 space)
@@ -467,7 +613,7 @@ function step(st, dt, inputs) {
 
         // Head 2.5D transform & parallax drivers
         headX: st.bodyX * 10 + st.angleX * 14,
-        headY: -st.bodyY * 12 + st.angleY * 10 + tapHeadDip * 18 + landSquash * 16 + held * (st.sDragY.p * 0.35 - 6),
+        headY: -st.bodyY * 12 + st.angleY * 10 + tapHeadDip * 16 + landSquash * 16 + held * (st.sDragY.p * 0.35 - 6) + sniffleWave * 5 - hidePerk * 6,
         headRot: st.angleZ,
         angleX: st.angleX,
         angleY: st.angleY,
@@ -483,7 +629,9 @@ function step(st, dt, inputs) {
         jellyY: st.sJellyY.p,
         pupil: st.pupil,
         star: st.star,
-        tear: st.tear,
+        tear: renderedTear,
+        tearCycleL: (t * 0.68) % 1.0,
+        tearCycleR: (t * 0.68 + 0.48) % 1.0,
 
         // Brows & Blush & Mouth & FX
         browLY: st.browLY,
@@ -494,6 +642,8 @@ function step(st, dt, inputs) {
         mouthId: mouthId,
         mouthOpen: st.mouthOpen,
         mouthArch: st.mouthArch,
+        mouthScaleX: mouthScaleX,
+        mouthScaleY: mouthScaleY,
         fxName: st.fxName,
         fxAlpha: st.fxAlpha,
         fxBob: Math.sin(st.fxAge * 5.0) * 7.0,

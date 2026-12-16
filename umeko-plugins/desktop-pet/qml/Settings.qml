@@ -16,8 +16,8 @@ ColumnLayout {
     readonly property var packs:snapshot.appearances || []
     readonly property var soulPresets:snapshot.soulPresets || [
         {id:"yanami",name:root.sdk.t("八奈见杏菜（默认）"),description:root.sdk.t("原作气口 · 嘴硬护短 · 鲜明好恶与真实嫌弃边界")},
-        {id:"komari",name:root.sdk.t("小鞠知花"),description:root.sdk.t("内向别扭 · 认真细心 · 偶尔犀利小声吐槽")},
-        {id:"tiara",name:root.sdk.t("马剃天爱星"),description:root.sdk.t("端正认真 · 原则清晰 · 干脆利落又真诚")},
+        {id:"komari",name:root.sdk.t("小鞠知花"),description:root.sdk.t("原作气口 · 社恐别扭 · 细心惦记与冷淡防线")},
+        {id:"tiara",name:root.sdk.t("马剃天爱星"),description:root.sdk.t("原作气口 · 认真较真 · 嘴硬易害羞但极其可靠")},
         {id:"companion",name:root.sdk.t("自然桌面伙伴"),description:root.sdk.t("通用原味 · 克制自然 · 不抢戏且有独立边界")},
         {id:"custom",name:root.sdk.t("自定义人格"),description:root.sdk.t("自由编辑 SOUL.md，完全按你的设定运行")}
     ]
@@ -59,16 +59,16 @@ ColumnLayout {
     }
     Timer {interval:1500;repeat:true;running:root.visible && root.sdk.active;onTriggered:root.refresh()}
     FileDialog {
-        id:picker;title:root.sdk.t("导入桌宠形象")
+        id:picker;title:root.sdk.t("导入伴侣形象")
         nameFilters:["Pet appearance (*.zip *.json *.webp *.gif *.png)"]
         onAccepted:root.call("importAppearance",{path:String(selectedFile)})
     }
     RowLayout {
         Layout.fillWidth:true
-        Label {text:root.sdk.t("显示桌面小宠物");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
+        Label {text:root.sdk.t("显示桌面伴侣");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
         Switch {objectName:"desktopPetVisibleSwitch";checked:!!root.cfg.visible;enabled:root.sdk.active;onToggled:root.call("configure",{visible:checked})}
     }
-    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌宠时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌面伴侣时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("说话时有声音");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
@@ -179,7 +179,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("悬浮小助手");color:root.sdk.colors.ink;Layout.fillWidth:true}
-        Label {objectName:"desktopPetAssistantBinding";text:root.sdk.t((root.snapshot.assistant || {}).bound?"已绑定":"显示桌宠并启用全局智能体后自动绑定");wrapMode:Text.Wrap;Layout.maximumWidth:300*root.sdk.scale;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+        Label {objectName:"desktopPetAssistantBinding";text:root.sdk.t((root.snapshot.assistant || {}).bound?"已绑定":"显示桌面伴侣并启用全局智能体后自动绑定");wrapMode:Text.Wrap;Layout.maximumWidth:300*root.sdk.scale;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     }
     Label {Layout.fillWidth:true;visible:!!text;text:(root.snapshot.assistant || {}).error || "";wrapMode:Text.Wrap;color:root.sdk.colors.danger}
     Rectangle {
@@ -196,7 +196,7 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth:true
                 spacing:8
-                Label {text:root.sdk.t("为小宠物注入人格");color:root.sdk.colors.ink;font.pixelSize:13.5*root.sdk.scale;font.weight:Font.DemiBold}
+                Label {text:root.sdk.t("为桌面伴侣注入人格");color:root.sdk.colors.ink;font.pixelSize:13.5*root.sdk.scale;font.weight:Font.DemiBold}
                 Rectangle {
                     radius:999
                     color:root.sdk.colors.accentBg
@@ -303,7 +303,7 @@ ColumnLayout {
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("支持透明 WebP、GIF、PNG，或包含多种动作的形象 ZIP。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
         Layout.fillWidth:true
-        Label {text:root.sdk.t("桌宠大小");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        Label {text:root.sdk.t("伴侣大小");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         Slider {objectName:"desktopPetSizeSlider";Layout.fillWidth:true;from:96;to:320;stepSize:8;value:root.cfg.size || 192;enabled:root.sdk.active;onPressedChanged:if(!pressed)root.call("configure",{size:Math.round(value)})}
         Label {text:String(root.cfg.size || 192)+" px";color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     }

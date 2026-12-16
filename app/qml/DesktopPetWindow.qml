@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 Window {
     id: root
@@ -26,6 +27,7 @@ Window {
     property real startY: 0
     readonly property real tilt: 0
     readonly property var reminderCard: pet.reminderCard || []
+    readonly property var soulState: pet.soulState || ({})
     property string reminderKeys: ""
     property bool rigFailed: false
     property string chosenExpression: ""
@@ -143,7 +145,7 @@ Window {
     // macOS hides Tool windows when another app is active. Keep a non-modal panel there.
     flags: (Qt.platform.os === "osx" ? Qt.Dialog : Qt.Tool) | Qt.FramelessWindowHint
            | (config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
-    title: I18n.t("桌面小宠物")
+    title: I18n.t("桌面伴侣")
     function bounds() {
         const area=pet.screenBounds(Math.round(x+width/2),Math.round(y+height/2))
         return Qt.rect(area.x,area.y,area.width,area.height)
@@ -268,12 +270,6 @@ Window {
     }
     // Owned by the window so hiding it cancels pending loop callbacks.
     Timer { id:idleCycleCompletion; interval:0; onTriggered:root.pet.idleCycle() }
-    // The puppet has no GIF loop boundary. Keep the original idle lottery.
-    Timer {
-        interval: 1800; repeat: true
-        running: root.usePuppet && !root.chosenExpression && !expressions.visible && root.visible && !root.config.paused && root.state.action === "idle"
-        onTriggered: root.pet.idleCycle()
-    }
     // Compatibility for imported still images; built-in rare scenes are animated.
     Timer {
         interval: 4200; repeat: true
@@ -350,7 +346,7 @@ Window {
                     color: soundToggle.visualFocus ? Theme.accent : soundToggle.glyphColor
                 }
             }
-            Accessible.name: I18n.t(root.config.speechSoundEnabled ? "关闭桌宠声音" : "开启桌宠声音")
+            Accessible.name: I18n.t(root.config.speechSoundEnabled ? "关闭伴侣声音" : "开启伴侣声音")
             onClicked: root.pet.ui("configure", {speechSoundEnabled: !root.config.speechSoundEnabled})
         }
         ActionButton {
@@ -431,6 +427,7 @@ Window {
                         amplitudeSampler: () => root.pet.speechAmplitude()
                         windowOrigin: Qt.point(root.x + art.x, root.y + art.y)
                         selectedFace: expressions.preview || root.chosenExpression
+                        soulState: root.soulState
                         reply: root.assistantCaption ? root.caption : ""
                         spokenText: root.assistantCaption ? root.revealedCaption : ""
                         failedReply: root.modelFailureCaption
@@ -447,7 +444,7 @@ Window {
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在桌宠设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }
@@ -488,6 +485,37 @@ Window {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
         }
         onCanceled:if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+    }
+    DropArea {
+        id: petDropArea
+        objectName: "desktopPetDropArea"
+        anchors.fill: art
+        keys: ["text/uri-list"]
+        onEntered: drag => {
+            if (drag.hasUrls && root.assistant.bound) {
+                drag.accept(Qt.CopyAction)
+                bounce.restart()
+            } else {
+                drag.accepted = false
+            }
+        }
+        onDropped: drop => {
+            if (!drop.hasUrls || !root.assistant.bound) return
+            const urls = []
+            for (let i = 0; i < drop.urls.length; ++i) urls.push(String(drop.urls[i]))
+            if (urls.length && root.pet.addTaskAttachments(urls)) {
+                drop.acceptProposedAction()
+                taskComposer.waitingActivationAfterDrop = true
+                root.raise()
+                root.requestActivate()
+                root.openTaskComposer()
+                Qt.callLater(() => {
+                    taskWindow.raise()
+                    taskWindow.requestActivate()
+                    taskInput.forceActiveFocus()
+                })
+            }
+        }
     }
     function openTaskComposer() {
         if (!root.assistant.bound) return
@@ -552,14 +580,36 @@ Window {
         onYChanged: scheduleFit()
         onWidthChanged: scheduleFit()
         onHeightChanged: scheduleFit()
+        onActiveChanged: if (active) taskComposer.waitingActivationAfterDrop = false
         onClosing: event => { event.accepted = false; taskComposer.close() }
-        // Defer focus checks so pet-to-input transitions and IME composition
+        // Defer focus checks so pet-to-input transitions, file pickers, drag-drops, and IME composition
         // do not dismiss the draft. No global mouse grab is used.
         Timer {
             interval: 150; repeat: true; running: taskComposer.opened
             onTriggered: {
-                if (!taskWindow.active && !root.active && !taskInput.inputMethodComposing)
+                if (!taskWindow.active && !root.active && !taskInput.inputMethodComposing
+                    && !taskComposer.pickingAttachment && !taskComposer.waitingActivationAfterDrop)
                     taskComposer.close()
+            }
+        }
+        FileDialog {
+            id: taskFileDialog
+            objectName: "desktopPetTaskFileDialog"
+            title: I18n.t("选择文件或图片")
+            fileMode: FileDialog.OpenFiles
+            onAccepted: {
+                taskComposer.pickingAttachment = false
+                const urls = []
+                for (let i = 0; i < selectedFiles.length; ++i)
+                    urls.push(String(selectedFiles[i]))
+                if (urls.length) root.pet.addTaskAttachments(urls)
+                taskWindow.requestActivate()
+                taskInput.forceActiveFocus()
+            }
+            onRejected: {
+                taskComposer.pickingAttachment = false
+                taskWindow.requestActivate()
+                taskInput.forceActiveFocus()
             }
         }
         PidPopup {
@@ -571,13 +621,17 @@ Window {
             property string error: ""
             property bool sending: false
             property bool notificationBlocked: false
+            property bool pickingAttachment: false
+            property bool waitingActivationAfterDrop: false
+            readonly property var attachmentItems: root.pet.taskAttachments || []
+            readonly property real attachmentOffset: attachmentItems.length > 0 ? Theme.control(32) : 0
             readonly property color inputBlue: Theme.dark ? "#83b7ff" : "#2463c4"
-            readonly property bool controlFocused: taskInput.activeFocus || taskSend.activeFocus || taskDesktop.activeFocus
+            readonly property bool controlFocused: taskInput.activeFocus || taskAttach.activeFocus || taskSend.activeFocus || taskDesktop.activeFocus
             opacity: notificationBlocked ? 0 : animationProgress
             onNotificationBlockedChanged: if (notificationBlocked && visible) close()
             modal: false
             width: Math.min(Theme.control(400), taskWindow.widthLimit)
-            height: Math.ceil(taskScroll.height + Theme.control(12))
+            height: Math.ceil(taskScroll.height + attachmentOffset + Theme.control(12))
             onWidthChanged: taskWindow.scheduleFit()
             onHeightChanged: taskWindow.scheduleFit()
             padding: 0
@@ -585,15 +639,15 @@ Window {
             // Fit to the work area ourselves instead of shrinking to its parent.
             margins: -1
             focus: true
-            closePolicy: taskInput.inputMethodComposing ? Popup.NoAutoClose : Popup.CloseOnEscape
-            onAboutToHide: Qt.inputMethod.reset()
+            closePolicy: (taskInput.inputMethodComposing || pickingAttachment) ? Popup.NoAutoClose : Popup.CloseOnEscape
+            onAboutToHide: { waitingActivationAfterDrop = false; Qt.inputMethod.reset() }
             onOpened: {
                 taskWindow.requestActivate()
                 taskInput.forceActiveFocus(Qt.PopupFocusReason)
                 Qt.inputMethod.update(Qt.ImQueryAll)
             }
             function submit() {
-                if (sending || !taskInput.text.trim().length) return
+                if (sending || (!taskInput.text.trim().length && !attachmentItems.length)) return
                 Qt.inputMethod.commit()
                 if (taskInput.inputMethodComposing) return
                 sending = true
@@ -633,17 +687,125 @@ Window {
             }
             background:Rectangle {
                 objectName:"desktopPetTaskSurface"
-                radius:height/2;border.width:1
+                radius:taskComposer.attachmentItems.length > 0 ? Theme.control(16) : height/2;border.width:1
                 border.color:taskComposer.error?Theme.danger:Theme.dark?"#202329":"#aab1ba"
                 gradient:Gradient {GradientStop {position:0;color:Theme.dark?"#4b5058":"#f5f6f8"} GradientStop {position:1;color:Theme.dark?"#363a41":"#dce0e5"}}
-                Rectangle {anchors.fill:parent;anchors.margins:1;radius:height/2;color:"transparent";border.color:Theme.dark?"#18ffffff":"#c0ffffff"}
+                Rectangle {anchors.fill:parent;anchors.margins:1;radius:parent.radius;color:"transparent";border.color:Theme.dark?"#18ffffff":"#c0ffffff"}
             }
             contentItem:Item {
                 enabled:taskComposer.desiredOpen && !taskComposer.notificationBlocked
+                DropArea {
+                    anchors.fill: parent
+                    keys: ["text/uri-list"]
+                    onEntered: drag => { if (drag.hasUrls) drag.accept(Qt.CopyAction) }
+                    onDropped: drop => {
+                        if (!drop.hasUrls) return
+                        const urls = []
+                        for (let i = 0; i < drop.urls.length; ++i) urls.push(String(drop.urls[i]))
+                        if (urls.length) root.pet.addTaskAttachments(urls)
+                        drop.acceptProposedAction()
+                    }
+                }
+                Flickable {
+                    id: taskAttachmentsBar
+                    objectName: "desktopPetTaskAttachments"
+                    visible: taskComposer.attachmentItems.length > 0
+                    anchors.left: parent.left; anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: Theme.control(8); anchors.rightMargin: Theme.control(8)
+                    anchors.topMargin: Theme.control(6)
+                    height: visible ? Theme.control(26) : 0
+                    clip: true
+                    contentWidth: taskAttachmentRow.implicitWidth
+                    contentHeight: height
+                    boundsBehavior: Flickable.StopAtBounds
+                    Row {
+                        id: taskAttachmentRow
+                        spacing: Theme.control(5)
+                        height: parent.height
+                        Repeater {
+                            model: taskComposer.attachmentItems
+                            Rectangle {
+                                id: petChip
+                                required property var modelData
+                                objectName: "desktopPetTaskAttachment_" + modelData.id
+                                height: Theme.control(24)
+                                width: chipRow.implicitWidth + Theme.control(10)
+                                radius: Theme.control(12)
+                                color: Theme.dark ? "#2c313a" : "#ffffff"
+                                border.color: Theme.dark ? "#434b57" : "#c7cfd8"
+                                ToolTip.visible: chipHover.hovered; ToolTip.delay: 500; ToolTip.text: modelData.path || modelData.name
+                                HoverHandler { id: chipHover }
+                                Row {
+                                    id: chipRow
+                                    anchors.centerIn: parent
+                                    spacing: Theme.control(4)
+                                    Rectangle {
+                                        visible: petChip.modelData.kind === "image" && !!petChip.modelData.preview
+                                        width: Theme.control(18); height: width; radius: Theme.control(4)
+                                        clip: true; anchors.verticalCenter: parent.verticalCenter
+                                        color: Theme.dark ? "#1d2128" : "#eef2f6"
+                                        Image {
+                                            anchors.fill: parent
+                                            source: petChip.modelData.preview || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true; mipmap: true; smooth: true
+                                        }
+                                    }
+                                    Glyph {
+                                        visible: petChip.modelData.kind !== "image" || !petChip.modelData.preview
+                                        name: petChip.modelData.kind === "folder" ? "folder" : "file"
+                                        width: Theme.icon(12); height: width
+                                        color: Theme.muted
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Text {
+                                        text: petChip.modelData.name || ""
+                                        textFormat: Text.PlainText
+                                        color: Theme.ink
+                                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                        elide: Text.ElideMiddle
+                                        width: Math.min(implicitWidth, Theme.control(110))
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    AbstractButton {
+                                        id: chipRemove
+                                        objectName: "desktopPetTaskAttachmentRemove_" + petChip.modelData.id
+                                        width: Theme.control(16); height: width
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        hoverEnabled: true
+                                        Accessible.name: I18n.t("移除附件")
+                                        onClicked: root.pet.removeTaskAttachment(petChip.modelData.id)
+                                        background: Rectangle {
+                                            radius: width / 2
+                                            color: chipRemove.hovered ? (Theme.dark ? "#464f5c" : "#e3e8ee") : "transparent"
+                                        }
+                                        contentItem: Glyph {
+                                            anchors.centerIn: parent
+                                            name: "x"; width: Theme.icon(10); height: width
+                                            color: Theme.muted
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ComposerButton {
+                    id: taskAttach; objectName: "desktopPetTaskAttach"
+                    anchors.left: parent.left; anchors.leftMargin: Theme.control(5)
+                    anchors.verticalCenter: taskScroll.verticalCenter
+                    glyph: "plus"; text: I18n.t("添加附件")
+                    onClicked: {
+                        taskComposer.pickingAttachment = true
+                        taskFileDialog.open()
+                    }
+                }
                 ScrollView {
                     id: taskScroll
-                    anchors.left:parent.left;anchors.right:taskDesktop.left
-                    anchors.leftMargin:6*Theme.fontScale;anchors.rightMargin:5*Theme.fontScale;anchors.verticalCenter:parent.verticalCenter
+                    anchors.left: taskAttach.right; anchors.right: taskDesktop.left
+                    anchors.leftMargin: 5*Theme.fontScale; anchors.rightMargin: 5*Theme.fontScale
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.control(6)
                     readonly property real singleLineHeight: Theme.control(28)
                     readonly property real verticalInset: Math.max(0, (singleLineHeight - taskFont.height) / 2)
                     height: taskInput.lineCount <= 1 ? singleLineHeight
@@ -653,6 +815,7 @@ Window {
                     FontMetrics { id: taskFont; font: taskInput.font }
                     ChatInput {
                         id: taskInput; objectName: "desktopPetTaskInput"
+                        pasteFiles: () => root.pet.pasteTaskAttachments()
                         leftPadding: 9*Theme.fontScale; rightPadding: 8*Theme.fontScale
                         topPadding: taskScroll.verticalInset; bottomPadding: taskScroll.verticalInset
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, true)
@@ -663,6 +826,9 @@ Window {
                         onTextChanged: taskComposer.error = ""
                         KeyNavigation.priority: KeyNavigation.BeforeItem
                         KeyNavigation.tab: taskDesktop
+                        Keys.onPressed: event => {
+                            if (event.matches(StandardKey.Paste) && taskInput.pasteFiles()) event.accepted = true
+                        }
                         Keys.onEscapePressed: event => {
                             if (inputMethodComposing) { Qt.inputMethod.reset(); event.accepted = true }
                             else event.accepted = false
@@ -678,15 +844,15 @@ Window {
                 }
                 ComposerButton {
                     id:taskDesktop;objectName:"desktopPetTaskDesktop"
-                    anchors.right:taskSend.left;anchors.rightMargin:5*Theme.fontScale;anchors.verticalCenter:parent.verticalCenter
+                    anchors.right:taskSend.left;anchors.rightMargin:5*Theme.fontScale;anchors.verticalCenter:taskScroll.verticalCenter
                     glyph:"external-link";Accessible.name:I18n.t("打开 Umeko")
                     onClicked:{taskComposer.close();root.pet.restoreRequested()}
                 }
                 ComposerButton {
                     id:taskSend;objectName:"desktopPetTaskSend"
-                    anchors.right:parent.right;anchors.rightMargin:Theme.control(5);anchors.verticalCenter:parent.verticalCenter
+                    anchors.right:parent.right;anchors.rightMargin:Theme.control(5);anchors.verticalCenter:taskScroll.verticalCenter
                     primary:true;glyph:"arrow-up";text:I18n.t("发送")
-                    enabled:taskInput.text.trim().length>0 && !taskComposer.sending
+                    enabled:(taskInput.text.trim().length>0 || taskComposer.attachmentItems.length>0) && !taskComposer.sending
                     onClicked:taskComposer.submit()
                 }
             }
@@ -785,7 +951,7 @@ Window {
             ContextAction { objectName: "desktopPetReminderNewMenu"; text: I18n.t("新增事项…"); glyph: "plus"; onTriggered: root.pet.openReminders("", true) }
             ContextAction { objectName: "desktopPetReminderManageMenu"; text: I18n.t("管理全部…"); glyph: "sliders"; onTriggered: root.pet.openReminders("", false) }
         }
-        ContextAction { text: I18n.t("桌宠设置"); glyph: "settings"; onTriggered: root.pet.settingsRequested() }
+        ContextAction { text: I18n.t("伴侣设置"); glyph: "settings"; onTriggered: root.pet.settingsRequested() }
         PetSeparator {}
         PetMenu {
             objectName: "desktopPetAppearanceMenu"; title: I18n.t("动画形象")
@@ -803,7 +969,7 @@ Window {
         ContextAction { objectName: "desktopPetPauseAction"; text: I18n.t("暂停动作"); glyph: "stop"; checkable: true; checked: root.config.paused; onTriggered: root.pet.ui("configure", {paused: !root.config.paused}) }
         ContextAction { objectName: "desktopPetPinAction"; text: I18n.t("保持置顶"); glyph: "pin"; checkable: true; checked: root.config.alwaysOnTop; onTriggered: root.pet.ui("configure", {alwaysOnTop: !root.config.alwaysOnTop}) }
         PetMenu {
-            objectName: "desktopPetSizeMenu"; title: I18n.t("桌宠大小")
+            objectName: "desktopPetSizeMenu"; title: I18n.t("伴侣大小")
             Repeater {
                 model: [96, 128, 160, 192, 224, 256, 288, 320]
                 ContextAction {
@@ -820,11 +986,10 @@ Window {
             }
         }
         ContextAction {
-            objectName: "desktopPetExpressionsAction"
-            visible: root.usePuppet
-            text: I18n.t("切换表情")
-            glyph: "pet"
-            onTriggered: Qt.callLater(() => expressions.showBeside(root, root.bounds()))
+            objectName: "desktopPetPersonaAction"
+            text: I18n.t("人格管理")
+            glyph: "spark"
+            onTriggered: root.pet.openPersonaManager()
         }
         ContextAction { text: I18n.t("重置位置"); glyph: "refresh"; onTriggered: root.pet.ui("resetPosition", {}) }
         PetSeparator {}
@@ -834,6 +999,6 @@ Window {
             glyph: root.config.speechSoundEnabled ? "audio-muted" : "audio-volume"
             onTriggered: root.pet.ui("configure", {speechSoundEnabled: !root.config.speechSoundEnabled})
         }
-        ContextAction { text: I18n.t("隐藏桌宠"); glyph: "eye-off"; onTriggered: root.pet.ui("hide", {}) }
+        ContextAction { text: I18n.t("隐藏桌面伴侣"); glyph: "eye-off"; onTriggered: root.pet.ui("hide", {}) }
     }
 }

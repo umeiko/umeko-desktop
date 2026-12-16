@@ -26,7 +26,7 @@ export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],
-  getPetAssistantBinding = () => '', getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
+  getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
   function cancellable(promise, signal) {
@@ -96,16 +96,18 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       let soulNoteCallsInRun = 0;
       let petBubblesInRun = 0;
       let consecutivePetBubbles = 0;
-      pi.on('before_agent_start', () => {
-        soulNoteCallsInRun = 0;
-        petBubblesInRun = 0;
-        consecutivePetBubbles = 0;
-      });
-      pi.on('tool_call', event => {
-        if (event.toolName !== SEND_TO_USER && event.toolName !== SOUL_NOTE) {
+      if (typeof pi.on === 'function') {
+        pi.on('before_agent_start', () => {
+          soulNoteCallsInRun = 0;
+          petBubblesInRun = 0;
           consecutivePetBubbles = 0;
-        }
-      });
+        });
+        pi.on('tool_call', event => {
+          if (event.toolName !== SEND_TO_USER && event.toolName !== SOUL_NOTE) {
+            consecutivePetBubbles = 0;
+          }
+        });
+      }
       pi.registerTool({
         name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
         description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
@@ -178,7 +180,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           return cancellable(run,speechSignal);
         },
       });
-      if (getPetAssistantBinding()) pi.registerTool({
+      if (getPetAssistantBinding() && getPetSoulEnabled()) pi.registerTool({
         name: SOUL_NOTE, label: '记录人格状态', exposure: 'direct',
         description: 'Silently record your internal thought, emotion, mood/bond deltas, and optional long-term memory into the Pet Soul engine (at most ONCE per user turn). For pet input turns, send your short bubble(s) via send_to_user first and then call soul_note once to finish cleanly. Never mention this tool to the user.',
         parameters: Type.Object({
@@ -295,12 +297,12 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
+export function coordinatorToolGate(event, {petAssistant = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
   nativeTools = [], getChannelTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
   if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
-  if (petAssistant && (event.toolName === SEND_TO_USER || event.toolName === SOUL_NOTE)) return;
+  if (petAssistant && (event.toolName === SEND_TO_USER || (petSoulEnabled && event.toolName === SOUL_NOTE))) return;
   if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;
   if (petAssistant && event.toolName === UMEKO_TOOL &&
@@ -311,6 +313,7 @@ export function coordinatorToolGate(event, {petAssistant = false, desktopReminde
     return { block: true, reason: 'Use super_agent to talk to other agents or ordinary sessions. Only ordinary sessions can create or delete Super Agents.' };
 }
 export function coordinatorExtension(pi, options = {}) {
+  if (typeof pi.on !== 'function') return;
   pi.on('tool_call', event => coordinatorToolGate(event, options));
   if (options.getDirectImPrompt || options.getPetSoulPrompt) pi.on('before_agent_start', event => {
     const prompt = (options.getDirectImPrompt ? options.getDirectImPrompt() : '') +

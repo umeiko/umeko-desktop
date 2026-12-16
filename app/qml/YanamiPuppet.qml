@@ -17,6 +17,7 @@ Item {
     property var cursorSampler: null
     property var amplitudeSampler: null
     property point windowOrigin: Qt.point(0, 0)
+    property var soulState: ({})
     signal failed()
 
     readonly property real paintedHeight: width
@@ -46,22 +47,37 @@ Item {
         thinking: ["thinking", "puzzled", "focused"],
         working:  ["focused", "thinking", "smug"],
         waiting:  ["expect", "puzzled", "shy"],
-        done:     ["amazed", "happy", "laugh", "proud"],
+        done:     ["amazed", "expect", "smug"],
         error:    ["nervous", "sad", "startled"]
     })
+
+    readonly property string soulFace: Live.soulExpression(soulState)
+    readonly property bool soulNegative: Live.soulIsNegative(soulState)
 
     readonly property string face: {
         if (selectedFace) return selectedFace
         if (reaction) return reaction
         if (failedReply) return "nervous"
         if (reply) {
+            if (soulNegative && soulFace) return soulFace
+            if (soulFace && soulFace !== "smile") return soulFace
+            if (/闭嘴|恶心|滚|恼羞成怒|不奉陪|别来烦|烦死|讨厌|过分|神经|骂人|傻逼/i.test(reply)) return "angry"
             if (/抱歉|失败|出错|sorry|failed/i.test(reply)) return "sad"
-            if (/谢谢|喜欢|感谢|thank|[❤💕]/i.test(reply)) return "adore"
-            if (/哈哈|嘿嘿|haha|[🤣😂]/i.test(reply)) return "laugh"
+            if (/谢谢|喜欢|感谢|thank|[❤💕]/i.test(reply)) return "expect"
+            if (/哈哈|嘿嘿|haha|[🤣😂]/i.test(reply)) return "amazed"
             if (/[?？]\s*$/.test(reply)) return "puzzled"
             if (/[!！]|完成|搞定|done\b/i.test(reply)) return "amazed"
             return "smile"
         }
+        if (soulNegative && soulFace) {
+            return action === "error" ? "nervous" : soulFace
+        }
+        if (action === "done" && soulFace && soulFace !== "smile") return soulFace
+        if (action && action !== "idle") {
+            const activeList = moods[action] || moods.idle
+            return activeList[variation % activeList.length]
+        }
+        if (soulFace) return soulFace
         const list = moods[action] || moods.idle
         return list[variation % list.length]
     }
@@ -76,10 +92,24 @@ Item {
         if (!ready || paused) return
         const side = nx >= 0.5 ? 1 : -1
         const zone = ny < 0.39 ? 0 : ny < 0.62 ? 1 : 2
-        const pools = [
-            ["happy", "adore", "shy", "proud"],
-            nx < 0.5 ? ["wink", "playful", "shy", "pouting"] : ["wink", "shy", "puzzled", "smug"],
-            ["laugh", "happy", "amazed", "playful"]
+        const st = soulState && soulState.enabled ? soulState.state : null
+        const disgusted = !!(st && ((st.disgust_turns || 0) > 0 || st.last_emotion === "disgust"))
+        const upset = soulNegative
+        if (pose && pose.tear > 0.22) {
+            Live.triggerHideTears(rigState)
+        }
+        const pools = disgusted ? [
+            ["angry", "pouting", "startled"],
+            ["pouting", "angry", "startled"],
+            ["angry", "startled", "pouting"]
+        ] : upset ? [
+            ["pouting", "sad", "nervous"],
+            ["pouting", "nervous", "sad"],
+            ["sad", "pouting", "nervous"]
+        ] : [
+            ["amazed", "expect", "shy", "smug"],
+            nx < 0.5 ? ["shy", "pouting", "smug", "expect"] : ["shy", "puzzled", "smug", "expect"],
+            ["amazed", "expect", "smug", "smile"]
         ]
         const pool = pools[zone]
         reaction = pool[tapCount++ % pool.length]
@@ -272,6 +302,194 @@ Item {
         }
     }
 
+    // Delicate crystal-clear anime lower-rim tear shimmer + alternating gravity-falling teardrops!
+    component AnimeTearOverlay: Item {
+        id: ato
+        required property real rimX
+        required property real rimY
+        required property real dropX
+        required property int side
+        property real tearAlpha: 0
+        property real cycle: 0
+        visible: puppet.ready && tearAlpha > 0.01
+
+        // Soft translucent watery shimmer along the lower inner eye rim
+        Rectangle {
+            x: ato.rimX - 31; y: ato.rimY - 8
+            width: 62; height: 18; radius: 9
+            opacity: ato.tearAlpha * (0.54 + 0.14 * Math.sin(ato.cycle * 6.283))
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#00c8ebff" }
+                GradientStop { position: 0.45; color: "#b8e6f8ff" }
+                GradientStop { position: 1.0; color: "#d8a8dcff" }
+            }
+        }
+        // Two tiny crisp white specular glints on the tear rim
+        Rectangle {
+            x: ato.rimX - ato.side * 10 - 9; y: ato.rimY - 1
+            width: 18; height: 7; radius: 3.5
+            opacity: ato.tearAlpha * 0.92
+            color: "#ecffffff"
+        }
+        Rectangle {
+            x: ato.rimX + ato.side * 12 - 5.5; y: ato.rimY
+            width: 11; height: 5.5; radius: 2.75
+            opacity: ato.tearAlpha * 0.85
+            color: "#dcffffff"
+        }
+    }
+
+    // Foreground gravity-falling anime teardrop bead ("吧嗒吧嗒" falling cleanly down cheek & past chin)
+    component FallingTeardrop: Item {
+        id: ft
+        required property real originX
+        required property real originY
+        property real tearAlpha: 0
+        property real cycle: 0
+        visible: puppet.ready && tearAlpha > 0.01
+
+        // Phase 0.00..0.38: swells plump at lower-outer eye corner
+        // Phase 0.38..1.00: detaches & falls with gravity ~210px down cheek & past chin
+        readonly property bool falling: cycle >= 0.38
+        readonly property real swellU: Math.min(1.0, cycle / 0.38)
+        readonly property real fallU: falling ? Math.min(1.0, (cycle - 0.38) / 0.62) : 0.0
+        readonly property real dropScl: falling
+            ? (1.06 - 0.12 * fallU)
+            : (0.36 + 0.72 * (swellU * swellU * (3.0 - 2.0 * swellU)))
+        readonly property real dropW: (falling ? (20.5 - 3.5 * fallU) : 20.0) * dropScl
+        readonly property real dropH: (falling ? (23.0 + 9.5 * fallU) : 22.5) * dropScl
+        readonly property real dropY: ft.originY + (falling ? (fallU * fallU * 215.0) : (swellU * 6.0))
+        readonly property real dropOpacity: ft.tearAlpha * (falling
+            ? (fallU < 0.76 ? 0.96 : 0.96 * (1.0 - (fallU - 0.76) / 0.24))
+            : (0.35 + 0.62 * swellU))
+        readonly property real poolAlpha: ft.tearAlpha * (falling ? Math.min(1.0, fallU * 1.5) * 0.82 : 0.0)
+
+        // Fresh bead forming at the eye corner while the previous drop falls
+        Rectangle {
+            visible: ft.poolAlpha > 0.02
+            opacity: ft.poolAlpha
+            x: ft.originX - 6; y: ft.originY
+            width: 12; height: 13; radius: 6
+            border.width: 1.8
+            border.color: "#c062a6e0"
+            color: "#e2dff4ff"
+            Rectangle { x: 2.5; y: 2.5; width: 4; height: 4.5; radius: 2; color: "#faffffff" }
+        }
+        // Active swelling & falling glossy teardrop
+        Item {
+            visible: ft.dropOpacity > 0.02
+            opacity: ft.dropOpacity
+            x: ft.originX - ft.dropW * 0.5
+            y: ft.dropY
+            width: ft.dropW
+            height: ft.dropH
+            Rectangle {
+                visible: ft.falling
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: -height * 0.20
+                width: parent.width * 0.54
+                height: width
+                rotation: 45
+                radius: 2
+                color: "#dce0f5ff"
+                border.width: 1.8
+                border.color: "#c85ea4e0"
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: width * 0.5
+                border.width: 2.3
+                border.color: "#d45ca0dc"
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#f8ffffff" }
+                    GradientStop { position: 0.50; color: "#e8c8ecff" }
+                    GradientStop { position: 1.0; color: "#d884c8f4" }
+                }
+                Rectangle {
+                    x: parent.width * 0.22; y: parent.height * 0.22
+                    width: Math.max(3.5, parent.width * 0.32)
+                    height: Math.max(4.0, parent.height * 0.34)
+                    radius: width * 0.5
+                    color: "#ffffffff"
+                }
+            }
+        }
+    }
+
+    // Classic anime chibi happy open mouth (gently arched-up top lip + soft warm-rose interior + pink tongue;
+    // replaces the uncanny banana-crescent atlas mouth_open). Painted once to GPU cache.
+    component AnimeHappyMouth: Canvas {
+        id: ahm
+        property real shiftX: 0
+        property real shiftY: 0
+        property real sclX: 1.0
+        property real sclY: 1.0
+        x: 540 + shiftX
+        y: 662 + shiftY
+        width: 96
+        height: 68
+        visible: puppet.ready && opacity > 0.004
+        transform: Scale {
+            origin.x: ahm.width * 0.5
+            origin.y: 28
+            xScale: ahm.sclX
+            yScale: ahm.sclY
+        }
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.save()
+            ctx.translate(48, 32)
+
+            // Soft compact D-shaped anime chibi open mouth (gentle upward arch on top lip, never U-crescent)
+            ctx.beginPath()
+            ctx.moveTo(-22, -4)
+            ctx.quadraticCurveTo(0, -8.5, 22, -4)
+            ctx.bezierCurveTo(20, 14, 10.5, 22, 0, 22)
+            ctx.bezierCurveTo(-10.5, 22, -20, 14, -22, -4)
+            ctx.closePath()
+
+            const g = ctx.createLinearGradient(0, -8, 0, 22)
+            g.addColorStop(0.0, "#a64c52")
+            g.addColorStop(0.55, "#d87278")
+            g.addColorStop(1.0, "#faa8ac")
+            ctx.fillStyle = g
+            ctx.fill()
+
+            // Soft pink tongue highlight mound inside lower half (clipped strictly inside mouth!)
+            ctx.save()
+            ctx.clip()
+            ctx.beginPath()
+            ctx.ellipse(-16.5, 8.5, 33, 20)
+            ctx.fillStyle = "#fcb6ba"
+            ctx.fill()
+            ctx.restore()
+
+            // Re-trace mouth contour cleanly for delicate lower rim stroke
+            ctx.beginPath()
+            ctx.moveTo(-22, -4)
+            ctx.quadraticCurveTo(0, -8.5, 22, -4)
+            ctx.bezierCurveTo(20, 14, 10.5, 22, 0, 22)
+            ctx.bezierCurveTo(-10.5, 22, -20, 14, -22, -4)
+            ctx.closePath()
+            ctx.lineWidth = 2.6
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
+            ctx.strokeStyle = "rgba(96, 60, 58, 0.82)"
+            ctx.stroke()
+
+            // Crisp warm-brown upper lip stroke matching Yanami lineart
+            ctx.beginPath()
+            ctx.moveTo(-24, -4)
+            ctx.quadraticCurveTo(0, -9, 24, -4)
+            ctx.lineWidth = 3.8
+            ctx.lineCap = "round"
+            ctx.strokeStyle = "rgba(90, 56, 54, 0.96)"
+            ctx.stroke()
+            ctx.restore()
+        }
+    }
+
     // Main 1254x1254 logical stage scaled crisply to puppet.width (default 192px)
     Item {
         id: stage
@@ -294,17 +512,24 @@ Item {
                 angle: puppet.pose.bodyRot
             }
 
-            // 1. Back Hair (attached to head motion, inverse 2.5D depth parallax!)
+            // 1. Back Hair & Ahoge (ahoge sits directly behind back hair crown with zero rigid root rotation!)
             Item {
                 id: backHairHolder
                 anchors.fill: parent
-                x: puppet.pose.headX - puppet.pose.angleX * 16
-                y: puppet.pose.headY - puppet.pose.angleY * 10
+                x: puppet.pose.headX - puppet.pose.angleX * 14
+                y: puppet.pose.headY - puppet.pose.angleY * 4
                 transform: Rotation { origin.x: 596; origin.y: 735; angle: puppet.pose.headRot }
+                WarpLayer {
+                    partId: "hair_ahoge"
+                    shiftY: 16
+                    rotDeg: 0
+                    uDeformA: Qt.vector4d(puppet.pose.ahoge * 1.45, -Math.abs(puppet.pose.ahoge) * 0.18, 2.8, 0.2 * puppet.pose.breath)
+                    uDeformB: Qt.vector4d(0, 0, 0, puppet.pose.wave * 1.3)
+                }
                 WarpLayer {
                     partId: "hair_back"
                     uDeformA: Qt.vector4d(puppet.pose.backH * 1.45, Math.abs(puppet.pose.backH) * 0.25, 3.2, 0.35 * puppet.pose.breath + puppet.pose.bodySquash * 0.45)
-                    uDeformB: Qt.vector4d(-puppet.pose.angleX * 1.4, -puppet.pose.angleY, 0, puppet.pose.wave)
+                    uDeformB: Qt.vector4d(-puppet.pose.angleX * 1.2, -puppet.pose.angleY * 0.5, 0, puppet.pose.wave)
                 }
             }
 
@@ -470,13 +695,6 @@ Item {
                                        0.96 + Math.sin(puppet.pose.wave * 2.2) * 0.08, 0.0)
                     uEyeAnim: Qt.vector4d(puppet.pose.eyeLOpen, puppet.pose.eyeLSmile, headGroup.ax, 0.85)
                 }
-                EyeMaskedLayer {
-                    socketId: "sclera_l"; partId: "eye_tear_l"
-                    opacity: headGroup.leftOpenVis * puppet.pose.tear
-                    shiftX: headGroup.eyeShiftX; shiftY: headGroup.eyeShiftY
-                    uGaze: Qt.vector4d(puppet.pose.ballX * 0.04, puppet.pose.ballY * 0.03 + Math.sin(puppet.pose.wave * 2.5) * 0.015, 1.0, 0.0)
-                    uEyeAnim: Qt.vector4d(puppet.pose.eyeLOpen, puppet.pose.eyeLSmile, headGroup.ax, 0.85)
-                }
                 WarpLayer {
                     partId: "lash_lower_l"
                     opacity: headGroup.leftOpenVis
@@ -484,6 +702,14 @@ Item {
                     uDeformA: Qt.vector4d(0, 0, height, 0.85)
                     uDeformB: Qt.vector4d(headGroup.ax, headGroup.ay, 0, 0)
                     uDeformC: Qt.vector4d(0.5, 3, puppet.pose.eyeLOpen, puppet.pose.eyeLSmile)
+                }
+                AnimeTearOverlay {
+                    rimX: 487 + headGroup.eyeShiftX
+                    rimY: 657 + headGroup.eyeShiftY
+                    dropX: 432 + headGroup.eyeShiftX
+                    side: -1
+                    tearAlpha: headGroup.leftOpenVis * puppet.pose.tear
+                    cycle: puppet.pose.tearCycleL || 0
                 }
                 WarpLayer {
                     partId: "lash_upper_l"
@@ -542,13 +768,6 @@ Item {
                                        0.96 + Math.sin(puppet.pose.wave * 2.2) * 0.08, 0.0)
                     uEyeAnim: Qt.vector4d(puppet.pose.eyeROpen, puppet.pose.eyeRSmile, headGroup.ax, -0.85)
                 }
-                EyeMaskedLayer {
-                    socketId: "sclera_r"; partId: "eye_tear_r"
-                    opacity: headGroup.rightOpenVis * puppet.pose.tear
-                    shiftX: headGroup.eyeShiftX; shiftY: headGroup.eyeShiftY
-                    uGaze: Qt.vector4d(puppet.pose.ballX * 0.04, puppet.pose.ballY * 0.03 + Math.sin(puppet.pose.wave * 2.5) * 0.015, 1.0, 0.0)
-                    uEyeAnim: Qt.vector4d(puppet.pose.eyeROpen, puppet.pose.eyeRSmile, headGroup.ax, -0.85)
-                }
                 WarpLayer {
                     partId: "lash_lower_r"
                     opacity: headGroup.rightOpenVis
@@ -556,6 +775,14 @@ Item {
                     uDeformA: Qt.vector4d(0, 0, height, -0.85)
                     uDeformB: Qt.vector4d(headGroup.ax, headGroup.ay, 0, 0)
                     uDeformC: Qt.vector4d(0.5, 3, puppet.pose.eyeROpen, puppet.pose.eyeRSmile)
+                }
+                AnimeTearOverlay {
+                    rimX: 693 + headGroup.eyeShiftX
+                    rimY: 648 + headGroup.eyeShiftY
+                    dropX: 750 + headGroup.eyeShiftX
+                    side: 1
+                    tearAlpha: headGroup.rightOpenVis * puppet.pose.tear
+                    cycle: puppet.pose.tearCycleR || 0
                 }
                 WarpLayer {
                     partId: "lash_upper_r"
@@ -577,33 +804,33 @@ Item {
                 }
 
                 // === HAND-PAINTED MOUTH (Continuous Acoustic Lip-Sync + Mood Variants!) ===
-                readonly property real openScaleY: 0.45 + 0.72 * Math.max(puppet.pose.mouthOpen, puppet.pose.mouthId === "open" || puppet.pose.mouthId === "wide" || puppet.pose.mouthId === "oh" ? 0.75 : 0.0)
+                readonly property real mouthSclX: puppet.pose.mouthScaleX !== undefined ? puppet.pose.mouthScaleX : 1.0
+                readonly property real mouthSclY: puppet.pose.mouthScaleY !== undefined ? puppet.pose.mouthScaleY : 1.0
                 WarpLayer {
                     partId: "mouth_closed"
                     opacity: puppet.pose.mouthId === "closed" ? 1 : 0
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
                     uDeformA: Qt.vector4d(0, 0, -puppet.pose.mouthArch * 0.45, puppet.pose.mouthArch * 0.18)
                 }
-                WarpLayer {
-                    partId: "mouth_open"
+                AnimeHappyMouth {
                     opacity: puppet.pose.mouthId === "open" ? 1 : 0
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
-                    sclY: headGroup.openScaleY
-                    sclX: 0.92 + 0.14 * puppet.pose.mouthOpen
+                    sclY: Math.min(1.12, headGroup.mouthSclY * 1.28)
+                    sclX: Math.min(1.12, headGroup.mouthSclX * 1.24)
                 }
                 WarpLayer {
                     partId: "mouth_wide"
                     opacity: puppet.pose.mouthId === "wide" ? 1 : 0
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
-                    sclY: headGroup.openScaleY
-                    sclX: 0.94 + 0.12 * puppet.pose.mouthOpen
+                    sclY: headGroup.mouthSclY
+                    sclX: headGroup.mouthSclX
                 }
                 WarpLayer {
                     partId: "mouth_oh"
                     opacity: puppet.pose.mouthId === "oh" ? 1 : 0
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
-                    sclY: 0.75 + 0.35 * Math.max(0.4, puppet.pose.mouthOpen)
-                    sclX: 0.88 + 0.18 * Math.max(0.4, puppet.pose.mouthOpen)
+                    sclY: headGroup.mouthSclY
+                    sclX: headGroup.mouthSclX
                 }
                 WarpLayer {
                     partId: "mouth_cat"
@@ -635,7 +862,7 @@ Item {
                     uDeformA: Qt.vector4d(0, -puppet.pose.browRAngle * 0.55, puppet.pose.browRAngle * 0.25, 0)
                 }
 
-                // === FRONT HAIR LAYERS (Bangs Shadow + Side Locks + Bangs + Bouncy Ahoge!) ===
+                // === FRONT HAIR LAYERS (Bangs Shadow + Side Locks + Bangs!) ===
                 WarpLayer {
                     partId: "bangs_shadow"
                     shiftX: headGroup.ax * 14
@@ -659,18 +886,10 @@ Item {
                 }
                 WarpLayer {
                     partId: "hair_bangs"
-                    shiftX: headGroup.ax * 18
-                    shiftY: headGroup.ay * 11
+                    shiftX: headGroup.ax * 16
+                    shiftY: headGroup.ay * 6
                     uDeformA: Qt.vector4d(puppet.pose.bangs * 1.15, Math.abs(puppet.pose.bangs) * 0.14, 1.8, 0.15 * puppet.pose.breath)
                     uDeformB: Qt.vector4d(headGroup.ax, headGroup.ay, 0, puppet.pose.wave + 0.3)
-                }
-                WarpLayer {
-                    partId: "hair_ahoge"
-                    shiftX: headGroup.ax * 7
-                    shiftY: headGroup.ay * 5
-                    rotDeg: puppet.pose.ahoge * 0.55
-                    uDeformA: Qt.vector4d(puppet.pose.ahoge * 1.65, -Math.abs(puppet.pose.ahoge) * 0.28, 3.0, 0.2 * puppet.pose.breath)
-                    uDeformB: Qt.vector4d(headGroup.ax * 0.6, headGroup.ay * 0.5, 0, puppet.pose.wave * 1.3)
                 }
 
                 // === TRANSLUCENT HAIR-THROUGH BROW PASS (Signature High-End Live2D Detail!) ===
@@ -687,6 +906,20 @@ Item {
                     shiftX: headGroup.eyeShiftX * 1.05
                     shiftY: headGroup.eyeShiftY * 1.05 + puppet.pose.browRY * 15
                     uDeformA: Qt.vector4d(0, -puppet.pose.browRAngle * 0.55, puppet.pose.browRAngle * 0.25, 0)
+                }
+
+                // === FOREGROUND FALLING TEARDROPS (Above side hair so drops fall cleanly past cheek & chin!) ===
+                FallingTeardrop {
+                    originX: 448 + headGroup.eyeShiftX
+                    originY: 660 + headGroup.eyeShiftY
+                    tearAlpha: headGroup.leftOpenVis * puppet.pose.tear
+                    cycle: puppet.pose.tearCycleL || 0
+                }
+                FallingTeardrop {
+                    originX: 734 + headGroup.eyeShiftX
+                    originY: 651 + headGroup.eyeShiftY
+                    tearAlpha: headGroup.rightOpenVis * puppet.pose.tear
+                    cycle: puppet.pose.tearCycleR || 0
                 }
 
                 // === HAND-PAINTED COMIC EMOTION FX ===
@@ -739,8 +972,10 @@ Item {
                 face: puppet.face,
                 action: puppet.action,
                 dragging: puppet.dragging,
+                reply: puppet.reply,
                 speaking: !!puppet.reply && (amp > 0.01 || !!puppet.spokenText),
-                speechAmp: amp
+                speechAmp: amp,
+                energyScale: Live.soulEnergyScale(puppet.soulState)
             })
         }
     }
