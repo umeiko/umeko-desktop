@@ -75,7 +75,7 @@ Rectangle {
         controller: backend.sideChat; objectPrefix: "side_"
         x: composer.x; width: composer.width; anchors.bottom: composer.top
         heightLimit: Math.max(Theme.control(32), Math.min(Theme.control(170), root.height - header.height - composer.height - Theme.control(150)))
-        messageHoverHint: I18n.t("Ctrl+S直接插入")
+        messageHoverHint: I18n.t("Ctrl+S 立即发送")
     }
     PaneChatComposer {
         id: composer; objectName: "sideComposer"

@@ -495,8 +495,11 @@ let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text)}),
-  beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  // A text-only model can receive an image path without its bytes. Preserve
+  // that empty row so the next message's image cannot be assigned to it.
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+    imagesByMessage:items.map(item=>item.images || [])}),
+  beforeInterrupt:()=>{clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -544,6 +547,9 @@ function clearDialogs({keepChildren = false} = {}) {
   }
   const next = dialogs.values().next().value;
   if (next && next !== first) emit(next.event);
+  // The desktop shows only the first dialog. Tell it when that one was
+  // resolved here and nothing replaces it, so it does not stay on screen.
+  else if (first && !next) emit({type:"ui_request_cleared", id:first.event.id});
 }
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.
@@ -1790,7 +1796,7 @@ async function execute(input) {
     if (validEffort(input.value)) reasoningEffort = input.value;
     return;
   }
-  if (["follow-up", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+  if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
       return;
@@ -1851,8 +1857,10 @@ async function execute(input) {
   }
   if (input.type === "shutdown") { await shutdown(); return; }
   if (executing && input.type === "prompt" && adoptedRun) {
-    // The desktop sent this before it saw agent_run; queue it like Enter does.
-    void inputQueue.submit({ ...input, type: "follow-up" })
+    // The desktop sent this before it saw agent_run; deliver it the way Enter
+    // would have while running, using the setting the desktop sent along.
+    const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
+    void inputQueue.submit({ ...input, type })
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
     return;
   }

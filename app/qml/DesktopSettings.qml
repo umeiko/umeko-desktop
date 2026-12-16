@@ -371,6 +371,45 @@ Column {
         }
     }
     SectionCard {
+        objectName: "runningInputSettings"
+        width: parent.width
+        ColumnLayout {
+            id: runningInput
+            width: parent.width; spacing: 6
+            readonly property string mode: backend.desktopSettings.runningInputDelivery || "afterTask"
+            Text { text: I18n.t("任务运行中按回车发送"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Repeater {
+                model: [{mode:"afterTools",label:I18n.t("当前这轮工具调用结束后插入")},
+                        {mode:"sendNow",label:I18n.t("立即发送，停止当前输出")},
+                        {mode:"afterTask",label:I18n.t("整个任务完成后发送")}]
+                RadioButton {
+                    required property var modelData
+                    objectName: "runningInput_" + modelData.mode
+                    text: modelData.label
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, true)
+                    checked: runningInput.mode === modelData.mode
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checked: checked
+                    onClicked: {
+                        checked = Qt.binding(function() { return runningInput.mode === modelData.mode })
+                        backend.saveDesktopSettings(JSON.stringify({runningInputDelivery:modelData.mode}))
+                    }
+                }
+            }
+            Text {
+                objectName: "runningInputDescription"
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: (runningInput.mode === "afterTools"
+                    ? I18n.t("任务继续运行。消息在当前这轮工具调用全部完成后、下一次请求模型前送达；模型正在输出文字时，等这段文字结束后送达。侧边聊天按「整个任务完成后发送」处理。")
+                    : runningInput.mode === "sendNow"
+                    ? I18n.t("停止正在进行的输出，马上发送这条消息。")
+                    : I18n.t("消息排队，等整个任务完成后再发送。"))
+                    + " " + I18n.t("Ctrl+S 始终立即发送。切换立即保存并生效。")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+            }
+        }
+    }
+    SectionCard {
         width: parent.width
         ColumnLayout {
             width: parent.width; spacing: 12
