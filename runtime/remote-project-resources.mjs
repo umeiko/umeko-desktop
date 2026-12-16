@@ -499,8 +499,8 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
      *   connecting, reconnecting or uploading.
      * Pi applies resources read later on the next reload (agent-session.js reload).
      */
-    async settle() {
-      if (state.closed) return;
+    async settle(signal) {
+      if (state.closed || signal?.aborted) return;
       const first = !state.prompted;
       state.prompted = true;
       if (!state.waiting) {
@@ -511,14 +511,26 @@ export function createRemoteProjectSession({ remoteWorkspace, getEntry, emit, mi
       if (!first && state.entry?.connection?.state !== "connected") return;
       const waiting = state.waiting;
       if (!waiting) return;
-      let timer;
-      await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, connectedWaitMs); })]);
+      // Stop ends this wait at once; the read itself goes on for the next prompt.
+      let timer, stopped;
+      await Promise.race([waiting, new Promise(resolve => {
+        timer = setTimeout(resolve, connectedWaitMs);
+        stopped = resolve;
+        signal?.addEventListener("abort", resolve, { once: true });
+      })]);
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stopped);
     },
     /** Read again before /reload; keep the previous values if the server is unreachable. */
-    async refresh() {
-      try { store(await read(AbortSignal.timeout(timeoutMs))); state.reloadPending = false; }
-      catch (error) { state.error = error?.message || String(error); waitInBackground(); }
+    async refresh(signal) {
+      const timeout = AbortSignal.timeout(timeoutMs);
+      // Stopped after the read: the caller skips the reload, so the next prompt does it.
+      try { store(await read(signal ? AbortSignal.any([timeout, signal]) : timeout)); state.reloadPending = Boolean(signal?.aborted); }
+      catch (error) {
+        // Stopped: keep the files read earlier and reload on the next prompt.
+        if (signal?.aborted) { state.reloadPending = true; return state.resources; }
+        state.error = error?.message || String(error); waitInBackground();
+      }
       return state.resources;
     },
     takeReloadPending() { const pending = state.reloadPending; state.reloadPending = false; return pending; },

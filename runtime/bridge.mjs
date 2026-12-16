@@ -160,6 +160,8 @@ delete process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 const blockedSessions = new WeakSet();
 const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
+// Stop ends the wait for the remote project files before a prompt (see promptWithInterrupts).
+let remoteWaitStop = new AbortController();
 const activeChannelTurn = tool => {
   if (!executing || currentRun?.cancelled || !currentRun?.imTurn) return "";
   if (tool && (tool.name === "IM_reply") !== Boolean(currentRun.directImPrompt)) return "";
@@ -1016,8 +1018,9 @@ function outputContinuationExtension(pi) {
   });
 }
 
-async function reloadSession(session) {
-  await remoteProject?.refresh();
+async function reloadSession(session, signal) {
+  await remoteProject?.refresh(signal);
+  if (signal?.aborted) return;
   await session.reload();
   exposeNativeTools(session);
 }
@@ -1609,8 +1612,12 @@ async function promptWithInterrupts(first) {
     const generation = commandCancellation;
     await selectModel(next.model || first.model);
     emit({type:"active_model",model:runtime.session.model.id});
-    await remoteProject?.settle();
-    if (remoteProject?.takeReloadPending()) await reloadSession(runtime.session);
+    if (remoteWaitStop.signal.aborted) remoteWaitStop = new AbortController();
+    const stopSignal = remoteWaitStop.signal;
+    if (generation === commandCancellation && !currentRun?.cancelled) {
+      await remoteProject?.settle(stopSignal);
+      if (!stopSignal.aborted && remoteProject?.takeReloadPending()) await reloadSession(runtime.session, stopSignal);
+    }
     const images = next.imImages ? await directImages(next, runtime.session) : next.images || [];
     if (generation !== commandCancellation || currentRun?.cancelled) return;
     await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
@@ -1686,6 +1693,7 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  remoteWaitStop.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();

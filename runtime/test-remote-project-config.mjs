@@ -450,3 +450,30 @@ test("control: without the remote options Pi reads the mirror and its local pare
     assert.equal(existsSync(local.loaded), true);
   } finally { rmSync(local.root, { recursive: true, force: true }); }
 });
+
+test("Stop ends the wait before a prompt at once and the read goes on for the next prompt", async () => {
+  const server = linuxServer();
+  const connection = heldConnection(server.entry.connection);
+  const holder = createRemoteProjectSession({ remoteWorkspace: PROJECT, getEntry: async () => ({ ...server.entry, connection }),
+    mirrorDir: "C:\\mirror-stop", connectedWaitMs: 60_000 });
+  await holder.load();
+  const stop = new AbortController();
+  const waiting = holder.settle(stop.signal);   // first prompt: waits for the connect still running
+  assert.equal(await returnsAtOnce(waiting), false);
+  stop.abort();                                 // the user presses Stop
+  assert.equal(await returnsAtOnce(waiting), true);
+  assert.equal(connection.state, "connecting", "the connect is not cancelled");
+  assert.equal(connection.connects, 1);
+  connection.finish(true);
+  await flush();
+  await holder.settle();
+  assert.equal(holder.resources.contextFiles.length, 2);
+  // Stop during the read before a reload keeps the files and leaves the reload for the next prompt.
+  assert.equal(holder.takeReloadPending(), true);
+  const stopReload = new AbortController();
+  stopReload.abort();
+  await holder.refresh(stopReload.signal);
+  assert.equal(holder.resources.contextFiles.length, 2);
+  assert.equal(holder.takeReloadPending(), true);
+  holder.close();
+});
