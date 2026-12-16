@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='umeko-remote-chatbox-ui-') as temporary
     while pending:
         node = pending.pop(); pending.extend(node.childItems())
         if '设计 说明.md' in str(node.property('text') or ''): texts.append(str(node.property('text')))
-    assert not [text for text in texts if str(cache) in text], texts  # block27: the bar showed the local cache path
+    assert not [text for text in texts if str(cache) in text], texts  # before this fix the bar showed the local cache path
     shown = find('documentPreviewPath').property('text')
     assert shown == 'dev-host:/home/umeko-dev/app/docs/设计 说明.md', shown
     assert remote_cache.in_use(doc), 'the copy shown in the pane is kept out of the cache cleanup'
