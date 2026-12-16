@@ -25,6 +25,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 | `backgroundJobLogRetentionHours` | `24` | 后台命令日志保留时长，传 `1` 或 `24` 小时。 |
 | `chatWidthHints` | `true` | 显示聊天区域两侧的展开和收起提示。 |
 | `composerSuggestions` | `true` | 输入框空白且已有聊天内容时，用当前模型生成一条灰色后续提问。Tab 填入继续编辑，回车直接发送。 |
+| `runningInputDelivery` | `"afterTask"` | 任务运行中按回车发送的消息何时送达：`"afterTools"` 在当前这轮工具调用全部完成后、下一次请求模型前插入，任务不停；`"sendNow"` 停止当前输出立即发送；`"afterTask"` 等整个任务完成后发送。对之后发出的消息生效，已排队的消息保持原方式。Ctrl+S 和排队行的「引导」始终立即发送。侧边聊天只区分立即发送和排队。 |
 | `autoOpenSubmissions` | `true` | 提交网页或文档后自动打开预览。关闭后可点击聊天中的提交项打开。 |
 | `webDisplay` | `"embedded"` | 网页和本地 HTML 在内置预览打开，或传 `"external"` 使用系统浏览器。以外部模式启动后切回内置预览时，重启应用生效。 |
 | `powerShellEnabled` | `true` | Windows 上提供 PowerShell 工具。修改后重新加载 Pi 工具。 |

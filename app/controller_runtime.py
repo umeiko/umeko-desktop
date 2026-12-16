@@ -459,7 +459,7 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True):
+    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True, native_steer=False):
         record = terminal_record or self._view
         if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
             return False
@@ -546,7 +546,8 @@ class PiControllerMixin:
                 effort = record.pending_reasoning_effort
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
-            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
+            kind = "steer" if steering else "native-steer" if native_steer else "follow-up"
+            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else kind, "text": text, "images": images,
                 "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
             if use_composer:
                 record.attachments, record.draft = [], ""
@@ -571,6 +572,11 @@ class PiControllerMixin:
         tracking = {"trackTask": True} if record.task_attempt else {}
         if terminal_record is not None and text.startswith("/"):
             tracking["literalSlash"] = True
+        delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
+        if terminal_record is None and delivery != "afterTask":
+            # A background report run can start before the desktop sees it;
+            # the bridge then delivers this prompt the way Enter would.
+            tracking["runningDelivery"] = delivery
         if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
             if use_composer:
                 record.attachments, record.draft = [], ""
@@ -597,16 +603,23 @@ class PiControllerMixin:
             return False
         return True
 
-    def _restore_queued(self, record, texts, images=None):
+    def _restore_queued(self, record, texts, images=None, *, images_by_message=None):
         drafts = [record.draft] if record.draft else []
-        media = iter(images or [])
-        for raw in texts:
-            text, attachments = split_attachments(raw)
+        rows = [split_attachments(raw) for raw in texts]
+        # A legacy flat list is safe only if every image path has a payload.
+        if images and len(images) != sum(item["kind"] == "image" for _, items in rows for item in items):
+            images = None
+        flat = iter(images or [])
+        grouped = iter(images_by_message) if images_by_message is not None else None
+        for text, attachments in rows:
+            media = flat if grouped is None else iter(next(grouped, []))
             if text: drafts.append(text)
             for item in attachments:
+                # Images arrive in prompt order, so take one per image line even
+                # when the line is skipped as a duplicate.
+                image = next(media, None) if item["kind"] == "image" else None
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
-                    image = next(media, None) if item["kind"] == "image" else None
                     record.attachments.append({**item, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
                         **({"data": image["data"], "mime": image["mimeType"]} if image else {})})
@@ -899,7 +912,8 @@ class PiControllerMixin:
             if visible:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
-            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])])
+            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])],
+                                 event.get("images"), images_by_message=event.get("imagesByMessage"))
         elif kind == "async_compaction":
             state = event.get("state", "")
             if state == "running":
@@ -1074,6 +1088,13 @@ class PiControllerMixin:
             record.draft = event["text"]
             if visible:
                 self.editorText.emit(record.draft)
+        elif kind == "ui_request_cleared":
+            # Send-now, Ctrl+S and steering a queued item interrupt the turn
+            # in Pi, which resolves the dialog shown here without an answer.
+            if record.approval.get("id") == event.get("id"):
+                record.approval = {}
+                if visible:
+                    self.approvalChanged.emit()
         elif kind == "ui_request":
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):
@@ -1237,7 +1258,7 @@ class PiControllerMixin:
             return
         if visible:
             self._streaming_timer.stop()
-        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
+        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request", "ui_request_cleared"):
             self.chatChanged.emit()
         if transcript and visible:
             self.transcriptChanged.emit()

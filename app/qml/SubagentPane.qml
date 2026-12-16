@@ -77,7 +77,7 @@ Rectangle {
     QueuedMessages {
         id: queued; objectName: "subagentQueuedMessages"
         controller: backend.subagents; objectPrefix: "subagent_"
-        messageHoverHint: I18n.t("Ctrl+S直接插入")
+        messageHoverHint: I18n.t("Ctrl+S 立即发送")
         x: composer.x; width: composer.width; anchors.bottom: composer.top
         heightLimit: Math.max(Theme.control(32),Math.min(Theme.control(170),root.height-header.height-composer.height-Theme.control(150)))
     }
