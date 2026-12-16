@@ -54,6 +54,32 @@ class WidgetToolTests(unittest.TestCase):
         self.assertFalse(self.tools.call(current, args, reply)['ok'])
         self.assertEqual(self.tools.active(self.record), [])
 
+    def test_global_tool_reaches_normal_pet_private_and_group_turns_and_rechecks_access(self):
+        self.install('directory', 'widget_directory', 'global')
+        entry = self.manager.entries['directory']
+        entry['permissions'] = []
+        bus = self.manager.global_agents
+        self.manager.session_enabled_for = Mock(return_value=True)
+        self.manager.b.store = SimpleNamespace(data={})
+        chat = SimpleNamespace(global_agent='', key='chat', id='chat')
+        self.assertEqual(self.tools.active(chat)[0]['scope'], 'global')
+        chat.blocked_tools = ['widget_directory']
+        self.assertFalse(self.tools.active(chat))
+        self.assertEqual(len(self.tools.configurable(chat)), 1)
+        self.assertEqual(self.tools.active(agent=self.agent)[0]['name'], 'widget_directory')
+        bus.im_channel.active[self.record.key] = SimpleNamespace(widget='another', record=self.record)
+        reply = Mock()
+        self.assertIsNone(self.tools.call(self.record, {'name':'widget_directory','arguments':{}}, reply))
+        self.assertEqual(self.manager.call_for.call_args.kwargs['session']['boundAgent'], self.agent)
+        bus.pet_assistant_id = self.agent
+        self.manager.pet = SimpleNamespace(assistant=SimpleNamespace(owns=Mock(return_value=True)))
+        self.assertTrue(self.tools.active(self.record))
+        self.manager.pet.assistant.owns.return_value = False
+        self.tools.complete('rpc', {'ok':True})
+        self.assertFalse(reply.call_args.args[0]['ok'])
+        entry['lifecycle'] = 'session'
+        self.assertFalse(self.tools.catalog())
+
     def test_any_application_provider_can_declare_a_bound_tool_and_revocation_drops_in_flight_result(self):
         self.install('history-widget', 'widget_lookup', 'binding')
         lookup = {'name': 'widget_lookup', 'arguments': {}}

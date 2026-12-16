@@ -168,6 +168,10 @@ class WidgetChannel(QObject):
             entry=self.require(identifier,True);method=args.get('method');arguments=args.get('arguments',{});timeout=args.get('timeoutMs',20000)
             if not isinstance(arguments,dict) or len(json.dumps(arguments))>65536:raise ValueError('arguments 必须为最多 64 KiB 的 JSON 对象')
             if method not in entry.get('agent',{}).get('methods',{}):raise ValueError('该方法未在 Widget 的 Agent 接口中公开，请先调用 widgets.docs')
+            global_tools = [t for t in self.m.widget_tools.declarations(identifier)
+                            if t['scope'] == 'global' and t['method'] == method]
+            if global_tools and not any(t in global_tools for t in self.m.widget_tools.active(target)):
+                raise ValueError('当前会话没有该 Widget 工具的权限。')
             if type(timeout) is not int or not 1000<=timeout<=120000:raise ValueError('timeoutMs 必须为 1000–120000')
             while len(self.calls)>=64:
                 old=next((key for key,value in self.calls.items() if value['status']!='running'),None)

@@ -49,6 +49,10 @@ my-plugin/
 
 `config.json` 是非秘密的 JSON 对象，`config.schema.json` 支持 type、properties、required、additionalProperties、items、enum。配置、Markdown、公开返回值和日志都会被其他人或模型看到，账号密码和密钥放在它们之外。示例和 SDK ZIP 可在插件管理页面导出，导出包中包含文件树与 Git 示例。
 
+## 全局工具
+
+应用级 Widget 可在 `agent.tools` 里声明 `"widget_lookup":{"method":"lookup","scope":"global"}`。启用服务后，普通聊天、全局智能体、桌面助手和群聊回合都可以调用同一工具，无需逐个绑定或申请 `sessions.manage`。在插件管理停用服务会撤销访问。工具沿用现有的 Pi、协同角色和沙箱限制。群聊内容也可能引导智能体调用工具，请按实际数据访问及外发范围选择此作用域。
+
 ## 可选的 Agent 提示词
 
 Widget 可以在 `manifest.json` 的 `agent` 中声明简短的静态提示词：
@@ -340,3 +344,9 @@ JS 依赖和许可证，例如将入口与 `node_modules` 一起放在 `vendor/`
 `change-review` 是默认关闭的内置应用服务。在插件管理启用后，宿主在 Pi 原生 `agent_start` 边界等待独立 Git 基线采集，在 `agent_end`、用户中止或主 Agent 进程退出后比较并请求打开页面。关闭页面后采集继续，停用时清理临时快照。页面只在对应聊天处于前台时自动打开。全应用只保留最近一轮的临时结果，下一轮开始或应用退出时清除。页面以文件树展示，点击进入 Widget 内的 diff，再返回文件树；图标、按钮和只读菜单复用官方 Git Widget。
 
 基线是本轮开始前的工作目录状态（包括未提交的修改），因此差异中也可能包含同期其他程序的编辑。采集最多 5 秒、4000 文件、单文件 2 MiB、总内容 32 MiB；二进制和受限文件只显示状态。采集使用独立的 Git 对象和索引，项目的暂存区和历史保持不变。Git 缺失或采集失败时，Agent 照常工作，只是没有审查结果。详情见内置包的 README.md。
+
+## 普通工作流会话
+
+应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
+
+宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。

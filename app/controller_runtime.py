@@ -373,10 +373,10 @@ class PiControllerMixin:
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
-            if record.initial_title and not record.file:
-                payload['initialSessionTitle'] = record.initial_title
         elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
+        if record.initial_title and not record.file:
+            payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
@@ -459,12 +459,13 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True, native_steer=False):
-        record = terminal_record or self._view
-        if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
+    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False):
+        targeted = terminal_record or workflow_record
+        record = targeted or self._view
+        if targeted is None and self._cowork.active and not self._cowork.activeRole:
             return False
         text = text.strip()
-        use_composer = use_composer and terminal_record is None
+        use_composer = use_composer and targeted is None
         attachments = record.attachments if use_composer else []
         self._last_send_error = ""
         if getattr(record, "history_only", False):
@@ -519,7 +520,7 @@ class PiControllerMixin:
             for item in attachments if item["kind"] == "image"
         ]
         self._repair_model_group_selection(record)
-        if terminal_record is not None:
+        if targeted is not None:
             provider, model = record.pending_selection or (record.provider, record.model)
             vision_enabled = False
         elif record.provider == GROUP_PROVIDER:
@@ -570,7 +571,7 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if terminal_record is not None and text.startswith("/"):
+        if targeted is not None and text.startswith("/"):
             tracking["literalSlash"] = True
         delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
