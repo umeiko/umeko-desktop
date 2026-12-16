@@ -1179,7 +1179,7 @@ class Cowork(QObject):
         for name in DELEGATION_TOOLS:
             values[name].update(owner='builtin:subagents', managed=True)
         for tool in self.b.desktopPlugins.widget_tools.catalog():
-            if tool['scope'] == 'session':
+            if tool['scope'] in ('session', 'global'):
                 entry = self.b.desktopPlugins.entries[tool['widget']]
                 values[tool['name']] = {**tool, 'owner': 'builtin:widget-tools', 'sourceGroup':
                                        'public' if entry.get('builtin') else 'custom',
