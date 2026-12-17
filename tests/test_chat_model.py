@@ -1,10 +1,122 @@
 import copy
+from dataclasses import replace
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from app.chat_model import ChatModel
+from app.transcript_index import FRAGMENT_CHARS, TranscriptRepository
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_incremental_tool_turn_keeps_one_avatar_across_group_splits(self):
+        model = ChatModel()
+        messages = [{'role': 'user', 'text': 'task'}]
+
+        def check():
+            rows = [row for row in model.rows if row['role'] == 'assistant']
+            self.assertEqual(sum(not row.get('continuation') for row in rows), 1)
+            self.assertTrue(all(row.get('_chain_tools') for row in rows[1:]))
+            self.assertEqual([row.get('segmentLast', True) for row in rows],
+                             [False] * (len(rows) - 1) + [True])
+
+        for turn in range(38):
+            with self.subTest(turn=turn):
+                messages.append({'role': 'assistant', 'tools': [{'id': str(turn), 'state': 'running'}]})
+                model.update(messages, dirty_from=len(messages) - 1)
+                check()
+                messages[-1]['tools'][0]['state'] = 'done'
+                model.update(messages, dirty_from=len(messages) - 1)
+                check()
+                messages[-1]['text'] = 'tool result received'
+                model.update(messages, dirty_from=len(messages) - 2)
+                check()
+                if turn == 33:
+                    messages[1]['tools'][0]['result'] = 'late result'
+                    model.update(messages, dirty_from=1)
+                    check()
+
+        messages.append({'role': 'assistant', 'text': 'finished'})
+        with patch.object(model, 'project', wraps=model.project) as project:
+            model.update(messages, dirty_from=len(messages) - 1)
+            self.assertEqual(len(project.call_args.args[0]), len(messages) - 33)
+        check()
+        model.update(messages)
+        check()
+
+    def test_incremental_group_respects_user_error_and_compaction_boundaries(self):
+        for boundary in (
+            {'role': 'user', 'text': 'next task'},
+            {'role': 'assistant', 'text': 'failed', 'error': True},
+            {'role': 'assistant', 'customType': 'umeko-compaction', 'text': 'compacted'},
+        ):
+            with self.subTest(boundary=boundary):
+                model = ChatModel()
+                messages = [{'role': 'assistant', 'tools': [{'id': 'first'}]}, boundary,
+                            {'role': 'assistant', 'tools': [{'id': 'next'}]}]
+                model.update(messages)
+                messages[-1]['text'] = 'new answer'
+                model.update(messages, dirty_from=2)
+                self.assertEqual(len(model.rows), 3)
+                self.assertFalse(model.rows[1].get('continuation'))
+                self.assertFalse(model.rows[2].get('continuation'))
+
+    def test_live_tail_continues_tools_from_paged_checkpoint_without_loading_rows(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'conversation.jsonl'
+            entries = [
+                {'type': 'session', 'id': 'fixture'},
+                {'type': 'message', 'id': 'user', 'message': {'role': 'user', 'content': 'task'}},
+                {'type': 'message', 'id': 'tool', 'parentId': 'user', 'message': {
+                    'role': 'assistant', 'content': [
+                        {'type': 'toolCall', 'id': 'read', 'name': 'read', 'arguments': {}}]}},
+                {'type': 'message', 'id': 'text', 'parentId': 'tool', 'message': {
+                    'role': 'assistant', 'content': 'x' * (FRAGMENT_CHARS + 1)}},
+            ]
+            path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries), encoding='utf-8')
+            snapshot = TranscriptRepository(Path(directory) / 'index').open(path)
+            last = snapshot.count - 1
+            archived_row = snapshot.row(last)
+            self.assertFalse(archived_row['tools'])
+
+            for partial in (False, True):
+                with self.subTest(partial=partial):
+                    model = ChatModel()
+                    self.addCleanup(model.close)
+                    with patch.object(model, 'requestRange'):
+                        model.set_snapshot(replace(snapshot, partial=partial))
+                    messages = [{'role': 'assistant', 'text': 'tool follow-up'}]
+                    with patch('app.transcript_index.connect', side_effect=AssertionError('unexpected index I/O')):
+                        model.update(messages)
+                        self.assertTrue(model.rows[0]['continuation'])
+                        self.assertTrue(model.rows[0]['_chain_tools'])
+                        model._prepared[last] = archived_row
+                        self.assertFalse(model.message(last)['segmentLast'])
+                        messages[0]['tools'] = [{'id': 'live'}]
+                        model.update(messages, dirty_from=0)
+                        self.assertTrue(model.rows[0]['continuation'])
+                        model.update([{'role': 'user', 'text': 'next task'}])
+                        self.assertTrue(model.message(last)['segmentLast'])
+                    self.assertTrue(archived_row['segmentLast'])
+
+    def test_chunked_group_keeps_nonfinal_fragments_and_continues_without_local_tools(self):
+        model = ChatModel()
+        messages = [{'role': 'assistant', 'tools': [{'id': 'read'}]}]
+        messages.extend({'role': 'assistant', 'text': 'step'} for _ in range(14))
+        messages.append({'role': 'assistant', 'text': 'x' * FRAGMENT_CHARS})
+        messages.append({'role': 'assistant', 'text': 'continued'})
+        model.update(messages)
+        self.assertGreater(len(model.rows), 2)
+        self.assertTrue(all(row['_chunked'] and not row['segmentLast'] for row in model.rows[:-1]))
+        self.assertFalse(model.rows[-2]['tools'])
+        messages[-1]['text'] += ' stream'
+        model.update(messages, dirty_from=16)
+        self.assertTrue(model.rows[-1]['continuation'])
+        self.assertTrue(model.rows[-1]['_chain_tools'])
+        self.assertTrue(model.rows[-1].get('segmentLast', True))
+
     def test_partial_response_keeps_failure_separate_and_request_details_discoverable(self):
         identifier = '12345678-1234-1234-1234-123456789abc'
         failure = 'Provider failed [Umeko:' + identifier + ']'
