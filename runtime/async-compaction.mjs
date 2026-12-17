@@ -189,10 +189,25 @@ export function createAsyncCompactionController({
     return false;
   }
 
+  function needsHardLimitCommit() {
+    const model = resolveLimitsModel();
+    if (!model) return false;
+    const manager = session.sessionManager;
+    if (typeof session._exceedsCompactionThreshold === "function") {
+      return session._exceedsCompactionThreshold(model, manager.buildSessionProjection());
+    }
+    const reserve = session.settingsManager?.getCompactionSettings?.(model)?.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
+    return estimateCurrentTokens(manager.getBranch()) >= Math.max(1, model.contextWindow - reserve);
+  }
+
+  function shouldCommitBeforeNextRequest() {
+    return !getPolicy() || isSessionIdleForCommit() || needsHardLimitCommit();
+  }
+
   function commitPending() {
     if (!pendingCommit || disposed || !isCurrentSession()) return false;
     const item = pendingCommit;
-    if (item.staged && estimateCurrentTokens(session.sessionManager.getBranch())<item.threshold) return false;
+    if (item.staged && item.model === session.model?.id && estimateCurrentTokens(session.sessionManager.getBranch())<item.threshold) return false;
     pendingCommit = null;
 
     if ((!item.boundary && !isEnabled()) || session.autoCompactionEnabled === false || (item.model && item.model !== session.model?.id)) {
@@ -409,7 +424,7 @@ export function createAsyncCompactionController({
     : null;
   if (originalCompactBeforeNext) {
     session._compactBeforeNextAssistantResponse = async (context) => {
-      if (pendingCommit) {
+      if (pendingCommit && shouldCommitBeforeNextRequest()) {
         commitPending();
       }
       return await originalCompactBeforeNext(context);
@@ -424,7 +439,8 @@ export function createAsyncCompactionController({
       // Pi ignores responses older than the latest compaction. Let it inspect
       // failed or truncated responses before appending a new boundary.
       const stopReason = assistantMessage.stopReason;
-      if (pendingCommit && stopReason !== "error" && stopReason !== "length") {
+      if (pendingCommit && stopReason !== "error" && stopReason !== "length" &&
+          (!getPolicy() || stopReason !== "toolUse" || needsHardLimitCommit())) {
         commitPending();
       }
       return await originalCheckCompaction(assistantMessage, skipAbortedCheck, toolResults);
@@ -468,7 +484,7 @@ export function createAsyncCompactionController({
   }
 
   function beforePrepareRequest() {
-    if (pendingCommit) {
+    if (pendingCommit && shouldCommitBeforeNextRequest()) {
       commitPending();
     }
   }

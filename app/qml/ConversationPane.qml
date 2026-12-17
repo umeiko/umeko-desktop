@@ -1496,10 +1496,6 @@ Item {
                                     width: parent.width - x
                                     text: {
                                         const detail = compactionEvent.record, lines = [];
-                                        if (typeof detail.before === "number")
-                                            lines.push(I18n.t("压缩前：") + detail.before + " tokens");
-                                        if (typeof detail.after === "number")
-                                            lines.push(I18n.t("压缩后：") + detail.after + " tokens");
                                         const explanations = {
                                             trimmed: "部分较长的内容已缩短，以便放进上下文。",
                                             cleared: "较早的工具结果已从发给模型的内容中移除。",
@@ -1513,6 +1509,10 @@ Item {
                                             if (typeof explanations[note] === "string")
                                                 lines.push(I18n.t(explanations[note]));
                                         }
+                                        if (typeof detail.before === "number")
+                                            lines.push(I18n.t("压缩前：") + detail.before + " tokens");
+                                        if (typeof detail.after === "number")
+                                            lines.push(I18n.t("压缩后：") + detail.after + " tokens");
                                         if (detail.summary)
                                             lines.push("\n" + I18n.t("压缩摘要") + "\n" + detail.summary);
                                         if (detail.error && detail.error !== "compaction-exhausted")

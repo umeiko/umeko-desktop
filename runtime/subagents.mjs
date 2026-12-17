@@ -358,6 +358,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       publishContext(id);
     };
     const receipt = value => {
+      if (value.state !== "running") value = {...value,...policy?.details()};
       const entryId=session.sessionManager.appendCustomEntry("umeko-compaction",value);
       compactionRow={role:"assistant",text:"",customType:"umeko-compaction",entryId,timestamp:Date.now(),compaction:{...value}};
       if(watching===id)emit({type:"subagent_event",id,event:{type:"compaction_event",entryId,timestamp:Date.now(),...value}});
@@ -369,7 +370,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const finishCompaction = event => {
       if(!compaction)startCompaction(event.reason);
       const success=!!event.result && !event.aborted;
-      receipt({...compaction,...policy?.details(),state:success?"success":"failure",before:event.result?.tokensBefore ?? compaction.before,
+      receipt({...compaction,state:success?"success":"failure",before:event.result?.tokensBefore ?? compaction.before,
         after:event.result?.estimatedTokensAfter ?? null,summary:success?event.result.summary || "":"",error:success?"":event.errorMessage || (event.aborted?"Compaction cancelled":"Compaction failed")});
       compaction=undefined;
     };

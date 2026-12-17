@@ -17,7 +17,7 @@ test('large policy, native reserve, independent idle conditions',()=>{
  const yes={auto:true,interactive:true,ttl:3600,tokens:200000,precompute:true};
  assert.ok(idleEligible(yes));
  const request=100;
- assert.ok(idleDeadline(request)<request+yes.ttl*1000,"idle replay must start before expiry");
+ assert.equal(idleDeadline(request), request+yes.ttl*1000-90000);
  for(const no of [{auto:false},{ttl:300},{interactive:false},{precompute:false},{tokens:199999}])
    assert.ok(!idleEligible({...yes,...no}));
 });
