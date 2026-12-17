@@ -31,6 +31,17 @@ function fixture() {
     nativeSteering:()=>steering,nativeFollowUps:()=>followUps};
 }
 const same={model:"choice-a",reasoningEffort:"off"};
+test("OCR files wait for a prompt boundary and survive priority and follow-up delivery",async()=>{
+  for (const type of ["steer","native-steer","follow-up"]) {
+    const f=fixture();
+    await f.queue.submit({...same,type,messageId:"ocr",text:"read this",ocrFiles:["image.png"]});
+    f.release();
+    await f.run;
+    assert.deepEqual(f.calls[1].ocrFiles,["image.png"]);
+    assert.deepEqual(f.followed,[]);
+    assert.deepEqual(f.steered,[]);
+  }
+});
 const rows=items=>items.map(({id,mode,deferred})=>({id,mode,...(deferred ? {deferred} : {})}));
 
 test("native-steer goes to Pi's steering queue and is shown as a steering row",async()=>{
