@@ -451,9 +451,15 @@ globalThis.fetch = async (url, options) => {
                          for row in rows()) for key in ('feishu', 'qqbot', 'custom')), 'multi-channel labels')
     screenshot('multi-timeline', 'globalAgentsPage')
     assert manager.openPage('im-bot')
-    wait(lambda: find('imBotPage') and not find('imBotPage').property('waiting'), 'reopen IMBot')
+    # The Widget Loader can still expose the previous tab while the reopened
+    # page and its first status snapshot arrive. Wait for the actual contract.
+    def reopened_weixin_online():
+        page = find('imBotPage')
+        return (page is not None and page.isVisible() and not page.property('waiting')
+                and page.property('channel') == 'weixin' and page.property('online'))
+
+    wait(reopened_weixin_online, 'reopened IMBot shows the online Weixin channel')
     bot = find('imBotPage')
-    assert bot.property('channel') == 'weixin' and bot.property('online')
     click('imBotConnect')
     wait(lambda: find('imBotPage').property('phase') == 'paused', 'pause')
     backend.setLanguage('en')

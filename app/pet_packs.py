@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 import wave
 import zipfile
@@ -232,5 +233,22 @@ def import_pack(source, destination):
             if path.is_file() and path.relative_to(stage).as_posix() not in keep:
                 path.unlink()
         (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-        stage.rename(destination / value['id'])
+        final = destination / value['id']
+        if value['version'] == 2:
+            _promote_interactive_pack(stage, final)
+        else:
+            stage.rename(final)
         return value
+
+
+def _promote_interactive_pack(stage, final):
+    # The import already runs off the GUI thread. Short Windows file holds
+    # after extraction can deny an otherwise valid directory rename.
+    for delay in (0.04, 0.10, 0.20, None):
+        try:
+            stage.rename(final)
+            return
+        except PermissionError as error:
+            if delay is None or getattr(error, 'winerror', None) not in (5, 32, 33) or final.exists():
+                raise
+            time.sleep(delay)

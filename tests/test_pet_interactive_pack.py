@@ -6,11 +6,12 @@ import unittest
 import wave
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtGui import QImage
 from app.pet_atlas import PetAtlas
 from app.pet_idle_cues import IdleCues
-from app.pet_packs import import_pack, read_pack
+from app.pet_packs import _promote_interactive_pack, import_pack, read_pack
 
 
 class IdleCueTests(unittest.TestCase):
@@ -63,7 +64,7 @@ class InteractivePackTests(unittest.TestCase):
             f.setparams((1,2,24000,0,'NONE','not compressed'))
             f.writeframes(b'\x00\x00'*240)
     def manifest(self):
-        (self.data/'pet.json').write_text(json.dumps(self.spec,ensure_ascii=False))
+        (self.data/'pet.json').write_text(json.dumps(self.spec,ensure_ascii=False), encoding='utf-8')
     def test_real_zip_keeps_data_and_atlas_subrect(self):
         self.manifest()
         archive=self.root/'validated.zip'
@@ -102,3 +103,43 @@ class InteractivePackTests(unittest.TestCase):
         (self.data/'hello.wav').write_bytes(b'not WAV')
         self.manifest()
         with self.assertRaises(ValueError):read_pack(self.data,check=True)
+
+
+class PackPromotionTests(unittest.TestCase):
+    def test_windows_file_hold_retries_without_touching_destination(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage, final = root / 'stage', root / 'final'
+            stage.mkdir()
+            (stage / 'test').write_bytes(b'validated pack data')
+            deny = PermissionError('simulated Windows file hold')
+            deny.winerror = 5
+            real_rename = type(stage).rename
+
+            def next_try(self, target):
+                if rename.call_count == 1:
+                    raise deny
+                return real_rename(self, target)
+
+            with patch.object(type(stage), 'rename', autospec=True, side_effect=next_try) as rename:
+                with patch('app.pet_packs.time.sleep') as sleep:
+                    _promote_interactive_pack(stage, final)
+                sleep.assert_called_once_with(.04)
+            self.assertEqual((final / 'test').read_bytes(), b'validated pack data')
+            self.assertFalse(stage.exists())
+            stage.mkdir()
+            with patch.object(type(stage), 'rename', side_effect=deny):
+                with patch('app.pet_packs.time.sleep') as sleep:
+                    with self.assertRaises(PermissionError):
+                        _promote_interactive_pack(stage, final)
+                sleep.assert_not_called()
+            self.assertEqual((final / 'test').read_bytes(), b'validated pack data')
+            missing = root / 'never-published'
+            with patch.object(type(stage), 'rename', side_effect=deny) as rename:
+                with patch('app.pet_packs.time.sleep') as sleep:
+                    with self.assertRaises(PermissionError):
+                        _promote_interactive_pack(stage, missing)
+            self.assertEqual(rename.call_count, 4)
+            self.assertEqual(sleep.call_count, 3)
+            self.assertTrue(stage.is_dir())
+            self.assertFalse(missing.exists())
