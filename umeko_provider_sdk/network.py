@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import http.client
+import socket
+import threading
 import urllib.request
 import urllib.parse
 import re
@@ -11,6 +13,8 @@ import ssl
 import sys
 import time
 from pathlib import Path
+
+from . import current_request_cancelled
 
 policy = ContextVar('umeko_network_policy', default=None)
 trace = ContextVar('umeko_network_trace', default=None)
@@ -36,7 +40,124 @@ def set_response_timeout(response, timeout_seconds):
     return False
 
 
-class SplitTimeoutHTTPHandler(urllib.request.HTTPHandler):
+class RequestCancelled(InterruptedError):
+    pass
+
+
+def check_cancelled(cancelled):
+    if cancelled.is_set():
+        raise RequestCancelled('供应商请求已取消')
+
+
+class RequestCancellation(threading.Event):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._sockets = set()
+
+    def track(self, sock):
+        with self._lock:
+            check_cancelled(self)
+            handle = sock.dup()
+            self._sockets.add(handle)
+            return handle
+
+    def release(self, handles):
+        with self._lock:
+            self._close(self._sockets.intersection(handles))
+
+    def close(self):
+        with self._lock:
+            self._close(tuple(self._sockets))
+
+    def _close(self, handles):
+        for handle in handles:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            self._sockets.remove(handle)
+
+    def set(self):
+        with self._lock:
+            super().set()
+            for handle in self._sockets:
+                try:
+                    handle.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self._close(tuple(self._sockets))
+
+
+class _CancellableResponse:
+    def __init__(self, response, cancellation, handles):
+        self._response = response
+        self._cancellation = cancellation
+        self._handles = handles
+
+    def __getattr__(self, name):
+        return getattr(self._response, name)
+
+    def __iter__(self):
+        return iter(self._response)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        try:
+            self._response.close()
+        finally:
+            self._cancellation.release(self._handles)
+
+
+class _CancellableHTTPHandler:
+    def do_open(self, http_class, req, **http_conn_args):
+        cancelled = current_request_cancelled()
+        if not isinstance(cancelled, RequestCancellation):
+            return super().do_open(http_class, req, **http_conn_args)
+        check_cancelled(cancelled)
+        handles = []
+
+        def connection(*args, **kwargs):
+            conn = http_class(*args, **kwargs)
+            create_connection = conn._create_connection
+
+            def connect(*args, **kwargs):
+                check_cancelled(cancelled)
+                sock = create_connection(*args, **kwargs)
+                try:
+                    # urllib 会关闭原 socket 对象，HTTPS 也会接管它的句柄。
+                    # 用复制的 socket 中断读取，原句柄仍由请求线程关闭。
+                    handles.append(cancelled.track(sock))
+                except BaseException:
+                    sock.close()
+                    raise
+                return sock
+
+            conn._create_connection = connect
+            return conn
+
+        try:
+            response = super().do_open(connection, req, **http_conn_args)
+        except BaseException:
+            cancelled.release(handles)
+            raise
+        return _CancellableResponse(response, cancelled, handles)
+
+
+class CancellableHTTPHandler(_CancellableHTTPHandler, urllib.request.HTTPHandler):
+    pass
+
+
+class CancellableHTTPSHandler(_CancellableHTTPHandler, urllib.request.HTTPSHandler):
+    pass
+
+
+class SplitTimeoutHTTPHandler(CancellableHTTPHandler):
     """Apply a short TCP connect timeout separately from header/stream read timeout."""
     def __init__(self, *, connect_timeout=DEFAULT_CONNECT_TIMEOUT_SECONDS, debuglevel=0):
         super().__init__(debuglevel=debuglevel)
@@ -57,7 +178,7 @@ class SplitTimeoutHTTPHandler(urllib.request.HTTPHandler):
         return self.do_open(_Connection, req)
 
 
-class SplitTimeoutHTTPSHandler(urllib.request.HTTPSHandler):
+class SplitTimeoutHTTPSHandler(CancellableHTTPSHandler):
     """Apply a short TCP/TLS connect timeout separately from header/stream read timeout."""
     def __init__(self, *, context=None, connect_timeout=DEFAULT_CONNECT_TIMEOUT_SECONDS, debuglevel=0):
         super().__init__(debuglevel=debuglevel, context=context)
@@ -250,7 +371,8 @@ class TracedResponse:
         try:
             data = getattr(self.response, method)(*args)
         except (OSError, http.client.HTTPException) as error:
-            self.mark_failed(error)
+            if not current_request_cancelled().is_set():
+                self.mark_failed(error)
             raise
         self._observe_chunk(data)
         return data
