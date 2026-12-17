@@ -100,8 +100,7 @@ class ConversationTitles(QObject):
     def start(self, record, text):
         if not record.provider or not record.model or record.key in self.jobs:
             return
-        job = self.jobs[record.key] = Job(record, text=text)
-        QTimer.singleShot(TIMEOUT * 1000, self, lambda: self._expire(job))
+        self.jobs[record.key] = Job(record, text=text)
 
     @Slot(str, str, str)
     def _dispatched(self, session, provider_id, alias):
@@ -119,6 +118,9 @@ class ConversationTitles(QObject):
             self.cancel(record)
             return
         job.started = True
+        # Cold Pi startup can outlast the entire provider budget.
+        job.deadline = time.monotonic() + TIMEOUT
+        QTimer.singleShot(TIMEOUT * 1000, self, lambda: self._expire(job))
         gateway = self.controller.gateway
 
         def work():

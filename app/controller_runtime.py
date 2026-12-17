@@ -686,6 +686,10 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "done" and hasattr(self, "_titles"):
+            job = self._titles.jobs.get(record.key)
+            if job and not job.started:
+                self._titles.cancel(record)
         if kind == "auto-title":
             self._titles.accept(record, event)
             return
