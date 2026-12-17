@@ -299,6 +299,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def lineSpacing(self):
         return self.store.data['ui']['lineSpacing']
 
+    @Property(str, notify=appearanceChanged)
+    def iconStyle(self):
+        return self.store.data['ui']['iconStyle']
+
     @Property(bool, notify=desktopSettingsChanged)
     def webviewAvailable(self):
         from .webview import configuration

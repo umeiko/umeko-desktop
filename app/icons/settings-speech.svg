@@ -1,9 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="bubble" x1=".25" x2=".72" y2="1">
-      <stop stop-color="#ffbc48"/><stop offset="1" stop-color="#ef5a23"/>
-    </linearGradient>
-  </defs>
-  <path d="M2 11a7.5 7.5 0 0 1 7.5-7.5h13A7.5 7.5 0 0 1 30 11v6a7.5 7.5 0 0 1-7.5 7.5h-8l-6.4 4.6q-1.1.8-1.1-.6v-4.4A7.5 7.5 0 0 1 2 17Z" fill="url(#bubble)"/>
-  <path d="M7.5 13v2.5m4.25-5v7.5M16 8v12m4.25-9.5V18m4.25-5v2.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round" fill="none"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.5h12a3 3 0 0 1 3 3V13a3 3 0 0 1-3 3h-6l-4.5 3.5V16H6a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3Z"/><path d="M9 9v2.5M12 7.5v5.5M15 9v2.5"/></svg>

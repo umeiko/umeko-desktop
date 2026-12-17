@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="drum" x1=".08" x2=".93" y2=".32">
-      <stop stop-color="#13b9d5"/><stop offset="1" stop-color="#1662cb"/>
-    </linearGradient>
-  </defs>
-  <path d="M4 7h24v18c0 6.8-24 6.8-24 0Z" fill="url(#drum)"/>
-  <path d="M4 12.5c0 7 24 7 24 0M4 19c0 7 24 7 24 0" fill="none" stroke="#bcf6ff" stroke-width="1.9"/>
-  <ellipse cx="16" cy="7" rx="12" ry="5" fill="#63d7f8"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Zm0 0v4a1 1 0 0 0 1 1h4"/><ellipse cx="12" cy="12" rx="4" ry="1.5"/><path d="M8 12v6c0 .83 1.8 1.5 4 1.5s4-.67 4-1.5v-6"/></svg>

@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QObject, QPointF, Qt
-from PySide6.QtGui import QFontMetricsF
+from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -51,11 +51,23 @@ def run(profile):
         prefix, word = "合成消息 Alpha ", "Bravo"
         message = group.chat.append(store, "user", "all", prefix + word + " Charlie 用于拖选")
         body = visible(f'groupChatMessageText_{message["id"]}')
-        metrics = QFontMetricsF(body.property("font"))
+        # The bottom-anchored list applies its height with a delayed binding.
+        # Wait until both messages fit before recording the drag coordinates.
+        listing = visible("groupChatMessages")
+        for _ in range(100):
+            QTest.qWait(20)
+            if (listing.property("count") == 2 and listing.property("atYEnd")
+                    and 0 < listing.property("contentHeight") <= listing.height() + 1):
+                break
+        else:
+            raise AssertionError("Group messages did not settle in the viewport")
 
         def point(text):
-            local = QPointF(metrics.horizontalAdvance(text) + 0.1, body.height() / 2)
-            return body.mapToScene(local).toPoint()
+            # Use the actual editor layout, including fallback fonts.
+            expr = QQmlExpression(QQmlEngine.contextForObject(body), body, f"positionToRectangle({len(text)})")
+            rect, _ = expr.evaluate()
+            assert not expr.hasError(), expr.error().toString()
+            return body.mapToScene(QPointF(rect.x(), rect.center().y())).toPoint()
 
         start, end = point(prefix), point(prefix + word)
         app.clipboard().setText("untouched")
@@ -65,7 +77,7 @@ def run(profile):
             QTest.qWait(10)
         QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
         QTest.keyClick(window, Qt.Key_C, Qt.ControlModifier)
-        assert body.property("selectedText") == word
+        assert body.property("selectedText") == word, (start, end, body.property("selectedText"))
         assert app.clipboard().text() == word
         assert not visible(f'groupChatMessageText_{neighbor["id"]}').property("selectedText")
 

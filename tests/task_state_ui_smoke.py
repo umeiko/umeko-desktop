@@ -140,7 +140,7 @@ def check_turn_lifecycle():
         clock, original = find('taskScheduledClock', status), find(marker, status)
         assert clock.isVisible() and original.isVisible()
         assert clock.property('name') == 'scheduled-clock'
-        assert clock.property('color').alpha() == 0  # Glyph preserves the SVG palette at display size.
+        assert clock.property('color').alpha() == 255  # The line icon is tinted with the theme colour.
         assert clock.width() == clock.height() == find('taskStatusDotSlot', status).width()
         assert clock.mapToScene(clock.boundingRect().topRight()).x() < original.mapToScene(original.boundingRect().topLeft()).x()
     clocks(False)
