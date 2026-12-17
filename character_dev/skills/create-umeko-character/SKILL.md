@@ -23,3 +23,5 @@ description: 为 Umeko Desktop 制作可导入的 ZIP 人设包，包括角色�
 ```
 
 导入会立即应用，同 ID 的自定义角色会被替换；保留原 ZIP 便于恢复。也可让用户在「设置 → 外观 → 主题 → 主角色 → 导入人设包」导入。切换已有角色先查询 `characters.list`，再调用 `characters.select`。不要改写程序随附的内置资源。
+
+> 若用户要制作的是**桌面伴侣（桌宠）**（包括 **1.0 帧动画桌宠** 或 **2.0 Live2D/2.5D 实时互动皮套 ZIP**），请使用专门的 `create-umeko-pet` Skill，或通过 `umeko_desktop` 读取 `widgets.docs {"id":"desktop-pet"}` 获取完整 1.0 / 2.0 规范与生图提示词模板，并使用 `widgets.call {"id":"desktop-pet","method":"importAppearance"}` 导入。

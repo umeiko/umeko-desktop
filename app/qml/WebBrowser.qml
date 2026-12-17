@@ -254,9 +254,10 @@ FocusScope {
         anchors.centerIn: surface
         width: Math.min(surface.width - 36, 350)
         spacing: Theme.control(10)
-        Image {
+        StyledIcon {
             anchors.horizontalCenter: parent.horizontalCenter
-            source: "../icons/widget-browser.svg"; sourceSize: Qt.size(Theme.icon(42), Theme.icon(42))
+            width: Theme.icon(42); height: width
+            assetName: "widget-browser"
         }
         Text {
             width: parent.width; horizontalAlignment: Text.AlignHCenter

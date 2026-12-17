@@ -1,12 +1,17 @@
 import QtQuick
 import QtQuick.Layouts
 
-Image {
+Item {
+    id: root
     required property string name
     readonly property int iconSize: Theme.icon(24)
     Layout.preferredWidth: iconSize
     Layout.preferredHeight: iconSize
-    source: "../icons/" + name + ".svg"
-    sourceSize: Qt.size(iconSize, iconSize)
-    fillMode: Image.PreserveAspectFit
+    implicitWidth: iconSize
+    implicitHeight: iconSize
+    StyledIcon {
+        anchors.fill: parent
+        assetName: root.name
+        tint: root.name.startsWith("cowork-") ? "transparent" : Theme.muted
+    }
 }

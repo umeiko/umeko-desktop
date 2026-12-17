@@ -7,6 +7,7 @@ Loader {
     id: root
     required property string fileName
     property string kind: ""
+    property color color: Theme.muted
     readonly property string baseName: fileName.slice(Math.max(fileName.lastIndexOf("/"), fileName.lastIndexOf("\\")) + 1)
     readonly property string suffix: kind === "web" || kind === "folder" ? "" : Artwork.suffix(baseName)
     readonly property string artwork: Artwork.lookup(baseName, suffix, kind)
@@ -14,10 +15,9 @@ Loader {
 
     Component {
         id: vector
-        Image {
-            source: root.artwork ? "../icons/" + root.artwork + ".svg" : ""
-            sourceSize: Qt.size(width, height)
-            fillMode: Image.PreserveAspectFit
+        StyledIcon {
+            assetName: root.artwork
+            tint: root.color
         }
     }
     Component {

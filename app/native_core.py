@@ -184,6 +184,11 @@ def _library():
                 ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint32, ctypes.POINTER(_BytesView),
             ]
             lib.umeko_core_render_markdown_html.restype = ctypes.c_bool
+            if hasattr(lib, 'umeko_core_title'):
+                lib.umeko_core_title.argtypes = [
+                    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.POINTER(_BytesView),
+                ]
+                lib.umeko_core_title.restype = ctypes.c_bool
             lib.umeko_core_bytes_free.argtypes = [ctypes.c_void_p]
             lib.umeko_core_bytes_free.restype = None
             lib.umeko_core_is_code_path.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
@@ -366,6 +371,21 @@ def split_blocks(text: str, markdown: bool = True, compact: bool = False):
                 lib.umeko_core_bytes_free(view.handle)
             except OSError:
                 pass
+
+
+def conversation_title(text, *, output=False):
+    lib = _library()
+    src = _encode_utf8(text)
+    if src is None or lib is None or not hasattr(lib, 'umeko_core_title'):
+        return ''
+    view = _BytesView()
+    try:
+        if lib.umeko_core_title(src, len(src), output, ctypes.byref(view)):
+            return ctypes.string_at(view.data, view.len).decode('utf-8')
+        return ''
+    finally:
+        if view.handle:
+            lib.umeko_core_bytes_free(view.handle)
 
 
 def render_markdown_html(text: str, dark: bool = False, base_px: int = 13):

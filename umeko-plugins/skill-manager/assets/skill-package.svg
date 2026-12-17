@@ -1,18 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="lid" x2=".9" y2=".7">
-      <stop stop-color="#ffdb73"/><stop offset="1" stop-color="#ffa43e"/>
-    </linearGradient>
-    <linearGradient id="left" x1=".3" x2=".7" y2="1">
-      <stop stop-color="#ffa03c"/><stop offset="1" stop-color="#f06625"/>
-    </linearGradient>
-    <linearGradient id="right" x2=".6" y2="1">
-      <stop stop-color="#f2661e"/><stop offset="1" stop-color="#c13b17"/>
-    </linearGradient>
-  </defs>
-  <path fill="url(#left)" d="m2 8 14 6v17L4 25q-2-1-2-3Z"/>
-  <path fill="url(#right)" d="m30 8-14 6v17l12-6q2-1 2-3Z"/>
-  <path fill="url(#lid)" d="m2 8 12-6q2-1 4 0l12 6-14 7Z"/>
-  <path fill="#fff4cd" d="m8 5 4-2 14 7v6l-4 2v-6Z"/>
-  <path fill="white" d="M9 13c.9 3.6 1.9 4.6 5.5 5.5-3.6.9-4.6 1.9-5.5 5.5-.9-3.6-1.9-4.6-5.5-5.5C7.1 17.6 8.1 16.6 9 13Z"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg>

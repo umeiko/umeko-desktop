@@ -21,7 +21,9 @@ Item {
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
-    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    // A nested POSIX path is ordinary prompt text, including when submitted with Enter.
+    readonly property bool slashInput: /^\//.test(prompt.text) && !/^\/[^\s/]+\//.test(prompt.text)
+    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
         && !voiceButton.activeHere
@@ -75,7 +77,7 @@ Item {
             if (backend.cowork.launch(prompt.text)) messageSent()
             return
         }
-        if (/^\//.test(prompt.text)) {
+        if (slashInput) {
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
         }
@@ -103,7 +105,7 @@ Item {
     QueuedMessages {
         id: queued
         width: parent.width
-        messageHoverHint: I18n.t("Ctrl+S直接插入")
+        messageHoverHint: I18n.t("Ctrl+S 立即发送")
     }
     Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
@@ -194,12 +196,13 @@ Item {
             // In a narrow split pane, reserve the indicators' space before sizing the three buttons.
             readonly property real utilityButtonWidth: root.launchMode ? Theme.control(31)
                 : Math.min(Theme.control(31), Math.max(0, (width - utilityIcons.fixedWidth) / 3))
+            readonly property real actionWidth: sendButton.width + (secondaryStopButton.visible ? secondaryStopButton.width + trailingRow.spacing : 0)
             readonly property real voiceReserve: voiceButton.visible ? voiceButton.width + trailingRow.spacing : 0
-            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + sendButton.width + voiceReserve + gap * 3
+            readonly property bool permissionTextVisible: !compactControls && width >= utilityIcons.naturalWidth + permissionMetrics.advanceWidth + Theme.icon(17) + 36 + minimumModelWidth + footer.actionWidth + voiceReserve + gap * 3
             // The permission-label threshold uses natural spacing, avoiding a binding loop.
             readonly property real utilityGap: root.launchMode ? 0
                 : Math.min(5, Math.max(0, (width - utilityIcons.controlsWidth - permissionButton.width) / utilityIcons.gapCount))
-            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + sendButton.width + voiceReserve + gap * 2
+            readonly property bool stacked: width < utilityRow.implicitWidth + minimumModelWidth + footer.actionWidth + voiceReserve + gap * 2
             readonly property real trailingBudget: width - (stacked ? 0 : utilityRow.implicitWidth + gap) - minimumModelWidth - gap
             height: Theme.control(33) * (stacked ? 2 : 1) + (stacked ? gap : 0)
             // Advance widths match Row layout; glyph ink bounds vary by font/platform.
@@ -259,7 +262,7 @@ Item {
                 objectName: "coworkCapabilityChoice"
                 visible: root.launchMode
                 x: utilityRow.implicitWidth + 8; y: footer.height - height
-                width: Math.max(0, Math.min(implicitWidth, footer.width - x - sendButton.width - 14))
+                width: Math.max(0, Math.min(implicitWidth, footer.width - x - footer.actionWidth - 14))
                 height: Theme.control(33); glyph: "sliders"; quiet: true
                 text: {
                     const id = backend.cowork.launchType
@@ -291,10 +294,10 @@ Item {
             Row {
                 id: trailingRow; objectName: "composerSendControls"
                 anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 10
-                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= sendButton.width + footer.voiceReserve + width + 10; anchors.verticalCenter: parent.verticalCenter }
+                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= footer.actionWidth + footer.voiceReserve + width + 10; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     id: statusText; objectName: "composerStatus"
-                    readonly property real availableWidth: footer.trailingBudget - sendButton.width - footer.voiceReserve
+                    readonly property real availableWidth: footer.trailingBudget - footer.actionWidth - footer.voiceReserve
                         - (taskStatus.visible ? taskStatus.width + trailingRow.spacing : 0) - trailingRow.spacing
                     text: voiceButton.activeHere ? I18n.t(voiceButton.voice.statusText)
                         : backend.compacting ? I18n.t(backend.toolStatus)
@@ -310,22 +313,39 @@ Item {
                     editor: prompt
                     onSetupRequested: root.setupVoiceInput()
                 }
+                ActionButton {
+                    id: secondaryStopButton; objectName: "secondaryStopButton"
+                    visible: backend.running && sendButton.hasDraft
+                    enabled: !backend.loading && !backend.kernelBusy
+                    width: sendButton.width; height: sendButton.height
+                    quiet: true; glyph: "stop"
+                    hint: sendButton.stopHint
+                    Accessible.name: hint
+                    onClicked: backend.stop()
+                }
                 Rectangle {
                     id: sendButton; objectName: "sendButton"
-                    readonly property bool stopAction: backend.running
-                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !prompt.text.trim().length && !backend.attachments.length && !root.suggestedQuestion)
+                    readonly property bool hasDraft: prompt.text.trim().length > 0 || backend.attachments.length > 0
+                    readonly property bool stopAction: backend.running && !hasDraft
+                    readonly property bool disabled: backend.loading || backend.kernelBusy || (!stopAction && !hasDraft && !root.suggestedQuestion)
+                    readonly property string stopHint: backend.subagents.activeCount
+                        ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
+                    function activate() {
+                        if (disabled) return
+                        if (stopAction) backend.stop()
+                        else root.sendMessage(false)
+                    }
                     Accessible.role: Accessible.Button
-                    Accessible.name: !backend.running ? I18n.t("发送消息")
-                        : backend.subagents.activeCount ? I18n.t("仅停止主智能体，子智能体将继续运行") : I18n.t("停止当前会话任务")
-                    Accessible.onPressAction: { if (!disabled) { if (backend.running) backend.stop(); else root.sendMessage(false) } }
+                    Accessible.name: stopAction ? stopHint : I18n.t("发送消息")
+                    Accessible.onPressAction: activate()
                     width: Theme.control(33); height: Theme.control(33); radius: Theme.control(11)
                     color: !disabled ? Theme.button : Theme.accentBg
                     opacity: disabled ? 0.5 : 1
                     Behavior on color { ColorAnimation { duration: 150 } }
                     scale: sendArea.pressed ? 0.92 : 1
                     Behavior on scale { NumberAnimation { duration: 100 } }
-                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: backend.running ? "stop" : (prompt.text.trim().length > 0 || root.suggestedQuestion) && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
-                    MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: { if (backend.running) backend.stop(); else root.sendMessage(false) } }
+                    Glyph { objectName: "sendGlyph"; color: parent.disabled ? Theme.muted : Theme.buttonText; anchors.centerIn: parent; name: sendButton.stopAction ? "stop" : (sendButton.hasDraft || root.suggestedQuestion) && !backend.loading ? (Theme.dark ? "arrow-up" : "send") : "arrow-up"; width: Theme.icon(17); height: Theme.icon(17) }
+                    MouseArea { id: sendArea; objectName: "sendArea"; anchors.fill: parent; enabled: !parent.disabled; hoverEnabled: true; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: sendButton.activate() }
                     HoverTip { active: sendArea.containsMouse; text: sendButton.Accessible.name }
                 }
             }

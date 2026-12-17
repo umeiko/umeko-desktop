@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,8 @@ def wait_for(predicate, message):
     for _ in range(400):
         if predicate():
             return
-        QTest.qWait(10)
+        QCoreApplication.processEvents()
+        time.sleep(0.01)  # Let the Python transcript reader run between UI events.
     raise AssertionError(message)
 
 

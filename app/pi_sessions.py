@@ -67,6 +67,7 @@ class SessionState:
     pending_reasoning_effort: str | None = None
     title: str = "新会话"
     initial_title: str = ""
+    home_fallback: bool = False
     messages: list = field(default_factory=list)
     history: list = field(default_factory=list)
     tree: list = field(default_factory=list)

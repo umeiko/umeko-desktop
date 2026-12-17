@@ -414,6 +414,14 @@ class PreferencesMixin:
         self.appearanceChanged.emit()
         self._appearance_save.start()
 
+    @Slot(str)
+    def setIconStyle(self, style):
+        if style not in ('color', 'line') or style == self.iconStyle:
+            return
+        self.store.data['ui']['iconStyle'] = style
+        self.appearanceChanged.emit()
+        self._appearance_save.start()
+
     @Slot(str, str, str, result=bool)
     def setProviderProxy(self, identifier, mode, address):
         provider = self.gateway.provider(identifier) or {}

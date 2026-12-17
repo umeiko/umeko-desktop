@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="sky" x2=".8" y2="1">
-      <stop stop-color="#40d2f9"/><stop offset="1" stop-color="#3776ff"/>
-    </linearGradient>
-    <linearGradient id="audio" x2=".55" y2="1">
-      <stop stop-color="#a17afb"/><stop offset="1" stop-color="#693ae0"/>
-    </linearGradient>
-  </defs>
-  <rect x="1.5" y="3" width="23" height="20" rx="4" fill="url(#sky)"/>
-  <circle cx="8.5" cy="9" r="2.6" fill="#fff6b0"/>
-  <path d="M1.5 18 6 14.2q1.3-1.1 2.6 0l2.5 2.2 5.4-5.6q1.6-1.6 3.2 0l4.8 5.2v3a4 4 0 0 1-4 4h-15a4 4 0 0 1-4-4Z" fill="#2359d4"/>
-  <rect x="10" y="12.5" width="21" height="16.5" rx="5" fill="url(#audio)"/>
-  <path d="M10 17.5a5 5 0 0 1 5-5h9.5V19a4 4 0 0 1-4 4H10Z" fill="#5534c8"/>
-  <path d="M14.5 19.5v2.5m4-6v9.5m4-7.5v5.5m4-4.5v3.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="12" height="10" rx="2"/><path d="M6.75 6.75h.01"/><path d="m15 10-3-3-6 6"/><path d="M15 16.5v3M18 13v8M21 15.5v4"/></svg>
