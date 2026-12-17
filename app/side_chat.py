@@ -399,7 +399,9 @@ class SideChat(QObject):
     # ----- questions -----------------------------------------------------------
     @Slot(str, result=bool)
     def ask(self, text):
-        return self._submit(text)
+        # Each side question runs in a one-shot worker with no steering
+        # channel, so "after the current tool round" queues like "after task".
+        return self._submit(text, priority=getattr(self.controller, "runningInputDelivery", "afterTask") == "sendNow")
 
     @Slot(str, result=bool)
     def steer(self, text):

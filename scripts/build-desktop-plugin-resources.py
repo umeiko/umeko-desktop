@@ -21,7 +21,7 @@ def build_resources(root, output, builtins):
             for source,prefix in ((root/'plugin-runtime',''),(staged,'examples')):
                 for p in sorted(source.rglob('*')):
                     # The native Widgets require the host app and are not SDK worker examples.
-                    if prefix=='examples' and p.relative_to(source).parts[0] in ('desktop-pet','global-agents','side-chat'):continue
+                    if prefix=='examples' and p.relative_to(source).parts[0] in ('desktop-pet','global-agents','side-chat','web-browser'):continue
                     if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc':stream.write(p,str(Path(prefix)/p.relative_to(source)))
         # Replace staging rather than merge it: an earlier build may contain a
         # Widget that is now withheld. The checked-in source stays untouched.

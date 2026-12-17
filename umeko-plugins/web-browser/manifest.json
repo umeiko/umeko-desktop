@@ -1,0 +1,12 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "web-browser",
+  "version": "1.0.0",
+  "name": "网页浏览器",
+  "description": "在聊天旁打开多个网页，每个标签页保留自己的浏览记录和阅读位置。",
+  "author": "Umeko",
+  "icon": "globe",
+  "lifecycle": "session",
+  "page": "native:web-browser"
+}

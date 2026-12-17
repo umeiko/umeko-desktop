@@ -3,6 +3,7 @@
 import json
 import re
 
+from .im_widget_channel import DIRECT_REPLY_TOOL, DIRECT_WIDGET_ID
 from .pi_capabilities import from_legacy, tool_enabled
 
 
@@ -19,6 +20,8 @@ class WidgetTools:
 
     def declarations(self, widget):
         entry = self.manager.entries.get(widget, {})
+        if widget == DIRECT_WIDGET_ID and entry.get('builtin'):
+            return [DIRECT_REPLY_TOOL]
         agent = entry.get('agent', {})
         if not isinstance(agent, dict):
             return []
@@ -36,7 +39,10 @@ class WidgetTools:
             method, scope = declaration.get('method'), declaration.get('scope')
             if not isinstance(method, str) or method not in methods:
                 continue
-            if scope != 'session' and (timer_tool or not bound or scope not in ('binding', 'channel', 'private')):
+            if scope == 'global':
+                if timer_tool or entry.get('lifecycle') != 'application':
+                    continue
+            elif scope != 'session' and (timer_tool or not bound or scope not in ('binding', 'channel', 'private')):
                 continue
             spec = methods[method]
             if not isinstance(spec, dict) or not isinstance(spec.get('description'), str) or not isinstance(spec.get('parameters'), dict):
@@ -82,10 +88,13 @@ class WidgetTools:
         self.set_bindings(widget, set(agents) & bus.agents.keys() - {bus.pet_assistant_id}, scope)
         return {}
 
-    def session_tools_changed(self, record=None):
+    def session_tools_changed(self, record=None, *, include_global=False):
         pool = self.manager.b._pool
         for current in (record,) if record is not None else tuple(pool.records.values()):
             if not getattr(current, 'process', None):
+                continue
+            if current.global_agent and include_global:
+                current.stale = True
                 continue
             if current.global_agent and current.global_agent != self.manager.global_agents.pet_assistant_id:
                 continue
@@ -118,15 +127,25 @@ class WidgetTools:
     def active(self, record=None, *, agent=''):
         return self._available(record, agent=agent)
 
+    def runtime_tools(self, record):
+        tools = self.active(record)
+        # Register once on the main Pi instance, even if the bot links later.
+        # Pi exposes IM_reply only for a verified IM turn. call() checks the
+        # actual worker, binding and turn again at delivery time.
+        if (record.global_agent and not record.im_channel and not record.agent_task_id
+                and DIRECT_REPLY_TOOL not in tools):
+            tools.append(DIRECT_REPLY_TOOL)
+        return tools
+
     def configurable(self, record):
-        return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] == 'session']
+        return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] in ('session', 'global')]
 
     def _available(self, record, *, agent='', include_pi_disabled=False):
         bus = self.manager.global_agents
         identifier = record.global_agent if record else agent
         run = bus.im_channel.active.get(record.key) if record else None
         group_runs = getattr(getattr(bus, 'group_chat', None), 'active', ())
-        private = not run and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
+        private = (not run or run.widget == DIRECT_WIDGET_ID) and not (record and (getattr(record, 'im_channel', '') or record.key in group_runs
                                               or getattr(record, 'agent_task_id', None)))
         sandbox = getattr(self.manager.b, 'windowsSandbox', None)
         tools = []
@@ -137,7 +156,18 @@ class WidgetTools:
             if sandbox is not None and sandbox.state['enabled'] and 'process.execute' in self.manager.entries[widget].get('permissions', []):
                 continue
             scope = tool['scope']
-            if scope == 'session':
+            if scope == 'global' and identifier:
+                if not bus.active or identifier not in bus.agents:
+                    continue
+                if record and (getattr(record, 'agent_task_id', '') or getattr(record, 'terminal_owned', False)):
+                    continue
+                if identifier == bus.pet_assistant_id and not self.manager.pet.assistant.owns(
+                        record or bus.records.get(identifier)):
+                    continue
+                if not record or include_pi_disabled or tool['name'] not in getattr(record, 'blocked_tools', ()):
+                    tools.append(tool)
+                continue
+            if scope in ('session', 'global'):
                 if self._session_allowed(tool, record, include_pi_disabled=include_pi_disabled):
                     tools.append(tool)
                 continue
@@ -157,10 +187,12 @@ class WidgetTools:
         tool = next((item for item in self.active(record) if item['name'] == args['name']), None)
         if tool is None:
             return {'ok': False, 'error': '当前会话没有该 Widget 工具的权限。'}
+        if tool is DIRECT_REPLY_TOOL:
+            return self.manager.global_agents.im_channel.send_reply(record, args['arguments'], reply)
         arguments = json.dumps(args['arguments'], ensure_ascii=False)
         if len(arguments.encode('utf-8')) > 65536:
             return {'ok': False, 'error': 'Widget tool arguments exceed 64 KiB'}
-        if tool['scope'] == 'session':
+        if tool['scope'] == 'session' or (tool['scope'] == 'global' and not record.global_agent):
             if not self.manager.application(tool['widget']) and record is not self.manager.b._view:
                 return {'ok': False, 'error': '请切回原会话后再使用该会话级 Widget 工具。'}
             self.manager.bridge.remember(record)

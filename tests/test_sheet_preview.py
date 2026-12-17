@@ -30,8 +30,26 @@ class SheetPreviewTests(unittest.TestCase):
             self.assertEqual(state['sheetRows'], [['华东', '5'], ['', '<b>plain</b>']])
             self.assertEqual(state['sheetName'], '区域')
             self.assertTrue(state['truncated'])
+            self.assertTrue(state['sheetTruncated'])
             self.assertEqual(p.read_bytes(), before)
             self.assertEqual(document_kind(str(p)), '')  # No new auto-open path.
+
+    def test_reports_the_sheet_count_when_only_the_first_is_shown(self):
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root) / 'report.xlsx'
+            self.write(p, f'<worksheet xmlns="{SHEET}"><sheetData><row><c r="A1"><v>1</v></c></row></sheetData></worksheet>')
+            self.assertEqual(read_preview(str(p), 'xlsx')['sheetCount'], 1)
+            with ZipFile(p, 'w') as z:
+                names = ''.join(f'<sheet name="第{i}季度" r:id="r{i}"/>' for i in (1, 2, 3))
+                z.writestr('xl/workbook.xml', f'<workbook xmlns="{SHEET}" xmlns:r="{OFFICE_REL}"><sheets>{names}</sheets></workbook>')
+                rels = ''.join(f'<Relationship Id="r{i}" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in (1, 2, 3))
+                z.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{PACKAGE_REL}">{rels}</Relationships>')
+                for i in (1, 2, 3):
+                    z.writestr(f'xl/worksheets/sheet{i}.xml', f'<worksheet xmlns="{SHEET}"><sheetData><row><c r="A1"><v>{i}</v></c></row></sheetData></worksheet>')
+            state = read_preview(str(p), 'xlsx')
+            self.assertEqual((state['sheetName'], state['sheetRows'], state['sheetCount']), ('第1季度', [['1']], 3))
+            self.assertTrue(state['truncated'])  # the sheet count note; the first sheet itself is whole
+            self.assertFalse(state['sheetTruncated'])
 
     def test_ignores_external_parts_and_rejects_xml_entities(self):
         with tempfile.TemporaryDirectory() as root:

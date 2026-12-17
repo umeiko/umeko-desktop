@@ -1,5 +1,13 @@
 # Third-party notices
 
+## IMBot
+
+IMBot uses the API and CDN helpers from [Tencent openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.10 (MIT) and the QR encoder by Kazuhiko Arase (MIT) from qrcode-terminal 0.12.0. Source information, adapters and notices are in `umeko-plugins/im-bot/vendor/`.
+
+The Feishu and QQ transports use [@larksuiteoapi/node-sdk](https://github.com/larksuite/node-sdk) 1.77.0 (MIT) and [ws](https://github.com/websockets/ws) 8.21.0 (MIT). The bundle and its dependency licenses are in `umeko-plugins/im-bot/vendor/transport.cjs` and `transport-NOTICES.txt`. The channel implementations follow the [OpenClaw Feishu](https://docs.openclaw.ai/channels/feishu) and [QQ Bot](https://docs.openclaw.ai/channels/qqbot) protocols.
+
+The [QQ penguin logo](https://static-res.qq.com/static-res/imqq/qq-logo.png) belongs to Tencent and identifies the QQ Bot channel.
+
 ## Chat formulas
 
 `runtime/math-service.mjs` is built from [MathJax 4.1.3](https://github.com/mathjax/MathJax-src/tree/4.1.3) (`@mathjax/src`) and its New Computer Modern SVG font data (`@mathjax/mathjax-newcm-font` 4.1.3), copyright The MathJax Consortium (Apache-2.0), bundled into one file by `runtime/math/build.mjs`. The complete license is in `licenses/mathjax-APACHE.txt`.

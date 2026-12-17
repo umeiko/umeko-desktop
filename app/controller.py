@@ -27,6 +27,7 @@ from .integration import load_adapter, UnconfiguredAdapter
 from .pi_runtime import PACKAGE, RELEASE_NAME, CREATE_NO_WINDOW, installed_version, node_executable, npm_command, project_runtime, verify_runtime
 from .npm_config import npm_environment
 from .storage import Store
+from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
@@ -141,6 +142,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @property
+    def runningInputDelivery(self):
+        """What Enter does while a task runs; read on every send so running sessions follow it."""
+        return self.store.data['desktop'].get('runningInputDelivery', 'afterTask')
 
     @Property('QVariantMap', notify=taskCompletionSoundChanged)
     def taskCompletionSoundState(self):
@@ -1111,7 +1117,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._attach_selection(read, current)
 
     @Slot(str, result=bool)
-    def attachWebSelection(self, text):
+    def attachPreviewSelection(self, text):
         if not text.strip() or len(text) > 262144 or self.historyOnly or (self._cowork.active and not self._view.cowork):
             return False
         return self._attach_selection(lambda: text)
@@ -2498,13 +2504,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                        if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not p.get('remote')), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
-        path = self.store.default_workspace
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-            return str(path.resolve())
-        except OSError:
-            home = Path.home()
-            return str(home.resolve()) if home.is_dir() else ''
+        path = conversation_workspace(self.store.default_workspace)
+        return str(path) if path else ''
 
     @Slot(result=str)
     def projectPickerDefaultPath(self):
@@ -3466,6 +3467,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def send(self, text):
+        delivery = self.runningInputDelivery
+        if delivery == "sendNow":
+            return self._send(text, steering=True)
+        if delivery == "afterTools":
+            return self._send(text, native_steer=True)
         return self._send(text)
 
     @Slot(str, result=bool)

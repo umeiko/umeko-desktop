@@ -104,11 +104,20 @@ ApplicationWindow {
         active:false
         sourceComponent:Component { DesktopPetReminderWindow { pet:backend.desktopPlugins.pet } }
     }
+    Loader {
+        id:petSoulWindowLoader;objectName:"desktopPetSoulWindowLoader"
+        active:false
+        sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
+    }
     Connections {
         target:backend.desktopPlugins.pet
         function onRemindersRequested() {
             if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
             else petReminderWindowLoader.active=true
+        }
+        function onPersonaManagerRequested() {
+            if(petSoulWindowLoader.item)petSoulWindowLoader.item.present()
+            else petSoulWindowLoader.active=true
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
         function onAssistantSettingsRequested() {
@@ -969,7 +978,11 @@ ApplicationWindow {
                 }
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
-                readonly property bool groupedCowork: backend.showArchived || window.coworkFeatureView
+                // The archive switch is shared by both modes. While this list is hidden, keep its
+                // model: assigning another model resets the ListView to the top, which would lose
+                // the scroll position that mode switching keeps.
+                property bool groupedCowork: backend.showArchived || window.coworkFeatureView
+                Binding on groupedCowork { when: sessionList.currentMode; value: backend.showArchived || window.coworkFeatureView; restoreMode: Binding.RestoreNone }
                 readonly property var sidebarRows: coworkMode ? (groupedCowork ? backend.cowork.rows : backend.cowork.recent) : backend.projectRows
                 model: coworkMode ? (groupedCowork ? backend.cowork.rowsModel : backend.cowork.recentModel) : backend.projectModel
                 // Edge auto-scroll moves the dragged row out of the default

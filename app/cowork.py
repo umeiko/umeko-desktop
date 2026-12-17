@@ -1180,7 +1180,7 @@ class Cowork(QObject):
         for name in DELEGATION_TOOLS:
             values[name].update(owner='builtin:subagents', managed=True)
         for tool in self.b.desktopPlugins.widget_tools.catalog():
-            if tool['scope'] == 'session':
+            if tool['scope'] in ('session', 'global'):
                 entry = self.b.desktopPlugins.entries[tool['widget']]
                 values[tool['name']] = {**tool, 'owner': 'builtin:widget-tools', 'sourceGroup':
                                        'public' if entry.get('builtin') else 'custom',
@@ -2110,7 +2110,7 @@ class Cowork(QObject):
             self.resourcesChanged.emit()
         elif kind == 'resources' and record in (self._standard_view, self.b._view):
             self.resourcesChanged.emit()
-        if self.active and record.cowork and kind in ('state', 'done', 'exit', 'ui_request', 'stop_state'):
+        if self.active and record.cowork and kind in ('state', 'done', 'exit', 'ui_request', 'ui_request_cleared', 'stop_state'):
             self.refresh_rows()
 
     def close(self):

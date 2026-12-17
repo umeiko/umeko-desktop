@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ['QT_QPA_PLATFORM'] = 'windows'
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
-from PySide6.QtCore import QMetaObject, QPoint, Qt
+from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -26,13 +26,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.counts[self.path] = self.counts.get(self.path, 0) + 1
+        if self.path in ('/favicon.ico', '/icons/second.svg'):
+            color = '#ff9344' if self.path.endswith('.svg') else '#346de7'
+            raw = (f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                   f'<rect fill="{color}" x="2" y="2" width="28" height="28" rx="7"/></svg>').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/svg+xml')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if self.path == '/fail' and self.fail:
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             return
         name = 'Second' if self.path == '/second' else 'Preview'
+        icon = '<link rel="icon" href="icons/second.svg">' if self.path == '/second' else ''
         raw = ('<!doctype html><meta charset="utf-8"><title>Loading</title>'
-               '<script>document.title=' + json.dumps(name) + '</script>'
+               + icon + '<script>document.title=' + json.dumps(name) + '</script>'
                '<body style="background:#fcfcfa;color:#29352f;font:18px sans-serif;padding:35px">'
                '<h1>' + name + '</h1><p>Umeko WebView</p><input placeholder="输入中文测试"></body>').encode()
         self.send_response(200)
@@ -107,6 +118,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         surface = find('webSurfaceLoader').property('item')
         state = {
             'warnings': warnings,
+            'windowActive': window.isActive(),
+            'focusItem': window.activeFocusItem().objectName() if window.activeFocusItem() else None,
+            'addressFocus': find('webAddress').hasFocus(),
             'requests': dict(Handler.counts),
             'children': browser_children(window),
             'surface': None if surface is None else {
@@ -119,13 +133,24 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
     def invoke(item, method):
         assert QMetaObject.invokeMethod(item, method, Qt.DirectConnection)
 
+    def script(view, code):
+        assert QMetaObject.invokeMethod(view, 'runJavaScript', Qt.DirectConnection, Q_ARG(str, code))
+
     def rendered():
-        children = browser_children(window)
-        return len(children) == 1 and children[0][0] and children[0][1] > 100 and children[0][2] > 100
+        visible = [child for child in browser_children(window) if child[0]]
+        return len(visible) == 1 and visible[0][1] > 100 and visible[0][2] > 100
+
+    def click(name):
+        item = find(name)
+        assert item.isVisible() and item.isEnabled(), name
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint())
+        QTest.qWait(60)
 
     try:
         assert controller.webviewAvailable
+        controller.dismissProviderWelcome()
         pane, loader = find('webPane'), find('webSurfaceLoader')
+        browser = find('webBrowser')
         controller.webRequested.emit(url + '/preview', 'Preview')
         QTest.qWait(50)
         assert pane.property('moving') and loader.property('item') is None
@@ -173,16 +198,83 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         view = loader.property('item')
         wait(lambda: view.property('title') == 'Preview' and not view.property('loading'))
         wait(rendered)
+        first = view
+        wait(lambda: first.property('siteIcon').startswith('data:image/png;base64,'))
+        first_icon = first.property('siteIcon')
+        script(first, """document.querySelector('input').value = 'draft';
+               document.body.style.height = '3000px'; scrollTo(0, 320); fetch('/draft-set')""")
+        wait(lambda: Handler.counts.get('/draft-set'))
         controller.webRequested.emit(url + '/fail', 'Failure')
+        wait(lambda: loader.property('item') is not None and loader.property('item') is not first)
+        view = loader.property('item')
         wait(lambda: bool(view.property('errorMessage')) and find('webLoadError').isVisible())
-        assert not loader.isVisible()
+        assert not loader.isVisible() and browser.property('count') == 2
+        assert not any(child[0] for child in browser_children(window))
+        click('webTab_0')
+        wait(rendered)
+        assert loader.property('item') is first and not find('webLoadError').isVisible()
+        click('webTab_1')
+        assert loader.property('item') is view and find('webLoadError').isVisible()
         Handler.fail = False
         invoke(find('retryWebLoadButton'), 'clicked')
         wait(lambda: not view.property('errorMessage') and not view.property('loading') and view.property('title') == 'Preview')
         wait(rendered)
         assert not find('webLoadError').isVisible()
+        count = Handler.counts['/preview']
+        controller.webRequested.emit(url + '/preview', 'Preview')
+        wait(lambda: loader.property('item') is first and rendered())
+        assert browser.property('count') == 2 and Handler.counts['/preview'] == count
+        click('newWebTab')
+        assert browser.property('count') == 3 and loader.property('item') is None
+        wait(lambda: address.hasActiveFocus() and not any(child[0] for child in browser_children(window)))
+        address.setProperty('text', url + '/second')
+        invoke(address, 'accepted')
+        wait(lambda: loader.property('item') and loader.property('item').property('title') == 'Second' and rendered())
+        third = loader.property('item')
+        wait(lambda: third.property('siteIcon').startswith('data:image/png;base64,'))
+        assert first_icon != third.property('siteIcon') and Handler.counts['/icons/second.svg'] > 0
+        assert find('webTabIcon_2').property('source').toString() == third.property('siteIcon')
+        script(third, """document.querySelector('link[rel=icon]').remove()""")
+        wait(lambda: third.property('siteIcon') == first_icon)
+        for index, expected in [(0, first), (1, view), (2, third)] * 3:
+            click('webTab_' + str(index))
+            wait(lambda: loader.property('item') is expected and rendered())
+            assert address.property('text') == expected.property('url').toString()
+        assert Handler.counts['/preview'] == count
+        click('webTab_0')
+        script(first, """fetch('/state-' + document.querySelector('input').value + '-' + Math.round(scrollY))""")
+        wait(lambda: Handler.counts.get('/state-draft-320'))
+        click('webTab_2')
+        click('closeWebTab_1')
+        assert loader.property('item') is third
+        click('closeWebTab_1')
+        wait(lambda: loader.property('item') is first and len(browser_children(window)) == 1 and rendered())
+        click('closeWebTab_0')
+        wait(lambda: not pane.property('opened') and not browser_children(window))
+        assert controller.desktopPlugins.openPage('web-browser')
+        wait(lambda: not pane.property('moving') and address.hasActiveFocus())
+        assert 'web-browser' not in controller.desktopPlugins.workers
+        assert browser.property('count') == 1 and loader.property('item') is None
+        window.setProperty('webPreferredWidth', 320)
+        invoke(pane, 'snapWidth')
+        for key in (Qt.Key_W, Qt.Key_W, Qt.Key_W):
+            QTest.keyClick(window, key)
+        for _ in range(5):
+            click('newWebTab')
+        assert browser.property('count') == 6 and find('nextWebTab').isVisible()
+        click('nextWebTab')
+        assert browser.property('currentIndex') == 0
+        assert address.property('text') == 'www'
+        QTest.keyClick(window, Qt.Key_Escape)
+        assert address.property('text') == ''
+        controller.webRequested.emit(url + '/preview', 'Preview')
+        wait(rendered)
+        assert browser.property('count') == 6
+        controller.newSession()
+        wait(lambda: not pane.property('opened') and not browser_children(window))
+        assert not controller.desktopPlugins.page and browser.property('count') == 0
         assert not warnings, warnings
-        print('WINDOWS_WEBVIEW_OK: native rendering, JavaScript, reload, navigation/back, resize, hide/show, close/reopen, failure/retry')
+        print('WINDOWS_WEBVIEW_OK: native rendering, reload, navigation, resize, overlay, icons, per-tab errors, drafts, scroll, switching, close and session isolation')
     finally:
         controller.close()
         import shiboken6

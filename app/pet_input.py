@@ -2,6 +2,8 @@
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
+from pathlib import Path
+
 from PySide6.QtCore import QObject, QRect, QRectF, QSize, QSizeF, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QBitmap, QImage, QImageReader, QPainter, QPainterPath, QRegion, QTransform, QWindow
 
@@ -27,6 +29,22 @@ def _animation_silhouette(path):
             data = bytes(alpha.constBits()).translate(threshold)
             mask = QImage(data, alpha.width(), alpha.height(), alpha.bytesPerLine(), alpha.format())
             painter.drawImage(0, 0, mask)
+        # Live 2.5D puppet uses a single static hit.png silhouette, whereas its head,
+        # ahoge, and side hair dynamically tilt (±14 deg) and bounce in real time.
+        # Sweep the silhouette across the live head-tilt envelope so QWindow.setMask()
+        # never clips the ahoge or hair while keeping outer margins click-through.
+        if Path(path).name == 'hit.png' and reader.imageCount() <= 1:
+            base = silhouette.copy()
+            px, py = size.width() * 0.48, size.height() * 0.59
+            for angle in (-15.0, -10.0, -5.0, 5.0, 10.0, 15.0):
+                painter.save()
+                painter.translate(px, py)
+                painter.rotate(angle)
+                painter.translate(-px, -py)
+                painter.drawImage(0, 0, base)
+                painter.restore()
+            for dx, dy in ((0, -10), (-6, -6), (6, -6)):
+                painter.drawImage(dx, dy, base)
     finally:
         painter.end()
     return silhouette
@@ -90,6 +108,14 @@ class PetInputMask(QObject):
 
             self._pending.add_done_callback(finished)
         return self._last_shape if path else None
+
+    @Slot(QWindow)
+    def rescale(self, window):
+        # Qt keeps the mask in logical coordinates, while Windows clips the
+        # whole window with a physical region. Re-submit it at the new DPI.
+        mask = window.mask()
+        if not mask.isEmpty():
+            window.setMask(mask)
 
     @Slot(QWindow, QUrl, QRectF, float, QRectF, QRectF)
     def update(self, window, source, art, tilt, bubble, reminder):
