@@ -1500,7 +1500,7 @@ var strings = {
   "Ctrl+S 立即发送": "Ctrl+S to send now",
   "工具后": "After tools",
   "任务后": "After task",
-  "任务运行中按回车发送": "Pressing Enter while a task runs",
+  "任务运行中发送消息": "Sending messages while a task runs",
   "当前这轮工具调用结束后插入": "Insert after the current round of tool calls",
   "立即发送，停止当前输出": "Send now and stop the current output",
   "整个任务完成后发送": "Send after the whole task",

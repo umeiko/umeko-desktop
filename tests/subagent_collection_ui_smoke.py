@@ -210,6 +210,8 @@ try:
             wait(lambda: not backend.subagents.loading, "Child history did not load")
             QTest.qWait(80)
             assert not backend.subagents.context["attachments"]
+            if i == 0:
+                assert find("sendSubagentButton").property("glyph") == "stop"
             pane = find("subagentPane")
             point = pane.mapToScene(QPointF(pane.width()/2, pane.height()/2)).toPoint()
             attachment = directory / f"drop-{i}.txt"
@@ -237,7 +239,8 @@ try:
             assert not backend.attachments
             assert len(backend.subagents.context["attachments"]) == 1
             if i == 0:
-                assert find("sendSubagentButton").property("glyph") == "stop"
+                assert find("sendSubagentButton").property("glyph") == "arrow-up"
+                assert find("paneSecondaryStopButton").isVisible()
                 QTest.keyClick(window, Qt.Key_Return)
                 payload = command.call_args.kwargs["command"]
                 assert payload["id"] == "collection-0" and str(attachment.resolve()) in payload["text"]
