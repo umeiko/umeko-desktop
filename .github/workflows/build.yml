@@ -174,6 +174,7 @@ jobs:
             tests/subagent-ui.test.mjs \
             tests/subagent-queue.test.mjs \
             tests/subagent-report-bridge.test.mjs \
+            tests/conversation-title-bridge.test.mjs \
             tests/subagent-approval-interrupt-bridge.test.mjs \
             tests/rpc-ui.test.mjs \
             tests/compaction-bridge.test.mjs \

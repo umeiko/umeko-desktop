@@ -372,6 +372,7 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const compactionText = data => `已压缩：${data.before} → ${data.after} tokens`;
+let titleKey;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
 let trackingTask = false, adoptedRun = false;
 
@@ -1629,6 +1630,8 @@ async function promptWithInterrupts(first) {
       if (generation !== commandCancellation || currentRun?.cancelled) return;
       exposeNativeTools(session);
     }
+    // OCR consent can abort without dispatching the prompt.
+    if (next.titleKey) titleKey = next.titleKey;
     await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
@@ -1896,6 +1899,18 @@ async function execute(input) {
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
     return;
   }
+  if (input.type === "auto-title") {
+    const manager = runtime?.session.sessionManager;
+    if (manager && titleKey && input.key === titleKey && input.id === manager.getSessionId()
+        && input.file === manager.getSessionFile() && input.expected === manager.getSessionName()) {
+      titleKey = undefined;
+      try {
+        runtime.session.setSessionName(input.title);
+        emit(input);
+      } catch { /* Keep the immediate title if persistence is unavailable. */ }
+    }
+    return;
+  }
   if (executing) { emit({ type: "error", message: "Pi 正在处理当前操作" }); return; }
   if (input.type === "warm") {
     if (runtime || closing) return;
@@ -1943,8 +1958,9 @@ async function execute(input) {
     }
     else if (input.type === "prompt") {
       if (run.imTurn) exposeNativeTools(runtime.session);
-      if (!runtime.session.sessionManager.getSessionName()) runtime.session.setSessionName(input.text.replace(/\s+/g, " ").slice(0, 28));
-      emit({ type: "session", session: sessionInfo() });
+      const manager = runtime.session.sessionManager;
+      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28));
+      emit({ type: "session", session: sessionInfo(), titleFile: input.titleKey && manager.getSessionFile() });
       await promptWithInterrupts(input);
     }
     else if (input.type === "plugin-session-acquire") {
@@ -2004,7 +2020,10 @@ async function execute(input) {
     else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
     else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
     else if (input.type === "reload") await reloadSession(runtime.session);
-    else if (input.type === "rename") runtime.session.setSessionName(input.title);
+    else if (input.type === "rename") {
+      titleKey = undefined;
+      runtime.session.setSessionName(input.title);
+    }
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
     else if (input.type === "export") emit({ type: "notice", message: "已导出到 " + runtime.session.exportToJsonl(input.path) });
     else if (input.type === "import") await runtime.importFromJsonl(input.path);

@@ -21,7 +21,9 @@ Item {
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
-    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
+    // A nested POSIX path is ordinary prompt text, including when submitted with Enter.
+    readonly property bool slashInput: /^\//.test(prompt.text) && !/^\/[^\s/]+\//.test(prompt.text)
+    readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && slashInput && !slashDismissed
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
         && !voiceButton.activeHere
@@ -75,7 +77,7 @@ Item {
             if (backend.cowork.launch(prompt.text)) messageSent()
             return
         }
-        if (/^\//.test(prompt.text)) {
+        if (slashInput) {
             if (backend.slashCommands.execute(prompt.text)) setText("")
             return
         }

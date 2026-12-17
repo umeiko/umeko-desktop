@@ -571,6 +571,12 @@ class PiControllerMixin:
         if terminal_record is not None and not model:
             return False
         record.model, record.provider = model, provider
+        from .conversation_titles import eligible
+        # Respect the existing opt-out for extra composer model requests.
+        # Programmatic sends also use _send but have no matching user draft.
+        first = (use_composer and eligible(record, self.store.data['sessionMeta'].get(record.id))
+                 and record.draft.strip() == user_text
+                 and self.store.data.get('desktop', {}).get('composerSuggestions', True))
         if not record.id:
             record.id = "pending-" + record.key
         if not record.messages and not record.transcript and not record.initial_title:
@@ -582,14 +588,18 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if targeted is not None and text.startswith("/"):
+        if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
+        if first:
+            tracking.update(titleKey=record.key, fallbackTitle=record.title)
         delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
             # A background report run can start before the desktop sees it;
             # the bridge then delivers this prompt the way Enter would.
             tracking["runningDelivery"] = delivery
         if self._command_pi("prompt", record=record, text=text, images=images, **ocr_input, **tracking):
+            if first:
+                self._titles.start(record, user_text)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -687,6 +697,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "done" and hasattr(self, "_titles"):
+            self._titles.discard_unstarted(record)
+        if kind == "auto-title":
+            self._titles.accept(record, event)
+            return
+        if (kind in ("error", "exit") or event.get("stopReason") == "error") and hasattr(self, "_titles"):
+            self._titles.cancel(record)
         if kind == "tool_args_preparing":
             preparing = event.get('tools', [])
             if record.phase != "running" or record.cancelled:
@@ -861,9 +878,14 @@ class PiControllerMixin:
             record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
             record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
             if event.get("session"):
-                self._record_info(record, event["session"])
+                info = event["session"]
+                if record.id.startswith("pending-") and record.action == "prompt":
+                    info = {**info, "title": record.title}
+                self._record_info(record, info)
         elif kind == "session":
             self._record_info(record, event["session"])
+            if event.get("titleFile"):
+                self._titles.bind(record, event["titleFile"])
         elif kind == "active_model":
             # Queued sends start at their own request boundary, after the old reply.
             desired = record.pending_selection or (record.provider, record.model)
@@ -1278,6 +1300,8 @@ class PiControllerMixin:
     def _stop(self, record=None):
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
+            if hasattr(self, "_titles"):
+                self._titles.cancel(record)
             record.cancelled = True
             record.preparing_tools = []
             token = uuid.uuid4().hex

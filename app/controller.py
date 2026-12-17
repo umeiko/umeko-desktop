@@ -596,6 +596,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cowork = Cowork(self)
         from .composer_assist import ComposerAssist
         self._composer_assist = ComposerAssist(self)
+        from .conversation_titles import ConversationTitles
+        self._titles = ConversationTitles(self)
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -1513,6 +1515,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._pool.find(session_id)
         if (record and record.busy) or not title or len(title) > 120:
             return self.toast.emit("请等待任务结束，并填写 1–120 个字符的名称")
+        if record:
+            self._titles.cancel(record)
         if record and record.process:
             self._command_pi("rename", record=record, title=title)
         else:
@@ -3713,6 +3717,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
+        self._titles.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
