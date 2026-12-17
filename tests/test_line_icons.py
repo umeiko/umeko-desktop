@@ -1,4 +1,4 @@
-"""Interface icons outside Cowork are monochrome line icons tinted by the theme."""
+"""Check the optional line artwork and its theme tint, and the matching colour set."""
 import json
 import os
 from pathlib import Path
@@ -194,7 +194,9 @@ class LineIconTests(unittest.TestCase):
         names = "|".join(re.escape(name) for name in LINE_ICONS + BADGES + plugin_names)
         pattern = re.compile(r"[\"/](%s)(?:\.svg)?\"" % names)
         # The sidebar row glyph shows Cowork artwork in colour and tints project folders.
-        mixed = {("app/qml/Main.qml", "sidebar-folder"):
+        mixed = {("umeko-plugins/pi-manager/qml/ExtensionIcon.qml", "tool-search"):
+                 r'color: parent\.lineIcons \? parent\.colors\.accent : "transparent"',
+                 ("app/qml/Main.qml", "sidebar-folder"):
                  r'color: modelData\.cowork \? \(sourceName \? "transparent" : [^)]*\) : Theme\.muted'}
         problems = []
         for path in qml_sources():
@@ -212,23 +214,13 @@ class LineIconTests(unittest.TestCase):
                     continue
                 if re.search(r"(?m)(?:^|;)\s*(color|glyphColor)\s*:[^\n;]*\"transparent\"", body):
                     problems.append(where + " is drawn untinted")
-        # Components that receive line icons by name must tint them.
-        tool = (ROOT / "app/qml/ToolIcon.qml").read_text(encoding="utf-8")
-        self.assertRegex(tool, r"(?m)^IconImage \{")
-        self.assertEqual(tool.count("IconImage {"), 2, "tool icon and badge are tinted IconImages")
-        artwork = (ROOT / "app/qml/FileArtwork.qml").read_text(encoding="utf-8")
-        self.assertIn("IconImage {", artwork)
-        self.assertIn("color: root.color", artwork)
-        settings = (ROOT / "app/qml/SettingsIcon.qml").read_text(encoding="utf-8")
-        self.assertIn("IconImage {", settings)
-        self.assertIn('color: root.coworkArtwork ? "transparent" : Theme.muted', settings)
-        widget = (ROOT / "app/qml/WidgetIcon.qml").read_text(encoding="utf-8")
-        self.assertIn('color: root.plugin.builtin ? root.color : "transparent"', widget)
-        # The plugin icons that are picked by name at run time are tinted too.
+        # Named line icons share one tint implementation. The Pi extension
+        # component is self-contained and reads the style from the widget SDK.
+        for component in ("ToolIcon", "FileArtwork", "SettingsIcon", "WidgetIcon", "FormDialogHeader"):
+            self.assertIn("StyledIcon {", (ROOT / f"app/qml/{component}.qml").read_text(encoding="utf-8"))
         extension = (PLUGINS / "pi-manager/qml/ExtensionIcon.qml").read_text(encoding="utf-8")
-        self.assertRegex(extension, r'IconImage \{[^}]*"assets/extensions/"[^}]*color: parent\.colors\.accent')
+        self.assertIn('color: parent.lineIcons ? parent.colors.accent : "transparent"', extension)
         header = (ROOT / "app/qml/FormDialogHeader.qml").read_text(encoding="utf-8")
-        self.assertRegex(header, r"IconImage \{[^}]*color: root\.tint")
         self.assertIn("property color tint: Theme.accent", header)
         for path in qml_sources():
             text = path.read_text(encoding="utf-8")
@@ -248,7 +240,7 @@ class LineIconTests(unittest.TestCase):
         reference = re.compile(r"\"(?:\.\./icons/)?((?:study|cowork)-[a-z]+|umeko-mode)(?:\.svg)?\"")
         found = []
         for path in qml_sources():
-            if cowork.match(path.name):
+            if cowork.match(path.name) or path.name == "iconArtwork.js":  # Legacy colour aliases only.
                 continue
             relative = path.relative_to(ROOT).as_posix()
             for match in reference.finditer(path.read_text(encoding="utf-8")):

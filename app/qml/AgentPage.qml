@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 Column {
@@ -68,8 +67,15 @@ Column {
                 Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
                 Rectangle {
                     anchors.centerIn: parent; width: Theme.icon(38); height: width; radius: width * .3
-                    color: Theme.accentBg
-                    IconImage { objectName: "pluginManagerArtwork"; anchors.centerIn: parent; source: "../icons/widget-manager.svg"; width: Math.round(parent.width * .58); height: width; sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64); fillMode: Image.PreserveAspectFit; opacity: enabled ? 0.9 : 0.4; color: Theme.accent }
+                    color: Theme.lineIcons ? Theme.accentBg : "transparent"
+                    StyledIcon {
+                        objectName: "pluginManagerArtwork"
+                        anchors.centerIn: parent
+                        assetName: "widget-manager"
+                        width: useColor ? parent.width : Math.round(parent.width * .58)
+                        height: width
+                        tint: Theme.accent
+                    }
                 }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }

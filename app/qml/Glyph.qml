@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.impl
 Item {
     id: root
     property string name: "chat"
@@ -7,14 +6,9 @@ Item {
     property color color: Theme.muted
     implicitWidth: Theme.icon(20); implicitHeight: Theme.icon(20)
     width: implicitWidth; height: implicitHeight
-    opacity: enabled ? 0.9 : 0.4
-    IconImage {
+    StyledIcon {
         anchors.fill: parent
-        readonly property string assetName: root.sourceName !== "" ? root.sourceName : root.name
-        source: assetName === "" ? "" : "../icons/" + assetName + ".svg"
-        // Render fine strokes on the target pixel grid, even at fractional DPI.
-        sourceSize: root.width > 0 && root.height > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
-        color: root.color
-        fillMode: Image.PreserveAspectFit
+        assetName: root.sourceName || root.name
+        tint: root.color
     }
 }

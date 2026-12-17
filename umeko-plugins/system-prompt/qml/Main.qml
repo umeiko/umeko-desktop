@@ -199,7 +199,12 @@ FocusScope {
         enabled: !root.restoreId
         RowLayout {
             Layout.fillWidth: true
-            IconImage { source: "../assets/system-prompt.svg"; Layout.preferredWidth: 21 * root.sdk.scale; Layout.preferredHeight: 21 * root.sdk.scale; sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64); fillMode: Image.PreserveAspectFit; opacity: enabled ? 0.9 : 0.4; color: root.sdk.colors.muted }
+            Umeko.StyledIcon {
+                lineSource: Qt.resolvedUrl("../assets/system-prompt.svg").toString()
+                colorSource: Qt.resolvedUrl("../assets/color/system-prompt.svg").toString()
+                Layout.preferredWidth: 21 * root.sdk.scale
+                Layout.preferredHeight: Layout.preferredWidth
+            }
             Text {
                 Layout.fillWidth: true
                 text: root.t("系统提示词", "System prompt")

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.impl
 import QtQuick.Layouts
 
 Item {
@@ -10,14 +9,9 @@ Item {
     Layout.preferredHeight: iconSize
     implicitWidth: iconSize
     implicitHeight: iconSize
-    readonly property bool coworkArtwork: name.startsWith("cowork-")
-    opacity: coworkArtwork ? 1 : enabled ? 0.9 : 0.4
-    IconImage {
+    StyledIcon {
         anchors.fill: parent
-        source: "../icons/" + root.name + ".svg"
-        sourceSize: Qt.size(root.iconSize, root.iconSize)
-        fillMode: Image.PreserveAspectFit
-        // Cowork artwork keeps its own colours; line icons follow the theme.
-        color: root.coworkArtwork ? "transparent" : Theme.muted
+        assetName: root.name
+        tint: root.name.startsWith("cowork-") ? "transparent" : Theme.muted
     }
 }

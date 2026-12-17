@@ -49,8 +49,37 @@ class PreferencesTests(unittest.TestCase):
                                            'agent': {'outputLimitDefaultVersion': 1}}), encoding='utf-8')
                 store = Store(Path(temp))
                 self.assertEqual(store.data['ui'], {**ui, 'sidebarCollapsed': False, 'lineSpacing': 'standard', 'sessionCacheSize': 3,
-                                                   'coworkSidebarView': 'feature', 'coworkCollapsed': []})
+                                                   'iconStyle': 'color', 'coworkSidebarView': 'feature', 'coworkCollapsed': []})
                 self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ui']['lineSpacing'], 'standard')
+
+    def test_icon_style_defaults_switches_and_persists(self):
+        from app.controller import Controller
+
+        class AppearanceController(Controller):
+            def __init__(self, store):
+                QObject.__init__(self)
+                self.store = store
+                self._appearance_save = Mock()
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            store = Store(directory)
+            self.assertEqual(store.data['ui']['iconStyle'], 'color')
+            store.data['ui']['iconStyle'] = 'invalid'
+            store.save()
+            controller = AppearanceController(Store(directory))
+            self.assertEqual(controller.iconStyle, 'color')
+            changes = []
+            controller.appearanceChanged.connect(lambda: changes.append(controller.iconStyle))
+            for style in ('line', 'color'):
+                controller.setIconStyle(style)
+                controller.setIconStyle(style)
+                controller.setIconStyle('invalid')
+                self.assertEqual(controller.iconStyle, style)
+                controller.store.save()
+                self.assertEqual(Store(directory).data['ui']['iconStyle'], style)
+            self.assertEqual(changes, ['line', 'color'])
+            self.assertEqual(controller._appearance_save.start.call_count, 2)
 
     def test_line_spacing_updates_immediately_and_round_trips(self):
         from app.controller import Controller

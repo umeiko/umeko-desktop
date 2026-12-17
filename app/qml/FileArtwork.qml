@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.impl
 import "fileArtwork.js" as Artwork
 import "../../umeko-plugins/git-viewer/qml" as Git
 
@@ -16,12 +15,9 @@ Loader {
 
     Component {
         id: vector
-        IconImage {
-            source: root.artwork ? "../icons/" + root.artwork + ".svg" : ""
-            sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(64, 64)
-            fillMode: Image.PreserveAspectFit
-            color: root.color
-            opacity: root.enabled ? 0.9 : 0.4
+        StyledIcon {
+            assetName: root.artwork
+            tint: root.color
         }
     }
     Component {

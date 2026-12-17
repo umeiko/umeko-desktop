@@ -288,7 +288,13 @@ class DesktopPlugins(QObject):
             return {'iconGlyph':next((row['glyph'] for row in self._icons if row['id']==icon),'puzzle'),'iconSource':''}
         if isinstance(icon,dict) and isinstance(icon.get('path'),str):
             root=self.path(identifier).resolve();path=(root/icon['path']).resolve()
-            if path.is_relative_to(root) and path.is_file():return {'iconGlyph':'puzzle','iconSource':QUrl.fromLocalFile(str(path)).toString()}
+            if path.is_relative_to(root) and path.is_file():
+                result = {'iconGlyph': 'puzzle', 'iconSource': QUrl.fromLocalFile(str(path)).toString()}
+                if self.entries[identifier].get('builtin'):
+                    color = (path.parent / 'color' / path.name).resolve()
+                    if color.is_relative_to(root) and color.is_file():
+                        result['colorIconSource'] = QUrl.fromLocalFile(str(color)).toString()
+                return result
         return {'iconGlyph':'puzzle','iconSource':''}
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):

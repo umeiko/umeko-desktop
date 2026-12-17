@@ -256,7 +256,12 @@ FocusScope {
         RowLayout {
             Layout.fillWidth:true
             SmallButton{objectName:"skillManagerBack";visible:root.route!=="main";text:"‹";enabled:!root.working;onClicked:{root.route="main";root.clearImportPreview();root.reload()} Accessible.name:root.t("返回","Back")}
-            IconImage{source:"../assets/skill-package.svg";sourceSize:width>0&&height>0?Qt.size(width,height):Qt.size(64,64);fillMode:Image.PreserveAspectFit;opacity:enabled?0.9:0.4;Layout.preferredWidth:22*root.sdk.scale;Layout.preferredHeight:22*root.sdk.scale;color:root.sdk.colors.muted}
+            Umeko.StyledIcon {
+                lineSource: Qt.resolvedUrl("../assets/skill-package.svg").toString()
+                colorSource: Qt.resolvedUrl("../assets/color/skill-package.svg").toString()
+                Layout.preferredWidth: 22 * root.sdk.scale
+                Layout.preferredHeight: Layout.preferredWidth
+            }
             Label{text:root.route==="main" ? "Skills" : root.t("导入 Skill","Import Skill");font.bold:true;font.pixelSize:Umeko.Theme.font(16);Layout.fillWidth:true}
             Umeko.HelpButton {
                 objectName:"skillManagerDiscoveryHelp"
@@ -331,7 +336,13 @@ FocusScope {
                             name:root.collapsedScopes.indexOf(entry.modelData.scope)>=0 ? "chevron-right" : "chevron-down"
                             size:16*root.sdk.scale;color:root.sdk.colors.ink
                         }
-                        IconImage{visible:entry.skill;source:"../assets/skill-package.svg";sourceSize:width>0&&height>0?Qt.size(width,height):Qt.size(64,64);fillMode:Image.PreserveAspectFit;opacity:enabled?0.9:0.4;Layout.preferredWidth:16*root.sdk.scale;Layout.preferredHeight:16*root.sdk.scale;color:root.sdk.colors.muted}
+                        Umeko.StyledIcon {
+                            visible: entry.skill
+                            lineSource: Qt.resolvedUrl("../assets/skill-package.svg").toString()
+                            colorSource: Qt.resolvedUrl("../assets/color/skill-package.svg").toString()
+                            Layout.preferredWidth: 16 * root.sdk.scale
+                            Layout.preferredHeight: Layout.preferredWidth
+                        }
                         ColumnLayout {
                             Layout.fillWidth:entry.modelData.kind!=="scope";spacing:2*root.sdk.scale
                             Label {

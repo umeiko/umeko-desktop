@@ -3,6 +3,7 @@ import QtQuick
 import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
+    readonly property bool lineIcons: backend.iconStyle === "line"
     readonly property string fontFamily: backend.config.fontFamily || Qt.application.font.family
     readonly property string monoFont: {
         const available = Qt.fontFamilies()
