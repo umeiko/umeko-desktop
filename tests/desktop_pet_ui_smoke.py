@@ -318,11 +318,24 @@ try:
     wait(lambda:window.isVisible() and window.findChild(QObject,'desktopPetAnimation') is not None,'Pet did not show')
     animation=window.findChild(QObject,'desktopPetAnimation')
     wait(lambda:animation.property('ready'),'Animation did not decode')
-    assert animation.property('frameCount')>1 and not animation.property('cache')
-    assert animation.property('source').toString().endswith('/yanami/idle.gif')
-    assert animation.property('frameCount')==32
-    first=animation.property('currentFrame')
-    wait(lambda:animation.property('currentFrame')!=first,'Yanami GIF is static')
+    assert window.property('usePuppet') and animation.property('face') == 'smile'
+    assert animation.property('loaded') == menu_object(animation, 'rig.layers.length')
+    assert menu_object(animation, 'rig.layers.length') >= 40
+    # Sample the live 2.5D rig pose channels. A static image cannot pass this test.
+    poses = []
+    for _ in range(22):
+        QTest.qWait(50)
+        poses.append([
+            menu_object(animation, 'pose.headY'),
+            menu_object(animation, 'pose.armLAng'),
+            menu_object(animation, 'pose.armRAng'),
+            menu_object(animation, 'pose.skirt'),
+            menu_object(animation, 'pose.legDropY'),
+            menu_object(animation, 'pose.legLAng'),
+        ])
+    movement = [max(v) - min(v) for v in zip(*poses)]
+    assert movement[0] > 1.5 and min(movement[1:3]) > 0.2 and movement[3] > 0.15, movement
+    assert max(movement[4:]) < 0.05, 'Slipping soles: ' + str(movement)
     wait(lambda:window.mask().boundingRect().height()>50,'Yanami input region did not load')
     region=window.mask()
     sprite=region.boundingRect()
@@ -331,20 +344,77 @@ try:
     assert not region.contains(QPoint(20,sprite.center().y())),'Invisible area left of Yanami accepts input'
     assert not region.contains(QPoint(window.width()-20,sprite.center().y())),'Invisible area right of Yanami accepts input'
     window.grabWindow().save(str(out/'yanami-idle.png'))
+    QTest.mouseMove(window,sprite.center()-QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() < 0,'Eyes did not follow the pointer to the left')
+    QTest.mouseMove(window,sprite.center()+QPoint(24,0))
+    wait(lambda:animation.property('eyeOffset').x() > 0,'Eyes did not follow the pointer to the right')
+    QTest.mouseMove(window,QPoint(0,0))
+    picker=window.findChild(QObject,'desktopPetExpressionPicker')
+    pet_menu=window.findChild(QObject,'desktopPetContextMenu')
+    menu_object(window,'openContextMenu(Qt.point(70,140))')
+    wait(lambda:pet_menu.property('opened'),'Pet menu did not open')
+    assert window.findChild(QObject,'desktopPetExpressionsAction') is None,'Manual expression menu entry should be removed'
+    pet_menu.dismiss()
+    wait(lambda:not pet_menu.property('visible'),'Pet menu did not close')
     pet.ui('configure',{'paused':True})
-    for state in ('thinking','working','waiting','done','error'):
+    faces=variant(picker.property('faces'))
+    assert len(faces)==13 and len({row[0] for row in faces})==13
+    assert {'playful','happy','laugh','wink','adore','proud','sleepy'}.isdisjoint({row[0] for row in faces})
+    rendered=[]
+    for name,*_ in faces:
+        window.setProperty('chosenExpression',name)
+        wait(lambda:animation.property('face')==name,'Missing expression '+name)
+        frame=window.grabWindow()
+        assert not frame.isNull() and all(frame!=old for old in rendered), name
+        rendered.append(frame)
+    window.setProperty('chosenExpression','')
+    for state,face in [('thinking','thinking'),('working','focused'),('waiting','expect'),('done','amazed'),('error','nervous')]:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/'+state+'.gif'),'Yanami state did not decode: '+state)
-        assert animation.property('frameCount')==46,state
+        wait(lambda:animation.property('ready') and animation.property('face')==face,'Yanami did not react to '+state)
         window.grabWindow().save(str(out/('yanami-'+state+'.png')))
-    pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/yanami/idle-rare.gif'),'Yanami rare idle did not decode')
-    assert animation.property('frameCount')==88
-    window.grabWindow().save(str(out/'yanami-idle-rare.png'))
-    pet._rare_idle=False;pet.changed.emit()
+    # Live Soul <-> 2.5D expression sync: soulState emotions drive idle expressions and revert cleanly when disabled.
+    pet.motion.state='idle';pet.changed.emit()
+    pet.ui('configure',{'soulEnabled':True})
+    assistant=pet.assistant
+    pet_record=backend.desktopPlugins.global_agents.ensure(backend.desktopPlugins.global_agents.pet_assistant_id)
+    for emo,deltas,expected_faces in [
+        ('shy',{'mood_delta':0,'energy_delta':0,'bond_delta':0},('shy',)),
+        ('sleepy',{'mood_delta':0,'energy_delta':-5,'bond_delta':0},('thinking',)),
+        ('disgust',{'mood_delta':-22,'energy_delta':0,'bond_delta':-10},('angry','pouting')),
+    ]:
+        res=assistant.record_soul_note(pet_record,{'binding':assistant.binding,'emotion':emo,'inner_thought':'smoke',**deltas})
+        assert res.get('ok'), res
+        wait(lambda expected=expected_faces:animation.property('face') in expected,'Soul emotion did not sync to Yanami expression: '+emo)
+    # While disgusted/upset, background thinking/working/waiting/done transitions must NOT flash cheerful expressions.
+    for state in ('thinking','working','waiting','done'):
+        pet.motion.state=state;pet.changed.emit()
+        wait(lambda:animation.property('face') in ('angry','pouting'),'Disgust face was overridden by '+state)
+    # Speaking while disgusted/angry must use neutral "oh" lip-sync, never a smiling "open"/"wide" mouth.
+    pet.motion.state='idle';pet.changed.emit()
     pet.ui('configure',{'paused':False})
+    pet.assistant.speak_reply('……说不过就骂人？恼羞成怒') if hasattr(pet.assistant,'speak_reply') else None
+    window.setProperty('assistantCaption',True)
+    window.setProperty('caption','……说不过就骂人？恼羞成怒')
+    window.setProperty('revealedCaption','……说不过就骂人')
+    QTest.qWait(120)
+    assert animation.property('face') in ('angry','pouting'), animation.property('face')
+    assert menu_object(animation,'pose.mouthId') in ('pout','oh'), menu_object(animation,'pose.mouthId')
+    window.setProperty('assistantCaption',False)
+    window.setProperty('caption','')
+    window.setProperty('revealedCaption','')
+    pet.ui('configure',{'paused':True})
+    pet.ui('configure',{'soulEnabled':False})
+    wait(lambda:animation.property('face')=='smile','Disabling soul did not restore default smile expression')
+    # Live 2.5D Yanami ignores rareIdle GIF swaps so its art style stays consistent.
+    pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
+    QTest.qWait(60)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
+    pet._rare_idle=False;pet.changed.emit()
     pet.ui('selectAppearance',{'id':'whale-girl'})
-    wait(lambda:animation.property('ready') and '/whale-girl/idle.webp' in str(animation.property('source')),'Whale animation did not decode')
+    pet.ui('configure',{'paused':False})
+    wait(lambda:not window.property('usePuppet') and window.findChild(QObject,'desktopPetAnimation') is not None,'Whale animation loader missing')
+    animation=window.findChild(QObject,'desktopPetAnimation')
+    wait(lambda:shiboken6.isValid(animation) and animation.property('ready') and '/whale-girl/idle.webp' in str(animation.property('source')),'Whale animation did not decode')
     reminder_card_smoke()
     pet.ui('selectAppearance',{'id':'komari'})
     wait(lambda:pet.state['appearance']=='komari' and 'assets/komari/' in str(animation.property('source')),'Komari did not replace the active animation')
@@ -529,7 +599,7 @@ try:
     for enabled,label in ((True,'静音'),(False,'启用声音')):
         open_pet_menu()
         sound_action=menu_object(menu,f'itemAt({sound_index})')
-        assert menu_object(menu,f'itemAt({sound_index+1}).text')==menu_object(menu,'I18n.t("隐藏桌宠")')
+        assert menu_object(menu,f'itemAt({sound_index+1}).text')==menu_object(menu,'I18n.t("隐藏桌面伴侣")')
         assert sound_action.property('text')==menu_object(menu,f'I18n.t("{label}")')
         assert pet.config['speechSoundEnabled'] is enabled
         activate_menu_item(menu,sound_index)

@@ -123,3 +123,24 @@ test('cancel, timeout and shutdown release outstanding desktop requests', async 
   const closed = control.request('themes.list'); control.clear();
   await assert.rejects(closed, /connection closed/);
 });
+
+test('only an acknowledged final IM_reply ends the Pi turn', async () => {
+  const tools = {};
+  let result = {ok:true,status:'sent'};
+  const control = createUmekoControl({
+    getBoundWidgetTools: () => [{name:'IM_reply'}, {name:'send_to_other'}],
+    emit(event) {
+      assert.equal(event.operation, 'widget_tools.call');
+      control.response({id:event.id,result});
+    },
+  });
+  control.widgetToolsExtension({registerTool(tool) { tools[tool.name] = tool; }});
+  assert.equal((await tools.IM_reply.execute('hi', {text:'hi'})).terminate, true);
+  assert.equal((await tools.IM_reply.execute('files', {items:[{path:'a.txt'}]})).terminate, true);
+  assert.equal((await tools.IM_reply.execute('progress', {text:'checking',progress:true})).terminate, false);
+  assert.equal((await tools.send_to_other.execute('other', {text:'hi'})).terminate, false);
+  result = {ok:false,error:'upload failed'};
+  const error = await tools.IM_reply.execute('fail', {text:'file'});
+  assert.equal(error.isError, true);
+  assert.equal(error.terminate, false);
+});

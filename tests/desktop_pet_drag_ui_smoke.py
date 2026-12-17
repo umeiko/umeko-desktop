@@ -90,7 +90,18 @@ try:
                 assert abs(native.x() - (window.x() + (window.width()-native.width())/2)) <= 1
                 assert field.property('text') == '拖动后仍保留的草稿'
             assert (window.x(), window.y()) == (350 + delta, 250), trace
+        puppet = window.findChild(QObject, 'desktopPetAnimation')
+        assert window.property('usePuppet') and puppet.property('face') != 'startled'
+        wait(lambda: puppet.property('dragWeight') > .5, 'Body did not lift during drag')
+        assert abs(evaluate(puppet, 'motionState.swing')) > .01, 'Direction reversal had no inertia'
+        wait(lambda: abs(evaluate(puppet, 'motionState.swing')) < .025 and
+             abs(evaluate(puppet, 'motionState.speed')) < .05, 'Motion never damped with cursor stationary')
+        q = 'pose.armLAng'
+        held = evaluate(puppet, q)
+        QTest.qWait(240)
+        assert abs(evaluate(puppet, q) - held) < 1.5, 'Arms were still looping while held'
         dispatch(QEvent.MouseButtonRelease, start, Qt.LeftButton, Qt.NoButton)
+        wait(lambda: puppet.property('dragWeight') == 0, 'Body did not settle after release')
         assert pet.position() == {'x':350, 'y':250}
         if opened:
             assert composer.property('desiredOpen'), 'Dragging pet dismissed input'

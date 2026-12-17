@@ -1,17 +1,71 @@
 import QtQuick
+import QtQuick.Controls
 
+// Attachment chips above a composer. Up to three usually fit on the first row, as
+// before; more wrap onto further rows (as in UserMessageBody), and past two rows the
+// chips scroll vertically so the composer never grows without bound.
 Flickable {
     id: root
     required property var items
     signal removeRequested(string id)
-    implicitHeight: Theme.control(36)
-    contentWidth: attachmentRow.width
-    contentHeight: height
+    property int maxRows: 2
+    readonly property real chipHeight: Theme.control(33)
+    readonly property real rowGap: 7
+    // At least one row: the Flow measures its chips only on the next frame, and a row that
+    // starts collapsed makes the composer jump under the pointer.
+    readonly property real rowsHeight: Math.min(Math.max(chipHeight, attachmentFlow.implicitHeight), maxRows * chipHeight + (maxRows - 1) * rowGap)
+    readonly property bool overflowing: attachmentFlow.implicitHeight > rowsHeight + 0.5
+    implicitHeight: rowsHeight + Theme.control(36) - chipHeight
+    contentWidth: width
+    contentHeight: attachmentFlow.implicitHeight
+    flickableDirection: Flickable.VerticalFlick
+    boundsBehavior: Flickable.StopAtBounds
     clip: true
 
-    Row {
-        id: attachmentRow
-        spacing: 7
+    // Show the newest attachment after adding one; otherwise it lands below the clipped edge.
+    property int shownCount: 0
+    property bool followNewest: false
+    onItemsChanged: {
+        const count = items ? items.length : 0
+        followNewest = count > shownCount
+        shownCount = count
+        Qt.callLater(keepInView)
+    }
+    onContentHeightChanged: keepInView()
+    onHeightChanged: keepInView()
+    onMovementStarted: followNewest = false
+    function keepInView() {
+        const end = Math.max(0, contentHeight - height)
+        contentY = followNewest ? end : Math.max(0, Math.min(contentY, end))
+    }
+
+    // Step a row per wheel notch rather than Flickable's momentum, which is hard to
+    // stop on a row this short.
+    WheelHandler {
+        objectName: "composerAttachmentsWheel"
+        enabled: root.overflowing
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: event => {
+            root.followNewest = false
+            const step = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 120 * (root.chipHeight + root.rowGap)
+            root.contentY = Math.max(0, Math.min(root.contentHeight - root.height, root.contentY - step))
+            event.accepted = true
+        }
+    }
+
+    ScrollBar.vertical: HoverScrollBar {
+        objectName: "composerAttachmentsScrollBar"
+        orientation: Qt.Vertical
+        reveal: root.overflowing
+        onPressedChanged: if (pressed) root.followNewest = false
+    }
+
+    Flow {
+        id: attachmentFlow
+        // Always leave room for the scroll bar, so the width does not depend on
+        // whether the chips overflow (which depends on the width).
+        width: Math.max(0, root.width - 12)
+        spacing: root.rowGap
         Repeater {
             model: root.items
             delegate: Rectangle {
@@ -22,10 +76,10 @@ Flickable {
                 readonly property real nameWidth: Math.min(attachmentName.implicitWidth, terminal ? Theme.control(116) : 165)
                 readonly property real folderWidth: folder ? Math.min(folderText.implicitWidth, Theme.control(112)) + Theme.control(33) : 0
                 readonly property real available: Math.max(0, width - Theme.control(63))
-                readonly property bool showFolder: !!folder && root.width >= Theme.control(150)
+                readonly property bool showFolder: !!folder && attachmentFlow.width >= Theme.control(150)
                 objectName: terminal ? "terminalAttachment" : ""
-                width: terminal ? Math.min(root.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + Theme.control(63)
-                height: Theme.control(33)
+                width: terminal ? Math.min(attachmentFlow.width, nameWidth + (showFolder ? folderWidth : 0) + Theme.control(63)) : nameWidth + Theme.control(63)
+                height: root.chipHeight
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
                 border.color: terminal ? Theme.line : "transparent"
@@ -81,7 +135,7 @@ Flickable {
                     quiet: true
                     glyph: "x"
                     hint: chip.terminal ? I18n.t("移除本条消息的终端引用") : ""
-                    Accessible.name: chip.terminal ? hint : I18n.language === "en" ? "Remove attachment" : "移除附件"
+                    Accessible.name: chip.terminal ? hint : (I18n.language === "en" ? "Remove attachment " : "移除附件 ") + chip.modelData.name
                     onClicked: root.removeRequested(chip.modelData.id)
                 }
             }
