@@ -94,7 +94,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(options[key]['valid'], role == 'study')
                 selected = set(cowork.typeDetails(role)['tools']) & expected
                 self.assertEqual(selected, expected - {'ocr_image'} if role == 'study' else
-                                 {'read_pdf_text'} if role == 'knowledge' else set())
+                                 {'read_pdf_text'} if role == 'knowledge' else {'ocr_image'} if role == 'ocr' else set())
                 children = {row['id']: row for row in cowork.subagentToolOptions}
                 self.assertTrue(all(not children[key]['valid'] for key in FRONTEND_SLIDES_TOOLS))
                 self.assertFalse(children.keys() & set(DELEGATION_TOOLS))
