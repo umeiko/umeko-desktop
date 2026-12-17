@@ -189,10 +189,22 @@ try:
             offsets.append(listing.property("contentY"))
 
         listing.contentYChanged.connect(record_offset)
-        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, scene(row, row.width() / 2, row.height() / 2))
+        click = scene(row, row.width() / 2, row.height() / 2)
+        token_before = window.property("sidebarToken")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, click)
         target_id = name.removeprefix("sidebarRow_")
-        wait_for(lambda: backend.activeSession == target_id and not window.property("sidebarSwitching"),
-                 "deep sidebar row did not open")
+        after_click = (window.property("sidebarToken"), window.property("pendingSidebarId"), backend.activeSession)
+        try:
+            wait_for(lambda: backend.activeSession == target_id and not window.property("sidebarSwitching"),
+                     "deep sidebar row did not open")
+        except AssertionError as error:
+            raise AssertionError(
+                f"{error}: target={target_id} click=({click.x()}, {click.y()}) "
+                f"token_before={token_before} after_click(token,pending,active)={after_click!r} "
+                f"active={backend.activeSession!r} pending={window.property('pendingSidebarId')!r} "
+                f"transcript_reading={backend.sessionPreview.reading} "
+                f"scroll={before:.2f}->{listing.property('contentY'):.2f}"
+            ) from error
         QTest.qWait(180)
         listing.contentYChanged.disconnect(record_offset)
         print(f"SIDEBAR_SWITCH {target_id} start={before:.2f} minimum={min(offsets):.2f} "

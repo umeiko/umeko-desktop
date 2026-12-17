@@ -40,7 +40,8 @@ class FixtureProvider:
         self.release = threading.Event()
 
     def complete(self, model, messages, tools, max_tokens):
-        self.calls.append({"messages": copy.deepcopy(messages), "tools": bool(tools)})
+        self.calls.append({"messages": copy.deepcopy(messages), "tools": bool(tools),
+                           "model": model, "tool_count": len(tools or ())})
         if (tools and self.block_next) or (not tools and self.block_summary):
             self.block_next = self.block_summary = False
             self.entered.set()
@@ -51,6 +52,16 @@ class FixtureProvider:
         if not tools and self.fail_summary:
             raise ValueError("测试压缩失败：请稍后重试")
         return Completion("本轮已收到。" if tools else "## 当前任务\n保留测试任务及重要决定。", input_tokens=600, output_tokens=20)
+
+    def describe_calls_since(self, count):
+        result = []
+        for call in self.calls[count:]:
+            contents = [str(row.get("content", "")) for row in call["messages"]]
+            pet = any("Widget update from" in body and "(desktop-pet)" in body for body in contents)
+            result.append({"model": call["model"], "tool_count": call["tool_count"],
+                           "roles": [row.get("role") for row in call["messages"]],
+                           "kind": "desktop-pet" if pet else "chat" if call["tools"] else "summary/other"})
+        return result
 
 
 def items(window):
@@ -100,6 +111,11 @@ class ContextCompactionTests(unittest.TestCase):
         agent, workspace = self.path / "agent", self.path / "workspace"
         agent.mkdir(); workspace.mkdir()
         (agent / "settings.json").write_text(json.dumps({"compaction": {"keepRecentTokens": 50, "reserveTokens": 100}}), encoding="utf-8")
+        # Keep the recorded requests scoped to this conversation, not a timed pet wake.
+        plugins = self.path / "data" / "desktop-plugins"
+        plugins.mkdir(parents=True)
+        (plugins / "settings.json").write_text(
+            json.dumps({"config": {"desktop-pet": {"visible": False}}}), encoding="utf-8")
         self.backend = Controller(ROOT)
         self.backend.store.data['desktop']['composerSuggestions'] = False
         self.model_resets = []
@@ -352,7 +368,7 @@ class ContextCompactionTests(unittest.TestCase):
 
         self.adapter.release.set()
         self.assertEqual([entry for entry in entries() if entry.get("type") == "message"], model_entries)
-        self.assertEqual(len(self.adapter.calls), calls)
+        self.assertEqual(len(self.adapter.calls), calls, self.adapter.describe_calls_since(calls))
         self.assertNotIn(event_id, json.dumps([call["messages"] for call in self.adapter.calls]))
         self.assertEqual([entry["data"]["state"] for entry in entries()
                           if entry.get("customType") == "umeko-compaction"], ["running"])

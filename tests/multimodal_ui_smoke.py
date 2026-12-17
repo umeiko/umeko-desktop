@@ -156,6 +156,12 @@ def run():
     with tempfile.TemporaryDirectory(prefix='umeko-multimodal-ui-') as temporary_profile:
         profile = str(Path(temporary_profile).resolve())
         os.environ['UMEKO_DATA_DIR'] = profile
+        # This fixture tests settings and its own Pi requests. A fresh profile's
+        # desktop-pet greeting can start a second agent while settings are saved.
+        pet_settings = Path(profile) / 'desktop-plugins/settings.json'
+        pet_settings.parent.mkdir(parents=True, exist_ok=True)
+        pet_settings.write_text(
+            json.dumps({'config': {'desktop-pet': {'visible': False}}}), encoding='utf-8')
         store = Store(Path(profile))
         store.data['agent'].update(agentDir=str(Path(profile) / 'agent'), autoCompaction=False)
         store.data['server']['port'] = 0
