@@ -86,18 +86,31 @@ class TerminalTests(unittest.TestCase):
             # pass that flag down even into a fresh ConPTY session.
             ctypes.windll.kernel32.SetConsoleCtrlHandler(None,True)
             self.addCleanup(lambda:ctypes.windll.kernel32.SetConsoleCtrlHandler(None,False))
-        identifier=self.create();terminal=self.plugin.terminals[identifier];self.call('attach',{'terminalId':identifier})
-        self.call('run',{'terminalId':identifier,'command':self.command("Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 30","printf 'WAIT_%s\n' STARTED; sleep 30")},source='agent')
+        identifier=self.create();terminal=self.plugin.terminals[identifier];pid=terminal.backend.pid;self.call('attach',{'terminalId':identifier})
+        wait_for_idle=(os.name=='nt' and terminal.profile=='powershell' and terminal.name.lower()=='pwsh')
+        # In PowerShell 7 the prompt can be painted before PSReadLine is ready.
+        # Arm the one-shot idle notification in the same pipeline as the sleep.
+        windows_command=("Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action "
+            "{ [Console]::WriteLine(('READY_'+'AFTER_CTRL_C')) } | Out-Null; "
+            "Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 30; Write-Output ('UNINTERRUPTED_'+'SLEEP')")
+        if not wait_for_idle:
+            windows_command="Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 30"
+        self.call('run',{'terminalId':identifier,'command':self.command(windows_command,"printf 'WAIT_%s\n' STARTED; sleep 30")},source='agent')
         self.wait_text(identifier,'WAIT_STARTED')
         self.call('interrupt',{'terminalId':identifier},source='agent')
-        until=time.monotonic()+8
-        while time.monotonic()<until:
-            output=self.call('read',{'terminalId':identifier})['text'].rsplit('WAIT_STARTED',1)[-1].strip()
-            if output.endswith(('>','$','#','%')):break
-            time.sleep(.03)
-        else:self.fail('Ctrl+C did not return the shared shell prompt')
+        if wait_for_idle:
+            ready=self.wait_text(identifier,'READY_AFTER_CTRL_C')
+            self.assertNotIn('UNINTERRUPTED_SLEEP',ready['text'])
+        else:
+            until=time.monotonic()+8
+            while time.monotonic()<until:
+                output=self.call('read',{'terminalId':identifier})['text'].rsplit('WAIT_STARTED',1)[-1].strip()
+                if output.endswith(('>','$','#','%')):break
+                time.sleep(.03)
+            else:self.fail('Ctrl+C did not return the shared shell prompt')
         self.call('run',{'terminalId':identifier,'command':self.command("Write-Output ('AFTER_'+'INTERRUPT')","printf 'AFTER_%s\n' INTERRUPT")},source='agent')
         self.wait_text(identifier,'AFTER_INTERRUPT')
+        self.assertEqual(terminal.backend.pid,pid)
         self.plugin.on_event('page.visibility',{'visible':False});self.assertTrue(terminal.backend.isalive())
         self.plugin.on_event('session.changed',self.b);self.assertTrue(terminal.backend.isalive())
         self.plugin.close();self.assertFalse(terminal.backend.isalive());self.assertFalse(terminal.reader.is_alive())
