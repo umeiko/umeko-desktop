@@ -104,11 +104,20 @@ ApplicationWindow {
         active:false
         sourceComponent:Component { DesktopPetReminderWindow { pet:backend.desktopPlugins.pet } }
     }
+    Loader {
+        id:petSoulWindowLoader;objectName:"desktopPetSoulWindowLoader"
+        active:false
+        sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
+    }
     Connections {
         target:backend.desktopPlugins.pet
         function onRemindersRequested() {
             if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
             else petReminderWindowLoader.active=true
+        }
+        function onPersonaManagerRequested() {
+            if(petSoulWindowLoader.item)petSoulWindowLoader.item.present()
+            else petSoulWindowLoader.active=true
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
         function onAssistantSettingsRequested() {
