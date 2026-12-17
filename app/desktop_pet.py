@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, 
 from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
-from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
+from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
@@ -137,26 +137,66 @@ class DesktopPet(QObject):
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
 
+    def _resolve_live_bundle(self, pack_dir: Path, pack_data: dict, builtin_yanami: bool = False):
+        """Load data-only 2.0 Live2D/2.5D rig metadata for either built-in Yanami or an imported 2.0 pack."""
+        live = pack_data.get('live') if isinstance(pack_data.get('live'), dict) else None
+        try:
+            if live:
+                rig_path = pack_dir / relative(live['rig'])
+                atlas_path = pack_dir / relative(live['atlas'])
+                hit_path = (pack_dir / relative(live['hit'])) if live.get('hit') else None
+                faces_path = (pack_dir / relative(live['faces'])) if live.get('faces') else None
+            elif builtin_yanami:
+                live_dir = pack_dir / 'live'
+                rig_path = live_dir / 'rig.json'
+                atlas_path = live_dir / 'atlas.png'
+                hit_path = live_dir / 'hit.png'
+                faces_path = live_dir / 'faces.png'
+            else:
+                return None
+            if not (rig_path.is_file() and atlas_path.is_file()):
+                return None
+            rig_text = rig_path.read_text(encoding='utf-8-sig')
+            rig_obj = json.loads(rig_text)
+            if not isinstance(rig_obj, dict) or rig_obj.get('format') != 'umeko-live25d':
+                return None
+            top = rig_obj.get('contentTop', 0.072)
+            top = top if type(top) in (int, float) and 0 <= top <= 1 else 0.072
+            return {
+                'rig_text': rig_text,
+                'dir_url': QUrl.fromLocalFile(str(rig_path.parent)).toString() + '/',
+                'atlas_url': QUrl.fromLocalFile(str(atlas_path)).toString(),
+                'hit_url': QUrl.fromLocalFile(str(hit_path)).toString() if hit_path and hit_path.is_file() else '',
+                'faces_url': QUrl.fromLocalFile(str(faces_path)).toString() if faces_path and faces_path.is_file() else '',
+                'content_top': top,
+            }
+        except (OSError, UnicodeError, ValueError, TypeError):
+            return None
+
+    def _current_pack(self):
+        return self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
+
+    def _current_live(self):
+        return self._current_pack().get('_live') or {}
+
     def load_packs(self):
         self._input_mask.clear()
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
-        # Only the bundled puppet is trusted. Imported ZIPs keep the data-only
-        # image contract, including when their metadata has extra fields.
-        live_folder = assets / 'yanami' / 'live'
+        # Shaders are ALWAYS loaded from the host's trusted built-in bundle, never from imported ZIPs.
+        shaders_dir = assets / 'yanami' / 'live' / 'shaders'
+        self._shader_directory = QUrl.fromLocalFile(str(shaders_dir)).toString() + '/' if shaders_dir.is_dir() else ''
         self._skeleton = self._spine_directory = ''
-        try:
-            if (live_folder / 'rig.json').is_file() and (live_folder / 'atlas.png').is_file() and (live_folder / 'hit.png').is_file():
-                self._skeleton = (live_folder / 'rig.json').read_text(encoding='utf-8')
-                self._spine_directory = QUrl.fromLocalFile(str(live_folder)).toString() + '/'
-        except (OSError, UnicodeError):
-            pass  # Older / incomplete installations can still play the GIFs.
         self._packs = {}
         for path, builtin_flag in [*((assets / name, True) for name in BUILTIN_APPEARANCES), *((p, False) for p in self.pack_directory.glob('*') if p.is_dir() and not p.name.startswith('.'))]:
             try:
                 pack = read_pack(path)
                 if not builtin_flag and pack['id'] in BUILTIN_APPEARANCES:
                     continue
-                self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag}
+                live_bundle = self._resolve_live_bundle(path, pack, builtin_yanami=(builtin_flag and pack['id'] == 'yanami'))
+                if builtin_flag and pack['id'] == 'yanami' and live_bundle:
+                    self._skeleton = live_bundle['rig_text']
+                    self._spine_directory = live_bundle['dir_url']
+                self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag, '_live': live_bundle}
             except (OSError, ValueError, TypeError):
                 continue
 
@@ -166,7 +206,7 @@ class DesktopPet(QObject):
 
     @Slot(result=str)
     def petSkeleton(self):
-        return self._skeleton
+        return self._current_live().get('rig_text', '')
 
     @Property(bool, notify=changed)
     def visible(self):
@@ -319,22 +359,30 @@ class DesktopPet(QObject):
 
     @Property('QVariantList', notify=changed)
     def appearances(self):
-        return [{'id': p['id'], 'name': p['name'], 'builtin': p['builtin']} for p in self._packs.values()]
+        return [{'id': p['id'], 'name': p['name'], 'builtin': p['builtin'],
+                 'live': bool(p.get('_live')), 'version': 2 if p.get('_live') else 1}
+                for p in self._packs.values()]
 
     @Property('QVariantMap', notify=changed)
     def state(self):
-        pack = self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
-        use_live_yanami = bool(pack.get('builtin') and pack.get('id') == 'yanami' and self._skeleton)
-        rare_active = bool(self._rare_idle and not use_live_yanami and 'rareIdle' in pack)
+        pack = self._current_pack()
+        live = pack.get('_live')
+        use_live = bool(live and self._shader_directory)
+        rare_active = bool(self._rare_idle and not use_live and 'rareIdle' in pack)
         asset = pack.get('states', {}).get(self.motion.state) or pack.get('states', {}).get('idle', '')
         if rare_active:
             asset = pack['rareIdle']['image']
         source = QUrl.fromLocalFile(str(pack['directory'] / asset)).toString() if asset else ''
-        top = pack.get('images', {}).get(asset, {}).get('contentTop', 0)
+        top = live['content_top'] if use_live else pack.get('images', {}).get(asset, {}).get('contentTop', 0)
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
         return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not rare_active),
                 'rareIdle': rare_active,
-                'spineDirectory': self._spine_directory if pack.get('builtin') and pack.get('id') == 'yanami' else '',
+                'liveVersion': 2 if use_live else 1,
+                'spineDirectory': live['dir_url'] if use_live else '',
+                'shaderDirectory': self._shader_directory if use_live else '',
+                'liveAtlas': live['atlas_url'] if use_live else '',
+                'liveHit': live['hit_url'] if use_live else '',
+                'liveFaces': live['faces_url'] if use_live else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
@@ -621,6 +669,8 @@ class DesktopPet(QObject):
             if self.visible and self._config['speechSoundEnabled']:
                 self.assistantSpeech.emit('你好，我是桌面伴侣。')
             return self.status()
+        if method == 'exportPetSkill':
+            return self.export_pet_skill(args.get('path', ''))
         specification=self.manager.entries[ID].get('agent',{}).get('methods',{}).get(method)
         if not specification or not isinstance(args,dict):
             raise ValueError('未知的桌宠方法或无效参数，请读取 widgets.docs')
@@ -678,6 +728,34 @@ class DesktopPet(QObject):
             self.personaManagerRequested.emit()
             return self.status()
         raise ValueError('未知的桌宠方法，请读取 widgets.docs')
+
+    def export_pet_skill(self, source_url: str):
+        from PySide6.QtCore import QIODevice, QSaveFile
+        import zipfile
+        name = 'create-umeko-pet.zip'
+        url = QUrl(source_url)
+        target = url.toLocalFile() if url.isLocalFile() else source_url
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError('请选择本机保存位置')
+        prebuilt = next((folder / name for folder in (self.b.root / 'provider-resources', self.b.root / 'build/provider-resources') if (folder / name).is_file()), None)
+        skill_dir = self.b.root / 'character_dev' / 'skills' / 'create-umeko-pet'
+        if prebuilt is not None:
+            data = prebuilt.read_bytes()
+        elif skill_dir.is_dir():
+            import io
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(skill_dir.rglob('*')):
+                    if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc':
+                        zf.write(p, (Path('create-umeko-pet') / p.relative_to(skill_dir)).as_posix())
+            data = buf.getvalue()
+        else:
+            raise ValueError('伴侣制作 Skill 不可用，请重新构建开发资源')
+        output = QSaveFile(target)
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data) or not output.commit():
+            raise OSError('无法导出伴侣制作 Skill')
+        self.b.toast.emit('伴侣制作 Skill 已导出')
+        return {'ok': True, 'path': target}
 
     def begin_import(self, source):
         if self.importing or self.closed:

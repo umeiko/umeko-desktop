@@ -26,7 +26,7 @@ Umeko 在后台调度提醒。桌宠可见时通过桌宠气泡提醒。隐藏�
 
 未读状态保存在本机，点击查看后清除。提醒到期后仍可在管理窗口完成或修改事项。关联悬浮小助手的到期数据也会在桌宠可见时送入助手对话，供它简短告知用户。
 
-在下面导入 WebP / GIF / PNG，或包含多种动作的 ZIP。单段动画会作为所有状态的回退。多状态形象包格式和 Agent 管理方法见包内 `AGENT.md`。自定义形象和偏好保存在用户数据目录 `desktop-plugins/state/desktop-pet/` 与 `desktop-plugins/settings.json`，升级不会覆盖。
+在下面导入 1.0 透明 WebP / GIF / PNG（或包含多种动作的 `version: 1` ZIP），或导入 **2.0 Live2D / 2.5D 实时互动皮套 ZIP（`version: 2` + `live` 图集与 `rig.json`）**；也可点击「导出制作 Skill」获取含打包脚本与生图提示词的 `create-umeko-pet.zip`。2.0 自定义形象自动复用宿主内置 Qt 6 RHI 着色器（不执行包内代码或着色器），并可与「为桌面伴侣注入人格」（Rust `pet-soul` 引擎）实时联动情绪、泪滴与口型。单段动画会作为所有状态的回退。完整 1.0 / 2.0 形象包格式和 Agent 管理方法见包内 `AGENT.md`。自定义形象和偏好保存在用户数据目录 `desktop-plugins/state/desktop-pet/` 与 `desktop-plugins/settings.json`，升级不会覆盖。
 
 内置八奈见杏菜、小鞠知花、马剃天爱星和鲸鱼娘，可在动画形象下拉框或桌宠右键菜单切换，内置形象不可删除。选择独立于聊天主角色，升级和重启保留偏好。
 

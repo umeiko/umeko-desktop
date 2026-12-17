@@ -31,8 +31,13 @@ Window {
     property string reminderKeys: ""
     property bool rigFailed: false
     property string chosenExpression: ""
+    readonly property string activeAppearance: state.appearance || ""
+    onActiveAppearanceChanged: {
+        rigFailed = false
+        chosenExpression = ""
+    }
     readonly property bool usePuppet: !!state.spineDirectory && !state.rareIdle && !rigFailed
-    readonly property url spriteSource: usePuppet ? state.spineDirectory + "hit.png" : state.source
+    readonly property url spriteSource: usePuppet ? (state.liveHit || (state.spineDirectory + "hit.png")) : state.source
     onUsePuppetChanged: if (!usePuppet && expressions) expressions.close()
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
@@ -415,8 +420,11 @@ Window {
                 Component {
                     id: puppet
                     YanamiPuppet {
-                        skeleton: root.pet.petSkeleton()
+                        skeleton: (root.state.appearance && root.state.spineDirectory) ? root.pet.petSkeleton() : ""
                         directory: root.state.spineDirectory
+                        shaderDirectory: root.state.shaderDirectory || ""
+                        atlasSource: root.state.liveAtlas || ""
+                        appearanceId: root.state.appearance || ""
                         action: root.state.action
                         paused: root.config.paused || !root.visible
                         dragging: pointer.pressed && root.dragged
