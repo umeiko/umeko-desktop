@@ -28,6 +28,7 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
+import { createQuickOcr } from "./quick-ocr.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
@@ -312,6 +313,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
+  isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
   getCommandRulesContext: ctx => ({
@@ -347,8 +349,8 @@ const remoteEnvironments = createRemoteEnvironments({
   getSshEnvironment: () => shellSnapshots.environment(
     process.platform === "win32" ? "powershell" : "bash", runtime?.session.sessionManager.getSessionId(), process.env),
 });
-const auxiliaryVision = createAuxiliaryVision({getConfig:() => config,
-  configureTarget: (patch, signal) => umekoControl.request('vision.configure', {config:patch}, signal),
+const quickOcr = createQuickOcr({getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, quickOcr,
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
   emit(event);
@@ -495,13 +497,14 @@ let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = fa
 const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
+  preparingPrompt:()=>!!currentRun?.ocr,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
   // A text-only model can receive an image path without its bytes. Preserve
   // that empty row so the next message's image cannot be assigned to it.
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
     imagesByMessage:items.map(item=>item.images || [])}),
-  beforeInterrupt:()=>{clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -1132,7 +1135,8 @@ async function init(input) {
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
     studyScope:input.cowork?.studyScope,
     referenceDir:input.cowork?.studyReferenceDir, pdfWorker:input.cowork?.studyPdfWorker,
-    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand};
+    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand,
+    quickOcr:input.auxiliaryVision?.ocrFallback ? quickOcr : undefined};
   const availableModels = new Set(input.models?.map(model => model.id));
   const cwd = resolve(input.workspace || input.defaultCwd);
   const coworkProfiles = input.cowork?.subagents?.map(profile => ({
@@ -1575,6 +1579,13 @@ async function directImages(input, session) {
   return images;
 }
 
+function clearOcrRequest() {
+  if (!config?.auxiliaryVision?.ocrFallback) return;
+  const enabled = quickOcr.authorized;
+  quickOcr.clear();
+  if (enabled && runtime) exposeNativeTools(runtime.session);
+}
+
 async function promptWithInterrupts(first) {
   await inputQueue.run(first,async next=>{
     const shellInput = (config.remoteWorkspace || (!config.pluginSessionPolicy && !config.globalCoordinator)) &&
@@ -1601,6 +1612,24 @@ async function promptWithInterrupts(first) {
     emit({type:"active_model",model:runtime.session.model.id});
     const images = next.imImages ? await directImages(next, runtime.session) : next.images || [];
     if (generation !== commandCancellation || currentRun?.cancelled) return;
+    if (config.auxiliaryVision?.ocrFallback) {
+      // Pi can reload only while idle. Finish OCR and consent before appending
+      // this prompt so the original message is dispatched exactly once.
+      const session = runtime.session;
+      const controller = currentRun.ocr = new AbortController();
+      try {
+        await quickOcr.prepare(next, session, controller.signal,
+          paths => auxiliaryVision.confirmOcrTarget(paths, {model:session.model, ui}, controller.signal),
+          () => reloadSession(session));
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return;
+      } finally {
+        delete currentRun.ocr;
+      }
+      if (generation !== commandCancellation || currentRun?.cancelled) return;
+      exposeNativeTools(session);
+    }
     await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
@@ -1674,6 +1703,7 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  currentRun?.ocr?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
@@ -2003,6 +2033,8 @@ async function execute(input) {
       if (inputQueue.hasInterrupts) await promptWithInterrupts(inputQueue.shiftInterrupt());
       if (run.refresh) await finishCoordinatorChanges(run);
       if (run.cancelled) break;
+      // Revoke temporary image access before publishing the idle tool list.
+      clearOcrRequest();
       await state();
       await inputQueue.chain;
       if (!inputQueue.hasInterrupts) break;
@@ -2020,6 +2052,7 @@ async function execute(input) {
     pendingMemberModel = undefined;
     piCommands.clear();
     trackingTask = false;
+    clearOcrRequest();
     if (runtime && groupChatSessions.delete(runtime.session)) exposeNativeTools(runtime.session);
     if (run.imTurn) {
       run.imTurn = "";

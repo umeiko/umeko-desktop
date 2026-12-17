@@ -326,6 +326,8 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
+        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
+            raise ValueError('Quick OCR cannot change global vision settings')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':

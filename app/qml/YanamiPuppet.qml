@@ -6,6 +6,9 @@ Item {
     objectName: "desktopPetAnimation"
     required property string skeleton
     required property string directory
+    property string shaderDirectory: ""
+    property string atlasSource: ""
+    property string appearanceId: ""
     required property string action
     required property bool paused
     required property bool dragging
@@ -21,6 +24,33 @@ Item {
     signal failed()
 
     readonly property real paintedHeight: width
+    readonly property string shaderBase: shaderDirectory || (directory ? directory + "shaders/" : "")
+    readonly property string resolvedAtlas: atlasSource || (directory ? directory + "atlas.png" : "")
+    readonly property real canvasW: (rig && rig.canvas && rig.canvas[0] > 0) ? rig.canvas[0] : 1254.0
+    readonly property real canvasH: (rig && rig.canvas && rig.canvas[1] > 0) ? rig.canvas[1] : 1254.0
+    readonly property real atlasW: (rig && rig.atlas && rig.atlas[0] > 0) ? rig.atlas[0] : 2048.0
+    readonly property real atlasH: (rig && rig.atlas && rig.atlas[1] > 0) ? rig.atlas[1] : 2048.0
+    readonly property real headPivotX: (rig && rig.pivots && rig.pivots.head) ? rig.pivots.head[0]
+        : (hasLayer("neck") ? layerInfo("neck").pivot[0] : canvasW * 0.475)
+    readonly property real headPivotY: (rig && rig.pivots && rig.pivots.head) ? rig.pivots.head[1]
+        : (hasLayer("neck") ? layerInfo("neck").pivot[1] - 10 : canvasH * 0.586)
+    readonly property real bodyGroundX: (rig && rig.pivots && rig.pivots.ground) ? rig.pivots.ground[0] : canvasW * 0.478
+    readonly property real bodyGroundY: (rig && rig.pivots && rig.pivots.ground) ? rig.pivots.ground[1] : canvasH * 0.921
+    readonly property real bodyHeldY: (rig && rig.pivots && rig.pivots.held) ? rig.pivots.held[1] : canvasH * 0.542
+    readonly property real mouthOriginX: (rig && rig.pivots && rig.pivots.mouth) ? rig.pivots.mouth[0]
+        : (hasLayer("mouth_closed") ? layerInfo("mouth_closed").pivot[0] : 588)
+    readonly property real mouthOriginY: (rig && rig.pivots && rig.pivots.mouth) ? rig.pivots.mouth[1]
+        : (hasLayer("mouth_closed") ? layerInfo("mouth_closed").pivot[1] : 695)
+    readonly property real tearRimLX: (rig && rig.pivots && rig.pivots.tearL) ? rig.pivots.tearL[0]
+        : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_l") ? layerInfo("sclera_l").rect[0] + layerInfo("sclera_l").rect[2] * 0.52 : 483)
+    readonly property real tearRimLY: (rig && rig.pivots && rig.pivots.tearL) ? rig.pivots.tearL[1]
+        : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_l") ? layerInfo("sclera_l").rect[1] + layerInfo("sclera_l").rect[3] * 0.86 : 657)
+    readonly property real tearRimRX: (rig && rig.pivots && rig.pivots.tearR) ? rig.pivots.tearR[0]
+        : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[0] + layerInfo("sclera_r").rect[2] * 0.48 : 693)
+    readonly property real tearRimRY: (rig && rig.pivots && rig.pivots.tearR) ? rig.pivots.tearR[1]
+        : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[1] + layerInfo("sclera_r").rect[3] * 0.86 : 648)
+    readonly property bool useAtlasOpenMouth: (rig && rig.useAtlasOpenMouth === true)
+        || (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
     readonly property bool ready: rig !== null && atlasImg.status === Image.Ready
     property var rig: null
     property var byId: ({})
@@ -84,7 +114,7 @@ Item {
 
     function dragBy(dx, dy) {
         if (!ready || paused || width <= 0) return
-        const scale = 1254.0 / width
+        const scale = canvasW / width
         Live.injectDrag(rigState, dx * scale, dy * scale)
     }
 
@@ -115,6 +145,10 @@ Item {
         reaction = pool[tapCount++ % pool.length]
         Live.triggerTap(rigState, zone, side)
         recover.restart()
+    }
+
+    function hasLayer(id) {
+        return !!byId[id]
     }
 
     function layerInfo(id) {
@@ -163,6 +197,7 @@ Item {
                 map[parsed.layers[i].id] = parsed.layers[i]
             byId = map
             rig = parsed
+            rigState = Live.createState()
             meshFailed = false
             pose = Live.step(rigState, 0.016, { face: face, action: action, dragging: false, speaking: false, speechAmp: 0 })
         } catch (err) {
@@ -174,10 +209,10 @@ Item {
     onSkeletonChanged: loadRig()
     Component.onCompleted: loadRig()
 
-    // Single shared 2048x2048 premultiplied texture atlas uploaded ONCE to GPU
+    // Single shared premultiplied texture atlas uploaded ONCE to GPU
     Image {
         id: atlasImg
-        source: puppet.directory ? puppet.directory + "atlas.png" : ""
+        source: puppet.resolvedAtlas
         visible: false
         asynchronous: false
         cache: false
@@ -207,14 +242,14 @@ Item {
         y: info.rect[1] + shiftY
         width: info.rect[2]
         height: info.rect[3]
-        visible: puppet.ready && opacity > 0.004
+        visible: puppet.ready && puppet.hasLayer(partId) && opacity > 0.004
         transform: [
             Scale { origin.x: wl.pivX; origin.y: wl.pivY; xScale: wl.sclX; yScale: wl.sclY },
             Rotation { origin.x: wl.pivX; origin.y: wl.pivY; angle: wl.rotDeg }
         ]
         Loader {
             anchors.fill: parent
-            active: puppet.meshActive && !!puppet.directory
+            active: puppet.meshActive && !!puppet.shaderBase && puppet.hasLayer(wl.partId)
             sourceComponent: ShaderEffect {
                 property variant uAtlas: atlasImg
                 property vector4d uUvRect: puppet.uvVec(wl.partId)
@@ -223,9 +258,9 @@ Item {
                 property vector4d uDeformC: wl.uDeformC
                 property vector4d uTint: wl.uTint
                 mesh: GridMesh { resolution: Qt.size(wl.info.mesh[0], wl.info.mesh[1]) }
-                vertexShader: puppet.directory + "shaders/warp.vert.qsb"
-                fragmentShader: puppet.directory + "shaders/atlas.frag.qsb"
-                onStatusChanged: if (status === ShaderEffect.Error && puppet.directory) {
+                vertexShader: puppet.shaderBase + "warp.vert.qsb"
+                fragmentShader: puppet.shaderBase + "atlas.frag.qsb"
+                onStatusChanged: if (status === ShaderEffect.Error && puppet.shaderBase) {
                     console.warn("Yanami warp shader error:", wl.partId, log)
                     Qt.callLater(() => { puppet.meshFailed = true })
                 }
@@ -237,7 +272,7 @@ Item {
             clip: true
             Image {
                 source: atlasImg.source
-                width: 2048; height: 2048
+                width: puppet.atlasW; height: puppet.atlasH
                 x: wl.info.atlasRect ? -wl.info.atlasRect[0] : 0
                 y: wl.info.atlasRect ? -wl.info.atlasRect[1] : 0
                 mipmap: true; smooth: true
@@ -261,10 +296,10 @@ Item {
         y: sInfo.rect[1] + shiftY
         width: sInfo.rect[2]
         height: sInfo.rect[3]
-        visible: puppet.ready && opacity > 0.004
+        visible: puppet.ready && puppet.hasLayer(socketId) && puppet.hasLayer(partId) && opacity > 0.004
         Loader {
             anchors.fill: parent
-            active: puppet.meshActive && !!puppet.directory
+            active: puppet.meshActive && !!puppet.shaderBase && puppet.hasLayer(eml.socketId) && puppet.hasLayer(eml.partId)
             sourceComponent: ShaderEffect {
                 property variant uAtlas: atlasImg
                 property vector4d uMaskRect: puppet.uvVec(eml.socketId)
@@ -273,9 +308,9 @@ Item {
                 property vector4d uGaze: eml.uGaze
                 property vector4d uEyeAnim: eml.uEyeAnim
                 mesh: GridMesh { resolution: Qt.size(12, 12) }
-                vertexShader: puppet.directory + "shaders/eye_mask.vert.qsb"
-                fragmentShader: puppet.directory + "shaders/eye_mask.frag.qsb"
-                onStatusChanged: if (status === ShaderEffect.Error && puppet.directory) {
+                vertexShader: puppet.shaderBase + "eye_mask.vert.qsb"
+                fragmentShader: puppet.shaderBase + "eye_mask.frag.qsb"
+                onStatusChanged: if (status === ShaderEffect.Error && puppet.shaderBase) {
                     console.warn("Yanami eye mask shader error:", eml.partId, log)
                     Qt.callLater(() => { puppet.meshFailed = true })
                 }
@@ -293,7 +328,7 @@ Item {
                 clip: true
                 Image {
                     source: atlasImg.source
-                    width: 2048; height: 2048
+                    width: puppet.atlasW; height: puppet.atlasH
                     x: eml.pInfo.atlasRect ? -eml.pInfo.atlasRect[0] : 0
                     y: eml.pInfo.atlasRect ? -eml.pInfo.atlasRect[1] : 0
                     mipmap: true; smooth: true
@@ -424,8 +459,8 @@ Item {
         property real shiftY: 0
         property real sclX: 1.0
         property real sclY: 1.0
-        x: 540 + shiftX
-        y: 662 + shiftY
+        x: (puppet.mouthOriginX - 48) + shiftX
+        y: (puppet.mouthOriginY - 33) + shiftY
         width: 96
         height: 68
         visible: puppet.ready && opacity > 0.004
@@ -490,14 +525,14 @@ Item {
         }
     }
 
-    // Main 1254x1254 logical stage scaled crisply to puppet.width (default 192px)
+    // Main logical stage scaled crisply to puppet.width (default 192px)
     Item {
         id: stage
         anchors.bottom: parent.bottom
-        width: 1254
-        height: 1254
+        width: puppet.canvasW
+        height: puppet.canvasH
         transformOrigin: Item.BottomLeft
-        scale: puppet.width / 1254.0
+        scale: puppet.width / puppet.canvasW
 
         // === ROOT BODY GROUP (Feet stay grounded when standing; swings from upper body when picked up!) ===
         Item {
@@ -507,8 +542,8 @@ Item {
             x: puppet.pose.rootX
             y: puppet.pose.rootY
             transform: Rotation {
-                origin.x: 600
-                origin.y: puppet.pose.held > 0.35 ? 680 : 1155
+                origin.x: puppet.bodyGroundX
+                origin.y: puppet.pose.held > 0.35 ? puppet.bodyHeldY : puppet.bodyGroundY
                 angle: puppet.pose.bodyRot
             }
 
@@ -518,7 +553,7 @@ Item {
                 anchors.fill: parent
                 x: puppet.pose.headX - puppet.pose.angleX * 14
                 y: puppet.pose.headY - puppet.pose.angleY * 4
-                transform: Rotation { origin.x: 596; origin.y: 735; angle: puppet.pose.headRot }
+                transform: Rotation { origin.x: puppet.headPivotX; origin.y: puppet.headPivotY; angle: puppet.pose.headRot }
                 WarpLayer {
                     partId: "hair_ahoge"
                     shiftY: 16
@@ -615,7 +650,7 @@ Item {
                 anchors.fill: parent
                 x: puppet.pose.headX
                 y: puppet.pose.headY
-                transform: Rotation { origin.x: 596; origin.y: 735; angle: puppet.pose.headRot }
+                transform: Rotation { origin.x: puppet.headPivotX; origin.y: puppet.headPivotY; angle: puppet.pose.headRot }
 
                 readonly property real ax: puppet.pose.angleX
                 readonly property real ay: puppet.pose.angleY
@@ -704,11 +739,11 @@ Item {
                     uDeformC: Qt.vector4d(0.5, 3, puppet.pose.eyeLOpen, puppet.pose.eyeLSmile)
                 }
                 AnimeTearOverlay {
-                    rimX: 487 + headGroup.eyeShiftX
-                    rimY: 657 + headGroup.eyeShiftY
-                    dropX: 432 + headGroup.eyeShiftX
+                    rimX: puppet.tearRimLX + headGroup.eyeShiftX
+                    rimY: puppet.tearRimLY + headGroup.eyeShiftY
+                    dropX: puppet.tearRimLX - 55 + headGroup.eyeShiftX
                     side: -1
-                    tearAlpha: headGroup.leftOpenVis * puppet.pose.tear
+                    tearAlpha: puppet.hasLayer("sclera_l") ? headGroup.leftOpenVis * puppet.pose.tear : 0
                     cycle: puppet.pose.tearCycleL || 0
                 }
                 WarpLayer {
@@ -777,11 +812,11 @@ Item {
                     uDeformC: Qt.vector4d(0.5, 3, puppet.pose.eyeROpen, puppet.pose.eyeRSmile)
                 }
                 AnimeTearOverlay {
-                    rimX: 693 + headGroup.eyeShiftX
-                    rimY: 648 + headGroup.eyeShiftY
-                    dropX: 750 + headGroup.eyeShiftX
+                    rimX: puppet.tearRimRX + headGroup.eyeShiftX
+                    rimY: puppet.tearRimRY + headGroup.eyeShiftY
+                    dropX: puppet.tearRimRX + 57 + headGroup.eyeShiftX
                     side: 1
-                    tearAlpha: headGroup.rightOpenVis * puppet.pose.tear
+                    tearAlpha: puppet.hasLayer("sclera_r") ? headGroup.rightOpenVis * puppet.pose.tear : 0
                     cycle: puppet.pose.tearCycleR || 0
                 }
                 WarpLayer {
@@ -812,8 +847,15 @@ Item {
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
                     uDeformA: Qt.vector4d(0, 0, -puppet.pose.mouthArch * 0.45, puppet.pose.mouthArch * 0.18)
                 }
+                WarpLayer {
+                    partId: "mouth_open"
+                    opacity: (puppet.useAtlasOpenMouth && puppet.pose.mouthId === "open") ? 1 : 0
+                    shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
+                    sclY: headGroup.mouthSclY
+                    sclX: headGroup.mouthSclX
+                }
                 AnimeHappyMouth {
-                    opacity: puppet.pose.mouthId === "open" ? 1 : 0
+                    opacity: (!puppet.useAtlasOpenMouth && puppet.pose.mouthId === "open") ? 1 : 0
                     shiftX: headGroup.eyeShiftX * 1.05; shiftY: headGroup.eyeShiftY * 1.05
                     sclY: Math.min(1.12, headGroup.mouthSclY * 1.28)
                     sclX: Math.min(1.12, headGroup.mouthSclX * 1.24)
@@ -910,15 +952,15 @@ Item {
 
                 // === FOREGROUND FALLING TEARDROPS (Above side hair so drops fall cleanly past cheek & chin!) ===
                 FallingTeardrop {
-                    originX: 448 + headGroup.eyeShiftX
-                    originY: 660 + headGroup.eyeShiftY
-                    tearAlpha: headGroup.leftOpenVis * puppet.pose.tear
+                    originX: (puppet.tearRimLX - 35) + headGroup.eyeShiftX
+                    originY: (puppet.tearRimLY + 3) + headGroup.eyeShiftY
+                    tearAlpha: puppet.hasLayer("sclera_l") ? headGroup.leftOpenVis * puppet.pose.tear : 0
                     cycle: puppet.pose.tearCycleL || 0
                 }
                 FallingTeardrop {
-                    originX: 734 + headGroup.eyeShiftX
-                    originY: 651 + headGroup.eyeShiftY
-                    tearAlpha: headGroup.rightOpenVis * puppet.pose.tear
+                    originX: (puppet.tearRimRX + 41) + headGroup.eyeShiftX
+                    originY: (puppet.tearRimRY + 3) + headGroup.eyeShiftY
+                    tearAlpha: puppet.hasLayer("sclera_r") ? headGroup.rightOpenVis * puppet.pose.tear : 0
                     cycle: puppet.pose.tearCycleR || 0
                 }
 
