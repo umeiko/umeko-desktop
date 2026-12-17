@@ -14,9 +14,10 @@ test("Pi persists an automatic title during an unfinished reply", { timeout: 300
   const agentDir = join(root, "agent"), sessionDir = join(root, "sessions");
   for (const dir of [agentDir, sessionDir]) mkdirSync(dir);
   const server = createServer();
-  server.listen(37419, "127.0.0.1");
+  server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const bridge = fileURLToPath(new URL("../runtime/releases/coding-1.5.2/bridge.mjs", import.meta.url));
+  assert.deepEqual(readFileSync(bridge), readFileSync(new URL("../runtime/bridge.mjs", import.meta.url)));
   const child = spawn(process.execPath, [bridge], { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
   const send = data => child.stdin.write(JSON.stringify(data) + "\n");
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -41,7 +42,7 @@ test("Pi persists an automatic title during an unfinished reply", { timeout: 300
   });
   const request = once(server, "request");
   send({type: "prompt", workspace: root, defaultCwd: root, agentDir, sessionDir, model: "fixture",
-    models: [{id: "fixture", contextWindow: 128000}], gateway: "http://127.0.0.1:37419/", token: "fixture",
+    models: [{id: "fixture", contextWindow: 128000}], gateway: `http://127.0.0.1:${server.address().port}/`, token: "fixture",
     agent: {}, titleKey: "key", text: "What is in the log?", fallbackTitle: "What is in the log?"});
   const { session, titleFile } = await until("session");
   assert.equal(session.title, "What is in the log?");

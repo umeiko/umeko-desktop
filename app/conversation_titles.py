@@ -24,16 +24,22 @@ PROMPT = (
 )
 
 
-def eligible(record):
-    return not (record.id or record.file or record.messages or record.transcript or record.global_agent
-                or record.agent_task_id or record.im_channel or record.terminal_owned
-                or (record.initial_title and not record.home_fallback))
+def eligible(record, metadata=None):
+    # Inspect and reload can assign a UUID before any conversation is saved.
+    return not (record.id.startswith('pending-') or (metadata or {}).get('pluginSession')
+                or record.file or record.messages or record.transcript or record.history
+                or record.global_agent or record.agent_task_id or record.im_channel or record.terminal_owned
+                or (not record.home_fallback and (record.initial_title or record.title not in ('', '新会话'))))
 
 
 def title_events(gateway, provider, model, messages, max_tokens):
     """Isolate compatibility retries from the chat's diagnostics and parameter memory."""
     parameters = {'_umeko_reasoning_effort': 'off'}
+    deadline = time.monotonic() + TIMEOUT
     for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
         records = []
         started = False
         if current_request_cancelled().is_set():
@@ -41,7 +47,7 @@ def title_events(gateway, provider, model, messages, max_tokens):
         try:
             with network_scope(provider.get('proxy'), records):
                 for event in gateway._events(model, messages, None, max_tokens, provider['id'], parameters,
-                                             first_packet_timeout=TIMEOUT, title=True):
+                                             first_packet_timeout=max(1.0, remaining), title=True):
                     if current_request_cancelled().is_set():
                         return
                     started = True
@@ -52,7 +58,10 @@ def title_events(gateway, provider, model, messages, max_tokens):
             if started or attempt or response.get('status') not in (400, 422):
                 raise
             detail = str(response.get('body') or error).lower()
-            if 'tools' in detail and any(s in detail for s in ('required', 'missing', 'must', 'provide')):
+            if ('max_tokens' in detail and provider.get('api') == 'openai'
+                    and provider.get('wireApi') != 'responses'):
+                parameters = {'max_completion_tokens': max_tokens}
+            elif 'tools' in detail and any(s in detail for s in ('required', 'missing', 'must', 'provide')):
                 parameters = {'tools': []}
             elif any(s in detail for s in ('thinking', 'reasoning', 'effort', 'chat_template_kwargs')):
                 parameters = {}
@@ -93,6 +102,8 @@ class ConversationTitles(QObject):
         super().__init__(controller)
         self.controller = controller
         self.jobs = {}
+        # Gateway callbacks can precede the desktop spool reader by one poll.
+        self.pending_dispatch = {}
         self.finished.connect(self._finished)
         self.dispatched.connect(self._dispatched)
         controller.gateway.chat_sent = self.dispatched.emit
@@ -106,6 +117,13 @@ class ConversationTitles(QObject):
     def _dispatched(self, session, provider_id, alias):
         record = self.controller._pool.find(session)
         if not record:
+            if session and self.jobs:
+                now = time.monotonic()
+                self.pending_dispatch = {sid: item for sid, item in self.pending_dispatch.items()
+                                         if now - item[2] < TIMEOUT}
+                self.pending_dispatch.setdefault(session, (provider_id, alias, now))
+                if len(self.pending_dispatch) > 16:
+                    self.pending_dispatch.pop(next(iter(self.pending_dispatch)))
             return
         job = self.jobs.get(record.key)
         if not job or job.started or job.cancelled.is_set():
@@ -154,7 +172,14 @@ class ConversationTitles(QObject):
         if self.jobs.get(job.record.key) is job:
             self.cancel(job.record)
 
+    def discard_unstarted(self, record):
+        # A turn can end at OCR consent without ever contacting the gateway.
+        job = self.jobs.get(record.key)
+        if job and not job.started:
+            self.cancel(record)
+
     def cancel(self, record):
+        self.pending_dispatch.pop(record.id, None)
         job = self.jobs.pop(record.key, None)
         if job:
             job.cancelled.set()
@@ -164,11 +189,15 @@ class ConversationTitles(QObject):
         for job in self.jobs.values():
             job.cancelled.set()
         self.jobs.clear()
+        self.pending_dispatch.clear()
 
     def bind(self, record, file):
         job = self.jobs.get(record.key)
         if job and not job.identity and file and record.id and not record.id.startswith('pending-'):
             job.identity = (record.id, file, record.title)
+            pending = self.pending_dispatch.pop(record.id, None)
+            if pending and time.monotonic() - pending[2] < TIMEOUT:
+                self._dispatched(record.id, pending[0], pending[1])
             self._send(job)
 
     @Slot(object, str)

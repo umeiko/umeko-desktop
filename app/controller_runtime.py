@@ -574,7 +574,8 @@ class PiControllerMixin:
         from .conversation_titles import eligible
         # Respect the existing opt-out for extra composer model requests.
         # Programmatic sends also use _send but have no matching user draft.
-        first = (use_composer and eligible(record) and record.draft.strip() == user_text
+        first = (use_composer and eligible(record, self.store.data['sessionMeta'].get(record.id))
+                 and record.draft.strip() == user_text
                  and self.store.data.get('desktop', {}).get('composerSuggestions', True))
         if not record.id:
             record.id = "pending-" + record.key
@@ -697,9 +698,7 @@ class PiControllerMixin:
             return
         kind, visible = event.get("type"), record is self._view
         if kind == "done" and hasattr(self, "_titles"):
-            job = self._titles.jobs.get(record.key)
-            if job and not job.started:
-                self._titles.cancel(record)
+            self._titles.discard_unstarted(record)
         if kind == "auto-title":
             self._titles.accept(record, event)
             return

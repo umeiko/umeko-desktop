@@ -1,6 +1,10 @@
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import QObject
+from app.session_files import SessionFiles
 
 from app.pi_sessions import SessionState
 from app import conversation_titles as titles
@@ -18,6 +22,101 @@ class TitleTests(unittest.TestCase):
             with self.subTest(fields=fields):
                 self.assertFalse(titles.eligible(SessionState(**fields)))
         self.assertTrue(titles.eligible(SessionState(cowork="home", initial_title="draft", home_fallback=True)))
+
+    def test_blank_after_inspect_or_reload(self):
+        record = SessionState(id='f4203e8d-73d7-4a95-8cab-54fb1afaddbf')
+        self.assertTrue(titles.eligible(record))
+        record.history = [{}]
+        self.assertFalse(titles.eligible(record))
+        record.history.clear()
+        record.title = 'Manual'
+        self.assertFalse(titles.eligible(record))
+        record.title = '新会话'
+        self.assertFalse(titles.eligible(record, {'pluginSession': {'plugin': 'sample'}}))
+
+    def test_spool_dispatch_before_binding(self):
+        b = QObject()
+        b.gateway = SimpleNamespace()
+        r = SessionState(id='pending-a', provider='own', model='chat')
+        b._pool = SimpleNamespace(find=lambda sid: r if r.id == sid else None)
+        manager = titles.ConversationTitles(b)
+        manager.start(r, 'hello')
+        with patch.object(titles.threading, 'Thread') as worker, patch.object(titles, 'LIMIT'), patch.object(titles, 'QTimer'):
+            manager._dispatched('real', 'own', 'chat')
+            self.assertFalse(manager.jobs[r.key].started)
+            r.id = 'real'
+            manager.bind(r, 'session.jsonl')
+            self.assertTrue(manager.jobs[r.key].started)
+            manager._dispatched('real', 'own', 'chat')
+            worker.return_value.start.assert_called_once()
+        manager.close()
+
+    def test_done_before_dispatch_discards_ocr_job(self):
+        b = QObject()
+        b.gateway = SimpleNamespace()
+        r = SessionState(id='real', provider='own', model='chat')
+        b._pool = SimpleNamespace(find=lambda sid: r)
+        manager = titles.ConversationTitles(b)
+        manager.start(r, 'read the image')
+        manager.bind(r, 'session.jsonl')
+        job = manager.jobs[r.key]
+        manager.discard_unstarted(r)
+        manager._dispatched(r.id, 'own', 'chat')
+        self.assertTrue(job.cancelled.is_set())
+        self.assertFalse(manager.jobs)
+        self.assertFalse(manager.pending_dispatch)
+        manager.close()
+
+    def test_expired_dispatch_is_not_replayed(self):
+        b = QObject()
+        b.gateway = SimpleNamespace()
+        r = SessionState(id='pending-a', provider='own', model='chat')
+        b._pool = SimpleNamespace(find=lambda sid: r if r.id == sid else None)
+        manager = titles.ConversationTitles(b)
+        manager.start(r, 'hello')
+        with patch.object(titles.time, 'monotonic', return_value=10):
+            for index in range(20):
+                manager._dispatched(str(index), 'own', 'chat')
+        self.assertEqual(len(manager.pending_dispatch), 16)
+        r.id = '19'
+        with patch.object(titles.time, 'monotonic', return_value=26):
+            manager.bind(r, 'session.jsonl')
+        self.assertFalse(manager.jobs[r.key].started)
+        manager.close()
+
+    def test_delete_cancels_only_deleted_job(self):
+        b = QObject()
+        b.gateway = SimpleNamespace()
+        b._titles = titles.ConversationTitles(b)
+        records = [SessionState(id=s, provider='own', model='chat') for s in ('keep', 'delete')]
+        b._pool = Mock(records={r.key: r for r in records})
+        b._pool.protected.return_value = False
+        b.store = SimpleNamespace(data={'projects': []}, directory='profile')
+        b._management_jobs = set()
+        b._session_preview, b._chat_search, b._subagents, b._side_chat = Mock(), Mock(), Mock(), Mock()
+        b._chat_search.retire.return_value = None
+        for r in records:
+            b._titles.start(r, 'hello')
+        job = b._titles.jobs[records[1].key]
+        files = SimpleNamespace(b=b, busy=False, changed=Mock(), _after_processes_exit=Mock())
+        SessionFiles._delete(files, [{'id': 'delete'}], '', finished=Mock())
+        self.assertTrue(job.cancelled.is_set())
+        self.assertEqual(list(b._titles.jobs), [records[0].key])
+        b._titles.close()
+
+    def test_retry_uses_remaining_deadline(self):
+        from umeko_provider_sdk.network import trace
+        budgets = []
+        def events(*args, **kwargs):
+            budgets.append(kwargs['first_packet_timeout'])
+            if len(budgets) == 1:
+                trace.get().append({'response': {'status': 422, 'body': 'unsupported thinking'}})
+                clock.return_value += 11
+                raise ValueError('rejected')
+            yield {}
+        with patch.object(titles.time, 'monotonic', return_value=50) as clock:
+            list(titles.title_events(SimpleNamespace(_events=events), {'id': 'own'}, 'chat', [], 768))
+        self.assertEqual(budgets, [15, 4])
 
     def test_dispatch_is_data_only(self):
         calls = []
@@ -37,7 +136,7 @@ class TitleTests(unittest.TestCase):
                 self.assertEqual(args[0], 'model')
         self.assertEqual(len(calls), 2)
 
-    def test_title_http_isolation(self):
+    def http_fixture(self):
         import threading
         import tempfile
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,35 +184,67 @@ class TitleTests(unittest.TestCase):
             gateway = Gateway(SimpleNamespace(directory=Path(root), data={'providers': [provider]}),
                               None, reasoning_rejected=lambda *args: rejected.append(args))
 
-            def run():
-                return titles.generate(gateway, 'own', 'chat', 'clean up logs')
+            return gateway, provider, requests, errors, rejected
 
-            sent = []
-            gateway.chat_sent = lambda *args: sent.append(args)
-            list(gateway.events('chat', [{'role': 'user', 'content': 'hello'}], provider_id='own',
-                                parameters={'_umeko_image_session': 'session'}))
-            self.assertEqual(sent, [('session', 'own', 'chat')])
-            gateway.store.data['modelGroup'] = dict(enabled=True, members=[dict(provider='own', model='chat')])
-            self.assertEqual(titles.generate(gateway, GROUP_PROVIDER, 'group', 'logs',
-                                             member=('own', 'chat')), 'Log cleanup')
+    def test_title_http_isolation(self):
+        gateway, _, requests, errors, rejected = self.http_fixture()
+
+        def run():
+            return titles.generate(gateway, 'own', 'chat', 'clean up logs')
+
+        sent = []
+        gateway.chat_sent = lambda *args: sent.append(args)
+        list(gateway.events('chat', [{'role': 'user', 'content': 'hello'}], provider_id='own',
+                            parameters={'_umeko_image_session': 'session'}))
+        self.assertEqual(sent, [('session', 'own', 'chat')])
+        gateway.store.data['modelGroup'] = dict(enabled=True, members=[dict(provider='own', model='chat')])
+        self.assertEqual(titles.generate(gateway, GROUP_PROVIDER, 'group', 'logs',
+                                         member=('own', 'chat')), 'Log cleanup')
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(sent), 1)
+        for detail in ('unsupported thinking', 'tools is required'):
+            requests.clear()
+            errors.append((400, detail))
+            self.assertEqual(run(), 'Log cleanup')
             self.assertEqual(len(requests), 2)
-            self.assertEqual(len(sent), 1)
-            for detail in ('unsupported thinking', 'tools is required'):
-                requests.clear()
-                errors.append((400, detail))
-                self.assertEqual(run(), 'Log cleanup')
-                self.assertEqual(len(requests), 2)
-                self.assertEqual(requests[0]['thinking'], {'type': 'disabled'})
-                self.assertEqual(requests[0]['model'], 'exact')
-                self.assertNotIn('thinking', requests[1])
-                if detail.startswith('tools'):
-                    self.assertEqual(requests[1]['tools'], [])
-            for status in (429, 500):
-                requests.clear()
-                errors.append((status, 'thinking'))
-                with self.assertRaises(ValueError):
-                    run()
-                self.assertEqual(len(requests), 1)
-            self.assertFalse(rejected)
-            self.assertFalse(gateway.diagnostics.latest)
-            self.assertFalse(gateway.diagnostics.directory.exists())
+            self.assertEqual(requests[0]['thinking'], {'type': 'disabled'})
+            self.assertEqual(requests[0]['model'], 'exact')
+            self.assertNotIn('thinking', requests[1])
+            if detail.startswith('tools'):
+                self.assertEqual(requests[1]['tools'], [])
+        for status in (429, 500):
+            requests.clear()
+            errors.append((status, 'thinking'))
+            with self.assertRaises(ValueError):
+                run()
+            self.assertEqual(len(requests), 1)
+        self.assertFalse(rejected)
+        self.assertFalse(gateway.diagnostics.latest)
+        self.assertFalse(gateway.diagnostics.directory.exists())
+
+    def test_max_tokens_rejection(self):
+        gateway, _, requests, errors, _ = self.http_fixture()
+        errors.append((400, 'max_tokens unsupported, use max_completion_tokens'))
+        self.assertEqual(titles.generate(gateway, 'own', 'chat', 'logs'), 'Log cleanup')
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[1]['max_completion_tokens'], 768)
+        self.assertNotIn('max_tokens', requests[1])
+        self.assertFalse(gateway.diagnostics.latest)
+
+
+    def test_group_notifies_only_committed_member(self):
+        gateway, provider, requests, errors, _ = self.http_fixture()
+        gateway.store.data['modelGroup'] = dict(enabled=True, members=[dict(provider='own', model='chat')])
+        sent = []
+        gateway.chat_sent = lambda *args: sent.append(args)
+        # Keep the same alias on two providers to catch cross-provider dispatch.
+        gateway.store.data['providers'].append(dict(provider, id='backup',
+            models=[dict(alias='chat', upstream='second', reasoningFormat='deepseek')]))
+        gateway.store.data['modelGroup']['members'].append(dict(provider='backup', model='chat'))
+        errors.append((500, 'server error'))
+        list(gateway.group_events([{'role': 'user', 'content': 'hello'}],
+                                  parameters={'_umeko_image_session': 'session'}))
+        self.assertEqual([r['model'] for r in requests], ['exact', 'second'])
+        self.assertEqual(sent, [('session', 'backup', 'chat')])
+        titles.generate(gateway, GROUP_PROVIDER, 'group', 'logs', member=sent[0][1:])
+        self.assertEqual(requests[-1]['model'], 'second')

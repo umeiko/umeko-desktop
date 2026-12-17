@@ -299,6 +299,14 @@ class Gateway:
             self._group_cooldown.clear()
             self._group_next = {False: 0, True: 0}
 
+    def _chat_sent(self, session, provider_id, alias):
+        notify = getattr(self, 'chat_sent', None)
+        if session and notify:
+            try:
+                notify(session, provider_id, alias)
+            except RuntimeError:
+                pass  # Closing the Qt application may invalidate the receiver.
+
     def group_events(self, messages, tools=None, max_tokens=None, parameters=None, *, title=False):
         if not self.store.data.get("modelGroup", {}).get("enabled"):
             raise ValueError("模型组未启用")
@@ -353,6 +361,7 @@ class Gateway:
                             preamble = event
                             continue
                         committed = True
+                        self._chat_sent(inputs.get('_umeko_image_session'), *key)
                         with self._group_lock:
                             self._group_cooldown.pop(key, None)
                         if preamble is not None:
@@ -505,13 +514,10 @@ class Gateway:
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
             raise ValueError("当前模型未启用视觉，请在模型配置中勾选“视觉”或切换支持图片的模型")
         session = (parameters or {}).get('_umeko_image_session')
-        notify = getattr(self, 'chat_sent', None)
+        notify = not group and session
         def sent():
-            if session and notify:
-                try:
-                    notify(session, p['id'], alias)
-                except RuntimeError:
-                    pass  # Closing the Qt application may invalidate the receiver.
+            if notify:
+                self._chat_sent(session, p['id'], alias)
         tools = tools or []
         automatic = set((parameters or {}).get('_umeko_auto_parameters', ()))
         default_tokens = max_tokens is None
@@ -628,7 +634,7 @@ class Gateway:
         request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
         http_handler = SplitTimeoutHTTPHandler(connect_timeout=connect_timeout)
         https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout)
-        if session and notify:
+        if notify:
             http_handler.request_sent = https.request_sent = sent
         opener = urllib.request.build_opener(
             proxy_handler(p.get('proxy')), http_handler, https,

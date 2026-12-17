@@ -1630,6 +1630,8 @@ async function promptWithInterrupts(first) {
       if (generation !== commandCancellation || currentRun?.cancelled) return;
       exposeNativeTools(session);
     }
+    // OCR consent can abort without dispatching the prompt.
+    if (next.titleKey) titleKey = next.titleKey;
     await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
@@ -1958,7 +1960,6 @@ async function execute(input) {
       if (run.imTurn) exposeNativeTools(runtime.session);
       const manager = runtime.session.sessionManager;
       if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28));
-      if (input.titleKey) titleKey = input.titleKey;
       emit({ type: "session", session: sessionInfo(), titleFile: input.titleKey && manager.getSessionFile() });
       await promptWithInterrupts(input);
     }
