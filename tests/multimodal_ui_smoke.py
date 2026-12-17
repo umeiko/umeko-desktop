@@ -169,6 +169,9 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            # A new profile's daily pet greeting can make the model busy
+            # during any of the settings edits, depending on local time.
+            backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
             # The fake provider scripts media tool calls. Keep unrelated
             # reasoning probes out of its request log and settings writes.
             backend._reasoning_discovery.refresh = lambda *_args, **_kwargs: False
@@ -277,8 +280,7 @@ def run():
             find(window, 'imageProviderKey').setProperty('text', 'fixture-asr-key')
             find(window, 'newGenerationModel').setProperty('text', 'asr-api-model')
             click('addGenerationModel')
-            until(lambda: not backend._models_busy() and find(window, 'saveImageProvider').isEnabled(),
-                  lambda: (backend.toolStatus, notices[-2:], warnings))
+            assert find(window, 'saveImageProvider').isEnabled()
             click('saveImageProvider')
             native_id = next((row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription'), None)
             assert native_id, (notices[-2:], warnings)
@@ -312,8 +314,8 @@ def run():
             while ancestor is not None and ancestor != voice_card:
                 ancestor = ancestor.parentItem()
             assert ancestor == voice_card
-            until(lambda: not backend._models_busy() and model.property('count') == 3 and correction.property('count') == 2,
-                  lambda: (backend.toolStatus, notices[-2:], warnings))
+            until(lambda: model.property('count') == 3 and correction.property('count') == 2,
+                  lambda: str(warnings))
             assert correction.mapToItem(voice_card, correction.boundingRect().center()).y() > mic_test.mapToItem(
                 voice_card, mic_test.boundingRect().center()).y()
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
