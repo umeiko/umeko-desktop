@@ -1,7 +1,9 @@
 """Load the bundled Bibibobo synthesizer and play one PCM buffer per reply."""
 
 import ctypes
+import math
 import os
+import struct
 import sys
 from bisect import bisect_right
 from functools import lru_cache
@@ -182,6 +184,42 @@ def _reveal_times(boundaries, cues, rate, interval_ms):
     return reveal
 
 
+def _build_envelope(audio: bytes, rate: int, channels: int, encoding: int, sample_bytes: int, hop_ms: int = 33) -> list[float]:
+    """Compute a lightweight 30Hz normalized RMS amplitude envelope [0..1] from rendered PCM audio."""
+    frame_bytes = max(1, channels * sample_bytes)
+    total_frames = len(audio) // frame_bytes
+    if total_frames <= 0 or rate <= 0:
+        return []
+    hop_frames = max(1, round(rate * hop_ms / 1000.0))
+    # Subsample up to 64 points per 33ms hop so even long replies take <0.2ms in pure Python
+    step = max(1, hop_frames // 64)
+    raw = []
+    mv = memoryview(audio)
+    for start in range(0, total_frames, hop_frames):
+        end = min(total_frames, start + hop_frames)
+        acc = 0.0
+        cnt = 0
+        for f in range(start, end, step):
+            off = f * frame_bytes
+            if encoding == 0:  # Int16
+                v = struct.unpack_from('<h', mv, off)[0] / 32768.0
+            elif encoding == 2:  # Float32
+                v = struct.unpack_from('<f', mv, off)[0]
+            elif encoding == 1:  # Int32
+                v = struct.unpack_from('<i', mv, off)[0] / 2147483648.0
+            else:  # UInt8
+                v = (mv[off] - 128) / 128.0
+            acc += v * v
+            cnt += 1
+        raw.append(math.sqrt(acc / max(1, cnt)))
+    peak = max(raw) if raw else 0.0
+    if peak < 1e-4:
+        return [0.0] * len(raw)
+    # Soft gamma curve boosts natural vowel openness while keeping pauses crisp
+    inv = 1.0 / peak
+    return [min(1.0, (v * inv) ** 0.65) for v in raw]
+
+
 class PetVoice(QObject):
     def __init__(self, parent):
         super().__init__(parent)
@@ -191,6 +229,8 @@ class PetVoice(QObject):
         self._clock = QElapsedTimer()
         self._text = ''
         self._reading_ms = 0
+        self._envelope: list[float] = []
+        self._envelope_hop_ms = 33
 
     def _open(self):
         try:
@@ -229,6 +269,7 @@ class PetVoice(QObject):
         self._buffer.setData(audio)
         self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self._text = text
+        self._envelope = _build_envelope(audio, rate, channels, encoding, sample_bytes, self._envelope_hop_ms)
         self._reading_ms = max(timeline[-1] + 900, round(len(audio) * 1000 / (rate * channels * sample_bytes)))
         self._sink.start(self._buffer)
         self._clock.start()
@@ -237,12 +278,25 @@ class PetVoice(QObject):
     def elapsed(self):
         return self._clock.elapsed() if self._clock.isValid() else 0
 
+    def amplitude(self) -> float:
+        if not self._envelope or not self._clock.isValid():
+            return 0.0
+        pos = self._clock.elapsed() / self._envelope_hop_ms
+        idx = int(pos)
+        if idx < 0 or idx >= len(self._envelope):
+            return 0.0
+        frac = pos - idx
+        a = self._envelope[idx]
+        b = self._envelope[idx + 1] if idx + 1 < len(self._envelope) else 0.0
+        return a + (b - a) * frac
+
     def reading_ms(self, text):
         return self._reading_ms if self._text == text else 0
 
     def stop(self):
         self._text = ''
         self._reading_ms = 0
+        self._envelope = []
         if self._buffer is not None:
             self._sink.reset()
             self._buffer.close()

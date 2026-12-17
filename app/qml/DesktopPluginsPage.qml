@@ -23,6 +23,7 @@ Item {
     QtObject {
         id:settingsSdk
         readonly property var colors: ({bg:Theme.bg,surface:Theme.surface,ink:Theme.ink,muted:Theme.muted,line:Theme.line,hover:Theme.hover,accent:Theme.accent,accentBg:Theme.accentBg,danger:Theme.danger})
+        readonly property bool lineIcons: Theme.lineIcons
         readonly property real scale:Theme.fontScale
         readonly property bool active:root.visible && !!root.selected && root.selected.enabled
         readonly property var config:root.detail.configText ? JSON.parse(root.detail.configText) : ({})

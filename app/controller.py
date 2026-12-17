@@ -143,6 +143,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
 
+    @property
+    def runningInputDelivery(self):
+        """What Enter does while a task runs; read on every send so running sessions follow it."""
+        return self.store.data['desktop'].get('runningInputDelivery', 'afterTask')
+
     @Property('QVariantMap', notify=taskCompletionSoundChanged)
     def taskCompletionSoundState(self):
         value = self.store.data['desktop']['taskCompletionSoundFile']
@@ -293,6 +298,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(str, notify=appearanceChanged)
     def lineSpacing(self):
         return self.store.data['ui']['lineSpacing']
+
+    @Property(str, notify=appearanceChanged)
+    def iconStyle(self):
+        return self.store.data['ui']['iconStyle']
 
     @Property(bool, notify=desktopSettingsChanged)
     def webviewAvailable(self):
@@ -591,6 +600,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cowork = Cowork(self)
         from .composer_assist import ComposerAssist
         self._composer_assist = ComposerAssist(self)
+        from .conversation_titles import ConversationTitles
+        self._titles = ConversationTitles(self)
 
     @Property(QObject, constant=True)
     def composerAssist(self):
@@ -1518,6 +1529,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._pool.find(session_id)
         if (record and record.busy) or not title or len(title) > 120:
             return self.toast.emit("请等待任务结束，并填写 1–120 个字符的名称")
+        if record:
+            self._titles.cancel(record)
         if record and record.process:
             self._command_pi("rename", record=record, title=title)
         else:
@@ -3475,6 +3488,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def send(self, text):
+        delivery = self.runningInputDelivery
+        if delivery == "sendNow":
+            return self._send(text, steering=True)
+        if delivery == "afterTools":
+            return self._send(text, native_steer=True)
         return self._send(text)
 
     @Slot(str, result=bool)
@@ -3721,6 +3739,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._closing:
             return
         self._closing = True
+        self._titles.close()
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()

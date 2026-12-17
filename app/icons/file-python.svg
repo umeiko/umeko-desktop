@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="top" x1=".1" x2=".8" y2="1">
-      <stop stop-color="#55beff"/><stop offset="1" stop-color="#245086"/>
-    </linearGradient>
-    <linearGradient id="bottom" x1=".15" x2=".8" y2="1">
-      <stop stop-color="#ffb123"/><stop offset="1" stop-color="#ffe364"/>
-    </linearGradient>
-  </defs>
-  <path d="M8 22H6c-6 0-6-12 0-12h10V8.5H10V6c0-5.8 13-5.8 13 0v5c0 2.7-1.5 4.2-4.2 4.2H14c-4 0-6 2-6 6Z" fill="url(#top)"/>
-  <path d="M24 10h2c6 0 6 12 0 12H16v1.5H22V26c0 5.8-13 5.8-13 0v-5c0-2.7 1.5-4.2 4.2-4.2H18c4 0 6-2 6-6Z" fill="url(#bottom)"/>
-  <circle cx="13.5" cy="5.8" r="1.45" fill="#fff"/>
-  <circle cx="18.5" cy="26.2" r="1.45" fill="#7a5107"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Zm0 0v4a1 1 0 0 0 1 1h4"/><path d="M10 12.5 8 15l2 2.5m4-5 2 2.5-2 2.5"/></svg>

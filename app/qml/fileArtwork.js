@@ -6,10 +6,9 @@ const bySuffix = Object.create(null)
 function register(icon, suffixes) {
     for (const suffix of suffixes.split(" ")) bySuffix[suffix] = icon
 }
-register("study-word", "doc docx docm dot dotx")
-register("study-excel", "xls xlsx xlsm xlsb xlt xltx")
-register("study-powerpoint", "ppt pptx pptm pps ppsx potx")
-register("study-slides", "odp key")
+register("file-word", "doc docx docm dot dotx")
+register("file-spreadsheet", "xls xlsx xlsm xlsb xlt xltx")
+register("file-presentation", "ppt pptx pptm pps ppsx potx odp key")
 register("file-table", "csv tsv ods numbers parquet feather")
 register("file-text", "txt text rtf log odt pages srt vtt")
 register("file-pdf", "pdf")
@@ -27,7 +26,7 @@ register("file-archive", "zip 7z rar tar tgz gz gzip bz2 tbz tbz2 xz txz zst lz4
 register("file-font", "ttf otf woff woff2 ttc")
 register("file-vector", "svg svgz ai eps fig sketch")
 register("file-image", "png jpg jpeg webp avif gif bmp heic heif tif tiff ico psd")
-register("study-video", "mp4 mov mkv avi m4v webm mpg mpeg flv wmv m2ts")
+register("file-video", "mp4 mov mkv avi m4v webm mpg mpeg flv wmv m2ts")
 register("file-audio", "mp3 wav m4a aac ogg opus flac aiff wma mid midi")
 register("settings-local", "gguf onnx safetensors pt pth")
 

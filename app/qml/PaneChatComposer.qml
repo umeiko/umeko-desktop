@@ -37,7 +37,9 @@ Rectangle {
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
     readonly property bool uploadingAttachments: attachments.some(item => !!item.uploading)
-    readonly property bool canSubmit: canSend && !uploadingAttachments && (input.text.trim().length > 0 || attachments.length > 0)
+    readonly property bool hasDraft: input.text.trim().length > 0 || attachments.length > 0
+    readonly property bool canSubmit: canSend && !uploadingAttachments && hasDraft
+    readonly property bool showStop: root.stoppable && !(root.canSend && root.hasDraft)
     implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
     height: implicitHeight
     radius: 14
@@ -114,14 +116,24 @@ Rectangle {
             onSetupRequested: root.voiceSetupRequested()
         }
         ActionButton {
+            objectName: "paneSecondaryStopButton"
+            visible: root.stoppable && !root.showStop
+            width: sendButton.width; height: sendButton.height
+            quiet: true; glyph: "stop"
+            hint: root.stopHint
+            Accessible.name: hint
+            onClicked: root.stopRequested()
+        }
+        ActionButton {
+            id: sendButton
             objectName: root.sendObjectName
             primary: true
             width: Theme.control(32); height: width
-            glyph: root.stoppable ? "stop" : "arrow-up"
-            enabled: root.stoppable || root.canSubmit
-            hint: root.stoppable ? root.stopHint : root.sendHint
+            glyph: root.showStop ? "stop" : "arrow-up"
+            enabled: root.showStop || root.canSubmit
+            hint: root.showStop ? root.stopHint : root.sendHint
             Accessible.name: hint
-            onClicked: { if (root.stoppable) root.stopRequested(); else root.submit(false) }
+            onClicked: { if (root.showStop) root.stopRequested(); else root.submit(false) }
         }
     }
     Row {

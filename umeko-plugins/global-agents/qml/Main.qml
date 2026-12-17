@@ -58,6 +58,7 @@ Rectangle {
     property bool polling: false
     property var pending: ({})
     property string editing: ""
+    property bool editingBuiltin: false
     property bool editingPetAssistant: false
     property bool switchOnly: false
     property string chosenCharacter: ""
@@ -79,6 +80,7 @@ Rectangle {
         {id:"super_agent",automatic:true,description:Umeko.I18n.t("与普通会话和全局智能体直接通信。")},
         {id:"reply_to_groupchat",automatic:true,description:Umeko.I18n.t("由 Umeko 群聊触发的回合可用，用于回复该群聊。")},
         {id:"send_to_user",automatic:true,description:Umeko.I18n.t("桌面小宠物的悬浮助手可用，用于通过气泡告诉用户。")},
+        {id:"soul_note",automatic:true,description:Umeko.I18n.t("开启实验性人格注入后可用，静默同步内心独白、情绪惯性与长期记忆。")},
         {id:"reminder",automatic:true,description:Umeko.I18n.t("管理 Umeko 提醒事项。到期时通过桌宠或系统通知提醒。")}
     ]
     function toggleTool(id,enabled) {let next=chosenTools.filter(value=>value!==id);if(enabled)next.push(id);chosenTools=next}
@@ -152,6 +154,7 @@ Rectangle {
         editing=id || ""
         editingPetAssistant = false
         const row=state.agents.find(value=>value.id===editing) || ({})
+        editingBuiltin = !!editing && (row.builtin === true || row.managedBy === "desktop-pet")
         switchOnly=!!editing && (row.busy || row.state==="quota_paused")
         nameInput.text=row.autoName?"":row.name || ""
         instructions.text=row.instructions || ""
@@ -580,7 +583,8 @@ Rectangle {
                 }
             }
             RowLayout {id:formFooter;Layout.fillWidth:true;spacing:8
-                SmallButton {visible:!!root.editing;text:Umeko.I18n.t("删除");dangerous:true;onClicked:{root.deleteId=root.editing;deleteDialog.open()}}
+                SmallButton {objectName:"deleteGlobalAgentButton";visible:!!root.editing && !root.editingBuiltin;text:Umeko.I18n.t("删除");dangerous:true;onClicked:{root.deleteId=root.editing;deleteDialog.open()}}
+                LabelText {visible:!!root.editing && root.editingBuiltin;text:Umeko.I18n.t("内置角色不可删除");color:root.c.muted;font.pixelSize:11.5*root.sdk.scale}
                 Item {Layout.fillWidth:true}
                 SmallButton {text:Umeko.I18n.t("取消");onClicked:createDialog.close()}
                 SmallButton {objectName:"confirmCreateGlobalAgent";text:root.switchOnly?Umeko.I18n.t("应用模型"):root.editing?Umeko.I18n.t("保存"):Umeko.I18n.t("创建");primary:true;enabled:!root.formSubmitting;onClicked:root.submitForm()}

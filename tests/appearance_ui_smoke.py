@@ -333,6 +333,12 @@ with ExitStack() as mocks:
         backend.setFontScale(1)
         settle()
 
+        for style, other in (("line", "color"), ("color", "line")):
+            signal("iconStyle_" + style, "clicked")
+            assert backend.iconStyle == style
+            assert find("iconStyle_" + style).property("checked")
+            assert not find("iconStyle_" + other).property("checked")
+
         heights = {}
         for setting, percent in (("standard", 120), ("compact", 100), ("relaxed", 150)):
             window.setProperty("page", "settings")
