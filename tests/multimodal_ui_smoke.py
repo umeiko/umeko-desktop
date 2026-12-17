@@ -169,6 +169,9 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            # A first-launch greeting can otherwise start a Pi turn on the
+            # fixture provider while the dialog is saving its ASR account.
+            backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
             assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
