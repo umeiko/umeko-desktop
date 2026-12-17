@@ -27,7 +27,14 @@ TextEdit {
     TextLinks {
         id: links; objectName: "conversationLinks"
         document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
-        active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
+        active: {
+            if (!root.conversationLinks) return true
+            const selection = root.selectionController
+            if (selection && !selection.sessionActive) return false
+            const source = selection && selection.dataSource
+            const busy = source && source.busy !== undefined ? Boolean(source.busy) : backend.busy
+            return !busy
+        }
         color: Theme.accent
     }
     MouseArea {
