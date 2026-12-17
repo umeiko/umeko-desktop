@@ -87,6 +87,7 @@
               "minimum": 50,
               "maximum": 140
             },
+            "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"]},
             "speechVoice": {
               "type": "string",
               "enum": ["fish", "lumo"]

@@ -22,12 +22,14 @@ from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, rela
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
+from .pet_voice_events import PetVoiceEventBridge
+from .pet_voice_pack import VoicePack
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
-            'speechIntervalMs': 95, 'speechVoice': 'fish',
+            'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechVoiceMode': 'follow_pack',
             'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
             'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
             'personas': {}}
@@ -88,6 +90,8 @@ class DesktopPet(QObject):
         self._rare_idle = False
         self.closed = False
         self.importing = False
+        self.last_import_id = self.last_imported_id = ''
+        self._voice_packs = {}
         self.last_error = ''
         self._packs = {}
         self._config = dict(DEFAULTS)
@@ -136,6 +140,35 @@ class DesktopPet(QObject):
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
+
+        self.voice_bridge = PetVoiceEventBridge(self)
+
+    def register_pet_voice_pack(self, appearance_id, folder, spec):
+        self._voice_packs[appearance_id] = VoicePack(folder, spec)
+
+    def unregister_pet_voice_pack(self, appearance_id):
+        if self._voice_packs.pop(appearance_id, None) and appearance_id == self._config['appearance']:
+            self._voice.stop()
+
+    def list_pet_voice_packs(self):
+        return {key: str(pack.manifest) for key, pack in self._voice_packs.items()}
+
+    def active_voice_pack(self):
+        if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] == 'follow_pack':
+            return self._voice_packs.get(self._config['appearance'])
+
+    def play_event(self, name, caption=False):
+        pack = self.active_voice_pack()
+        if not pack:
+            return
+        item = pack.select(category=name)
+        if not item and name == 'boot':
+            item = next(iter(pack.items.values()))
+        if item:
+            if caption:
+                self.reaction.emit('')
+                self.reaction.emit(item['cn'])
+            self._voice.play_clip(item, item['cn'], [])
 
     def _resolve_live_bundle(self, pack_dir: Path, pack_data: dict, builtin_yanami: bool = False):
         """Load data-only 2.0 Live2D/2.5D rig metadata for either built-in Yanami or an imported 2.0 pack."""
@@ -196,9 +229,15 @@ class DesktopPet(QObject):
                 if builtin_flag and pack['id'] == 'yanami' and live_bundle:
                     self._skeleton = live_bundle['rig_text']
                     self._spine_directory = live_bundle['dir_url']
+                if 'voice' in pack and pack['id'] not in self._voice_packs:
+                    self.register_pet_voice_pack(pack['id'], path, pack['voice'])
                 self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag, '_live': live_bundle}
             except (OSError, ValueError, TypeError):
                 continue
+
+        for identifier in list(self._voice_packs):
+            if 'voice' not in self._packs.get(identifier, {}):
+                self.unregister_pet_voice_pack(identifier)
 
     @Property('QVariantMap', notify=changed)
     def config(self):
@@ -273,6 +312,7 @@ class DesktopPet(QObject):
             accepted = True
         if accepted:
             self.taskAttachmentsChanged.emit()
+            self.voice_bridge.notify_file_drop()
         return accepted
 
     @Slot(result=bool)
@@ -340,7 +380,11 @@ class DesktopPet(QObject):
 
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
-        if self.visible and self._config['speechSoundEnabled']:
+        if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
+            pack = self.active_voice_pack()
+            if pack:
+                item = pack.select(text) or pack.select(category='done') or next(iter(pack.items.values()))
+                return self._voice.play_clip(item, text, boundaries)
             return self._voice.play(text, boundaries, self._config['speechVoice'],
                                     self._config['speechPitch'], self._config['speechIntervalMs'])
         return []
@@ -385,7 +429,8 @@ class DesktopPet(QObject):
                 'liveFaces': live['faces_url'] if use_live else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
-                'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
+                'activity': copy.deepcopy(self._activity), 'importing': self.importing,
+                'lastImportId': self.last_import_id, 'lastImportedId': self.last_imported_id, 'error': self.last_error}
 
     def start(self):
         if self.running or self.closed:
@@ -427,6 +472,8 @@ class DesktopPet(QObject):
                                 ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
+        if value['speechVoiceMode'] not in ('follow_pack', 'default_beep', 'off'):
+            raise ValueError('所选语音模式不可用。')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
         if value['soulPersona'] not in persona_preset_ids():
@@ -447,7 +494,9 @@ class DesktopPet(QObject):
             if self._rare_idle:
                 self.reaction.emit('')
             self._rare_idle = False
-        if not value['visible'] or not value['speechSoundEnabled']:
+        switched = value['appearance'] != self._config['appearance']
+        if (switched or value['speechVoiceMode'] != self._config['speechVoiceMode']
+                or not value['visible'] or not value['speechSoundEnabled']):
             self._voice.stop()
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
@@ -462,6 +511,8 @@ class DesktopPet(QObject):
         self.soulChanged.emit()
         self.manager.changed.emit()
         if self.assistant: self.assistant.reconcile()
+        if switched:
+            self.play_event('boot', caption=True)
         return self.status()
 
     def sample(self):
@@ -620,6 +671,7 @@ class DesktopPet(QObject):
             self.changed.emit()
         self._speak(kind)
         if kind in ('tap', 'hover', 'drag'):
+            self.voice_bridge.event(kind)
             if kind != 'hover' or self.motion.target == 'idle':
                 self.motion.interact('done' if kind == 'tap' else 'waiting', self._config['minimumStateMs'] / 1000)
                 if self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']):
@@ -666,7 +718,9 @@ class DesktopPet(QObject):
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'previewSpeech':
-            if self.visible and self._config['speechSoundEnabled']:
+            if self.active_voice_pack():
+                self.play_event('boot', caption=True)
+            elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
                 self.assistantSpeech.emit('你好，我是桌面伴侣。')
             return self.status()
         if method == 'exportPetSkill':
@@ -782,6 +836,8 @@ class DesktopPet(QObject):
     def finish_import(self, token, result):
         self.importing = False
         if not self.closed:
+            self.last_import_id = token
+            self.last_imported_id = result['appearance']['id'] if result['ok'] else ''
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()

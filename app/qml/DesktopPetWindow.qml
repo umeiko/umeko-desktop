@@ -42,7 +42,7 @@ Window {
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
-    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
+    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled && config.speechVoiceMode !== "off"
     readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused
     property rect menuScreen: Qt.rect(0, 0, 0, 0)
     function updateInputMask() {
@@ -72,7 +72,7 @@ Window {
         if(keys && keys!==reminderKeys)clearCaption()
         reminderKeys=keys
     }
-    function clearCaption() {
+    function clearCaption(stopAudio = true) {
         typing.stop()
         speech.stop()
         speech.waitedForTyping = false
@@ -83,7 +83,7 @@ Window {
         caption = ""
         assistantCaption = false
         modelFailureCaption = false
-        pet.stopSpeechSound()
+        if (stopAudio) pet.stopSpeechSound()
     }
     function stopSpeechBounce() {
         bounce.stop()
@@ -260,7 +260,8 @@ Window {
         }
         onTriggered: {
             if (typing.running) waitedForTyping = true
-            else root.clearCaption()
+            // A recorded reaction may outlast its short caption.
+            else root.clearCaption(false)
         }
     }
     Timer {
