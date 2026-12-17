@@ -44,7 +44,13 @@ class SplitTimeoutHTTPHandler(urllib.request.HTTPHandler):
 
     def http_open(self, req):
         connect_limit = self._connect_timeout
+        sent = getattr(self, "request_sent", None)
         class _Connection(http.client.HTTPConnection):
+            def getresponse(self):
+                if sent:
+                    sent()
+                return super().getresponse()
+
             def connect(self):
                 read_timeout = self.timeout
                 self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit
@@ -65,7 +71,13 @@ class SplitTimeoutHTTPSHandler(urllib.request.HTTPSHandler):
 
     def https_open(self, req):
         connect_limit = self._connect_timeout
+        sent = getattr(self, "request_sent", None)
         class _Connection(http.client.HTTPSConnection):
+            def getresponse(self):
+                if sent:
+                    sent()
+                return super().getresponse()
+
             def connect(self):
                 read_timeout = self.timeout
                 self.timeout = min(connect_limit, read_timeout) if isinstance(read_timeout, (int, float)) else connect_limit

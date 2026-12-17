@@ -10,6 +10,12 @@
 - 右键：打开 Umeko、进入桌宠设置、选择形象、暂停动作、置顶、调整大小、重置位置或隐藏。
 - 隐藏后释放动画解码器，后台观察继续运行。停用 Widget 则停止观察并隐藏。
 
+## 八奈见的表情与实时 2.5D 动作
+
+右键打开「切换表情」，悬停预览，点击固定一种表情。面板提供 20 种手绘表情。选择「自动表情」后，表情会随任务状态、回复情绪和互动平滑过渡。手动选择仅对当前桌宠窗口生效。
+
+八奈见采用 54 层单图集 + Qt 6 RHI 2.5D 参数化网格变形与眼眶蒙版驱动，支持全屏柔和视线跟随（鼠标静止约 3.5 秒自动收回）、果冻眼高光与透发眉眼、呆毛/发束/蝴蝶结/裙摆独立弹簧物理、点击头顶/脸颊/蝴蝶结分区反应、拖拽悬空摆动（停鼠即阻尼静止、松手级联着陆）以及基于本机语音包络的连续口型同步。停用声音仍可由文字节奏驱动口型，暂停动作可立即定格动画。所有计算均在本机完成，不调用模型。
+
 ## 本机提醒与待办
 
 右键“提醒与待办”可查看前三条未完成事项、新增或打开独立管理窗口。窗口采用与 Umeko 主窗口相同的无边框、边线、拖动和缩放方式；不切换主页面。形象与桌宠偏好留在 Widget 设置，事项及到期气泡开关全部在小窗口内管理。
@@ -20,11 +26,11 @@ Umeko 在后台调度提醒。桌宠可见时通过桌宠气泡提醒。隐藏�
 
 未读状态保存在本机，点击查看后清除。提醒到期后仍可在管理窗口完成或修改事项。关联悬浮小助手的到期数据也会在桌宠可见时送入助手对话，供它简短告知用户。
 
-在下面导入 WebP / GIF / PNG，或包含多种动作的 ZIP。单段动画会作为所有状态的回退。多状态形象包格式和 Agent 管理方法见包内 `AGENT.md`。自定义形象和偏好保存在用户数据目录 `desktop-plugins/state/desktop-pet/` 与 `desktop-plugins/settings.json`，升级不会覆盖。
+在下面导入 1.0 透明 WebP / GIF / PNG（或包含多种动作的 `version: 1` ZIP），或导入 **2.0 Live2D / 2.5D 实时互动皮套 ZIP（`version: 2` + `live` 图集与 `rig.json`）**；也可点击「导出制作 Skill」获取含打包脚本与生图提示词的 `create-umeko-pet.zip`。2.0 自定义形象自动复用宿主内置 Qt 6 RHI 着色器（不执行包内代码或着色器），并可与「为桌面伴侣注入人格」（Rust `pet-soul` 引擎）实时联动情绪、泪滴与口型。单段动画会作为所有状态的回退。完整 1.0 / 2.0 形象包格式和 Agent 管理方法见包内 `AGENT.md`。自定义形象和偏好保存在用户数据目录 `desktop-plugins/state/desktop-pet/` 与 `desktop-plugins/settings.json`，升级不会覆盖。
 
 内置八奈见杏菜、小鞠知花、马剃天爱星和鲸鱼娘，可在动画形象下拉框或桌宠右键菜单切换，内置形象不可删除。选择独立于聊天主角色，升级和重启保留偏好。
 
-八奈见的六种状态及稀有待机均使用用户提供的透明循环 GIF，统一为 320×320 画布和鞋底基线。减少帧数后保留各动作的原始循环时长。来源与处理记录见 `assets/yanami/delivery.provenance.json` 和 `assets/yanami/idle.provenance.json`。
+八奈见的常规状态使用独立手绘原画图层打包的单张图集与 Qt 6 RHI 实时 2.5D 变形着色器，制作与着色器说明见 `art/desktop-pets/yanami-rig/README.md`。彩蛋和资源加载失败时使用透明循环 GIF，来源与处理记录见 `assets/yanami/delivery.provenance.json` 和 `assets/yanami/idle.provenance.json`。
 
 鲸鱼娘的六种透明动画复用社区 [dsh-whale-girl-pet](https://github.com/yanzwzz/dsh-whale-girl-pet)，保留 MIT 许可与贡献者署名。原始动画转为 360×360、10 fps 的循环 WebP，无需网络或额外视频组件；只有当前动作参与播放，隐藏后释放解码器。来源版本、校验与动作映射见 `assets/whale-girl/source.json`，许可见 `assets/whale-girl/LICENSE.txt`。开发者可用 `scripts/prepare-whale-pet.py --ffmpeg <ffmpeg路径>` 重新制作资源，应用和常规构建不会自动下载。
 

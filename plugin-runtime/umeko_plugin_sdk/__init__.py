@@ -250,7 +250,11 @@ class Context:
         limit_bytes = 1024*1024 if operation.startswith('workspace.') else 16384
         if len(raw)>limit_bytes:raise PluginError('Host arguments exceed limit')
         from .sessions import OPERATIONS
-        if operation in OPERATIONS:
+        if operation in ('workflows.start', 'workflows.status'):
+            if self.lifecycle != 'application':raise PluginError('Workflows require application lifecycle')
+            self.require('workflows.run')
+            target={}
+        elif operation in OPERATIONS:
             if self.lifecycle!='application':raise PluginError('Session service requires application lifecycle')
             self.require('sessions.manage')
             target={}

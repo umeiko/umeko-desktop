@@ -169,9 +169,17 @@ def run():
                 patch('app.controller.QDesktopServices.openUrl', return_value=True):
             from main import create_application
             app, engine, backend = create_application()
+            # A new profile's daily pet greeting can make the model busy
+            # during any of the settings edits, depending on local time.
+            backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
+            # The fake provider scripts media tool calls. Keep unrelated
+            # reasoning probes out of its request log and settings writes.
+            backend._reasoning_discovery.refresh = lambda *_args, **_kwargs: False
             assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
+        notices = []
+        backend.toast.connect(notices.append)
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
         FakeProvider.image = image_fixture()
         approvals = []
@@ -184,6 +192,7 @@ def run():
             window.resize(1320, 1200)
             base_url = f'http://127.0.0.1:{server.server_port}/v1'
             assert backend.saveProvider('', 'Chat LLM', 'openai', base_url, 'local-test-key', 'test-image-model')
+            chat_id = backend.store.data['selectedProvider']
             backend.store.data['providers'][0]['proxy'] = {'mode': 'direct', 'url': ''}
             workspace = Path(profile) / 'workspace'
             workspace.mkdir()
@@ -271,8 +280,10 @@ def run():
             find(window, 'imageProviderKey').setProperty('text', 'fixture-asr-key')
             find(window, 'newGenerationModel').setProperty('text', 'asr-api-model')
             click('addGenerationModel')
+            assert find(window, 'saveImageProvider').isEnabled()
             click('saveImageProvider')
-            native_id = next(row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription')
+            native_id = next((row['id'] for row in backend.multimodalProviders if row['api'] == 'transcription'), None)
+            assert native_id, (notices[-2:], warnings)
             assert visible('editGenerationProvider_' + native_id)
 
             manifest.update(id='fixture-transcription', generationCapabilities=['transcription'])
@@ -308,7 +319,9 @@ def run():
             assert correction.mapToItem(voice_card, correction.boundingRect().center()).y() > mic_test.mapToItem(
                 voice_card, mic_test.boundingRect().center()).y()
             assert QMetaObject.invokeMethod(model, 'activated', Q_ARG(int, 2))
+            assert backend.multimodalPreferences['transcription']['providerId'] == plugin_id, notices[-2:]
             assert QMetaObject.invokeMethod(correction, 'activated', Q_ARG(int, 1))
+            assert backend.multimodalPreferences['transcription']['correctionProviderId'] == chat_id, notices[-2:]
             mic_toggle = find(window, 'transcriptionVoiceInputToggle')
             assert mic_toggle.isEnabled()
             mic_toggle.setProperty('checked', True)
@@ -317,10 +330,11 @@ def run():
             mic_toggle.setProperty('checked', False)
             click('transcriptionVoiceInputToggle')
             configured = {'providerId': plugin_id, 'model': 'asr-zip-model',
-                          'correctionProviderId': backend.store.data['providers'][0]['id'],
+                          'correctionProviderId': chat_id,
                           'correctionModel': 'test-image-model', 'toolEnabled': False,
                           'voiceInputEnabled': False, 'microphoneId': ''}
-            assert Store(Path(profile)).data['multimodal']['transcription'] == configured
+            saved = Store(Path(profile)).data['multimodal']['transcription']
+            assert saved == configured, (saved, configured, notices[-2:], warnings)
             assert not backend.voiceInput.enabled
             configured_enabled = {**configured, 'voiceInputEnabled': True}
             enabled = control.execute({

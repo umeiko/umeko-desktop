@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 import "../../../app/qml" as Umeko
 
@@ -198,7 +199,12 @@ FocusScope {
         enabled: !root.restoreId
         RowLayout {
             Layout.fillWidth: true
-            Image { source: "../assets/system-prompt.svg"; Layout.preferredWidth: 21 * root.sdk.scale; Layout.preferredHeight: 21 * root.sdk.scale }
+            Umeko.StyledIcon {
+                lineSource: Qt.resolvedUrl("../assets/system-prompt.svg").toString()
+                colorSource: Qt.resolvedUrl("../assets/color/system-prompt.svg").toString()
+                Layout.preferredWidth: 21 * root.sdk.scale
+                Layout.preferredHeight: Layout.preferredWidth
+            }
             Text {
                 Layout.fillWidth: true
                 text: root.t("系统提示词", "System prompt")

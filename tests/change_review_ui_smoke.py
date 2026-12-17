@@ -76,9 +76,14 @@ try:
     wait(lambda:find('reviewFile_src/example.py') is not None,'Inline file list is missing')
     assert find('reviewFileIcon_src/example.py').property('artwork')=='file-python'
     assert find('reviewFileIcon_added.txt').property('artwork')=='file-text'
-    review_icon=find('reviewIcon_fixture')
-    assert review_icon.property('source').path().endswith('/change-review/assets/review.svg')
-    assert review_icon.property('progress') == 1 and review_icon.implicitWidth() > 0
+    assert backend.iconStyle == 'color'
+    for style, asset in [('color', 'color/review.svg'), ('line', 'review.svg'), ('color', 'color/review.svg')]:
+        backend.setIconStyle(style)
+        review_icon=find('reviewIcon_fixture')
+        wait(lambda: review_icon.property('source').path().endswith('/change-review/assets/' + asset)
+             and review_icon.property('progress') == 1 and review_icon.implicitWidth() > 0,
+             f'Review icon did not load in {style} mode')
+        assert review_icon.property('color').alpha() == (0 if style == 'color' else 255)
     window.grabWindow().save(str(out/'inline.png'))
     expanded=review_geometry()
     assert expanded[1]>initial[1]

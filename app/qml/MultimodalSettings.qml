@@ -14,7 +14,7 @@ Column {
         {id: "image", label: I18n.t("图像生成"), glyph: "settings-image"},
         {id: "speech", label: I18n.t("语音生成"), glyph: "settings-speech"},
         {id: "transcription", label: I18n.t("语音转写"), glyph: "settings-transcription"},
-        {id: "video", label: I18n.t("视频生成"), glyph: "study-video"}
+        {id: "video", label: I18n.t("视频生成"), glyph: "settings-video"}
     ]
     readonly property var category: categories.find(row => row.id === kind)
     spacing: 16
