@@ -134,7 +134,7 @@
         }
       },
       "importAppearance": {
-        "description": "导入数据型形象 ZIP、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
+        "description": "导入数据型形象 ZIP（支持 1.0 帧动画与 2.0 Live2D/2.5D 皮套）、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
         "parameters": {
           "type": "object",
           "properties": {
