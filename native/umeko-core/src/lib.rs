@@ -7,6 +7,7 @@
 mod links;
 mod markdown;
 mod syntax;
+mod title;
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -277,6 +278,31 @@ pub extern "C" fn umeko_core_render_markdown_html(
                 len,
             };
         }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub extern "C" fn umeko_core_title(
+    text: *const u8,
+    len: usize,
+    output: bool,
+    out: *mut BytesView,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            return false;
+        }
+        let Some(src) = read_utf8(text, len) else {
+            return false;
+        };
+        let value = if output { title::output(src) } else { title::input(src) };
+        let boxed = Box::new(BytesBox { data: value });
+        let data = boxed.data.as_ptr();
+        let len = boxed.data.len();
+        let handle = Box::into_raw(boxed) as *mut c_void;
+        unsafe { *out = BytesView { handle, data, len } };
         true
     }))
     .unwrap_or(false)

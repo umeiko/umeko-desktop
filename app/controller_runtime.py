@@ -335,7 +335,6 @@ class PiControllerMixin:
             payload['auxiliaryVision']['ocrFallback'] = {
                 'targets': [row for row in self.auxiliaryVisionModels
                             if (row['providerId'], row['model']) in visible_models],
-                'canConfigure': self._cowork.allows_desktop_control(record),
             }
         remote_workspace = self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
@@ -374,6 +373,11 @@ class PiControllerMixin:
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
+            if self._cowork.image_paths_only(record):
+                payload['auxiliaryVision']['ocrFallback']['allowed'] = 'analyze_image' in payload['cowork']['allowedTools']
+                payload['auxiliaryVision']['ocrFallback']['engines'] = [
+                    selector for selector in ('quick-ocr', 'complex-ocr')
+                    if 'ocr_image' in payload['cowork']['allowedTools'] and self._cowork.allows_ocr_assets(record, selector)]
         elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
         if record.initial_title and not record.file:
@@ -516,7 +520,8 @@ class PiControllerMixin:
                 record.terminal_owned = False
                 record.stale = bool(record.process)
             self._apply_pending_selection(record)
-        images = [] if self._cowork.image_paths_only(record) else [
+        paths_only = self._cowork.image_paths_only(record)
+        images = [] if paths_only else [
             {"type": "image", "data": item["data"], "mimeType": item["mime"]}
             for item in attachments if item["kind"] == "image"
         ]
@@ -538,6 +543,11 @@ class PiControllerMixin:
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
         text = attachment_prompt(user_text, attachments)
+        # Only a real desktop attachment can initiate automatic local processing.
+        ocr_files = [item['path'] for item in attachments if item['kind'] == 'image' or
+                     (item['kind'] == 'file' and Path(item['path']).suffix.lower() in
+                      ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.gif'))] if paths_only else []
+        ocr_input = {'ocrFiles': ocr_files} if ocr_files else {}
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -550,7 +560,7 @@ class PiControllerMixin:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
             kind = "steer" if steering else "native-steer" if native_steer else "follow-up"
             self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else kind, "text": text, "images": images,
-                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
+                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold, **ocr_input}, record)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -561,6 +571,12 @@ class PiControllerMixin:
         if terminal_record is not None and not model:
             return False
         record.model, record.provider = model, provider
+        from .conversation_titles import eligible
+        # Respect the existing opt-out for extra composer model requests.
+        # Programmatic sends also use _send but have no matching user draft.
+        first = (use_composer and eligible(record, self.store.data['sessionMeta'].get(record.id))
+                 and record.draft.strip() == user_text
+                 and self.store.data.get('desktop', {}).get('composerSuggestions', True))
         if not record.id:
             record.id = "pending-" + record.key
         if not record.messages and not record.transcript and not record.initial_title:
@@ -572,14 +588,18 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if targeted is not None and text.startswith("/"):
+        if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
+        if first:
+            tracking.update(titleKey=record.key, fallbackTitle=record.title)
         delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
         if terminal_record is None and delivery != "afterTask":
             # A background report run can start before the desktop sees it;
             # the bridge then delivers this prompt the way Enter would.
             tracking["runningDelivery"] = delivery
-        if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
+        if self._command_pi("prompt", record=record, text=text, images=images, **ocr_input, **tracking):
+            if first:
+                self._titles.start(record, user_text)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -677,6 +697,13 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "done" and hasattr(self, "_titles"):
+            self._titles.discard_unstarted(record)
+        if kind == "auto-title":
+            self._titles.accept(record, event)
+            return
+        if (kind in ("error", "exit") or event.get("stopReason") == "error") and hasattr(self, "_titles"):
+            self._titles.cancel(record)
         if kind == "tool_args_preparing":
             preparing = event.get('tools', [])
             if record.phase != "running" or record.cancelled:
@@ -851,9 +878,14 @@ class PiControllerMixin:
             record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
             record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
             if event.get("session"):
-                self._record_info(record, event["session"])
+                info = event["session"]
+                if record.id.startswith("pending-") and record.action == "prompt":
+                    info = {**info, "title": record.title}
+                self._record_info(record, info)
         elif kind == "session":
             self._record_info(record, event["session"])
+            if event.get("titleFile"):
+                self._titles.bind(record, event["titleFile"])
         elif kind == "active_model":
             # Queued sends start at their own request boundary, after the old reply.
             desired = record.pending_selection or (record.provider, record.model)
@@ -1268,6 +1300,8 @@ class PiControllerMixin:
     def _stop(self, record=None):
         record = record or self._view
         if record.phase == "running" and not record.cancelled:
+            if hasattr(self, "_titles"):
+                self._titles.cancel(record)
             record.cancelled = True
             record.preparing_tools = []
             token = uuid.uuid4().hex

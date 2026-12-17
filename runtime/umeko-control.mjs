@@ -25,7 +25,7 @@ export function configureUmekoDocs(options) { instanceDocs = prepareDocumentatio
 export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
-  getBoundWidgetTools = () => [],
+  getBoundWidgetTools = () => [], isQuickOcr = () => false,
   getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
@@ -241,6 +241,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
+          if (isQuickOcr() && operations.some(item => item?.operation === 'vision.configure')) {
+            return {content:[{type:'text', text:'Quick OCR cannot change global vision settings. Approval applies only to this request.'}], isError:true};
+          }
           if (operations.some(item => [SUPER_AGENT, 'group_chat.reply'].includes(item?.operation))) {
             return {content:[{type:'text', text:'Call super_agent or reply_to_groupchat directly.'}], isError:true};
           }

@@ -324,7 +324,9 @@ class SessionFiles(QObject):
         if search: processes.append(search)
         b._subagents.forget(records)
         b._side_chat.forget(records)
-        for record in records: b._pool.retire(record)
+        for record in records:
+            b._titles.cancel(record)
+            b._pool.retire(record)
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
         if cowork_id:
             payload['cowork'] = cowork_id

@@ -6,7 +6,7 @@
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
     const previous=[...items];
@@ -27,7 +27,7 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
   async function enqueue(queued,mode=queued.mode || "followUp") {
     const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
+    if (deferred.length || preparingPrompt() || item.ocrFiles?.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
       deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
@@ -86,7 +86,7 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         else if (remaining.length) onReturned(remaining);
       } else if (["steer","promote-queue","steer-queued"].includes(input.type)) {
         if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
-        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort}
+        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort}
           : input.type==="promote-queue" ? items[0] : items.find(item=>item.id===input.id);
         if (!selected) throw new Error("这条消息已经开始处理");
         const remaining=take().filter(item=>item!==selected);
@@ -102,8 +102,8 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         if (input.type==="edit-queue") onEdited(selected);
         for (const item of pending) if (item!==selected) await enqueue(item);
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
-        if (!isRunning() || session.isIdle) throw new Error("当前任务已结束，请重新发送这条消息");
-        await enqueue({id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
+        if (!isRunning() || (session.isIdle && !preparingPrompt())) throw new Error("当前任务已结束，请重新发送这条消息");
+        await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");
     });
     chain=work.catch(()=>{});
