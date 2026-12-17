@@ -533,8 +533,13 @@ ApplicationWindow {
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
             window.avatarChatKey = String(Math.random())
+            const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
             if ((!window.studyBuddyActive || !window.studySidebarExpanded) && backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss()
+            // Give the incoming conversation its final width before laying out its rows.
+            // Explicit panel toggles still animate.
+            if (hadWorkspace !== (webPane.opened && webPane.mode === "study"))
+                webPane.snapWidth()
         }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
         function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
