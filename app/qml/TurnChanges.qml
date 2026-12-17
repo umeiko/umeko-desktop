@@ -88,12 +88,13 @@ Rectangle {
                 id: reviewLabel
                 anchors.centerIn: parent
                 spacing: Theme.control(5)
-                Image {
+                StyledIcon {
                     objectName: "reviewIcon_" + root.loop
                     anchors.verticalCenter: parent.verticalCenter
-                    source: "../../umeko-plugins/change-review/assets/review.svg"
+                    lineSource: "../../umeko-plugins/change-review/assets/review.svg"
+                    colorSource: "../../umeko-plugins/change-review/assets/color/review.svg"
                     width: Theme.icon(17); height: width
-                    sourceSize: Qt.size(width, height)
+                    tint: reviewHit.interactionHovered ? Theme.accent : Theme.muted
                 }
                 Text {
                     id: reviewLabelText

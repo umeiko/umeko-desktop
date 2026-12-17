@@ -11,7 +11,7 @@ import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
-import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
+import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, SOUL_NOTE, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
@@ -29,6 +29,7 @@ import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
+import { createQuickOcr } from "./quick-ocr.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
@@ -313,6 +314,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
+  isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
   getCommandRulesContext: ctx => ({
@@ -321,6 +323,7 @@ const umekoControl = createUmekoControl({
     readOnly: !!config?.pluginSessionPolicy,
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
+  getPetSoulEnabled: () => Boolean(config?.petAssistantBinding && config?.petSoulEnabled),
   getReminderBinding: () => config?.reminderBinding || '',
   getBoundWidgetTools: () => config?.boundWidgetTools || [],
   remoteOperation(operation, args, signal, onUpdate) {
@@ -360,8 +363,8 @@ function remoteSessionFs() {
   return remoteSessionFsCache.fs;
 }
 globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
-const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, getRemoteFs: () => remoteSessionFs(),
-  configureTarget: (patch, signal) => umekoControl.request('vision.configure', {config:patch}, signal),
+const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
   emit(event);
@@ -383,6 +386,7 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const compactionText = data => `已压缩：${data.before} → ${data.after} tokens`;
+let titleKey;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
 let trackingTask = false, adoptedRun = false;
 
@@ -507,10 +511,14 @@ let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = fa
 const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
+  preparingPrompt:()=>!!currentRun?.ocr,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text)}),
-  beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  // A text-only model can receive an image path without its bytes. Preserve
+  // that empty row so the next message's image cannot be assigned to it.
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+    imagesByMessage:items.map(item=>item.images || [])}),
+  beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -558,6 +566,9 @@ function clearDialogs({keepChildren = false} = {}) {
   }
   const next = dialogs.values().next().value;
   if (next && next !== first) emit(next.event);
+  // The desktop shows only the first dialog. Tell it when that one was
+  // resolved here and nothing replaces it, so it does not stay on screen.
+  else if (first && !next) emit({type:"ui_request_cleared", id:first.event.id});
 }
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.
@@ -985,7 +996,7 @@ function exposeNativeTools(session) {
     session.setActiveToolsByName([...new Set([UMEKO_TOOL, SUPER_AGENT,
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
-      ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1138,7 +1149,8 @@ async function init(input) {
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
     studyScope:input.cowork?.studyScope,
     referenceDir:input.cowork?.studyReferenceDir, pdfWorker:input.cowork?.studyPdfWorker,
-    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand};
+    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand,
+    quickOcr:input.auxiliaryVision?.ocrFallback ? quickOcr : undefined};
   const availableModels = new Set(input.models?.map(model => model.id));
   const cwd = resolve(input.workspace || input.defaultCwd);
   const coworkProfiles = input.cowork?.subagents?.map(profile => ({
@@ -1305,11 +1317,12 @@ async function init(input) {
           }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
-              petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
+              petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
               getChannelTurn: activeChannelTurn,
               getDirectImPrompt: () => activeChannelTurn() ? currentRun.directImPrompt : "",
+              getPetSoulPrompt: () => currentRun.petSoulPrompt || "",
             })},
             {name:"coordinator-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
@@ -1389,7 +1402,7 @@ async function init(input) {
     manager = Pi.SessionManager.open(file, input.sessionDir, input.cowork ? cwd : undefined);
   } else {
     manager = Pi.SessionManager.create(cwd, input.sessionDir, input.initialSessionId ? {id: input.initialSessionId} : undefined);
-    if (input.cowork && input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
+    if (input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
     // One-time import into the native append-only transcript; old files remain intact.
     for (const message of input.legacyHistory || []) if (["user", "assistant", "toolResult"].includes(message.role)) manager.appendMessage(message);
   }
@@ -1590,6 +1603,13 @@ async function directImages(input, session) {
   return images;
 }
 
+function clearOcrRequest() {
+  if (!config?.auxiliaryVision?.ocrFallback) return;
+  const enabled = quickOcr.authorized;
+  quickOcr.clear();
+  if (enabled && runtime) exposeNativeTools(runtime.session);
+}
+
 async function promptWithInterrupts(first) {
   await inputQueue.run(first,async next=>{
     const shellInput = (config.remoteWorkspace || (!config.pluginSessionPolicy && !config.globalCoordinator)) &&
@@ -1616,6 +1636,26 @@ async function promptWithInterrupts(first) {
     emit({type:"active_model",model:runtime.session.model.id});
     const images = next.imImages ? await directImages(next, runtime.session) : next.images || [];
     if (generation !== commandCancellation || currentRun?.cancelled) return;
+    if (config.auxiliaryVision?.ocrFallback) {
+      // Pi can reload only while idle. Finish OCR and consent before appending
+      // this prompt so the original message is dispatched exactly once.
+      const session = runtime.session;
+      const controller = currentRun.ocr = new AbortController();
+      try {
+        await quickOcr.prepare(next, session, controller.signal,
+          paths => auxiliaryVision.confirmOcrTarget(paths, {model:session.model, ui}, controller.signal),
+          () => reloadSession(session));
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return;
+      } finally {
+        delete currentRun.ocr;
+      }
+      if (generation !== commandCancellation || currentRun?.cancelled) return;
+      exposeNativeTools(session);
+    }
+    // OCR consent can abort without dispatching the prompt.
+    if (next.titleKey) titleKey = next.titleKey;
     await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
@@ -1689,6 +1729,7 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  currentRun?.ocr?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
@@ -1814,7 +1855,7 @@ async function execute(input) {
     if (validEffort(input.value)) reasoningEffort = input.value;
     return;
   }
-  if (["follow-up", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+  if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
       return;
@@ -1875,9 +1916,23 @@ async function execute(input) {
   }
   if (input.type === "shutdown") { await shutdown(); return; }
   if (executing && input.type === "prompt" && adoptedRun) {
-    // The desktop sent this before it saw agent_run; queue it like Enter does.
-    void inputQueue.submit({ ...input, type: "follow-up" })
+    // The desktop sent this before it saw agent_run; deliver it the way Enter
+    // would have while running, using the setting the desktop sent along.
+    const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
+    void inputQueue.submit({ ...input, type })
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
+    return;
+  }
+  if (input.type === "auto-title") {
+    const manager = runtime?.session.sessionManager;
+    if (manager && titleKey && input.key === titleKey && input.id === manager.getSessionId()
+        && input.file === manager.getSessionFile() && input.expected === manager.getSessionName()) {
+      titleKey = undefined;
+      try {
+        runtime.session.setSessionName(input.title);
+        emit(input);
+      } catch { /* Keep the immediate title if persistence is unavailable. */ }
+    }
     return;
   }
   if (executing) { emit({ type: "error", message: "Pi 正在处理当前操作" }); return; }
@@ -1897,6 +1952,7 @@ async function execute(input) {
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
+    petSoulPrompt: typeof input.petSoulPrompt === "string" ? input.petSoulPrompt : "",
     imTurn: (input.type === "prompt" || (input.type === "widget-notify" && input.directImPrompt &&
       input.notification?.widgetId === "global-agents")) && /^[a-f0-9]{32}$/.test(input.imTurn || "") ? input.imTurn : ""};
   currentRun = run;
@@ -1926,8 +1982,9 @@ async function execute(input) {
     }
     else if (input.type === "prompt") {
       if (run.imTurn) exposeNativeTools(runtime.session);
-      if (!runtime.session.sessionManager.getSessionName()) runtime.session.setSessionName(input.text.replace(/\s+/g, " ").slice(0, 28));
-      emit({ type: "session", session: sessionInfo() });
+      const manager = runtime.session.sessionManager;
+      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28));
+      emit({ type: "session", session: sessionInfo(), titleFile: input.titleKey && manager.getSessionFile() });
       await promptWithInterrupts(input);
     }
     else if (input.type === "plugin-session-acquire") {
@@ -1987,7 +2044,10 @@ async function execute(input) {
     else if (input.type === "navigate") { activeAsyncCompaction?.cancel("cancelled"); clearDangerousApproval(); await runtime.session.navigateTree(input.entryId, { summarize: false }); }
     else if (input.type === "compact") { activeAsyncCompaction?.cancel("cancelled"); await runtime.session.compact(input.customInstructions); }
     else if (input.type === "reload") await reloadSession(runtime.session);
-    else if (input.type === "rename") runtime.session.setSessionName(input.title);
+    else if (input.type === "rename") {
+      titleKey = undefined;
+      runtime.session.setSessionName(input.title);
+    }
     else if (input.type === "mcp-command") await runtime.session.prompt(input.text);
     else if (input.type === "export") emit({ type: "notice", message: "已导出到 " + runtime.session.exportToJsonl(input.path) });
     else if (input.type === "import") await runtime.importFromJsonl(input.path);
@@ -1998,6 +2058,8 @@ async function execute(input) {
       if (inputQueue.hasInterrupts) await promptWithInterrupts(inputQueue.shiftInterrupt());
       if (run.refresh) await finishCoordinatorChanges(run);
       if (run.cancelled) break;
+      // Revoke temporary image access before publishing the idle tool list.
+      clearOcrRequest();
       await state();
       await inputQueue.chain;
       if (!inputQueue.hasInterrupts) break;
@@ -2015,6 +2077,7 @@ async function execute(input) {
     pendingMemberModel = undefined;
     piCommands.clear();
     trackingTask = false;
+    clearOcrRequest();
     if (runtime && groupChatSessions.delete(runtime.session)) exposeNativeTools(runtime.session);
     if (run.imTurn) {
       run.imTurn = "";

@@ -4,14 +4,15 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createAuxiliaryVision,textOnlyPayload} from '../runtime/auxiliary-vision.mjs';
+import {createQuickOcr} from '../runtime/quick-ocr.mjs';
 
 const image={type:'image',data:Buffer.from('fixture image').toString('base64'),mimeType:'image/png'};
 const config=()=>({gateway:'http://127.0.0.1:8787/',token:'private-token',models:[{id:'text',input:['text']},{id:'native',input:['text','image']}],
   auxiliaryVision:{providerId:'vision-provider',model:'eyes',modelName:'vision-upstream-model',providerName:'Vision',label:'Vision / eyes',autoAnalyze:true,toolEnabled:true}});
 const reply=text=>new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: [DONE]\n\n');
-function fixture(entries = [], configureTarget) {
+function fixture(entries = [], quickOcr) {
   const value=config(),events=[],requests=[];
-  const host=createAuxiliaryVision({getConfig:()=>value,configureTarget,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
+  const host=createAuxiliaryVision({getConfig:()=>value,quickOcr,emit:event=>events.push(event),fetchImpl:async(url,options)=>{
     requests.push({url:String(url),...options,body:JSON.parse(options.body)});return reply('The screenshot says ERROR 123.');
   }});
   let context;
@@ -82,53 +83,97 @@ test('tool toggle is independent of automatic analysis and has a real schema',()
   f.value.auxiliaryVision.toolEnabled=false;
   f.host.toolExtension({registerTool:()=>assert.fail('disabled tool registered')});
 });
-test('Quick OCR asks before enabling a vision model and sending the latest attached image', async t => {
+test('Quick OCR reloads only for approved images without changing global vision settings', async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'umeko-ocr-vision-'));
   t.after(() => rmSync(cwd, {recursive:true, force:true}));
   const path = join(cwd, 'attachment.png');
   writeFileSync(path, Buffer.from(image.data, 'base64'));
   const branch = [{type:'message', message:{role:'user', content:`Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: ${path}\n- terminal: {"widget":"terminal","terminalId":"terminal-ID-9e044c7f3f58","name":"zsh","initialFolder":"app"}`}},
     {type:'message', message:{role:'user', content:'Please continue.'}}];
-  const configured = [], prompts = [];
-  const f = fixture(branch, async value => { configured.push(value); return {ok:true}; });
-  f.value.auxiliaryVision = {autoAnalyze:true, toolEnabled:false, ocrFallback:{canConfigure:true, targets:[
+  const prompts = [];
+  const order = [];
+  const quickOcr = createQuickOcr({getConfig:()=>f.value, emit:()=>{}, prepareCommand:async cmd=>cmd,
+    request:async()=>({ok:true,assets:[{state:'installed',paths:{engine:'native',models:'models'}}]}),
+    run:async()=>{order.push('local');return {stdout:'{"ok":true,"text":""}'};}});
+  const f = fixture(branch, quickOcr);
+  f.value.auxiliaryVision = {autoAnalyze:true, toolEnabled:false, ocrFallback:{allowed:true, engines:['quick-ocr'], targets:[
     {providerId:'a', model:'other', modelName:'other-upstream', providerName:'Other'},
     {providerId:'b', model:'native', modelName:'native-upstream', providerName:'Chosen'},
   ]}};
-  const ctx = {cwd, model:{id:'native'}, sessionManager:{getBranch:()=>branch}, ui:{confirm:async (title, detail) => {
+  const before = structuredClone(f.value.auxiliaryVision);
+  Object.freeze(f.value.auxiliaryVision);
+  const ctx = {cwd, model:{id:'native'}, sessionManager:{getBranch:()=>branch,getCwd:()=>cwd,getSessionId:()=>'fixture'}, ui:{confirm:async (title, detail) => {
+    order.push('confirm');
     prompts.push({title, detail});
     return prompts.length > 1;
   }}};
   let tool;
-  f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
-  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}), true);
+  const register = () => f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
+  register();
+  assert.equal(tool, undefined);
+  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}), false);
+  const prepare = () => quickOcr.prepare({text:'Read this.',ocrFiles:[path]},ctx,new AbortController().signal,
+    paths=>f.host.confirmOcrTarget(paths,ctx),async()=>{order.push('reload');register();});
   const run = paths => tool.execute('ocr', {paths, question:'Transcribe the exact text.'}, undefined, null, ctx);
-  await assert.rejects(run([join(cwd, 'unrelated.png')]), /latest image attachments/);
-  assert.equal(prompts.length, 0);
-  await assert.rejects(run([path]), /did not confirm/);
+  await prepare();
+  assert.deepEqual(order,['local','confirm']);
+  assert.equal(tool,undefined);
   assert.equal(f.requests.length, 0);
-  assert.equal(configured.length, 0);
+  assert.deepEqual(f.value.auxiliaryVision,before);
+  await prepare();
+  assert.deepEqual(order,['local','confirm','local','confirm','reload']);
+  assert.equal(f.host.toolAvailable(ctx.model, {ocrFallback:true}),true);
+  await assert.rejects(run([join(cwd, 'unrelated.png')]), /approved image/);
   const result = await run([path]);
   assert.match(prompts[1].detail, /Chosen \/ native-upstream/);
   assert.match(result.content[0].text, /ERROR 123/);
-  assert.deepEqual(configured, [{providerId:'b', model:'native', toolEnabled:true, autoAnalyze:false}]);
+  assert.match(prompts[1].detail,/Global settings stay unchanged/);
+  assert.equal(f.host.label(),'native-upstream');
+  assert.equal(f.host.provider(),'Chosen');
+  assert.equal(f.host.toolAvailable(ctx.model),false);
+  assert.deepEqual(f.value.auxiliaryVision,before);
   assert.equal(f.requests[0].body._umeko_provider, 'b');
   assert.equal(f.requests[0].body.messages[1].content.at(-1).image_url.url, 'data:image/png;base64,' + image.data);
-  await run([path]);
-  assert.equal(prompts.length, 3, 'A new request still asks when the model has been configured');
-  assert.equal(configured.length, 1);
+  writeFileSync(path, 'different image');
+  await assert.rejects(run([path]), /No OCR approval/);
+  await prepare();
+  assert.equal(prompts.length, 3, 'Each request needs fresh approval');
+  quickOcr.clear();
+  assert.equal(f.host.toolAvailable(ctx.model,{ocrFallback:true}),false);
+  await assert.rejects(run([path]), /not enabled/);
+  assert.deepEqual(f.value.auxiliaryVision,before);
+  assert.equal(order.filter(step=>step==='reload').length,2);
+  assert.equal(f.requests.length,1);
+});
+
+test('Quick OCR reads an existing model preference without inheriting its global switches',async()=>{
+  for (const enabled of [true,false]) {
+    const f=fixture();
+    const preferred={providerId:'vision-provider',model:'eyes',providerName:'Vision',modelName:'Preferred'};
+    f.value.auxiliaryVision=Object.freeze({...f.value.auxiliaryVision,toolEnabled:enabled,autoAnalyze:!enabled,
+      ocrFallback:{allowed:true,targets:[{providerId:'p',model:'native'},preferred]}});
+    const ctx={model:{id:'native'},ui:{confirm:async (_,detail)=>{
+      assert.match(detail,/Vision \/ Preferred/);
+      return true;
+    }}};
+    assert.equal(f.host.toolAvailable(ctx.model,{ocrFallback:true}),false);
+    assert.equal(await f.host.confirmOcrTarget(['receipt.png'],ctx),preferred);
+    assert.equal(f.value.auxiliaryVision.toolEnabled,enabled);
+    assert.equal(f.value.auxiliaryVision.autoAnalyze,!enabled);
+  }
 });
 
 test('Quick OCR leaves vision off without a candidate and keeps attachments out of normal model requests', async () => {
   const branch = [{type:'message', message:{role:'user', content:'Read this.\n\n附件（用户提供的路径；按需使用原生工具读取）：\n- image: example.png'}}];
   const f = fixture(branch);
-  f.value.auxiliaryVision = {autoAnalyze:true, ocrFallback:{targets:[], canConfigure:true}};
+  f.value.auxiliaryVision = {autoAnalyze:true, ocrFallback:{targets:[]}};
   let tool;
   f.host.toolExtension({registerTool:item=>{tool=item;}}, {ocrFallback:true});
-  await assert.rejects(tool.execute('ocr', {paths:['example.png'], question:'Read'}, undefined, null, {
+  assert.equal(tool,undefined);
+  await assert.rejects(f.host.confirmOcrTarget(['example.png'], {
     cwd:tmpdir(), model:{id:'text'}, sessionManager:{getBranch:()=>branch},
     ui:{confirm:()=>assert.fail('No candidate to approve')},
-  }), /Image understanding/);
+  }), /No vision model/);
   const messages = [{role:'user',content:[image]}];
   assert.equal(await f.context({messages},{model:{id:'text'}}), undefined);
   const session = {model:{id:'native'}, agent:{}};

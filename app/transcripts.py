@@ -108,7 +108,7 @@ def automatic_vision_view(entry):
         return None
     data = entry.get('data')
     tool = data.get('tool') if isinstance(data, dict) else None
-    if not isinstance(tool, dict) or data.get('version') != 1 or tool.get('name') != 'analyze_image' or not isinstance(tool.get('id'), str) or tool.get('state') not in ('done', 'error', 'interrupted'):
+    if not isinstance(tool, dict) or data.get('version') != 1 or tool.get('name') not in ('analyze_image', 'ocr_image') or not isinstance(tool.get('id'), str) or tool.get('state') not in ('done', 'error', 'interrupted'):
         return None
     target = data.get('target') if isinstance(data.get('target'), dict) else {}
     arguments = {**tool.get('arguments', {}), 'model':target.get('modelName') or target.get('model') or tool.get('arguments', {}).get('model'),

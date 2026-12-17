@@ -299,7 +299,15 @@ class Gateway:
             self._group_cooldown.clear()
             self._group_next = {False: 0, True: 0}
 
-    def group_events(self, messages, tools=None, max_tokens=None, parameters=None):
+    def _chat_sent(self, session, provider_id, alias):
+        notify = getattr(self, 'chat_sent', None)
+        if session and notify:
+            try:
+                notify(session, provider_id, alias)
+            except RuntimeError:
+                pass  # Closing the Qt application may invalidate the receiver.
+
+    def group_events(self, messages, tools=None, max_tokens=None, parameters=None, *, title=False):
         if not self.store.data.get("modelGroup", {}).get("enabled"):
             raise ValueError("模型组未启用")
         images = any(isinstance(message.get("content"), list)
@@ -308,6 +316,14 @@ class Gateway:
         candidates = [(member, p, model) for member, p, model in configured_members(
             self.store.data, internal_ready=getattr(self.adapter, "ready", True))
             if model and (not images or normalize_vision(model)["vision"])]
+        if title:
+            # Use only the group member that actually received the main request.
+            for _, provider, model in candidates:
+                if (provider['id'], model['alias']) == title:
+                    yield from self.events(model['alias'], messages, max_tokens=max_tokens,
+                                           provider_id=provider['id'], title=True)
+                    return
+            return
         if not candidates:
             raise ValueError("模型组没有可用的兼容模型")
         now = time.monotonic()
@@ -345,6 +361,7 @@ class Gateway:
                             preamble = event
                             continue
                         committed = True
+                        self._chat_sent(inputs.get('_umeko_image_session'), *key)
                         with self._group_lock:
                             self._group_cooldown.pop(key, None)
                         if preamble is not None:
@@ -428,8 +445,13 @@ class Gateway:
         calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
-    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
+    def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
         p, model = self.resolve(alias, provider_id)
+        if title:
+            # Title failures must never alter reasoning discovery or diagnostics.
+            from .conversation_titles import title_events
+            yield from title_events(self, p, alias, messages, max_tokens)
+            return
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
@@ -487,10 +509,15 @@ class Gateway:
         message = safe_text(str(error), self.diagnostics._secrets(provider, {"http": records}))
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
-    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None):
+    def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
             raise ValueError("当前模型未启用视觉，请在模型配置中勾选“视觉”或切换支持图片的模型")
+        session = (parameters or {}).get('_umeko_image_session')
+        notify = not group and session
+        def sent():
+            if notify:
+                self._chat_sent(session, p['id'], alias)
         tools = tools or []
         automatic = set((parameters or {}).get('_umeko_auto_parameters', ()))
         default_tokens = max_tokens is None
@@ -531,9 +558,11 @@ class Gateway:
         if p["api"] == "plugin":
             if self.plugins is None:
                 raise IntegrationRequired("请先导入供应商实现")
+            sent()
             yield from self.plugins.events(p["id"], model, chat_completion_messages(messages), tools, max_tokens, parameters)
             return
         if p["api"] == "internal":
+            sent()
             if callable(getattr(self.adapter, "events", None)):
                 yield from self.adapter.events(model, messages, tools, max_tokens, parameters)
                 return
@@ -593,6 +622,8 @@ class Gateway:
         headers, omitted = build(self.store.data.get('requestHeaders'), p)
         secrets = [p['key'], *headers.values()]
         idle_timeout = provider_stream_idle_timeout_seconds(p)
+        if title:
+            idle_timeout = min(first_packet_timeout, idle_timeout)
         if probe_override:
             header_timeout = min(90.0, idle_timeout)
         elif first_packet_timeout is not None:
@@ -601,18 +632,20 @@ class Gateway:
             header_timeout = idle_timeout
         connect_timeout = min(DEFAULT_CONNECT_TIMEOUT_SECONDS, header_timeout)
         request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        http_handler = SplitTimeoutHTTPHandler(connect_timeout=connect_timeout)
+        https = SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout)
+        if notify:
+            http_handler.request_sent = https.request_sent = sent
         opener = urllib.request.build_opener(
-            proxy_handler(p.get('proxy')),
-            SplitTimeoutHTTPHandler(connect_timeout=connect_timeout),
-            SplitTimeoutHTTPSHandler(context=tls_context(p.get('proxy')), connect_timeout=connect_timeout),
+            proxy_handler(p.get('proxy')), http_handler, https,
             NoRedirect(),
             OmitHeaders(omitted),
         )
-        http_retries = 0 if group or probe_override or continuation else provider_request_max_retries(p)
+        http_retries = 0 if title or group or probe_override or continuation else provider_request_max_retries(p)
         records = trace.get()
         try:
-            with compatible_open(opener, request, timeout=header_timeout, memory=self.compatibility,
-                                 scope=(p['id'], base, model), automatic=automatic,
+            with compatible_open(opener, request, timeout=header_timeout, memory=None if title else self.compatibility,
+                                 scope=(p['id'], base, model), automatic=() if title else automatic,
                                  records=records, http_retries=http_retries) as response:
                 try:
                     def checked_events():

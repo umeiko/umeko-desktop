@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="sheet" x1=".2" x2=".85" y2="1">
-      <stop stop-color="#50dab1"/><stop offset=".52" stop-color="#09af99"/><stop offset="1" stop-color="#087e92"/>
-    </linearGradient>
-  </defs>
-  <path d="M4 6a4 4 0 0 1 4-4h12l8 8v16a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z" fill="url(#sheet)"/>
-  <path d="M20 2v5a3 3 0 0 0 3 3h5Z" fill="#b6ffea"/>
-  <path d="M9 9h5M9 15h13M9 21h9" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>

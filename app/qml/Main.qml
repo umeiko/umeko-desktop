@@ -104,11 +104,20 @@ ApplicationWindow {
         active:false
         sourceComponent:Component { DesktopPetReminderWindow { pet:backend.desktopPlugins.pet } }
     }
+    Loader {
+        id:petSoulWindowLoader;objectName:"desktopPetSoulWindowLoader"
+        active:false
+        sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
+    }
     Connections {
         target:backend.desktopPlugins.pet
         function onRemindersRequested() {
             if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
             else petReminderWindowLoader.active=true
+        }
+        function onPersonaManagerRequested() {
+            if(petSoulWindowLoader.item)petSoulWindowLoader.item.present()
+            else petSoulWindowLoader.active=true
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
         function onAssistantSettingsRequested() {
@@ -547,8 +556,13 @@ ApplicationWindow {
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
             window.avatarChatKey = String(Math.random())
+            const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
             if ((!window.studyBuddyActive || !window.studySidebarExpanded) && backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss()
+            // Give the incoming conversation its final width before laying out its rows.
+            // Explicit panel toggles still animate.
+            if (hadWorkspace !== (webPane.opened && webPane.mode === "study"))
+                webPane.snapWidth()
         }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
         function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
@@ -915,7 +929,6 @@ ApplicationWindow {
                     Layout.preferredWidth: sidebarContent.headerActionSize
                     Layout.preferredHeight: sidebarContent.headerActionSize
                     quiet: true
-                    glyphColor: "transparent"
                     Accessible.name: hint
                 }
                 SidebarHeaderButton {
@@ -923,6 +936,7 @@ ApplicationWindow {
                     objectName: "workspaceGroupChatButton"
                     visible: !backend.cowork.active
                     glyph: "sidebar-group"
+                    glyphColor: window.groupPageOpen || interactionHovered ? Theme.accent : Theme.muted
                     hint: window.groupPageOpen ? I18n.t("返回会话")
                                                : backend.language === "en" ? "Group chat" : "群聊"
                     background: Rectangle {
@@ -941,6 +955,7 @@ ApplicationWindow {
                 SidebarHeaderButton {
                     objectName: "archivedViewButton"
                     glyph: "sidebar-archive"
+                    glyphColor: backend.showArchived || interactionHovered ? Theme.accent : Theme.muted
                     hint: backend.showArchived ? I18n.t("返回项目") : I18n.t("查看归档会话")
                     onClicked: backend.toggleArchived()
                 }
@@ -1142,10 +1157,10 @@ ApplicationWindow {
                             name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
                             sourceName: !visible ? "" : modelData.cowork ? CoworkTone.artwork(modelData.typeId)
                                         : sidebarItem.project ? "sidebar-folder" : ""
-                            color: sourceName ? "transparent" : modelData.cowork ? sidebarItem.tone.fg : Theme.muted
+                            color: modelData.cowork ? (sourceName ? "transparent" : sidebarItem.tone.fg) : Theme.muted
                             opacity: sidebarItem.coworkType && modelData.empty ? 0.45 : 1
                             x: 15; anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(Theme.icon(sourceName ? 18 : 16), 24); height: width
+                            width: Math.min(Theme.icon(sourceName && (modelData.cowork || !Theme.lineIcons) ? 18 : 16), 24); height: width
                         }
                         Rectangle {
                             // Custom features share one default icon, so their first
@@ -1652,7 +1667,7 @@ ApplicationWindow {
                 x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 17; width: parent.width - 24; height: Theme.control(44); quiet: true
                 onClicked: window.page === "settings" ? window.page = "chat" : window.settings(0)
                 contentItem: Item { Row { x: 14; spacing: 8; anchors.verticalCenter: parent.verticalCenter
-                    Glyph { name: "sidebar-settings"; color: "transparent"; width: Theme.icon(22); height: width; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph { name: "sidebar-settings"; color: settingsButton.interactionHovered || window.page === "settings" ? Theme.accent : Theme.muted; width: Theme.icon(Theme.lineIcons ? 17 : 22); height: width; anchors.verticalCenter: parent.verticalCenter }
                     Text { font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
                 } }
                 AppUpdateBadge { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }

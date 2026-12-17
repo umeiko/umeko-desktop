@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="mic" x2=".72" y2="1">
-      <stop stop-color="#be92ff"/><stop offset="1" stop-color="#8143df"/>
-    </linearGradient>
-    <linearGradient id="text" x2=".72" y2="1">
-      <stop stop-color="#b188ff"/><stop offset="1" stop-color="#7544df"/>
-    </linearGradient>
-  </defs>
-  <rect x="6" y="2" width="11" height="17.5" rx="5.5" fill="url(#mic)"/>
-  <path d="M3 14.5a8.5 8.5 0 0 0 17 0m-8.5 8.6v5.4m-4.5 0h9" stroke="#8455ec" fill="none" stroke-width="2.9" stroke-linecap="round"/>
-  <path d="M21.5 5.5H29m-7.5 5H29m-4.5 5H29" stroke="url(#text)" stroke-width="3" stroke-linecap="round" fill="none"/>
-  <path d="M10 7.5v3" stroke="#e9dbff" stroke-width="2.1" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="3" width="5" height="9" rx="2.5"/><path d="M3 10a5 5 0 0 0 10 0"/><path d="M8 15v4.5M5.5 19.5h5"/><path d="M16 8h5M16 12h5M16 16h3"/></svg>
