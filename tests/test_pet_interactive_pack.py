@@ -82,11 +82,19 @@ class InteractivePackTests(unittest.TestCase):
         self.assertTrue(atlas.frame('1/eyes/../0').isNull())
         atlas.replace({**pack,'directory':dst})
         self.assertTrue(atlas.frame('1/eyes/5/6').isNull())
-    def test_bad_version_atlas_and_audio_rejected(self):
-        self.spec['version']=1
+    def test_v1_ignores_extension_metadata_without_enabling_v2(self):
+        self.spec['version'] = 1
         self.manifest()
-        with self.assertRaises(ValueError):read_pack(self.data,check=True)
-        self.spec['version']=2
+        pack = read_pack(self.data, check=True)
+        self.assertEqual(pack['states'], {'idle': 'idle.png'})
+        self.assertFalse(pack.keys() & {'idleCues', 'dragAtlas', 'idleAtlas', 'requiresFeatures'})
+
+    def test_bad_version_atlas_and_audio_rejected(self):
+        self.spec['version'] = 3
+        self.manifest()
+        with self.assertRaises(ValueError):
+            read_pack(self.data, check=True)
+        self.spec['version'] = 2
         self.spec['idleAtlas']['tileWidth']=33
         self.manifest()
         with self.assertRaises(ValueError):read_pack(self.data,check=True)

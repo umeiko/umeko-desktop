@@ -393,12 +393,12 @@ class GlobalAgents(QObject):
         if not record.busy and record.file and record.model:
             self.b._command_pi('compact', record=record)
 
-    def stage_attachments(self, urls):
+    def stage_attachments(self, urls, *, encode_image=False):
         if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls) or len(urls) > 20:
             raise ValueError('一次最多添加 20 个附件')
         items = {}
         for url in urls:
-            item = self.b._file_attachment(url, encode_image=False, include_web=True)
+            item = self.b._file_attachment(url, encode_image=encode_image, include_web=True)
             if item:
                 items[item['path']] = {**item, 'url': url}
         return list(items.values())
@@ -420,6 +420,11 @@ class GlobalAgents(QObject):
             self.records.pop(identifier, None)
         previous = {key: row.get(key, fallback) for key, fallback in (
             ('sessionId', ''), ('sessionFile', ''), ('messages', []))}
+        active_persona = row.get('activeSoulPersona', '') if identifier == self.pet_assistant_id else ''
+        prev_persona_sessions = None
+        if active_persona and isinstance(row.get('personaSessions'), dict):
+            prev_persona_sessions = copy.deepcopy(row['personaSessions'])
+            row['personaSessions'][active_persona] = {'sessionId': '', 'sessionFile': '', 'messages': []}
         if row.get('weixinChannel'):
             previous['weixinClearedAt'] = row.get('weixinClearedAt', 0)
             row['weixinClearedAt'] = int(time.time() * 1000)
@@ -428,6 +433,8 @@ class GlobalAgents(QObject):
             self.save(strict=True)
         except OSError:
             row.update(previous)
+            if prev_persona_sessions is not None:
+                row['personaSessions'] = prev_persona_sessions
             if record:
                 self.records[identifier] = record
             raise
@@ -436,6 +443,8 @@ class GlobalAgents(QObject):
                 path.unlink(missing_ok=True)
             except OSError:
                 row.update(previous)
+                if prev_persona_sessions is not None:
+                    row['personaSessions'] = prev_persona_sessions
                 if record:
                     self.records[identifier] = record
                 self.save(strict=True)
@@ -479,6 +488,62 @@ class GlobalAgents(QObject):
         self.pet_assistant_id = identifier
         self.changed(); self.save()
         return identifier
+
+    def switch_pet_persona_session(self, from_persona, to_persona):
+        """Isolate each persona's Pi conversation history under the built-in pet assistant."""
+        identifier = self.pet_assistant_id
+        if not identifier or identifier not in self.agents:
+            return
+        src = str(from_persona or '').strip()
+        dst = str(to_persona or '').strip()
+        if not dst or src == dst:
+            return
+        row = self.agents[identifier]
+        sessions = row.get('personaSessions')
+        if not isinstance(sessions, dict):
+            sessions = {}
+            row['personaSessions'] = sessions
+        record = self.records.get(identifier)
+        if src:
+            cur_id = record.id if record else row.get('sessionId', '')
+            cur_file = record.file if record else row.get('sessionFile', '')
+            cur_messages = copy.deepcopy(record.messages) if record else copy.deepcopy(row.get('messages', []))
+            sessions[src] = {
+                'sessionId': str(cur_id or ''),
+                'sessionFile': str(cur_file or ''),
+                'messages': cur_messages if isinstance(cur_messages, list) else [],
+            }
+        if record:
+            self.halt(identifier)
+            self.records.pop(identifier, None)
+            self.b._pool.records.pop(record.key, None)
+        saved = sessions.get(dst)
+        if not isinstance(saved, dict):
+            saved = {}
+        restored_id = str(saved.get('sessionId') or '')
+        restored_file = str(saved.get('sessionFile') or '')
+        restored_messages = copy.deepcopy(saved.get('messages') or [])
+        if not isinstance(restored_messages, list):
+            restored_messages = []
+        if restored_file:
+            directory = (self.root / 'sessions' / identifier).resolve()
+            path = Path(restored_file)
+            if not path.is_file() or path.is_symlink() or path.resolve().parent != directory:
+                restored_id, restored_file, restored_messages = '', '', []
+        row['sessionId'] = restored_id
+        row['sessionFile'] = restored_file
+        row['messages'] = restored_messages
+        row['activeSoulPersona'] = dst
+        selected = self.selected_conversation == identifier
+        if selected:
+            self.select_conversation('')
+        view_key = 'global/' + identifier
+        self.presentation.views.discard(view_key)
+        self.presentation.viewports.pop(view_key, None)
+        if selected:
+            self.select_conversation(identifier)
+        self.changed()
+        self.save()
 
     def deliver_pet_briefing(self, briefs, additional=0):
         pet = self.m._pet
@@ -739,10 +804,21 @@ class GlobalAgents(QObject):
             if self.agents[identifier].get('quotaPaused'):
                 raise ValueError('模型额度不足，请切换模型后继续')
             urls = args.get('attachments', [])
-            attachments = self.stage_attachments(urls)
+            attachments = self.stage_attachments(urls, encode_image=True)
             text = self.text(args, 'text', 16000, required=not attachments)
-            text = attachment_prompt(text, attachments)
             record=self.record('agent:'+identifier)
+            images = [
+                {'type': 'image', 'data': item['data'], 'mimeType': item['mime']}
+                for item in attachments if item.get('kind') == 'image' and item.get('data')
+            ]
+            if images:
+                if record.provider == GROUP_PROVIDER:
+                    vision_enabled = 'image' in (self.b.gateway.model_group_descriptor() or {}).get('input', ())
+                else:
+                    vision_enabled = self.b.gateway.supports_vision(record.model, record.provider)
+                if not vision_enabled:
+                    images = []
+            text = attachment_prompt(text, attachments)
             pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
             if pet_helper and identifier == self.pet_assistant_id and pet_helper.soul_enabled:
                 pet_helper.on_user_message(text)
@@ -752,8 +828,11 @@ class GlobalAgents(QObject):
             if record.busy:
                 if not record.ready: raise ValueError('代理正在加载，请稍后发送')
                 mode = 'steer' if args.get('priority', True) else 'follow-up'
-                self.b._pool.write(record,{'type':mode,'text':text}); return {'status':'queued'}
-            self.start_direct_turn(record, text)
+                payload = {'type': mode, 'text': text}
+                if images:
+                    payload['images'] = images
+                self.b._pool.write(record, payload); return {'status':'queued'}
+            self.start_direct_turn(record, text, images=images)
             return {'status':'accepted'}
         if method=='stop':
             self.halt(identifier)
@@ -777,13 +856,15 @@ class GlobalAgents(QObject):
             # Transcript files remain recoverable on disk; deleted agents cannot be addressed.
             self.changed(); self.save(); return {'status':'deleted'}
         raise ValueError('未知全局智能体操作')
-    def start_direct_turn(self, record, text, *, im_turn='', im_images=None):
+    def start_direct_turn(self, record, text, *, im_turn='', im_images=None, images=None):
         user = {'role': 'user', 'text': text}
         if im_turn:
             user['timestamp'] = int(time.time() * 1000)
         record.messages.extend([user, {'role': 'assistant', 'text': ''}])
         record.optimistic_user = True
         args = {'imTurn': im_turn} if im_turn else {}
+        if images:
+            args['images'] = images
         if im_turn and self.im_channel.is_direct(record):
             args['directImPrompt'] = self.im_channel.system_prompt(record)
             if im_images:

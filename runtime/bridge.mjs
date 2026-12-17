@@ -320,6 +320,7 @@ const umekoControl = createUmekoControl({
     readOnly: !!config?.pluginSessionPolicy,
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
+  getPetSoulEnabled: () => Boolean(config?.petAssistantBinding && config?.petSoulEnabled),
   getReminderBinding: () => config?.reminderBinding || '',
   getBoundWidgetTools: () => config?.boundWidgetTools || [],
   remoteOperation(operation, args, signal, onUpdate) {
@@ -977,7 +978,7 @@ function exposeNativeTools(session) {
     session.setActiveToolsByName([...new Set([UMEKO_TOOL, SUPER_AGENT,
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
-      ...(config.petAssistantBinding ? [SEND_TO_USER, SOUL_NOTE] : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1289,7 +1290,7 @@ async function init(input) {
           }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
-              petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
+              petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
               getChannelTurn: activeChannelTurn,

@@ -369,6 +369,7 @@ class PiControllerMixin:
             payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
+                petSoulEnabled=bool(service.m._pet.assistant.soul_enabled and service.m._pet.assistant.owns(record)),
                 reminderBinding=service.m.reminders.binding_for(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:

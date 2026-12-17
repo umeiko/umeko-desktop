@@ -40,4 +40,3 @@ class PetAtlas:
         except (KeyError, ValueError):
             pass
         return QImage()
-

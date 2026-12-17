@@ -294,6 +294,161 @@ class PetSoulIntegrationTests(unittest.TestCase):
         finally:
             os.environ.pop('UMEKO_DISABLE_PET_SOUL', None)
 
+    def test_soul_note_sanitizes_malformed_deltas_and_unknown_emotions(self):
+        _, record = self.bind()
+        self.pet.configure({'soulEnabled': True})
+        out = self.helper.record_soul_note(record, {
+            'binding': self.helper.binding,
+            'emotion': 'UNKNOWN_MOOD_VALUE',
+            'mood_delta': 'not-a-number',
+            'energy_delta': True,
+            'bond_delta': 9999,
+            'inner_thought': '容错测试',
+        })
+        self.assertTrue(out['ok'])
+        state = out['state']
+        self.assertEqual(state['last_emotion'], 'warm')
+        # bond_delta clamped to <= 2
+        self.assertLessEqual(state['bond'], 40)
+
+        out2 = self.helper.record_soul_note(record, {
+            'binding': self.helper.binding,
+            'emotion': 'SHY',
+            'mood_delta': '-4.7',
+            'energy_delta': '-99',
+            'bond_delta': '-99',
+            'inner_thought': '小数与越界钳位',
+        })
+        self.assertTrue(out2['ok'])
+        self.assertEqual(out2['state']['last_emotion'], 'shy')
+
+    def test_personas_have_completely_isolated_memory_state_and_chat_spaces(self):
+        pet_id, record = self.bind()
+        self.pet.configure({'soulEnabled': True})
+
+        # 1. Accumulate memories, USER.md, disgust mood, diary, and Pi chat history under Yanami
+        self.pet.soulAction('update', {'user_md': '# USER.md\n- 称呼：小明'})
+        note = self.helper.record_soul_note(record, {
+            'binding': self.helper.binding,
+            'inner_thought': '八奈见生气了。',
+            'emotion': 'disgust',
+            'mood_delta': -20,
+            'bond_delta': -10,
+            'memory_note': '小明最喜欢草莓蛋糕。',
+        })
+        self.assertTrue(note['ok'])
+        record.messages.extend([
+            {'role': 'user', 'text': '八奈见，我叫小明'},
+            {'role': 'assistant', 'text': '记住了啦小明！'},
+        ])
+        self.helper._on_sleep_completed({
+            'ok': True,
+            'personaId': 'yanami',
+            'raw': json.dumps({
+                'updated_user_md': '# USER.md\n- 称呼：小明\n- 爱吃草莓蛋糕',
+                'new_memories': [],
+                'diary_title': '草莓蛋糕手账',
+                'diary_body': '今天记住了小明的喜好。',
+                'wake_bubble': '',
+            }, ensure_ascii=False),
+        })
+        yanami_snap = self.pet.soulAction('snapshot', {})['result']
+        self.assertTrue(any('草莓蛋糕' in m['text'] for m in yanami_snap['memories']))
+        self.assertGreaterEqual(yanami_snap['state']['disgust_turns'], 3)
+        self.assertTrue(any(d['title'] == '草莓蛋糕手账' for d in yanami_snap['diary']))
+
+        # 2. Switch to Komari -> completely fresh memory, USER.md, mood, diary, sleep, and Pi chat
+        self.pet.configure({'soulPersona': 'komari'})
+        komari_snap = self.pet.soulAction('snapshot', {})['result']
+        self.assertEqual(komari_snap['persona'], 'komari')
+        self.assertIn('小鞠知花', komari_snap['soul_md'])
+        self.assertEqual(komari_snap['memories'], [])
+        self.assertEqual(komari_snap['thoughts'], [])
+        self.assertEqual(komari_snap['diary'], [])
+        self.assertEqual(komari_snap['state']['disgust_turns'], 0)
+        self.assertNotIn('小明', komari_snap['user_md'])
+        self.assertEqual(komari_snap['sleep']['lastSleepDay'], '')
+        self.assertEqual(self.bus.agents[pet_id]['messages'], [])
+
+        # Record Komari-only memory & chat history
+        _, komari_rec = self.bind()
+        self.helper.record_soul_note(komari_rec, {
+            'binding': self.helper.binding,
+            'inner_thought': '温水让人安心。',
+            'emotion': 'shy',
+            'mood_delta': 2,
+            'memory_note': '对方递了一杯温水。',
+        })
+        komari_rec.messages.extend([
+            {'role': 'user', 'text': '小鞠喝杯温水吧'},
+            {'role': 'assistant', 'text': '谢、谢谢……'},
+        ])
+
+        # 3. Switch to Tiara -> clean slate (sees neither Yanami nor Komari)
+        self.pet.configure({'soulPersona': 'tiara'})
+        tiara_snap = self.pet.soulAction('snapshot', {})['result']
+        self.assertEqual(tiara_snap['persona'], 'tiara')
+        self.assertIn('马剃天爱星', tiara_snap['soul_md'])
+        self.assertEqual(tiara_snap['memories'], [])
+        self.assertEqual(self.bus.agents[pet_id]['messages'], [])
+
+        # 4. Async sleep completion belonging to Yanami arriving while on Tiara must NOT pollute Tiara
+        self.helper._on_sleep_completed({
+            'ok': True,
+            'personaId': 'yanami',
+            'raw': json.dumps({
+                'updated_user_md': '',
+                'new_memories': [{'text': '只属于八奈见的异步记忆', 'category': '偏好', 'valid_until': '长期'}],
+                'diary_title': '八奈见异步手账',
+                'diary_body': '写给八奈见自己看。',
+                'wake_bubble': '',
+            }, ensure_ascii=False),
+        })
+        tiara_after = self.pet.soulAction('snapshot', {})['result']
+        self.assertEqual(tiara_after['memories'], [])
+        self.assertEqual(tiara_after['diary'], [])
+
+        # 5. Switch back to Yanami -> all Yanami memories, mood, diary, async sleep, and chat restored
+        self.pet.configure({'soulPersona': 'yanami'})
+        yanami_back = self.pet.soulAction('snapshot', {})['result']
+        self.assertTrue(any('草莓蛋糕' in m['text'] for m in yanami_back['memories']))
+        self.assertTrue(any('只属于八奈见的异步记忆' in m['text'] for m in yanami_back['memories']))
+        self.assertFalse(any('温水' in m['text'] for m in yanami_back['memories']))
+        self.assertIn('小明', yanami_back['user_md'])
+        self.assertGreaterEqual(yanami_back['state']['disgust_turns'], 3)
+        self.assertEqual(len(self.bus.agents[pet_id]['messages']), 2)
+        self.assertIn('小明', self.bus.agents[pet_id]['messages'][0]['text'])
+
+        # 6. Switch back to Komari -> Komari's own memories & chat restored intact
+        self.pet.configure({'soulPersona': 'komari'})
+        komari_back = self.pet.soulAction('snapshot', {})['result']
+        self.assertTrue(any('温水' in m['text'] for m in komari_back['memories']))
+        self.assertFalse(any('草莓蛋糕' in m['text'] for m in komari_back['memories']))
+        self.assertEqual(len(self.bus.agents[pet_id]['messages']), 2)
+        self.assertIn('温水', self.bus.agents[pet_id]['messages'][0]['text'])
+
+    def test_legacy_flat_soul_dir_migrates_into_active_persona_space(self):
+        with tempfile.TemporaryDirectory(prefix='umeko_pet_legacy_mig_') as td:
+            host = Host(Path(td))
+            host.characterPacks = [{'id': host.characterStyle['id'], 'portrait': '', 'replyPortrait': ''}]
+            host.gateway = SimpleNamespace(models=lambda **_: [{'id': 'fixture-model', 'providerID': 'demo'}])
+            legacy_soul_dir = host.store.directory / 'desktop-plugins/state/desktop-pet/soul'
+            legacy_soul_dir.mkdir(parents=True, exist_ok=True)
+            with pet_soul.PetSoul(legacy_soul_dir) as legacy:
+                legacy.update_docs(
+                    user_md='# USER.md\n- 称呼：老用户阿明\n',
+                    add_memory={'text': '旧版升级保留下来的重要记忆', 'category': '习惯', 'valid_until': '长期'},
+                )
+            mgr = DesktopPlugins(host)
+            try:
+                snap = mgr.pet.soulAction('snapshot', {})['result']
+                self.assertIn('老用户阿明', snap['user_md'])
+                self.assertTrue(any('旧版升级保留下来的重要记忆' in m['text'] for m in snap['memories']))
+                self.assertTrue((legacy_soul_dir / 'personas' / 'yanami' / 'USER.md').is_file())
+                self.assertFalse((legacy_soul_dir / 'USER.md').exists())
+            finally:
+                mgr.close()
+
 
 if __name__ == '__main__':
     unittest.main()

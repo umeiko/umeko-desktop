@@ -345,3 +345,17 @@ class SleepStateStore:
     def record_error(self, error_text: str) -> None:
         self.data['lastError'] = str(error_text or '')[:300]
         self._save()
+
+    def reset(self) -> None:
+        self.data = {
+            'lastSleepDay': '',
+            'lastSleepAt': '',
+            'lastStatus': '',
+            'lastError': '',
+            'addedMemories': 0,
+            'userMdUpdated': False,
+        }
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass

@@ -115,8 +115,11 @@ def read_pack(folder, check=False):
     value = json.loads(manifest.read_text(encoding='utf-8-sig'))
     if not isinstance(value, dict) or value.get('format') != 'umeko-pet' or type(value.get('version')) is not int or value['version'] not in (1, 2):
         raise ValueError('需要 format 为 umeko-pet、version 为 1 或 2 的 pet.json')
-    if value['version'] == 1 and value.keys() & {'idleCues', 'dragAtlas', 'idleAtlas', 'requiresFeatures'}:
-        raise ValueError('交互桌宠资源需要 version 为 2 的 pet.json')
+    if value['version'] == 1:
+        # Old importers ignored unknown manifest metadata. Keep accepting those
+        # packs without ever interpreting their fields as v2 capabilities.
+        for key in ('idleCues', 'dragAtlas', 'idleAtlas', 'requiresFeatures'):
+            value.pop(key, None)
     if not isinstance(value.get('id'), str) or not re.fullmatch('[a-z][a-z0-9-]{0,47}', value['id']):
         raise ValueError('形象 id 需要 1–48 位小写字母、数字或短横线，以字母开头')
     if not isinstance(value.get('name'), str) or not value['name'].strip() or len(value['name']) > 48:
