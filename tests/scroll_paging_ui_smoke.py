@@ -25,10 +25,13 @@ def find(name):
  raise AssertionError(name)
 def invoke(method,value):
  assert QMetaObject.invokeMethod(view,method,Qt.DirectConnection,Q_ARG('QVariant',value))
-def visible_rows():
+def visible_items():
  top=view.property('contentY');bottom=top+view.height()
- return sorted((item.property('index'),item.property('bodyReady'),round(item.y()-top,1),round(item.height(),1))
-  for item in view.property('contentItem').childItems() if item.property('bodyReady') is not None and item.y()+item.height()>top+2 and item.y()<bottom-2)
+ return top,[item for item in view.property('contentItem').childItems()
+  if item.property('bodyReady') is not None and item.y()+item.height()>top+2 and item.y()<bottom-2]
+def visible_rows():
+ top,items=visible_items()
+ return sorted((item.property('index'),item.property('bodyReady'),round(item.y()-top,1),round(item.height(),1)) for item in items)
 def ready():
  rows=visible_rows();return bool(rows) and all(row[1] for row in rows) and not view.property('restoring')
 def state():
@@ -52,11 +55,20 @@ try:
    print('STALLED',json.dumps(state()),flush=True);raise
   # Do not move again: loading at the viewport edge must converge and stay ready.
   QTest.qWait(250)
-  ys=[]
+  # Offscreen groups can rebase contentY as their heights settle. Measure the
+  # reader's actual row positions after compensation, not the ListView origin.
+  positions={};anchors=None;ys=[]
   for _ in range(70):
-   QTest.qWait(10);time.sleep(.001);ys.append(view.property('contentY'))
+   QTest.qWait(10);time.sleep(.001)
    assert ready(),('Settled viewport reverted to loading',state())
-  assert max(ys)-min(ys)<2,('Stationary viewport kept jumping',max(ys)-min(ys),state())
+   top,items=visible_items();ys.append(top)
+   rows={item.property('index'):item.y()-top for item in items}
+   anchors=set(rows) if anchors is None else anchors.intersection(rows)
+   for index,y in rows.items():
+    positions.setdefault(index,[]).append(y)
+  movement={index:max(values)-min(values) for index,values in positions.items()}
+  assert anchors and max(movement.values(),default=0)<2,(
+   'Stationary viewport kept jumping',movement,'contentY delta',max(ys)-min(ys),state())
   print('SETTLED',target,json.dumps(state()),flush=True)
  assert not warnings,'\n'.join(warnings[:5])
  print('SCROLL_PAGING_UI_OK',flush=True)
