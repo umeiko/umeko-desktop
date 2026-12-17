@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -255,6 +257,73 @@ def patch_powershell_output_encoding(release: Path):
         pending.append((path, text))
     for path, text in pending:
         path.write_text(text, encoding="utf-8")
+
+
+def patch_powershell_script_transport(release: Path):
+    if os.name != 'nt':
+        return
+    tools = release / 'node_modules' / PACKAGE / 'dist/core/tools'
+    bash, powershell = tools / 'bash.js', tools / 'powershell.js'
+    if not bash.is_file() or not powershell.is_file():
+        return
+    pending = []
+    plans = [
+        (powershell, {
+            'import { win32 } from "node:path";':
+                'import { win32 } from "node:path";\n'
+                'import { preparePowerShellScript } from "../../../../../../powershell-script.mjs";',
+            'const shellConfig = getPowerShellConfig();':
+                'const shellConfig = { ...getPowerShellConfig(), prepareCommand: preparePowerShellScript };',
+        }),
+        (bash, {
+            '            const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {\n'
+            '                cwd,\n                detached: process.platform !== "win32",\n'
+            '                env: env ?? getShellEnv(),\n'
+            '                stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],':
+                '            const preparedCommand = shellConfig.prepareCommand?.(shellConfig.shell, shellConfig.args, command);\n'
+                '            const file = preparedCommand?.file ?? shellConfig.shell;\n'
+                '            const args = preparedCommand?.args ?? (commandFromStdin ? shellConfig.args : [...shellConfig.args, command]);\n'
+                '            let child;\n'
+                '            try {\n'
+                '                child = spawn(file, args, {\n'
+                '                    cwd,\n                    detached: process.platform !== "win32",\n'
+                '                    env: env ?? getShellEnv(),\n'
+                '                    stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],',
+            '                windowsHide: true,\n            });\n            if (commandFromStdin)':
+                '                    windowsHide: true,\n                });\n'
+                '            } catch (error) {\n'
+                '                preparedCommand?.cleanup?.();\n'
+                '                throw error;\n'
+                '            }\n'
+                '            if (commandFromStdin)',
+            '                if (signal)\n                    signal.removeEventListener("abort", onAbort);':
+                '                if (signal)\n                    signal.removeEventListener("abort", onAbort);\n'
+                '                preparedCommand?.cleanup?.();',
+        }),
+    ]
+    for path, replacements in plans:
+        original_text = path.read_text(encoding='utf-8')
+        text = original_text
+        for index, (original, replacement) in enumerate(replacements.items()):
+            marker = f'/* umeko-powershell-script-{index} '
+            boundary = f'/* umeko-powershell-script-{index} end */'
+            digest = hashlib.sha256(replacement.encode('utf-8')).hexdigest()
+            updated = f'{marker}{digest} */{replacement}{boundary}'
+            existing = re.compile(rf'{re.escape(marker)}[0-9a-f]{{64}} \*/.*?{re.escape(boundary)}', re.S)
+            text, count = existing.subn(lambda _: updated, text)
+            if count == 1:
+                continue
+            if count != 0:
+                raise RuntimeError('PowerShell 的本机脚本传递补丁出现多次')
+            # 兼容已安装旧版适配的源码，以及第一次加载的源码。
+            anchor = replacement if replacement in text else original
+            if text.count(anchor) != 1:
+                raise RuntimeError('PowerShell 的本机脚本传递接口已变更')
+            text = text.replace(anchor, updated, 1)
+        if text != original_text:
+            pending.append((path, text))
+    for path, text in pending:
+        path.write_text(text, encoding='utf-8')
 
 
 def patch_windows_shell_selection(release: Path):
@@ -564,6 +633,9 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_search_sandbox(release)
     patch_read_tool(release, bridge_source)
     patch_subagent_admission(release)
+    if os.name == 'nt':
+        copy_runtime_file(bridge_source.parent / 'powershell-script.mjs', release / 'powershell-script.mjs')
+        patch_powershell_script_transport(release)
     for name in ("async-compaction.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
