@@ -17,3 +17,7 @@ Lightweight Live2D-class 2.5D parametric rig for Anna Yanami rendered natively i
 ```powershell
 qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o <out>.qsb <src>
 ```
+
+## Packaging Custom 2.0 Live2D/2.5D Pet ZIPs
+
+Third-party and user-created 2.0 pets reuse the host's bundled `.qsb` shaders automatically (do **not** ship shaders or scripts inside the ZIP). Use the `create-umeko-pet` skill (`character_dev/skills/create-umeko-pet/scripts/pack_pet.py`) to build a `version: 2` `umeko-pet` ZIP containing `pet.json`, `live/rig.json`, `live/atlas.png`, and optional `live/hit.png` / `live/faces.png`.

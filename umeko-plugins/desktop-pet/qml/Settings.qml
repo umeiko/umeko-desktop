@@ -63,6 +63,12 @@ ColumnLayout {
         nameFilters:["Pet appearance (*.zip *.json *.webp *.gif *.png)"]
         onAccepted:root.call("importAppearance",{path:String(selectedFile)})
     }
+    FileDialog {
+        id:skillPicker;title:root.sdk.t("导出伴侣制作 Skill")
+        fileMode:FileDialog.SaveFile
+        nameFilters:["Skill ZIP (*.zip)"]
+        onAccepted:root.call("exportPetSkill",{path:String(selectedFile)})
+    }
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("显示桌面伴侣");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
@@ -295,12 +301,13 @@ ColumnLayout {
     Flow {
         Layout.fillWidth:true;spacing:8
         PetButton {objectName:"desktopPetImportAppearanceButton";text:root.sdk.t("导入形象…");enabled:root.sdk.active && !root.snapshot.state.importing;onClicked:picker.open()}
+        PetButton {objectName:"desktopPetExportSkillButton";text:root.sdk.t("导出制作 Skill");enabled:root.sdk.active;onClicked:{skillPicker.selectedFile=String(skillPicker.currentFolder)+"/create-umeko-pet.zip";skillPicker.open()}}
         PetButton {text:root.sdk.t("删除形象");enabled:root.sdk.active && !!root.packs[appearance.currentIndex] && !root.packs[appearance.currentIndex].builtin;onClicked:removeDialog.open()}
         PetButton {text:root.sdk.t("重置位置");enabled:root.sdk.active;onClicked:root.call("resetPosition",{})}
     }
     Label {visible:!!root.snapshot.state.importing;text:root.sdk.t("正在验证动画形象…");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;visible:!!text;text:root.error || root.snapshot.state.error || "";color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
-    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("支持透明 WebP、GIF、PNG，或包含多种动作的形象 ZIP。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("支持 1.0 透明 WebP/GIF/PNG（或动作 ZIP），以及 2.0 Live2D/2.5D 实时互动伴侣 ZIP。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("伴侣大小");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}

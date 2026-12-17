@@ -17,7 +17,7 @@ Widget 扩展 Umeko 的桌面界面和当前会话，例如文件管理器、版
 
 ### 官方桌面小宠物
 
-`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面小宠物”调整显示或导入形象。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持透明 WebP / GIF / PNG 或 `umeko-pet` ZIP，独立于聊天角色配置。
+`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面伴侣”调整显示、导入形象或导出伴侣制作 Skill。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作 1.0 帧动画 / 2.0 Live2D(2.5D) 动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持 1.0 透明 WebP / GIF / PNG（或 `version: 1` ZIP）与 2.0 Live2D/2.5D 皮套 ZIP（`version: 2`），独立于聊天角色配置。
 
 通过 `status` 查看说话开关、声线、音高和间隔，通过 `configure` 调整。全局任务完成提示音在 Umeko Desktop 设置中管理。[内置设置文档](settings.md#桌面小宠物说话)
 

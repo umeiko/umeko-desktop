@@ -10,6 +10,7 @@ runtime_files = (
     'cowork-tools.mjs',
     'pi-web-network.mjs',
     'cowork-local.mjs',
+    'quick-ocr.mjs',
     'study-pdf.mjs',
     'cowork-subagents.mjs',
     'skills.mjs',
