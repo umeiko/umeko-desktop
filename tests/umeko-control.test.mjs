@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createUmekoControl, umekoHelp, UMEKO_PROMPT } from '../runtime/releases/coding-1.5.2/umeko-control.mjs';
 
+test('Quick OCR cannot enable vision through a model tool call or batch', async () => {
+  let desktop;
+  const control = createUmekoControl({isQuickOcr:()=>true, emit:()=>assert.fail('Attempted to change settings')});
+  control.extension({registerTool:value=>{desktop=value;},registerCommand(){}});
+  const change = {operation:'vision.configure',arguments:{config:{toolEnabled:true}}};
+  for (const operation of [change,{operation:'batch',arguments:{operations:[change]}}]) {
+    const result = await desktop.execute('fixture',operation);
+    assert.equal(result.isError,true);
+  }
+});
+
 test('system.get always asks the local desktop', async () => {
   let desktop;
   const control = createUmekoControl({

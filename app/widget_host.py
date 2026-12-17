@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
+from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
 from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
 from collections import OrderedDict
 
@@ -44,6 +45,7 @@ OPERATIONS = {
        for name in TASK_FIELDS},
     **{name: ('sessions.manage', None) for name in (*SESSION_OPERATIONS, *IM_OPERATIONS)},
     'widgetTools.bind': ('sessions.manage', None),
+    **{name: ('workflows.run', None) for name in WORKFLOW_OPERATIONS},
     'scheduledTasks.profiles': ('sessions.manage', None),
     'scheduledTasks.openSession': ('sessions.manage', None),
     **{name: ('sessions.manage', None) for name in ('scheduledTasks.targets', 'scheduledTasks.trigger', 'scheduledTasks.status', 'scheduledTasks.openTarget')},
@@ -144,6 +146,7 @@ class WidgetHost(QObject):
         self._skills = None
         self._market = None
         self._sessions = None
+        self._workflows = None
         self._system_prompt = None
         self.activity_timer = QTimer(self)
         self.activity_timer.setSingleShot(True)
@@ -286,7 +289,7 @@ class WidgetHost(QObject):
             if request['page'] or not self.m.application(identifier):
                 raise ValueError('Tool bindings require an application Widget worker')
             return identifier
-        if request['operation'] in SESSION_OPERATIONS:
+        if request['operation'] in SESSION_OPERATIONS or request['operation'] in WORKFLOW_OPERATIONS:
             if not self.m.application(identifier):
                 raise ValueError('Session service requires an application lifecycle Widget')
             return identifier
@@ -426,6 +429,10 @@ class WidgetHost(QObject):
             if operation == 'widgetTools.bind':
                 result = self.m.widget_tools.bind(identifier, args)
                 self._reply(request, {'ok': True, 'result': result})
+                return
+            if operation in WORKFLOW_OPERATIONS:
+                if self._workflows is None: self._workflows = WorkflowChats(self)
+                self._workflows.request(request)
                 return
             if operation in SESSION_OPERATIONS:
                 if self._sessions is None: self._sessions = PluginSessions(self)

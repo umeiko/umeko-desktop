@@ -17,7 +17,7 @@ Widget 扩展 Umeko 的桌面界面和当前会话，例如文件管理器、版
 
 ### 官方桌面小宠物
 
-`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面小宠物”调整显示或导入形象。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持透明 WebP / GIF / PNG 或 `umeko-pet` ZIP，独立于聊天角色配置。
+`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面伴侣”调整显示、导入形象或导出伴侣制作 Skill。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作 1.0 帧动画 / 2.0 Live2D(2.5D) 动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持 1.0 透明 WebP / GIF / PNG（或 `version: 1` ZIP）与 2.0 Live2D/2.5D 皮套 ZIP（`version: 2`），独立于聊天角色配置。
 
 通过 `status` 查看说话开关、声线、音高和间隔，通过 `configure` 调整。全局任务完成提示音在 Umeko Desktop 设置中管理。[内置设置文档](settings.md#桌面小宠物说话)
 
@@ -88,6 +88,8 @@ Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例
 会话级 Widget 调用绑定当前显示的主会话。应用级插件也接受后台运行的其他聊天发起的调用，每次调用的参数、工作区、结果和更新都绑定发起它的聊天，只有该聊天能查询其结果。已激活的 Widget 会在调用时按需启动；`widgets.open` 用于有页面的插件。
 
 用户附加 `terminal-ID-...` 终端引用时，Widget 包 ID 是 `terminal`。先读取 `widgets.docs`（`id: "terminal"`），再用 `widgets.call` 的 `read`、`run`、`write`、`interrupt` 操作这个已有终端。可访问的是用户附加到本聊天的终端；命令及输出显示在同一终端中。`run` 返回提交状态；命令的输出和结束用 `read` 查看。
+
+应用级 Widget 的工具可声明 `scope: "global"`。服务启用后向普通聊天和全局智能体开放，包括桌面助手及群聊回合，无需逐个绑定。请注意群聊参与者也可能通过智能体访问这一工具。Pi、协同角色和沙箱的限制仍然生效。
 
 ## Widget 如何向 Agent 提供信息
 
@@ -257,3 +259,9 @@ finally:
 通信使用宿主生成的请求 ID、插件声明的参数 schema 和当前会话绑定。完整接口说明应放在包内的 Agent 文档中，供模型按需读取。
 
 `sdk.queuedMessagesComponent` 复用主聊天的 `QueuedMessages` 组件。Loader 加载后设置 `controller`（`queuedMessages` 数组与 `steerQueued(id)`、`removeQueued(id)`、`editQueued(id)`、`copy(text)` 方法），可设置 `objectPrefix`、`primaryActionText`、`editEnabled`、`showSourceNames` 和 `heightLimit`。组件通过 `implicitHeight` 提供队列高度；禁用编辑时点击行触发 `inspected(message)`，供 Widget 展示只读完整消息。默认行为与主聊天一致。
+
+## 普通工作流会话
+
+应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
+
+宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。

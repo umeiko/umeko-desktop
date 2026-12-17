@@ -6,7 +6,7 @@
 const terminalCommand = text => text.startsWith("!");
 const literalSlash = text => text.startsWith("/");
 
-export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
+export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
   function sync(steering,followUp) {
     const previous=[...items];
@@ -14,21 +14,25 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
       const index=previous.findIndex(item=>item.nativeText===text && item.mode===mode);
       const item=index>=0 ? previous.splice(index,1)[0] : adding || {id:crypto.randomUUID(),text,images:[]};
       return {...item,nativeText:text,mode};
-    })).concat(deferred.map(item=>({...item,mode:"followUp"})));
-    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold})=>({id,text,mode,...(hold ? {hold} : {})})));
+    })).concat(deferred.map(item=>({...item,mode:item.mode || "followUp",deferred:true})));
+    onQueue(steering,[...followUp,...deferred.map(item=>item.text)],items.map(({id,text,mode,hold,deferred})=>({id,text,mode,...(hold ? {hold} : {}),...(deferred ? {deferred} : {})})));
   }
   function publish() {
     const session=getSession();
     sync(session.getSteeringMessages(),session.getFollowUpMessages());
   }
-  async function enqueue(item,mode="followUp") {
+  // Steering and follow-up share the deferral rules: a different model, a
+  // command, or an earlier deferred item waits for the next prompt boundary
+  // so the request snapshot and FIFO order hold.
+  async function enqueue(queued,mode=queued.mode || "followUp") {
+    const {deferred:_shown,...item}=queued;
     const nextModel=interrupts.at(-1)?.model || getSession().model?.id;
-    if (mode === "followUp" && (deferred.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel))) {
-      deferred.push({...item,id:item.id || crypto.randomUUID()});
+    if (deferred.length || preparingPrompt() || item.ocrFiles?.length || item.terminalCommand || item.literalSlash || (item.model && item.model !== nextModel)) {
+      deferred.push({...item,id:item.id || crypto.randomUUID(),mode});
       publish();
       return;
     }
-    adding={...item,id:item.id || crypto.randomUUID()};
+    adding={...item,id:item.id || crypto.randomUUID(),mode};
     try { await getSession()[mode==="steering" ? "steer" : "followUp"](item.text,item.images || []); }
     finally { adding=undefined; }
   }
@@ -82,7 +86,7 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         else if (remaining.length) onReturned(remaining);
       } else if (["steer","promote-queue","steer-queued"].includes(input.type)) {
         if (!isRunning()) throw new Error("当前任务已结束，请重新发送这条消息");
-        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort}
+        const selected=input.type==="steer" ? {id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort}
           : input.type==="promote-queue" ? items[0] : items.find(item=>item.id===input.id);
         if (!selected) throw new Error("这条消息已经开始处理");
         const remaining=take().filter(item=>item!==selected);
@@ -98,8 +102,8 @@ export function createInputQueue({getSession,isRunning,onQueue=()=>{},onEdited=(
         if (input.type==="edit-queue") onEdited(selected);
         for (const item of pending) if (item!==selected) await enqueue(item);
       } else if (["follow-up","native-steer","terminal-follow-up"].includes(input.type)) {
-        if (!isRunning() || session.isIdle) throw new Error("当前任务已结束，请重新发送这条消息");
-        await enqueue({id:input.messageId,text:input.text,images:input.images || [],model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
+        if (!isRunning() || (session.isIdle && !preparingPrompt())) throw new Error("当前任务已结束，请重新发送这条消息");
+        await enqueue({id:input.messageId,text:input.text,images:input.images || [],ocrFiles:input.ocrFiles,model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");
     });
     chain=work.catch(()=>{});
