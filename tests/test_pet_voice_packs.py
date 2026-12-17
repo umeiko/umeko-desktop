@@ -80,6 +80,45 @@ class VoiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_pack(archive, self.path / 'large')
 
+    def test_undeclared_data_and_corrupt_voice(self):
+        for extra in ('README.md', 'LICENSE.txt', '.DS_Store'):
+            dest = self.path / (extra + '-dest')
+            import_pack(self.archive(extra=extra), dest)
+            self.assertFalse((dest / 'voice-test' / extra).exists())
+        for i in range(257):
+            (self.folder / str(i)).touch()
+        import_pack(self.meta, self.pet.pack_directory)
+        (self.pet.pack_directory / 'voice-test/voice/manifest.json').write_text('invalid')
+        self.pet.load_packs()
+        self.assertIn('voice-test', self.pet._packs)
+        self.assertNotIn('voice-test', self.pet.list_pet_voice_packs())
+        self.items[0]['file'] = 'invalid.ogg'
+        (self.manifest.parent / 'invalid.ogg').write_bytes(b'OggSOpusHead')
+        self.write()
+        with self.assertRaises(ValueError):
+            import_pack(self.meta, self.path / 'invalid')
+
+    def test_event_caption_and_disabled_audio(self):
+        self.items[0]['category'] = 'poke_mild'
+        self.data['dialogue'] = {'tap': ['different']}
+        self.write()
+        import_pack(self.meta, self.pet.pack_directory)
+        pet = self.pet
+        pet.load_packs()
+        pet.start()
+        captions = []
+        pet.reaction.connect(captions.append)
+        with patch.object(pet._voice, 'play_clip') as play:
+            pet.configure({'appearance': 'voice-test'})
+            pet.interact('tap')
+            self.assertEqual(captions[-1], play.call_args.args[0]['cn'])
+            self.assertEqual(captions[-1], '中文0')
+            pet._activity['state'] = 'done'
+            pet.changed.emit()
+            self.assertEqual(captions[-1], '中文2')
+        with patch('app.pet_voice._library', return_value=None):
+            self.assertEqual(pet.speakReply('中文2', [1, 2, 3]), [])
+
     def test_v2(self):
         from PIL import Image
         Image.new('RGBA', (512, 512), 'red').save(self.folder / 'atlas.png')
@@ -205,7 +244,7 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(self.pet.speechAmplitude(), 0)
 
     def test_gui_selects_only_own_import_once(self):
-        subprocess.run([sys.executable, '-c', GUI], cwd=Path(__file__).resolve().parents[1],
+        subprocess.run([sys.executable, '-c', GUI, str(self.meta)], cwd=Path(__file__).resolve().parents[1],
                        env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), check=True, timeout=30)
 
 
@@ -215,7 +254,22 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 app = QGuiApplication([])
+import sys
+from unittest.mock import Mock
+from tests.test_desktop_pet import PetTests
+from PySide6.QtCore import QEventLoop, QTimer
+PetTests.setUpClass()
+case = PetTests()
+case.setUp()
+pet = case.pet
+pet.configure({"soulEnabled": False})
+voice = pet._voice
+voice._sink = Mock()
+voice._format = (48000, 1, (0, 2))
+captions = []
+pet.reaction.connect(captions.append)
 engine = QQmlEngine()
+engine.rootContext().setContextProperty('manager', case.manager)
 component = QQmlComponent(engine)
 component.setData(b'''
 import QtQuick
@@ -224,21 +278,29 @@ Settings {
         property bool active: true
         property real scale: 1
         property var colors: ({})
-        property var calls: []
         signal response(string id, var value)
         function t(s) {return s}
-        function call(method,args) {calls.push([method,args]);return String(calls.length)}
+        function call(method,args) {return manager.settingsCall("desktop-pet",method,JSON.stringify(args))}
     }
-    function simulate(){
-        sdk.response(call("importAppearance",{}),{ok:true,result:{importId:"mine"}})
-        for(const token of ["other","mine","mine"]){
-            sdk.response(call("status",{}),{ok:true,result:{config:{},state:{lastImportId:token,lastImportedId:token+"-id"}}})
-        }
-        return sdk.calls.filter(c=>c[0]==="selectAppearance").map(c=>c[1].id).join(",")
+    Connections {
+        target: manager
+        function onResponse(id, value) {sdk.response(id,value)}
     }
+    function runImport(path){return call("importAppearance",{path:path})}
 }
 ''', QUrl.fromLocalFile(str(Path('umeko-plugins/desktop-pet/qml/Test.qml').resolve())))
 root = component.create()
 assert root is not None, component.errorString()
-assert root.simulate() == 'mine-id'
+try:
+    assert root.runImport(sys.argv[1])
+    loop = QEventLoop()
+    voice.started.connect(loop.quit)
+    QTimer.singleShot(10000, loop.quit)
+    loop.exec()
+    assert voice._buffer is not None, (root.property('error'),pet.config['appearance'])
+    assert pet.config['appearance'] == 'voice-test'
+    assert captions[-1] == voice._text and captions[-1] in ('中文0','中文1')
+    voice._sink.start.assert_called_once()
+finally:
+    case.doCleanups()
 """

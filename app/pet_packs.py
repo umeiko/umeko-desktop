@@ -218,7 +218,7 @@ def _generate_live_hit_mask(folder: Path, rig: dict, atlas_rel: str, hit_rel: st
     mask.save(out_path, optimize=True)
 
 
-def read_pack(folder, check=False):
+def read_pack(folder, check=False, *, include_voice=True):
     folder = Path(folder).resolve()
     manifest = folder / 'pet.json'
     if manifest.stat().st_size > 65536:
@@ -262,7 +262,9 @@ def read_pack(folder, check=False):
             raise ValueError('rareIdle 需要包内 image 和最多 120 字的 line')
 
     info = {}
-    total = 0
+    total = manifest.stat().st_size
+    if include_voice:
+        total += sum((folder / name).stat().st_size for name in voice_files(folder, value))
     pixels = 0
     for name in image_files({**value, 'states': states}):
         path = _safe_pack_path(folder, name)
@@ -352,31 +354,31 @@ def import_pack(source, destination):
                 voiced = isinstance(meta, dict) and 'voice' in meta
                 if len(entries) > 96 and not voiced:
                     raise ValueError('普通形象最多包含 96 个文件')
+                extracted = 0
                 for entry, name in names:
                     if entry.is_dir():
                         continue
                     if not name.startswith(prefix):
                         raise ValueError('形象 ZIP 包含目录外文件：' + name)
-                    if voiced and Path(name).suffix.lower() not in ('.json', '.webp', '.png', '.gif', '.ogg', '.wav'):
+                    if voiced and Path(name).suffix.lower() not in (
+                            '.json', '.webp', '.png', '.gif', '.ogg', '.wav', '.md', '.txt'
+                    ) and Path(name).name != '.DS_Store':
                         raise ValueError('语音形象包只能包含数据文件')
                     target = stage / relative(name[len(prefix):])
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(entry) as src, target.open('xb') as out:
-                        shutil.copyfileobj(src, out, 65536)
+                        while chunk := src.read(65536):
+                            extracted += len(chunk)
+                            if extracted > MAX_BYTES:
+                                raise ValueError('形象解压后不能超过 128 MiB')
+                            out.write(chunk)
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
-            if 'voice' in value:
-                count = total = 0
-                for path in source.parent.rglob('*'):
-                    if path.is_symlink():
-                        raise ValueError('形象不能使用链接')
-                    if path.is_file():
-                        count += 1
-                        total += path.stat().st_size
-                        if count > 256 or total > MAX_BYTES:
-                            raise ValueError('语音形象最多包含 256 个文件、128 MiB')
+            names = set(image_files(value)) | set(live_files(value)) | voice_files(source.parent, value)
+            if len(names) + 1 > (256 if 'voice' in value else 96):
+                raise ValueError('形象文件过多')
             (stage / 'pet.json').write_bytes(source.read_bytes())
-            for name in dict.fromkeys([*image_files(value), *live_files(value), *voice_files(source.parent, value)]):
+            for name in names:
                 target = stage / relative(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(_safe_pack_path(source.parent, name), target)
@@ -405,7 +407,11 @@ def import_pack(source, destination):
 
         # Retain ONLY declared data files, never shaders/Python/QML/HTML/JS from the ZIP.
         keep = {'pet.json', *(relative(n) for n in image_files(value)), *(relative(n) for n in live_files(value))}
-        keep.update(voice_files(stage, value))
+        if 'voice' in value:
+            from .pet_voice_pack import VoicePack
+            voice = VoicePack(stage, value['voice'])
+            keep.update(voice.files)
+            voice.verify_opus()
         if any(Path(n).suffix.lower() not in ('.json', '.webp', '.png', '.gif', '.ogg', '.wav') for n in keep):
             raise ValueError('不支持的形象资源')
         for path in list(stage.rglob('*')):

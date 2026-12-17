@@ -507,6 +507,19 @@ try:
         assert play.call_count==1,'Unmuting replayed a caption already on screen'
         pet.assistantSpeech.emit('你好呀')
         assert play.call_count==2,'Next reply did not play after unmuting'
+    # Exercise the real asynchronous failure path with no physical output.
+    from unittest.mock import Mock
+    item = dict(cn='短句', duration_sec=5.56, envelope=[{'open': .5}], path=ROOT / 'missing-clip.ogg')
+    with patch.object(pet, 'active_voice_pack', return_value=Mock(select=Mock(return_value=item))), \
+            patch.object(pet._voice, '_sink', Mock()), patch.object(pet._voice, '_format', (48000, 1, (0, 2))), \
+            patch('app.pet_voice.decoder_available', return_value=True):
+        pet.assistantSpeech.emit('继续显示')
+        wait(lambda:window.property('revealedCaption')=='继续显示', 'Decode failure froze caption')
+        wait(lambda:not window.property('caption'), 'Failed clip left bubble open')
+        pet.reaction.emit('短句')
+        pet.speechClipStarted.emit('短句', 5560)
+        assert speech_timer.property('interval') >= 5560
+        pet.reaction.emit('')
     # Identical rows fit the full text area but not the shortened first line.
     # Expect the first to wrap, and the row after the explicit newline to fit.
     speech_text = window.findChild(QObject, 'desktopPetSpeechText')

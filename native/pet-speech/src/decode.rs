@@ -17,6 +17,7 @@ fn opus(data: &[u8]) -> Option<Vec<f32>> {
     let mut decoder = opus_decoder::OpusDecoder::new(48000, channels).ok()?;
     let mut frame = vec![0.; 5760 * channels];
     let mut samples = Vec::new();
+    let mut origin = None;
     while let Some(packet) = reader.read_packet().ok()? {
         if packet.stream_serial() != head.stream_serial() || packet.data.is_empty() {
             return None;
@@ -27,8 +28,17 @@ fn opus(data: &[u8]) -> Option<Vec<f32>> {
                 .chunks_exact(channels)
                 .map(|c| (gain * c.iter().sum::<f32>() / channels as f32).clamp(-1., 1.)),
         );
+        // RFC 7845 section 4.5: the first completed audio page can start
+        // above zero. A single EOS page may also trim the final packet.
+        if packet.last_in_page() && origin.is_none() {
+            let gp = packet.absgp_page();
+            if !packet.last_in_stream() && gp < samples.len() as u64 {
+                return None;
+            }
+            origin = Some(gp.saturating_sub(samples.len() as u64));
+        }
         if packet.last_in_stream() {
-            let end = usize::try_from(packet.absgp_page()).ok()?;
+            let end = usize::try_from(packet.absgp_page().checked_sub(origin?)?).ok()?;
             samples.truncate(end);
             return (skip < end && end <= skip + 48000 * 120 && end == samples.len())
                 .then(|| samples.split_off(skip));
@@ -58,7 +68,7 @@ fn decode(data: &[u8], rate: usize) -> Option<Vec<f32>> {
         for (i, v) in wav.samples::<i32>().enumerate() {
             sum += v.ok()? as f32;
             if (i + 1) % spec.channels as usize == 0 {
-                samples.push(sum / scale);
+                samples.push((sum / scale).clamp(-1., 1.));
                 sum = 0.;
             }
         }
@@ -70,12 +80,15 @@ fn decode(data: &[u8], rate: usize) -> Option<Vec<f32>> {
     if source == rate {
         return Some(samples);
     }
+    let (source, rate) = (source as u64, rate as u64);
+    let count = (samples.len() as u64 * rate / source).max(1);
     Some(
-        (0..samples.len() * rate / source)
+        (0..count)
             .map(|i| {
                 let x = i * source;
-                let a = samples[x / rate];
-                let b = samples.get(x / rate + 1).copied().unwrap_or(a);
+                let index = (x / rate) as usize;
+                let a = samples[index];
+                let b = samples.get(index + 1).copied().unwrap_or(a);
                 a + (b - a) * (x % rate) as f32 / rate as f32
             })
             .collect(),
@@ -151,6 +164,20 @@ fn decode_opus_with_pre_skip_and_end_trim() {
         .write_packet(vec![0xf8, 0xff, 0xfe], 1, EndStream, 912)
         .unwrap();
     let bytes = writer.into_inner();
+    let mut shifted = PacketWriter::new(Vec::new());
+    let mut reader = ogg::PacketReader::new(Cursor::new(&bytes));
+    while let Some(packet) = reader.read_packet().unwrap() {
+        let end = packet.last_in_stream();
+        shifted
+            .write_packet(
+                packet.data,
+                1,
+                if end { EndStream } else { EndPage },
+                if end { 48960 } else { 0 },
+            )
+            .unwrap();
+    }
+    assert_eq!(decode(&shifted.into_inner(), 48000).unwrap().len(), 648);
     assert_eq!(decode(&bytes, 48000).unwrap().len(), 600);
     assert_eq!(decode(&bytes, 16000).unwrap().len(), 200);
     assert!(decode(&bytes[..20], 48000).is_none());

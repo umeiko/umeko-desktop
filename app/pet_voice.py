@@ -1,5 +1,6 @@
 """Load the bundled Bibibobo synthesizer and play one PCM buffer per reply."""
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import math
 import os
@@ -103,6 +104,11 @@ def _library():
             ctypes.POINTER(_SpeechView),
         ]
         library.umeko_pet_speech_render.restype = ctypes.c_bool
+        decode = getattr(library, 'umeko_pet_speech_decode_audio', None)
+        if decode is not None:
+            decode.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+                               ctypes.c_uint32, ctypes.POINTER(_SpeechView)]
+            decode.restype = ctypes.c_bool
         library.umeko_pet_speech_free.argtypes = [ctypes.c_void_p]
         library.umeko_pet_speech_free.restype = None
     except AttributeError as exc:
@@ -220,28 +226,41 @@ def _build_envelope(audio: bytes, rate: int, channels: int, encoding: int, sampl
     return [min(1.0, (v * inv) ** 0.65) for v in raw]
 
 
+def decoder_available():
+    return hasattr(_library(), 'umeko_pet_speech_decode_audio')
+
+
 def decode_audio(data, rate=48000, channels=1, encoding=0):
     library = _library()
-    if library is None or not hasattr(library, 'umeko_pet_speech_decode_audio'):
+    decode = getattr(library, 'umeko_pet_speech_decode_audio', None)
+    if decode is None:
         return b''
-    decode = library.umeko_pet_speech_decode_audio
-    decode.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
-                       ctypes.c_uint32, ctypes.POINTER(_SpeechView)]
-    decode.restype = ctypes.c_bool
     view = _SpeechView()
-    if not decode(data, len(data), rate, channels, encoding, ctypes.byref(view)):
-        return b''
     try:
+        if not decode(data, len(data), rate, channels, encoding, ctypes.byref(view)):
+            return b''
+        if not view.audio or not view.audio_len:
+            return b''
         return ctypes.string_at(view.audio, view.audio_len)
+    except Exception as exc:
+        _trip_runtime_fallback(f'decode: {type(exc).__name__}: {exc}', f'bytes={len(data)}')
+        return b''
     finally:
-        library.umeko_pet_speech_free(view.handle)
+        if view.handle:
+            try:
+                library.umeko_pet_speech_free(view.handle)
+            except Exception as exc:
+                _trip_runtime_fallback(f'free: {type(exc).__name__}: {exc}')
 
 
 class PetVoice(QObject):
+    aborted = Signal()
+    started = Signal(str, int)
     decoded = Signal(int, object)
 
     def __init__(self, parent):
         super().__init__(parent)
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-voice-decode')
         self._generation = 0
         self._pending = None
         self.decoded.connect(self._start_clip)
@@ -276,6 +295,8 @@ class PetVoice(QObject):
 
     def play_clip(self, item, text, boundaries):
         self.stop()
+        if not decoder_available():
+            return []
         if self._sink is None:
             self._open()
         if self._sink is None:
@@ -288,16 +309,18 @@ class PetVoice(QObject):
         self._envelope_hop_ms = 1000 / 60
 
         def load():
+            if generation != self._generation:
+                return
             try:
                 audio = decode_audio(item['path'].read_bytes(), rate, channels, encoding)
-            except OSError:
+            except Exception:
                 audio = b''
             try:
                 self.decoded.emit(generation, audio)
             except RuntimeError:
                 pass  # Pet closed while decoding.
 
-        self._pending = self.parent()._executor.submit(load)
+        self._pending = self._executor.submit(load)
         return [round(i * duration / len(boundaries)) for i in range(len(boundaries))]
 
     def _start_clip(self, generation, audio):
@@ -312,6 +335,11 @@ class PetVoice(QObject):
         self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self._sink.start(self._buffer)
         self._clock.start()
+        self.started.emit(self._text, self._reading_ms)
+
+    def close(self):
+        self.stop()
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     def play(self, text, boundaries, voice, pitch, interval_ms):
         self.stop()
@@ -356,6 +384,8 @@ class PetVoice(QObject):
         return self._reading_ms if self._text == text else 0
 
     def stop(self):
+        if self._text or self._pending is not None:
+            self.aborted.emit()
         self._generation += 1
         if self._pending is not None:
             self._pending.cancel()

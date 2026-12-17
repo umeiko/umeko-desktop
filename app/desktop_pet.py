@@ -67,6 +67,8 @@ class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
     assistantSpeech = Signal(str)
+    speechPlaybackAborted = Signal()
+    speechClipStarted = Signal(str, int)
     assistantModelUnavailable = Signal(bool)
     restoreRequested = Signal()
     settingsRequested = Signal()
@@ -96,6 +98,8 @@ class DesktopPet(QObject):
         self._packs = {}
         self._config = dict(DEFAULTS)
         self._voice = PetVoice(self)
+        self._voice.aborted.connect(self.speechPlaybackAborted)
+        self._voice.started.connect(self.speechClipStarted)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
@@ -165,7 +169,8 @@ class DesktopPet(QObject):
         if not item and name == 'boot':
             item = next(iter(pack.items.values()))
         if item:
-            if caption:
+            if caption or name in (*STATES, 'rareIdle', 'tap', 'hover', 'drag',
+                                    'waiting_approval', 'waiting_network_retry', 'subagent_working'):
                 self.reaction.emit('')
                 self.reaction.emit(item['cn'])
             self._voice.play_clip(item, item['cn'], [])
@@ -222,15 +227,18 @@ class DesktopPet(QObject):
         self._packs = {}
         for path, builtin_flag in [*((assets / name, True) for name in BUILTIN_APPEARANCES), *((p, False) for p in self.pack_directory.glob('*') if p.is_dir() and not p.name.startswith('.'))]:
             try:
-                pack = read_pack(path)
+                pack = read_pack(path, include_voice=False)
                 if not builtin_flag and pack['id'] in BUILTIN_APPEARANCES:
                     continue
                 live_bundle = self._resolve_live_bundle(path, pack, builtin_yanami=(builtin_flag and pack['id'] == 'yanami'))
                 if builtin_flag and pack['id'] == 'yanami' and live_bundle:
                     self._skeleton = live_bundle['rig_text']
                     self._spine_directory = live_bundle['dir_url']
-                if 'voice' in pack and pack['id'] not in self._voice_packs:
-                    self.register_pet_voice_pack(pack['id'], path, pack['voice'])
+                if 'voice' in pack:
+                    try:
+                        self.register_pet_voice_pack(pack['id'], path, pack['voice'])
+                    except (OSError, ValueError, TypeError):
+                        self.unregister_pet_voice_pack(pack['id'])
                 self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag, '_live': live_bundle}
             except (OSError, ValueError, TypeError):
                 continue
@@ -368,7 +376,7 @@ class DesktopPet(QObject):
         other=max(0,graphemes-latin-spaces-minor-major)
         duration = 1000 + latin*18 + words*160 + other*140 + minor*180 + major*300
         nominal = min(14000, max(1800, duration, 900 + graphemes*(self._config['speechIntervalMs'] + 16)))
-        return min(16000, max(nominal, self._voice.reading_ms(text)))
+        return max(nominal, self._voice.reading_ms(text))
 
     @Slot(str, result='QVariantList')
     def speechBoundaries(self, text):
@@ -457,6 +465,7 @@ class DesktopPet(QObject):
         self.stop()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
+        self._voice.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def configure(self, patch, persist=True):
@@ -554,7 +563,7 @@ class DesktopPet(QObject):
             self.reaction.emit('')
             changed = True
         changed = self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']) or changed
-        if announce:
+        if announce and not self.active_voice_pack():
             self._speak(target)
         if changed:
             self.changed.emit()
@@ -669,13 +678,18 @@ class DesktopPet(QObject):
         if self._rare_idle:
             self._rare_idle = False
             self.changed.emit()
-        self._speak(kind)
+        if not self.active_voice_pack():
+            self._speak(kind)
         if kind in ('tap', 'hover', 'drag'):
             self.voice_bridge.event(kind)
             if kind != 'hover' or self.motion.target == 'idle':
                 self.motion.interact('done' if kind == 'tap' else 'waiting', self._config['minimumStateMs'] / 1000)
                 if self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']):
                     self.changed.emit()
+
+    @Slot()
+    def notifyDragReturn(self):
+        self.voice_bridge.notify_drag_return()
 
     @Slot()
     def idleCycle(self):
@@ -688,7 +702,8 @@ class DesktopPet(QObject):
         previous = self._rare_idle
         self._rare_idle = random.random() < .005
         if previous or self._rare_idle:
-            self.reaction.emit(rare['line'] if self._rare_idle else '')
+            if not self.active_voice_pack():
+                self.reaction.emit(rare['line'] if self._rare_idle else '')
             self.changed.emit()
 
     def _speak(self, kind):
@@ -770,7 +785,15 @@ class DesktopPet(QObject):
             if self._config['appearance'] == identifier: patch['appearance'] = 'yanami'
             if patch: self.configure(patch)
             import shutil
-            shutil.rmtree(self._packs[identifier]['directory'])
+            # A cancelled decoder can still have its file open briefly on Windows.
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(self._packs[identifier]['directory'])
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(.025)
             self.load_packs()
             self.changed.emit()
             return self.status()

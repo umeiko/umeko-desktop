@@ -140,6 +140,16 @@ Linux builds compile fcitx5-qt 5.1.13 from https://github.com/fcitx/fcitx5-qt (a
 
 Python Linux builds use dbus-next 0.2.3 (https://github.com/altdesktop/python-dbus-next), Copyright (c) 2019 Tony Crisci, under the MIT license; see licenses/dbus-next.txt.
 
+## Desktop pet voice decoding
+
+The bundled umeko_pet_speech native library statically links these Rust crates.
+
+- [ogg 0.9.2](https://github.com/RustAudio/ogg) (BSD-3-Clause). Copyright (c) 2016-2017 est31 and contributors. Copyright (c) 2002-2015 Xiph.org Foundation. See `licenses/ogg-BSD-3-Clause.txt`.
+- [hound 3.5.1](https://github.com/ruuda/hound) (Apache-2.0). Copyright (C) 2015 Ruud van Asseldonk. See `licenses/Apache-2.0.txt`.
+- [opus-decoder 0.1.1](https://github.com/TadeuszWolfGang/Rusopus) (MIT OR Apache-2.0). Distributed under Apache-2.0, see `licenses/Apache-2.0.txt`. The crate supplies no separate copyright notice.
+- [byteorder 1.5.1](https://github.com/BurntSushi/byteorder) (Unlicense OR MIT). Copyright (c) 2015 Andrew Gallant. Distributed under MIT, see `licenses/byteorder-MIT.txt`.
+- [thiserror 2.0.21](https://github.com/dtolnay/thiserror) (MIT OR Apache-2.0), by David Tolnay. Distributed under MIT, see `licenses/thiserror-MIT.txt`.
+
 ## Whale-girl desktop pet artwork
 
 Six community animation assets from [yanzwzz/dsh-whale-girl-pet](https://github.com/yanzwzz/dsh-whale-girl-pet), pinned at `53e9ab8e2c779f4c0feb902cfa940c098c83d228`, are distributed under the upstream MIT license. Copyright (c) 2026 dsh-whale-girl-pet contributors. The animations were transcoded from VP9 alpha WebM to looping animated WebP; the character artwork was not redesigned. The full license and per-file source URLs/checksums are shipped in `umeko-plugins/desktop-pet/assets/whale-girl/LICENSE.txt` and `source.json`. This is a community character, unaffiliated with DeepSeek.

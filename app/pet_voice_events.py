@@ -38,9 +38,7 @@ class PetVoiceEventBridge:
             self.event(key)
 
     def reaction(self, line):
-        if line and self.pet._rare_idle:
-            # The synchronous QML reaction handler first stops the previous line.
-            # Let the following changed signal start the new clip.
+        if not line and not self.pet._rare_idle:
             self.rare = False
 
     def presented(self, items):

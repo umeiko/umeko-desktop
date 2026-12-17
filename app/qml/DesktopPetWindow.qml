@@ -74,6 +74,7 @@ Window {
     }
     function clearCaption(stopAudio = true) {
         typing.stop()
+        speech.clipDuration = 0
         speech.stop()
         speech.waitedForTyping = false
         stopSpeechBounce()
@@ -210,6 +211,18 @@ Window {
     onClosing: close => { close.accepted = false; pet.ui("hide",{}) }
     Connections {
         target: root.pet
+        function onSpeechPlaybackAborted() {
+            if (root.speechTimeline.length) {
+                root.speechTimeline = []
+                typing.interval = root.config.speechIntervalMs
+            }
+        }
+        function onSpeechClipStarted(text, duration) {
+            if (text === root.caption) {
+                speech.clipDuration = duration
+                speech.restart()
+            }
+        }
         function onReaction(text) {
             if(!text){root.clearCaption();return}
             if(root.reminderCard.length || root.assistantCaption && speech.running)return
@@ -250,13 +263,14 @@ Window {
     }
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
+        property int clipDuration: 0
         property bool waitedForTyping: false
         interval: {
             const extra = root.assistantCaption ? 2500 : 0
             if (root.modelFailureCaption) return Math.max(12000, root.pet.speechDuration(root.caption) + extra)
             if (waitedForTyping) return 900 + extra
             if (root.assistantCaption) return root.pet.speechDuration(root.caption) + extra
-            return Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
+            return Math.max(clipDuration, root.pet.speechDuration(root.caption), root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         }
         onTriggered: {
             if (typing.running) waitedForTyping = true
@@ -484,7 +498,7 @@ Window {
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
-            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+            if(root.dragged){root.pet.notifyDragReturn();root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
             else {
                 if (art.item) art.item.tap(mouse.x, mouse.y)
                 root.pet.interact("tap")

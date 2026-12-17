@@ -49,6 +49,23 @@ class VoicePack:
             self.pools.setdefault(item['category'], []).append(item)
             self.lines[item['cn']] = self.lines[item['jp']] = item
 
+    def verify_opus(self):
+        # Only during installation, never during startup or on the GUI thread.
+        from concurrent.futures import ThreadPoolExecutor
+        from .pet_voice import decode_audio, decoder_available
+
+        paths = [item['path'] for item in self.items.values() if item['path'].suffix.lower() == '.ogg']
+        if not paths or not decoder_available():
+            return
+
+        def valid(path):
+            # Retain only the result, not a pack's worth of decoded samples.
+            return bool(decode_audio(path.read_bytes()))
+
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='pet-import-opus') as workers:
+            if not all(workers.map(valid, paths)):
+                raise ValueError('无法解码 Ogg/Opus 语音文件')
+
     def select(self, content='', *, item_id='', category='', style=''):
         explicit = item_id or category or style
         item = self.items.get(explicit)

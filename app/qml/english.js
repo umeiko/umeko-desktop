@@ -1099,6 +1099,7 @@ var strings = {
   "叮咚": "Ding dong",
   "叮～": "Bell",
   "笑容": "Smile",
+  "关闭语音": "Off",
   "语音模式": "Voice mode",
   "跟随角色语音包": "Use appearance voice pack",
   "仅默认拟声": "Default sounds only",
