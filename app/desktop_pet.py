@@ -89,6 +89,7 @@ class DesktopPet(QObject):
         self.b = manager.b
         self.motion = PetMotion()
         self.running = False
+        self._assistant_caption_active = False
         self._rare_idle = False
         self.closed = False
         self.importing = False
@@ -161,7 +162,14 @@ class DesktopPet(QObject):
         if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] == 'follow_pack':
             return self._voice_packs.get(self._config['appearance'])
 
+    @Slot(bool)
+    def setAssistantCaptionActive(self, active):
+        self._assistant_caption_active = active
+
     def play_event(self, name, caption=False):
+        # QML owns the bubble lifetime, including decoding and the reading pause.
+        if not caption and self._assistant_caption_active:
+            return
         pack = self.active_voice_pack()
         if not pack:
             return
@@ -171,7 +179,8 @@ class DesktopPet(QObject):
         if item:
             if caption or name in (*STATES, 'rareIdle', 'tap', 'hover', 'drag',
                                     'waiting_approval', 'waiting_network_retry', 'subagent_working'):
-                self.reaction.emit('')
+                if caption:
+                    self.reaction.emit('')
                 self.reaction.emit(item['cn'])
             self._voice.play_clip(item, item['cn'], [])
 
@@ -560,7 +569,8 @@ class DesktopPet(QObject):
         self.motion.request(target)
         if target != 'idle' and self._rare_idle:
             self._rare_idle = False
-            self.reaction.emit('')
+            if not self._assistant_caption_active:
+                self.reaction.emit('')
             changed = True
         changed = self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']) or changed
         if announce and not self.active_voice_pack():

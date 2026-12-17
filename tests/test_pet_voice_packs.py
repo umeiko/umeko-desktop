@@ -98,6 +98,22 @@ class VoiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_pack(self.meta, self.path / 'invalid')
 
+    def test_ambient_events_preserve_reply(self):
+        pet = self.pet
+        pet.start()
+        captions = []
+        pet.reaction.connect(captions.append)
+        with patch.object(pet, 'active_voice_pack') as pack, patch.object(pet._voice, 'play_clip') as play:
+            pack.return_value.select.return_value = {'cn': '回应'}
+            pet.play_event('hover')
+            self.assertEqual(captions, ['回应'])
+            pet.setAssistantCaptionActive(True)
+            for name in ('hover', 'done', 'idle'):
+                pet.play_event(name)
+            play.assert_called_once()
+            pet.play_event('boot', caption=True)
+            self.assertEqual(captions[-2:], ['', '回应'])
+
     def test_event_caption_and_disabled_audio(self):
         self.items[0]['category'] = 'poke_mild'
         self.data['dialogue'] = {'tap': ['different']}

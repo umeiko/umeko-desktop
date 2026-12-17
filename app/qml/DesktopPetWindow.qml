@@ -13,6 +13,7 @@ Window {
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
     property bool assistantCaption: false
+    onAssistantCaptionChanged: if (pet) pet.setAssistantCaptionActive(assistantCaption)
     property bool modelFailureCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []

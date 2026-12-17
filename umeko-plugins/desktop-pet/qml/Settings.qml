@@ -63,7 +63,6 @@ ColumnLayout {
                     personaField.text=result.persona || "";root.personaId=(result.config || {}).appearance || "";root.personaDirty=false
                 }
                 root.snapshot=result;root.error=""
-                const state=result.state || {}
 
             }
         }

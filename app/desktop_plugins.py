@@ -340,9 +340,6 @@ class DesktopPlugins(QObject):
         return {**e,'readmeText':doc,'configText':json.dumps(config,ensure_ascii=False,indent=2),'settingsUrl':QUrl.fromLocalFile(str(path/e['settingsPage'])).toString() if e.get('settingsPage') else ''}
     @Slot(str,str,str,result=str)
     def settingsCall(self,identifier,method,raw):
-        # Voice ZIP imports decode every declared Opus clip before installation.
-        if identifier == 'desktop-pet' and method == 'importAppearance':
-            return self.call_for(identifier, method, raw, timeout_ms=180000)
         return self.call_for(identifier,method,raw)
     def save(self):
         try:
@@ -569,6 +566,9 @@ class DesktopPlugins(QObject):
     def call(self,method,raw):
         return self.call_for(self._page,method,raw)
     def call_for(self,identifier,method,raw,*,agent=False,timeout_ms=20000,session=None):
+        # Import verifies every Opus clip for both settings and agent requests.
+        if identifier == 'desktop-pet' and method == 'importAppearance':
+            timeout_ms = max(timeout_ms, 180000)
         if identifier not in self.entries or not self.enabled(identifier) or not self.session_enabled(identifier):return ''
         if agent and method not in self.entries[identifier].get('agent',{}).get('methods',{}):return ''
         self.start(identifier)
