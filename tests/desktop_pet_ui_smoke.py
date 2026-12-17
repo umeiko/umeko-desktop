@@ -528,7 +528,7 @@ try:
         wait(lambda:not window.property('caption'), 'Failed clip left bubble open')
         pet.reaction.emit('短句')
         pet.speechClipStarted.emit('短句', 5560)
-        assert speech_timer.property('interval') >= 5560
+        assert speech_timer.property('interval') >= 6060
         pet.reaction.emit('')
     # Identical rows fit the full text area but not the shortened first line.
     # Expect the first to wrap, and the row after the explicit newline to fit.

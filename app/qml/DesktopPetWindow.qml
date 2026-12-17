@@ -220,7 +220,7 @@ Window {
         }
         function onSpeechClipStarted(text, duration) {
             if (text === root.caption) {
-                speech.clipDuration = duration
+                speech.clipDuration = duration + 500
                 speech.restart()
             }
         }
@@ -468,7 +468,10 @@ Window {
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready
+                        source: !root.usePuppet && root.state.animated ? root.state.source : ""
+                        Component.onDestruction: { playing = false; source = "" }
+                        fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:!root.usePuppet && root.state.animated && root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }

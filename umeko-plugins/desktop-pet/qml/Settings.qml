@@ -101,6 +101,41 @@ ColumnLayout {
         Label {text:root.sdk.t("语音模式");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         ComboBox {
             id:voiceMode
+            palette.window:root.sdk.colors.surface
+            palette.windowText:root.sdk.colors.ink
+            popup: Popup {
+                y:voiceMode.height + 4
+                width:voiceMode.width
+                padding:5
+                implicitHeight:voiceEntries.implicitHeight + 10
+                background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:root.sdk.colors.line}
+                contentItem:ListView {
+                    id:voiceEntries
+                    clip:true
+                    implicitHeight:contentHeight
+                    model:voiceMode.popup.visible ? voiceMode.delegateModel : null
+                    currentIndex:voiceMode.highlightedIndex
+                }
+            }
+            delegate:ItemDelegate {
+                id:voiceOption
+                required property int index
+                width:voiceMode.width - 10
+                height:36*root.sdk.scale
+                highlighted:voiceMode.highlightedIndex===index
+                text:voiceMode.textAt(index)
+                background:Rectangle {
+                    radius:6
+                    color:voiceOption.highlighted || voiceOption.hovered ? root.sdk.colors.accentBg : root.sdk.colors.surface
+                }
+                contentItem:Text {
+                    text:voiceOption.text
+                    color:voiceOption.index===voiceMode.currentIndex ? root.sdk.colors.accent : root.sdk.colors.ink
+                    font.pixelSize:voiceMode.font.pixelSize
+                    font.bold:voiceOption.index===voiceMode.currentIndex
+                    verticalAlignment:Text.AlignVCenter
+                }
+            }
             objectName:"desktopPetSpeechVoiceMode"
             font.pixelSize:13*root.sdk.scale
             palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent

@@ -135,6 +135,38 @@ class VoiceTests(unittest.TestCase):
         with patch('app.pet_voice._library', return_value=None):
             self.assertEqual(pet.speakReply('中文2', [1, 2, 3]), [])
 
+    def test_locked_animation_detaches_and_reimports(self):
+        from PySide6.QtCore import QTimer
+        import shutil
+
+        pet = self.pet
+        pet.start()
+        import_pack(self.meta, pet.pack_directory)
+        pet.load_packs()
+        pet._voice._sink = Mock()
+        pet._voice._format = (48000, 1, (0, 2))
+        pet.configure({'appearance': 'voice-test'})
+        self.wait(lambda: pet._voice._buffer is not None)
+        folder = pet.pack_directory / 'voice-test'
+        released = []
+        rename = Path.rename
+
+        def locked(path, target):
+            if not released:
+                QTimer.singleShot(0, lambda: released.append(True))
+                raise PermissionError('animated image still open')
+            return rename(path, target)
+
+        with patch.object(Path, 'rename', locked), patch.object(shutil, 'rmtree', side_effect=PermissionError):
+            pet.handle('removeAppearance', {'id': 'voice-test'})
+            self.assertTrue(released)
+            self.assertFalse(folder.exists())
+            self.assertIsNone(pet._voice._buffer)
+            self.assertTrue(list(pet.pack_directory.glob('.removing-*')))
+        import_pack(self.meta, pet.pack_directory)
+        self.wait(lambda: not list(pet.pack_directory.glob('.removing-*')))
+        self.assertTrue((folder / 'pet.json').is_file())
+
     def test_v2(self):
         from PIL import Image
         Image.new('RGBA', (512, 512), 'red').save(self.folder / 'atlas.png')

@@ -11,10 +11,11 @@ import random
 import re
 import time
 import uuid
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
 from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
@@ -92,6 +93,9 @@ class DesktopPet(QObject):
         self._assistant_caption_active = False
         self._rare_idle = False
         self.closed = False
+        self._removing = False
+        self._cleanup = QTimer(self, singleShot=True, interval=250)
+        self._cleanup.timeout.connect(self._clean_removed)
         self.importing = False
         self.last_import_id = self.last_imported_id = ''
         self._voice_packs = {}
@@ -226,7 +230,39 @@ class DesktopPet(QObject):
     def _current_live(self):
         return self._current_pack().get('_live') or {}
 
+    def _clean_removed(self, retries=0):
+        pending = False
+        for path in self.pack_directory.glob('.removing-*'):
+            if not re.fullmatch(r'\.removing-.+-[0-9a-f]{32}', path.name):
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                pending = True
+        if retries:
+            self._cleanup_retries = retries
+        if pending and not self.closed and getattr(self, '_cleanup_retries', 0):
+            self._cleanup_retries -= 1
+            self._cleanup.start()
+
+    def _detach_pack(self, folder):
+        # Keep the original pack intact until its name can be released atomically.
+        target = folder.with_name(f'.removing-{folder.name}-{uuid.uuid4().hex}')
+        for attempt in range(5):
+            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            try:
+                folder.rename(target)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                loop = QEventLoop()
+                QTimer.singleShot(25, loop.quit)
+                loop.exec(QEventLoop.ExcludeUserInputEvents)
+
     def load_packs(self):
+        self._clean_removed(8)
         self._input_mask.clear()
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
         # Shaders are ALWAYS loaded from the host's trusted built-in bundle, never from imported ZIPs.
@@ -475,6 +511,8 @@ class DesktopPet(QObject):
         if self.assistant: self.assistant.close()
         self._input_mask.close()
         self._voice.close()
+        self._cleanup.stop()
+        self._clean_removed()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def configure(self, patch, persist=True):
@@ -787,24 +825,21 @@ class DesktopPet(QObject):
             return self.configure({'appearance': args.get('id')})
         if method == 'removeAppearance':
             identifier = args.get('id')
-            if self.importing or identifier not in self._packs or self._packs[identifier]['builtin']:
+            if self._removing or self.importing or identifier not in self._packs or self._packs[identifier]['builtin']:
                 raise ValueError('不能删除内置形象，或形象正在导入')
             patch = {}
             if identifier in self._config['personas']:
                 patch['personas'] = {k:v for k,v in self._config['personas'].items() if k != identifier}
             if self._config['appearance'] == identifier: patch['appearance'] = 'yanami'
-            if patch: self.configure(patch)
-            import shutil
-            # A cancelled decoder can still have its file open briefly on Windows.
-            for attempt in range(5):
-                try:
-                    shutil.rmtree(self._packs[identifier]['directory'])
-                    break
-                except PermissionError:
-                    if attempt == 4:
-                        raise
-                    time.sleep(.025)
-            self.load_packs()
+            folder = self._packs[identifier]['directory']
+            self._removing = True
+            try:
+                if patch:
+                    self.configure(patch)
+                self._detach_pack(folder)
+                self.load_packs()
+            finally:
+                self._removing = False
             self.changed.emit()
             return self.status()
         if method == 'resetPosition':
@@ -845,7 +880,7 @@ class DesktopPet(QObject):
         return {'ok': True, 'path': target}
 
     def begin_import(self, source):
-        if self.importing or self.closed:
+        if self._removing or self.importing or self.closed:
             raise ValueError('正在导入形象，请稍候')
         url = QUrl(source)
         path = url.toLocalFile() if url.isLocalFile() else source
