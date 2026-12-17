@@ -107,7 +107,7 @@ export async function resolveLocalBash({ shellPath, getShellConfig, policy, prep
 }
 
 const bashHints = 'Use the bash tool for Unix commands and pipelines on Windows, including grep, tail, head, sed, cat, wc and find. Prefer the grep tool or rg to search file contents.';
-const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8.';
+const powershellHints = 'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool. Use Select-String for matching text, Get-Content -Tail for the last lines, and Get-ChildItem for file lists. Read UTF-8 files with Get-Content -Encoding UTF8. Native stdin uses UTF-8 when available. Set $OutputEncoding for legacy code-page tools such as findstr, or enable UTF-8 mode in the receiver.';
 export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
 
 export function windowsPowerShellEnabled(policy, platform = process.platform) {
@@ -117,7 +117,9 @@ export function windowsPowerShellEnabled(policy, platform = process.platform) {
 export function windowsShellHints(name, { platform = process.platform, powerShellEnabled = true } = {}) {
   if (platform !== 'win32') return '';
   if (name === 'bash') return bashHints;
-  return name === 'powershell' && powerShellEnabled ? powershellHints : '';
+  return name === 'powershell' && powerShellEnabled
+    ? `${powershellHints} New text files use UTF-8. On PowerShell 5.1, >> and Out-File -Append default to UTF-8 even for existing files. Use Add-Content -LiteralPath to append while keeping the file's encoding.`
+    : '';
 }
 
 // Prepare a native argv launch. The existing caller continues to own stdio,
