@@ -13,6 +13,21 @@ _MAX_SESSIONS = 128
 _MAX_IMAGES = 32
 
 
+def _inline_image_url(part):
+    if not isinstance(part, dict):
+        return None
+    if part.get('type') == 'image_url':
+        image = part.get('image_url')
+        return image.get('url') if isinstance(image, dict) else None
+    if part.get('type') == 'image':
+        source = part.get('source') or {}
+        if isinstance(source, dict) and source.get('type') == 'base64':
+            media_type, data = source.get('media_type'), source.get('data')
+            if isinstance(media_type, str) and isinstance(data, str):
+                return f'data:{media_type};base64,{data}'
+    return None
+
+
 def _omit_inline_images(messages, omit=None):
     result, removed = [], []
     for message in messages:
@@ -22,13 +37,13 @@ def _omit_inline_images(messages, omit=None):
             continue
         content = []
         for part in parts:
-            image = part.get('image_url') if isinstance(part, dict) and part.get('type') == 'image_url' else None
-            url = image.get('url') if isinstance(image, dict) else None
+            url = _inline_image_url(part)
             if isinstance(url, str) and url.startswith('data:image/'):
                 digest = hashlib.sha256(url.encode()).hexdigest()
                 if omit is None or digest in omit:
                     removed.append(digest)
-                    part = {'type': 'text', 'text': _OMITTED}
+                    part = {key: value for key, value in part.items() if key == 'cache_control'}
+                    part.update(type='text', text=_OMITTED)
             content.append(part)
         result.append({**message, 'content': content})
     return (result if removed else messages), removed
