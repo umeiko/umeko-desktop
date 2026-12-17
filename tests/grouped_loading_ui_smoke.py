@@ -260,7 +260,14 @@ try:
     relaid = sorted(row for row, (pointer, size, group) in now.items()
                     if size != snapshot[row][1] or group != snapshot[row][2] or pointer not in (None, snapshot[row][0]))
     print('STREAM', json.dumps({'rows_above': len(snapshot), 'still_instantiated': len(now), 'relaid_out': relaid}), flush=True)
-    assert len(now) and not relaid, relaid
+    assert len(now) and not relaid, {
+        'rows': {row: {'before': snapshot[row], 'after': now[row],
+                       'recreated': now[row][0] not in (None, snapshot[row][0]),
+                       'height_delta': round(now[row][1] - snapshot[row][1], 1),
+                       'regrouped': now[row][2] != snapshot[row][2]} for row in relaid},
+        'snapshot_count': len(snapshot), 'still_instantiated': len(now),
+        'tail_group_first': above_first, 'active_range': [view.property('activeFirst'), view.property('activeLast')],
+    }
     assert view.property('followTail') and view.property('atYEnd')
 
     # 5. A slow machine while following the reply: the latest row is on screen

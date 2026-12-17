@@ -9,7 +9,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QObject, QPointF, Qt
-from PySide6.QtGui import QFontMetricsF
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -51,13 +50,30 @@ def run(profile):
         prefix, word = "合成消息 Alpha ", "Bravo"
         message = group.chat.append(store, "user", "all", prefix + word + " Charlie 用于拖选")
         body = visible(f'groupChatMessageText_{message["id"]}')
-        metrics = QFontMetricsF(body.property("font"))
+        listing = visible("groupChatMessages")
 
-        def point(text):
-            local = QPointF(metrics.horizontalAdvance(text) + 0.1, body.height() / 2)
-            return body.mapToScene(local).toPoint()
+        def point(position):
+            caret = body.positionToRectangle(position)
+            return body.mapToScene(QPointF(caret.x(), caret.center().y())).toPoint()
 
-        start, end = point(prefix), point(prefix + word)
+        # Delegate visibility can become true before ListView's deferred
+        # follow-to-end layout. Wait for the actual mouse hit points to settle
+        # inside the clipped viewport, using TextEdit's own font/line layout.
+        first, last = len(prefix), len(prefix + word)
+        previous = None
+        for _ in range(300):
+            start, end = point(first), point(last)
+            in_view = all(listing.boundingRect().contains(listing.mapFromScene(QPointF(pos)))
+                          for pos in (start, end))
+            if in_view and not listing.property("moving") and listing.property("atYEnd"):
+                if previous == (start, end):
+                    break
+                previous = (start, end)
+            else:
+                previous = None
+            QTest.qWait(20)
+        else:
+            raise AssertionError(f"Message text never settled in viewport: {start}, {end}")
         app.clipboard().setText("untouched")
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
         for step in range(1, 11):
@@ -89,7 +105,7 @@ def run(profile):
         body.deselect()
         QTest.qWait(30)
         assert not body.property("selectedText")
-        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, point(prefix + word[:2]))
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, point(len(prefix) + 2))
         for _ in range(50):
             if body.property("selectedText") == message["text"]:
                 break
