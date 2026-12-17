@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -221,6 +223,11 @@ def patch_powershell_output_encoding(release: Path):
     bash, powershell = tools / "bash.js", tools / "powershell.js"
     if not bash.is_file() or not powershell.is_file():
         return
+    old_description = "Force UTF-8 or GBK on both streams; omit to detect the encoding"
+    description = (
+        "Use gbk for known Windows CP936/GBK output, including native commands piped to PowerShell cmdlets. "
+        "Use utf8 for known UTF-8 output. Omit when the encoding is unknown."
+    )
     plans = [
         (bash, "supportsOutputEncoding ?", {
             'timeout, env, toolCallId }) => {': 'timeout, env, toolCallId, outputEncoding }) => {',
@@ -246,13 +253,45 @@ def patch_powershell_output_encoding(release: Path):
     pending = []
     for path, marker, replacements in plans:
         text = path.read_text(encoding="utf-8")
-        if marker in text:
-            continue
-        for original, replacement in replacements.items():
-            if text.count(original) != 1:
-                raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
-            text = text.replace(original, replacement)
-        pending.append((path, text))
+        original_text = text
+        if marker not in text:
+            for original, replacement in replacements.items():
+                if text.count(original) != 1:
+                    raise RuntimeError("Pi PowerShell interface changed; update output encoding adapter")
+                text = text.replace(original, replacement)
+        if path == bash:
+            marker = "/* umeko-powershell-output-encoding "
+            digest = hashlib.sha256(description.encode("utf-8")).hexdigest()
+            declaration = f"{marker}{digest} */{json.dumps(description)}"
+            field = re.compile(
+                r'^( +output_encoding: Type\.Optional\(Type\.Union\(\[Type\.Literal\("utf8"\), '
+                r'Type\.Literal\("gbk"\)\], \{ description: )'
+                rf'((?:{re.escape(marker)}[0-9a-f]{{64}} \*/)?)'
+                r'("(?:[^"\\\n]|\\.)*")( \}\)\),)$', re.M,
+            )
+            match = list(field.finditer(text))
+            if len(match) != 1 or (not match[0][2] and json.loads(match[0][3]) not in (old_description, description)):
+                raise RuntimeError("PowerShell 的输出编码参数说明已变更")
+            text = field.sub(lambda item: item[1] + declaration + item[4], text)
+        if path == powershell:
+            # 部分原生命令按控制台代码页选择本地化输出。
+            prefix = "[Console]::OutputEncoding=[System.Text.Encoding]::GetEncoding(936)\n"
+            digest = hashlib.sha256(prefix.encode("utf-8")).hexdigest()
+            declaration = f"// umeko-powershell-gbk {digest}\nconst GBK_OUTPUT_PREFIX = {json.dumps(prefix)};\n"
+            existing = re.compile(r"^(?:// umeko-powershell-gbk [0-9a-f]{64}\n)?const GBK_OUTPUT_PREFIX = [^\n]*;\n", re.M)
+            text, matches = existing.subn(lambda _: declaration, text)
+            if matches == 0:
+                anchor = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${UTF8_OUTPUT_PREFIX}${command}${suffix}`, cwd, options);'
+                if text.count(anchor) != 1 or text.count("const UTF8_OUTPUT_PREFIX") != 1:
+                    raise RuntimeError("PowerShell 的命令包装已变更")
+                text = text.replace("const UTF8_OUTPUT_PREFIX", declaration + "const UTF8_OUTPUT_PREFIX", 1)
+                text = text.replace(anchor,
+                    '            const outputPrefix = options.outputEncoding === "gbk" ? GBK_OUTPUT_PREFIX : UTF8_OUTPUT_PREFIX;\n'
+                    '            return createLocalShellOperations("PowerShell", () => shellConfig).exec(`${outputPrefix}${command}${suffix}`, cwd, options);')
+            elif matches != 1:
+                raise RuntimeError("PowerShell 的 GBK 声明出现多次")
+        if text != original_text:
+            pending.append((path, text))
     for path, text in pending:
         path.write_text(text, encoding="utf-8")
 
