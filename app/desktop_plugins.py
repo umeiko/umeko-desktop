@@ -411,7 +411,7 @@ class DesktopPlugins(QObject):
             self._cards_refresh.start(0)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
         if was_enabled != value and self.has_session_tools(identifier):
-            self.widget_tools.session_tools_changed()
+            self.widget_tools.session_tools_changed(include_global=self.has_global_tools(identifier))
         self.changed.emit()
     @Slot(str,bool)
     def setSessionEnabled(self,identifier,value):
@@ -439,7 +439,10 @@ class DesktopPlugins(QObject):
             self.widget_tools.session_tools_changed(self.b._view)
         self.changed.emit()
     def has_session_tools(self, identifier):
-        return any(tool['scope'] == 'session' for tool in self.widget_tools.declarations(identifier))
+        return any(tool['scope'] in ('session', 'global') for tool in self.widget_tools.declarations(identifier))
+
+    def has_global_tools(self, identifier):
+        return any(tool['scope'] == 'global' for tool in self.widget_tools.declarations(identifier))
 
     def _clear_prepared_tasks(self, records):
         ledger = getattr(self.b, '_task_records', None)
@@ -798,6 +801,7 @@ class DesktopPlugins(QObject):
             value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
             old_path=self.path(identifier) if identifier in self.entries else None
             old_tools = self.has_session_tools(identifier)
+            old_global = self.has_global_tools(identifier)
             if self._page==identifier:self.closePage()
             self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
             if self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
@@ -805,7 +809,7 @@ class DesktopPlugins(QObject):
             if old_path and old_path!=self.path(identifier):
                 import shutil;shutil.rmtree(old_path,ignore_errors=True)
             if old_tools or self.has_session_tools(identifier):
-                self.widget_tools.session_tools_changed()
+                self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
             self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
         return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},done)
     @Slot(str,str,result=str)
@@ -838,13 +842,14 @@ class DesktopPlugins(QObject):
         if identifier not in self.entries or self.entries[identifier].get('builtin') or self._busy:return False
         old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
         old_tools = self.has_session_tools(identifier)
+        old_global = self.has_global_tools(identifier)
         if self._page==identifier:self.closePage()
         self.stop(identifier);del self.entries[identifier];self.settings.get('config',{}).pop(identifier,None)
         self.settings.get('enabled',{}).pop(identifier,None)
         for key,ids in self.settings.get('sessions',{}).items():self.settings['sessions'][key]=[item for item in ids if item!=identifier]
         if not self.save():self.entries=old;self.settings=options;return False
         if old_tools:
-            self.widget_tools.session_tools_changed()
+            self.widget_tools.session_tools_changed(include_global=old_global)
         import shutil;shutil.rmtree(self.root/'packages'/identifier,ignore_errors=True);self.changed.emit();return True
     @Slot(str,result=bool)
     def exportSdk(self,url):

@@ -10,10 +10,13 @@ from .subagent_admission import valid_subagent_limit
 
 COMPLETION_SOUND_PRESETS = ('beep', 'chime', 'bell', 'smile')
 COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
+# What Enter does while a task runs: after the current tool round, now, or after the task.
+RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': True, 'remoteWorkspaceEnabled': False,
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
+            'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
             'taskCompletionSoundFile': ''}
@@ -34,6 +37,7 @@ def normalize(value):
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
             'composerSuggestions': value.get('composerSuggestions') is not False,
+            'runningInputDelivery': value.get('runningInputDelivery') if value.get('runningInputDelivery') in RUNNING_INPUT_DELIVERY else 'afterTask',
             'showVoiceInputButton': value.get('showVoiceInputButton') is not False,
             'quickWakeEnabled': value.get('quickWakeEnabled') is not False,
             'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
@@ -67,6 +71,8 @@ def validate_patch(value):
             raise ValueError(key + ' must be boolean')
     if 'webDisplay' in value and value['webDisplay'] not in ('embedded', 'external'):
         raise ValueError('webDisplay must be embedded or external')
+    if 'runningInputDelivery' in value and value['runningInputDelivery'] not in RUNNING_INPUT_DELIVERY:
+        raise ValueError('runningInputDelivery must be afterTools, sendNow or afterTask')
     if 'taskCompletionSound' in value and value['taskCompletionSound'] not in COMPLETION_SOUND_CHOICES:
         raise ValueError('Unknown task completion sound')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
