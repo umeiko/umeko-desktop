@@ -17,9 +17,9 @@ sys.path.insert(0, str(ROOT))
 
 class SidebarRemoteBadgeTests(unittest.TestCase):
     def test_remote_project_rows_show_the_link_badge(self):
-        for scale in ('1', '1.5'):
-            with self.subTest(scale=scale), tempfile.TemporaryDirectory(prefix='umeko-remote-badge-') as directory:
-                result = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--child', directory, scale], cwd=ROOT,
+        for scale, style in (('1', 'color'), ('1.5', 'color'), ('1', 'line'), ('1.5', 'line')):
+            with self.subTest(scale=scale, style=style), tempfile.TemporaryDirectory(prefix='umeko-remote-badge-') as directory:
+                result = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--child', directory, scale, style], cwd=ROOT,
                     env=dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', PYTHONUTF8='1',
                              UMEKO_LANGUAGE='zh', UMEKO_DATA_DIR=str(Path(directory) / 'profile'),
                              UMEKO_WEBVIEW_COMPONENT_DIR=str(Path(directory) / 'missing-components'),
@@ -28,10 +28,10 @@ class SidebarRemoteBadgeTests(unittest.TestCase):
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
                 self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
                 summary = json.loads(result.stdout.strip().splitlines()[-1])
-                self.check(summary, float(scale))
+                self.check(summary, float(scale), style)
 
-    def check(self, summary, scale):
-        glyph_size = min(round(18 * scale), 24)
+    def check(self, summary, scale, style):
+        glyph_size = min(round((16 if style == 'line' else 18) * scale), 24)
         for key in ('linux', 'windows'):
             row = summary['rows'][key]
             badge, glyph = row['badge'], row['glyph']
@@ -85,7 +85,7 @@ def run_child(base, scale):
     for mirror in mirrors:
         mirror.mkdir(parents=True)
     store = Store()
-    store.data['ui'].update(fontScale=float(scale), providerWelcomeDismissed=True, sidebarWidth=260, language='zh')
+    store.data['ui'].update(iconStyle=sys.argv[4], fontScale=float(scale), providerWelcomeDismissed=True, sidebarWidth=260, language='zh')
     store.data['remoteEnvironments'] = [{'name': 'devbox', 'host': 'devbox.example', 'platform': 'linux'},
                                         {'name': 'winbox', 'host': 'winbox', 'platform': 'windows'}]
     store.data['projects'] = [
@@ -105,7 +105,9 @@ def run_child(base, scale):
     window.resize(1200, 600)
     warnings = []
     engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+    assert backend.iconStyle == sys.argv[4]
     ids = {row['name']: row['id'] for row in backend.store.data['projects']}
+    assert backend.iconStyle == sys.argv[4]
     ids = {'local': ids['local-app'], 'linux': ids['devbox.example:/home/dev/app%2'], 'windows': ids['winbox:C:\\Users\\dev\\proj']}
 
     def items():
