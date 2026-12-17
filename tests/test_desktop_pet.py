@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import Mock, patch
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -70,6 +71,28 @@ class PetTests(unittest.TestCase):
         self.assertTrue(value['ok'],value)
         self.wait(lambda:self.manager.bridge.calls[value['requestId']]['status']!='running')
         return control.execute({'operation':'widgets.result','arguments':{'requestId':value['requestId']}})['result']
+    def test_only_moving_d3d11_windows_skip_the_frame_wait(self):
+        from PySide6.QtGui import QSurfaceFormat
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+        api = QSGRendererInterface.GraphicsApi
+        windows = (Mock(), Mock())
+        for window in windows:
+            surface = QSurfaceFormat()
+            surface.setSwapInterval(1)
+            surface.setAlphaBufferSize(8)
+            window.requestedFormat.return_value = surface
+        with patch.object(QQuickWindow, 'graphicsApi', return_value=api.Software):
+            self.pet.prepareWindows(*windows)
+        for window in windows:
+            window.setFormat.assert_not_called()
+        with patch.object(QQuickWindow, 'graphicsApi', return_value=api.Direct3D11):
+            self.pet.prepareWindows(*windows)
+        for window in windows:
+            window.setFormat.assert_called_once()
+            updated = window.setFormat.call_args.args[0]
+            self.assertEqual(updated.swapInterval(), 0)
+            self.assertEqual(updated.alphaBufferSize(), 8)
+
     def test_default_visible_and_pinned_no_process_and_application_lifetime(self):
         self.assertTrue(self.manager.enabled('desktop-pet'));self.assertTrue(self.pet.running);self.assertTrue(self.pet.visible)
         self.assertTrue(self.pet.config['alwaysOnTop'])
@@ -528,6 +551,161 @@ class PetTests(unittest.TestCase):
         self.assertFalse(self.pet.reminders.running)
         self.assertTrue(self.pet.reminders.closed)
         self.assertEqual(self.pet.reminderCard, [])
+
+    def _make_v2_live_layers(self, folder: Path):
+        from PIL import Image, ImageDraw
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, box, color in [
+            ('hair_back',    (220, 180, 800, 760), (60, 90, 180, 255)),
+            ('torso_blouse', (400, 720, 620, 880), (245, 246, 252, 255)),
+            ('face_base',    (300, 240, 720, 680), (252, 224, 206, 255)),
+            ('sclera_l',     (370, 450, 480, 560), (255, 255, 255, 255)),
+            ('iris_l',       (395, 470, 460, 545), (45, 110, 215, 255)),
+            ('lash_upper_l', (368, 446, 482, 495), (35, 32, 52, 255)),
+            ('mouth_closed', (470, 595, 550, 625), (90, 55, 55, 255)),
+            ('hair_bangs',   (280, 190, 740, 460), (68, 102, 196, 255)),
+        ]:
+            im = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0))
+            ImageDraw.Draw(im).ellipse(box, fill=color)
+            im.save(folder / f'{name}.png')
+
+    def test_v2_live2d_zip_import_strips_untrusted_shaders_auto_generates_hit_and_selects(self):
+        import importlib.util
+        import zipfile
+        from app.pet_packs import import_pack
+
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location(
+            'pack_pet', repo_root / 'character_dev/skills/create-umeko-pet/scripts/pack_pet.py'
+        )
+        packer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packer)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            layers_dir = work / 'layers'
+            pack_dir = work / 'pack'
+            self._make_v2_live_layers(layers_dir)
+            packer.build_live_pack(layers_dir, pack_dir, 'my-live-v2', '二号皮套', persona='开朗活泼')
+            self.assertTrue((pack_dir / 'preview_light.png').is_file())
+            self.assertTrue((pack_dir / 'preview_dark.png').is_file())
+
+            # Remove hit.png from pet.json so import_pack must auto-generate it,
+            # and inject untrusted shaders + python code into the ZIP to verify strict stripping.
+            pet_meta = json.loads((pack_dir / 'pet.json').read_text(encoding='utf-8'))
+            pet_meta['live'].pop('hit', None)
+            (pack_dir / 'pet.json').write_text(json.dumps(pet_meta, ensure_ascii=False), encoding='utf-8')
+            zip_path = work / 'my-live-v2.zip'
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                zf.write(pack_dir / 'pet.json', 'pet.json')
+                zf.write(pack_dir / 'live/rig.json', 'live/rig.json')
+                zf.write(pack_dir / 'live/atlas.png', 'live/atlas.png')
+                zf.writestr('live/shaders/warp.vert.qsb', b'UNTRUSTED_SHADER')
+                zf.writestr('evil.py', 'raise RuntimeError("never run")')
+
+            installed = import_pack(zip_path, self.pet.pack_directory)
+            self.assertEqual(installed['version'], 2)
+            self.assertEqual(installed['id'], 'my-live-v2')
+            installed_dir = self.pet.pack_directory / 'my-live-v2'
+            self.assertTrue((installed_dir / 'live/hit.png').is_file())
+            self.assertFalse((installed_dir / 'evil.py').exists())
+            self.assertFalse((installed_dir / 'live/shaders/warp.vert.qsb').exists())
+
+            self.pet.load_packs()
+            apps = {row['id']: row for row in self.pet.appearances}
+            self.assertTrue(apps['my-live-v2']['live'])
+            self.assertEqual(apps['my-live-v2']['version'], 2)
+            self.assertTrue(apps['yanami']['live'])
+            self.assertFalse(apps['komari']['live'])
+
+            self.pet.handle('selectAppearance', {'id': 'my-live-v2'})
+            st = self.pet.state
+            self.assertEqual(st['liveVersion'], 2)
+            self.assertTrue(st['spineDirectory'].endswith('/my-live-v2/live/'))
+            self.assertTrue(st['shaderDirectory'].endswith('/yanami/live/shaders/'))
+            self.assertTrue(st['liveAtlas'].endswith('/my-live-v2/live/atlas.png'))
+            self.assertTrue(st['liveHit'].endswith('/my-live-v2/live/hit.png'))
+            skel = json.loads(self.pet.petSkeleton())
+            self.assertEqual(skel['format'], 'umeko-live25d')
+            self.assertEqual(skel['canvas'], [1024, 1024])
+
+            # 1.0 appearance remains 100% compatible
+            self.pet.handle('selectAppearance', {'id': 'komari'})
+            self.assertEqual(self.pet.state['liveVersion'], 1)
+            self.assertEqual(self.pet.state['spineDirectory'], '')
+            self.assertEqual(self.pet.petSkeleton(), '')
+
+            # Switching back to built-in yanami restores its rig
+            self.pet.handle('selectAppearance', {'id': 'yanami'})
+            self.assertEqual(self.pet.state['liveVersion'], 2)
+            self.assertEqual(json.loads(self.pet.petSkeleton())['canvas'], [1254, 1254])
+
+    def test_v2_live2d_zip_validation_rejects_malformed_rigs(self):
+        from PIL import Image
+        from app.pet_packs import read_pack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'live').mkdir()
+            Image.new('RGBA', (512, 512), (255, 0, 0, 255)).save(root / 'live/atlas.png')
+            base_pet = {
+                'format': 'umeko-pet', 'version': 2, 'id': 'bad-live', 'name': 'Bad',
+                'live': {'rig': 'live/rig.json', 'atlas': 'live/atlas.png'},
+            }
+            (root / 'pet.json').write_text(json.dumps(base_pet), encoding='utf-8')
+
+            def make_rig(**overrides):
+                rig = {
+                    'format': 'umeko-live25d', 'version': 1,
+                    'canvas': [1024, 1024], 'atlas': [512, 512],
+                    'layers': [{
+                        'id': 'face_base', 'rect': [100, 100, 200, 200],
+                        'atlasRect': [0, 0, 200, 200], 'uv': [0, 0, 0.39, 0.39],
+                        'pivot': [200, 200], 'mode': 2, 'anchorY': 0.5, 'mesh': [8, 8],
+                    }],
+                }
+                rig.update(overrides)
+                (root / 'live/rig.json').write_text(json.dumps(rig), encoding='utf-8')
+
+            # Valid baseline passes
+            make_rig()
+            self.assertEqual(read_pack(root, check=True)['liveInfo']['layers'], 1)
+
+            # Atlas size mismatch rejected
+            make_rig(atlas=[1024, 1024])
+            with self.assertRaises(ValueError):
+                read_pack(root, check=True)
+
+            # Oversized mesh rejected
+            make_rig(layers=[{
+                'id': 'face_base', 'rect': [100, 100, 200, 200],
+                'atlasRect': [0, 0, 200, 200], 'uv': [0, 0, 0.39, 0.39],
+                'pivot': [200, 200], 'mode': 2, 'anchorY': 0.5, 'mesh': [64, 64],
+            }])
+            with self.assertRaises(ValueError):
+                read_pack(root, check=True)
+
+            # iris_l without sclera_l rejected
+            make_rig(layers=[{
+                'id': 'iris_l', 'rect': [100, 100, 50, 50],
+                'atlasRect': [0, 0, 50, 50], 'uv': [0, 0, 0.1, 0.1],
+                'pivot': [125, 125], 'mode': 0, 'anchorY': 0.5, 'mesh': [8, 8],
+            }])
+            with self.assertRaises(ValueError):
+                read_pack(root, check=True)
+
+    def test_export_pet_skill_produces_valid_zip(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out_zip = Path(tmp) / 'create-umeko-pet.zip'
+            res = self.pet.handle('exportPetSkill', {'path': str(out_zip)})
+            self.assertTrue(res['ok'])
+            self.assertTrue(out_zip.is_file())
+            with zipfile.ZipFile(out_zip) as zf:
+                names = set(zf.namelist())
+                self.assertIn('create-umeko-pet/SKILL.md', names)
+                self.assertIn('create-umeko-pet/references/live2d-format.md', names)
+                self.assertIn('create-umeko-pet/scripts/pack_pet.py', names)
 
 
 if __name__=='__main__':unittest.main()

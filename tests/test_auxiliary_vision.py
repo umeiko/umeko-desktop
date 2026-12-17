@@ -34,6 +34,20 @@ class AuxiliaryVisionTests(unittest.TestCase):
         self.assertTrue(self.b.store.data['auxiliaryVision']['toolEnabled'])
         from app.storage import Store
         self.assertEqual(Store().data['auxiliaryVision'],self.b.store.data['auxiliaryVision'])
+    def test_quick_ocr_cannot_write_global_vision_settings(self):
+        record = self.b._view
+        before = dict(self.b.store.data['auxiliaryVision'])
+        change = {'operation':'vision.configure','arguments':{'config':{'providerId':'p','model':'eyes','toolEnabled':True}}}
+        with patch.object(record, 'cowork', 'ocr'), patch.object(self.b.cowork, 'image_paths_only', return_value=True), \
+                patch.object(self.b, '_restart_pi') as restart, patch.object(self.b.store, 'save') as save:
+            for request in (change, {'operation':'batch','arguments':{'operations':[change]}}):
+                result = self.b._umeko_control.execute(request, record)
+                self.assertFalse(result['ok'])
+                self.assertIn('global vision settings', str(result))
+            self.assertEqual(before, self.b.store.data['auxiliaryVision'])
+            save.assert_not_called()
+            restart.assert_not_called()
+
     def test_invalid_target_and_types_leave_configuration_intact(self):
         before=dict(self.b.store.data['auxiliaryVision'])
         self.assertFalse(self.b.saveAuxiliaryVision('{"providerId":"p","model":"text"}'))

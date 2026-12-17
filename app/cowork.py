@@ -161,6 +161,9 @@ class Cowork(QObject):
                 if ocr['prompt'] in LEGACY_QUICK_OCR_PROMPTS:
                     ocr['prompt'] = QUICK_OCR_PROMPT
                 skills = ocr['skills']
+                if (saved.get('localOcrTool') is not True and 'ocr_image' not in ocr['tools']
+                        and len(ocr['tools']) < 128):
+                    ocr['tools'].append('ocr_image')
                 if (saved.get('nativeQuickOcr') is not True and 'local-image-ocr' in skills
                         and 'complex-document-ocr' not in skills and len(skills) < 32):
                     skills.append('complex-document-ocr')
@@ -298,7 +301,7 @@ class Cowork(QObject):
         temporary = self.registry.with_suffix('.tmp')
         temporary.write_text(json.dumps({'types': types, 'instances': instances, 'studyPdfOcr': True,
                                          'studyWebTools': True, 'studyProjects': True, 'studyExecutionTools': True,
-                                         'publicCapabilities': True, 'nativeQuickOcr': True},
+                                         'publicCapabilities': True, 'nativeQuickOcr': True, 'localOcrTool': True},
                                         ensure_ascii=False, indent=2), encoding='utf-8')
         temporary.replace(self.registry)
 
@@ -1179,7 +1182,7 @@ class Cowork(QObject):
         for name in DELEGATION_TOOLS:
             values[name].update(owner='builtin:subagents', managed=True)
         for tool in self.b.desktopPlugins.widget_tools.catalog():
-            if tool['scope'] == 'session':
+            if tool['scope'] in ('session', 'global'):
                 entry = self.b.desktopPlugins.entries[tool['widget']]
                 values[tool['name']] = {**tool, 'owner': 'builtin:widget-tools', 'sourceGroup':
                                        'public' if entry.get('builtin') else 'custom',
@@ -1187,8 +1190,8 @@ class Cowork(QObject):
         values[AUXILIARY_VISION_TOOL] = {
             'name': AUXILIARY_VISION_TOOL, 'owner': 'builtin:umeko-control',
             'label': self._local(TOOL_LABELS[AUXILIARY_VISION_TOOL]),
-            'description': self._local(('本地 OCR 无法使用时，经确认后改用已配置的视觉模型。',
-                                        'When local OCR is unavailable, ask before using a configured vision model.') if type_id == 'ocr' else
+            'description': self._local(('仅当这张原图经本地 OCR 识别失败后，才可请求你确认使用辅助视觉。',
+                                        'Only after local OCR fails on this image, ask before using auxiliary vision.') if type_id == 'ocr' else
                                        ('跟随 Umeko 辅助视觉设置，仅在会话模型不支持图片时提供。',
                                         'Follows Umeko auxiliary vision settings and is offered to text-only chat models.')),
         }
@@ -2031,13 +2034,13 @@ class Cowork(QObject):
         if row['id'] == 'ocr' and row['prompt'] != QUICK_OCR_PROMPT:
             guidance += '\n\n' + QUICK_OCR_PROMPT
         if row.get('imagePathsOnly'):
-            guidance += ('\n\nUse the original local attachment for Quick OCR. If local OCR is unavailable, offer '
-                         'Umeko image understanding through analyze_image when available. The tool asks the user '
-                         'before sending the image or enabling a model. If vision setup is unavailable, point to '
-                         'Settings → Accounts & Providers → Multimodal model options → Image understanding.')
+            guidance += ('\n\nOnly use analyze_image when ocr_image explicitly reports local recognition failed for '
+                         'that exact attachment. It requires user confirmation. Never use it for missing assets, '
+                         'disabled tools, permissions, cancellation, partial results or low confidence.')
         if self.allows_ocr_assets(record):
-            guidance += ('\n\nUse umeko_desktop localCapabilities.get or localCapabilities.download with the OCR '
-                         'capability ID from the Skill. The built-in Quick OCR role has scoped access for asset preparation.')
+            guidance += ('\n\nocr_image prepares assets through the Local capability manager. For explicit setup '
+                         'requests use umeko_desktop localCapabilities.get or localCapabilities.download with the '
+                         'OCR capability ID from the Skill.')
         if self.allows_desktop_control(record):
             guidance += ('\n\nFor Cowork-provided capabilities, follow the setup and scope specified by the role or its bundled Skill. '
                          'Use Skill Creator and Tool Creator for user-requested authoring. When the user asks to install a newly '
@@ -2109,7 +2112,7 @@ class Cowork(QObject):
             self.resourcesChanged.emit()
         elif kind == 'resources' and record in (self._standard_view, self.b._view):
             self.resourcesChanged.emit()
-        if self.active and record.cowork and kind in ('state', 'done', 'exit', 'ui_request', 'stop_state'):
+        if self.active and record.cowork and kind in ('state', 'done', 'exit', 'ui_request', 'ui_request_cleared', 'stop_state'):
             self.refresh_rows()
 
     def close(self):

@@ -23,6 +23,7 @@ Column {
     readonly property string runningNames: actualTools.filter(tool => tool.state === "running").map(tool => {
         if (tool.video) return tool.name + " · " + videoProgress(tool.video)
         if (tool.name === "analyze_image" && tool.arguments?.model) return preview(tool)
+        if (tool.name === "ocr_image" && tool.arguments?.engine) return preview(tool)
         return tool.name === "super_agent" ? action(tool.name) : tool.name
     }).join(", ")
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
@@ -55,6 +56,20 @@ Column {
     function toolAction(tool) { return continuation(tool) ? I18n.t("继续子代理") : action(tool.name) }
     function executionSummary() {
         if (!actualTools.length) return ""
+        if (actualTools.length === 1 && actualTools[0].name === "ocr_image" && actualTools[0].arguments?.engine) {
+            const tool = actualTools[0]
+            const en = I18n.language === "en"
+            const state = running ? (en ? "Running local OCR" : "正在本地识别")
+                : failures ? (en ? "Local OCR failed" : "本地识别失败")
+                : tool.state === "done" ? (en ? "Local OCR complete" : "本地识别完成") : I18n.t("已中断")
+            return state + " · " + tool.arguments.engine
+        }
+        if (actualTools.length === 1 && actualTools[0].name === "IM_reply") {
+            const tool = actualTools[0]
+            const state = running ? I18n.t("发送中") : failures ? I18n.t("发送失败")
+                : tool.state === "done" ? I18n.t("已发送") : I18n.t("已中断")
+            return "IM_reply · " + state
+        }
         const label = commandsOnly ? (running ? "正在运行 " : "运行了 ") : (running ? "正在执行 " : "执行了 ")
         const count = actualTools.length + (handingOff ? pendingCalls.length : 0)
         return I18n.t(label) + count + I18n.t(commandsOnly ? " 条命令" : " 项操作")
@@ -123,6 +138,7 @@ Column {
         }
         if (tool.name === "apply_patch") return (tool.patchFiles || []).join(" · ")
         if (tool.video) return videoProgress(tool.video) + (args.prompt ? " · " + args.prompt : "")
+        if (tool.name === "ocr_image" && args.engine) return args.engine + " · " + String(args.path).split(/[\\/]/).pop()
         if (tool.name === "analyze_image" && args.model) {
             const label = args.cached ? I18n.t("复用 {model} 的识图结果") : tool.state === "running" ? I18n.t("正在通过 {model} 识图") : I18n.t("通过 {model} 识图")
             return label.replace("{model}", args.model)

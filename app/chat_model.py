@@ -805,7 +805,7 @@ class ChatModel(QAbstractListModel):
                         previous['compaction'] = dict(details)
                         continue
                     compactions[details.get('eventId')] = current
-            if current.get("role") == "user" and not current.get('scheduledWake'):
+            if current.get("role") == "user" and not current.get('scheduledWake') and not current.get('origin'):
                 current["text"], attachments = split_attachments(current.get("text", ""))
                 if attachments:
                     current["attachments"] = attachments
@@ -864,6 +864,17 @@ class ChatModel(QAbstractListModel):
                                 batch = []
                             steps.append({"kind": "generation", "toolName": tool["name"], "toolId": tool["id"]})
                             continue
+                        if current.get('imSource') and tool.get('name') == 'IM_reply':
+                            if batch:
+                                steps.append({"kind": "tools", "tools": batch})
+                                batch = []
+                            steps.append({"kind": "tools", "tools": [tool], "imReply": True})
+                            if tool.get('imText'):
+                                steps.append({"kind": "text", "text": tool['imText'], "error": False})
+                                current['text'] = '\n\n'.join(filter(None, [current.get('text'), tool['imText']]))
+                            if tool.get('media'):
+                                steps.append({"kind": "media", "items": media_view(tool['media']), "toolId": tool["id"]})
+                            continue
                         batch.append(tool)
                         if tool.get("name") in ("submit_to_chatbox", "image_gen", "voice_gen", "video_gen") and tool.get("media"):
                             steps.append({"kind": "tools", "tools": batch})
@@ -898,7 +909,9 @@ class ChatModel(QAbstractListModel):
                         if text:
                             group['activity'].append({'kind':kind, 'text':text, **({'error':False} if kind == 'text' else {})})
                 # Adjacent operations with no intervening prose share a batch.
-                if group["activity"] and steps and group["activity"][-1]["kind"] == steps[0]["kind"] and steps[0]["kind"] in ("tools", "subagents"):
+                if (group["activity"] and steps and group["activity"][-1]["kind"] == steps[0]["kind"]
+                        and steps[0]["kind"] in ("tools", "subagents")
+                        and not group["activity"][-1].get('imReply') and not steps[0].get('imReply')):
                     field = "tools" if steps[0]["kind"] == "tools" else "agents"
                     group["activity"][-1][field] = group["activity"][-1][field] + steps[0][field]
                     steps = steps[1:]

@@ -1,8 +1,36 @@
-// Widget updates keep their native role in model context. A timer adds a user-side display row.
+// Widget updates keep their native role in model context.
 export function scheduledWakeView(message) {
   const text = message?.details?.scheduledWakePrompt;
   if (message?.customType !== 'umeko-widget-update' || typeof text !== 'string' || !text.trim()) return null;
   return {role:'user', text, scheduledWake:true, timestamp:message.timestamp};
+}
+
+// Project only the human-facing payload, never the transport prompt or the tool instructions.
+export function widgetMessageView(message) {
+  if (message?.customType !== 'umeko-widget-update') return null;
+  const wake = scheduledWakeView(message);
+  if (wake) return wake;
+  const {widgetId, data} = message.details || {};
+  if (!data || !['session-group', 'global-agents', 'session-message'].includes(widgetId)) return null;
+  const group = data.groupChat === true;
+  const reply = !group && ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused'].includes(data.status);
+  const sender = data.senderId || (group ? data.author || data.source : reply ? data.target : data.source);
+  const agentMessage = widgetId === 'global-agents' && (data.requestId || data.bridgeRequestId);
+  if (!group && widgetId !== 'session-message' && !agentMessage) return null;
+  const id = typeof sender === 'string' && sender !== 'user' ? sender.slice(0, 128) : '';
+  const kind = group ? 'group' : id.startsWith('agent:') ? 'agent' : 'session';
+  let name = typeof data.sender === 'string' ? data.sender.slice(0, 128) : '';
+  if (agentMessage && !group && !name) {
+    name = typeof data.senderName === 'string' ? data.senderName.slice(0, 128) : '';
+    if (!name && !reply && kind === 'agent' && typeof message.content === 'string') {
+      const header = message.content.slice(0, 1024).split('\nStructured data:', 1)[0];
+      name = header.match(/\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\./)?.[1] || '';
+    }
+  }
+  const body = group || widgetId === 'session-message' ? data.text : reply ? data.result : data.task;
+  const files = group && Array.isArray(data.files) ? data.files.map(f => f?.name).filter(n => typeof n === 'string') : [];
+  const text = [typeof body === 'string' ? body : '', ...files].filter(Boolean).join('\n');
+  return text.trim() ? {role:'user', text, origin:{kind, id, name}, timestamp:message.timestamp} : null;
 }
 
 export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) {

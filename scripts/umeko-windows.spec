@@ -10,6 +10,7 @@ runtime_files = (
     'cowork-tools.mjs',
     'pi-web-network.mjs',
     'cowork-local.mjs',
+    'quick-ocr.mjs',
     'study-pdf.mjs',
     'cowork-subagents.mjs',
     'skills.mjs',
@@ -85,6 +86,7 @@ binaries = [
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
     (str(root / "build/local-capabilities/umeko-local-capabilities.exe"), "local-capabilities"),
     (str(root / "build/pet-speech/umeko_pet_speech.dll"), "pet-speech"),
+    (str(root / "build/pet-soul/umeko_pet_soul.dll"), "pet-soul"),
     (str(root / "build/umeko-core/umeko_core.dll"), "umeko-core"),
 ]
 transcript_worker = root / "build/transcript-worker/umeko-transcript-worker.exe"

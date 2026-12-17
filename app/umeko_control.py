@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .chat_wallpaper import validate_options
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
+from .session_requests import SessionRequests
 from .system_snapshot import request_snapshot
 from .themes import BASES
 
@@ -46,6 +47,7 @@ class UmekoControl(QObject):
         self.operations = json.loads((backend.root/'runtime/umeko-operations.json').read_text(encoding='utf-8'))['operations']
         self.operations = {name: spec for name, spec in self.operations.items() if 'python' in spec.get('editions', ['python'])}
         self.jobs = {}
+        self.session_requests = SessionRequests(backend)
         self._dispatching = None
         self._workers = {}
         self._native = {}
@@ -300,6 +302,10 @@ class UmekoControl(QObject):
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
                 if result is None:
                     return None
+            elif operation in ('sessions.send', 'sessions.status', 'sessions.result'):
+                result = self.session_requests.execute(operation, args, caller, reply)
+                if result is None:
+                    return None
             elif operation == 'system.get':
                 if reply is None or not caller or not caller.process:
                     raise ValueError('system.get 必须在会话中单独调用')
@@ -320,10 +326,14 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
+        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
+            raise ValueError('Quick OCR cannot change global vision settings')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
             return b.desktopPlugins.pet.assistant.send(caller, args)
+        if operation == 'desktop_pet.soul_note':
+            return b.desktopPlugins.pet.assistant.record_soul_note(caller, args)
         if operation == 'group_chat.reply':
             return b.desktopPlugins.global_agents.execute(operation,args,caller)
         if caller and getattr(caller,'global_agent','') and operation not in ('help','models.list') and not b.desktopPlugins.pet.assistant.allows_timer(caller, operation, args):
@@ -349,7 +359,7 @@ class UmekoControl(QObject):
             if not (docs/'README.md').is_file(): docs = b._release/'umeko-docs'
             topics={'plugins':'plugins.md','provider':'provider-plugins.md','generation':'generation-providers.md',
                     'settings':'settings.md','themes':'themes.md','widget':'widget-plugins.md',
-                    'agents':'global-agents.md','command_rules':'command-rules.md',
+                    'agents':'global-agents.md','sessions':'sessions.md','command_rules':'command-rules.md',
                     'local-capabilities':'local-capabilities.md'}
             topic=args.get('topic','')
             topic={'插件':'plugins','provider插件':'provider','widget插件':'widget','供应商':'provider'}.get(str(topic).lower(),str(topic).lower())
@@ -358,7 +368,7 @@ class UmekoControl(QObject):
                 docs = b._release/'umeko-docs'
             result={'docsRoot':str(docs),'entry':str(docs/(topics[topic] if topic else 'README.md')),'topics':{key:str(docs/value) for key,value in topics.items()}}
             # Keep these guides available on demand even without file tools.
-            if topic in ('agents','generation','settings','themes','local-capabilities'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
+            if topic in ('agents','sessions','generation','settings','themes','local-capabilities'):result['document']=(docs/topics[topic]).read_text(encoding='utf-8')[:65536]
             if topic in ('widget','plugins'):result['activeWidgets']=b.desktopPlugins.bridge.list(True,caller)
             return result
         if operation.startswith('widgets.'):

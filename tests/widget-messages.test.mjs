@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createWidgetMessages, scheduledWakeView} from '../runtime/widget-messages.mjs';
+import {createWidgetMessages, scheduledWakeView, widgetMessageView} from '../runtime/widget-messages.mjs';
 const update=(suffix='a')=>({id:suffix.repeat(32),widgetId:'sample',name:'Sample',requestId:'request-one',message:'result ready',data:{count:3},wake:true});
 
 test('Widget push uses native steering, preserves structured data and correlates delivery',async()=>{
@@ -31,6 +31,23 @@ test('timer wake-ups project only the delivered prompt and retain native steerin
   assert.deepEqual(scheduledWakeView(sent[0]), {role:'user', text:'Check progress', scheduledWake:true, timestamp:undefined});
   assert.equal(scheduledWakeView(sent[1]).text, 'Check linked progress');
   assert.equal(scheduledWakeView(sent[2]), null);
+});
+
+test('project only the sender and visible message for desktop chat deliveries', () => {
+  const project = (widgetId,data) => widgetMessageView({customType:'umeko-widget-update',details:{widgetId,data}});
+  assert.equal(project('sample', {groupChat:true,text:'hidden'}), null);
+  assert.equal(project('global-agents', {task:'unrelated'}), null);
+  const group = project('session-group', {groupChat:true,author:'agent:one',sender:'A',text:'Hello',files:[{name:'a.txt',path:'/private'}]});
+  assert.deepEqual(group.origin, {kind:'group',id:'agent:one',name:'A'});
+  assert.equal(group.text,'Hello\na.txt');
+  const bus = {bridgeRequestId:'req',source:'session:s',target:'agent:a',task:'question',result:'answer'};
+  assert.equal(project('global-agents',bus).text,'question');
+  const current = {requestId:'new', source:'session:s', target:'agent:a', task:'question', result:'answer'};
+  assert.equal(project('global-agents',{...current,status:'queued'}).text, 'question');
+  const answer = project('global-agents',{...current,status:'completed',sender:'Agent A'});
+  assert.equal(answer.text, 'answer');
+  assert.deepEqual(answer.origin, {kind:'agent',id:'agent:a',name:'Agent A'});
+  assert.equal(project('session-message',{source:'s',text:'test'}).origin.kind,'session');
 });
 
 test('passive updates do not wake the model and failures have explicit receipts',async()=>{
@@ -71,4 +88,19 @@ test('disconnected review hooks have a bounded wait and shutdown releases pendin
   const handlers={};const review=createLoopReview({emit:()=>{},timeoutMs:10});
   review.extension({on:(name,handler)=>handlers[name]=handler});
   await handlers.agent_start();const end=handlers.agent_end({messages:[]});review.clear();await end;
+});
+
+test('ordinary sessions see a named agent bubble without exposing the Widget envelope', () => {
+  const data = {requestId:'task-id',source:'agent:a',target:'session:s',status:'queued',task:'Write a poem',sender:'Kimi'};
+  const project = (values, widgetId='global-agents') => widgetMessageView({
+    customType:'umeko-widget-update', timestamp:8, details:{widgetId,data:{...data,...values}},
+    content:'Private metadata\nIncoming message from Legacy. Read data.task.\nStructured data:'
+  });
+  assert.deepEqual(project({}), {role:'user',text:'Write a poem',origin:{kind:'agent',id:'agent:a',name:'Kimi'},timestamp:8});
+  assert.equal(project({sender:undefined}).origin.name, 'Legacy');
+  assert.equal(project({source:'session:s',target:'agent:a',status:'completed',result:'Done'}).text,'Done');
+  assert.equal(project({sender:undefined,senderName:'Older'}).origin.name, 'Older');
+  assert.equal(project({requestId:undefined}),null);
+  assert.equal(project({groupChat:true}),null);
+  assert.equal(project({},'unrelated'),null);
 });

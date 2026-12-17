@@ -316,7 +316,7 @@ class PiControllerMixin:
             skillsEnabled=self._desktop_plugins.skills_enabled(record),
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
-            boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
+            boundWidgetTools=self._desktop_plugins.widget_tools.runtime_tools(record),
             legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
@@ -335,7 +335,6 @@ class PiControllerMixin:
             payload['auxiliaryVision']['ocrFallback'] = {
                 'targets': [row for row in self.auxiliaryVisionModels
                             if (row['providerId'], row['model']) in visible_models],
-                'canConfigure': self._cowork.allows_desktop_control(record),
             }
         remote_workspace = self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
@@ -369,14 +368,20 @@ class PiControllerMixin:
             payload.update(globalCoordinator=True, mcpEnv={}, agentDir=str(service.root/"agent"), sessionDir=str(directory),
                 **service.skill_config(record),
                 petAssistantBinding=service.m._pet.assistant.binding_for(record),
+                petSoulEnabled=bool(service.m._pet.assistant.soul_enabled and service.m._pet.assistant.owns(record)),
                 reminderBinding=service.m.reminders.binding_for(record),
                 agent={**agent,"safeMode":True,"instructions":service.prompt(record)})
         if record.cowork:
             payload.update(self._cowork.runtime_config(record, agent))
-            if record.initial_title and not record.file:
-                payload['initialSessionTitle'] = record.initial_title
+            if self._cowork.image_paths_only(record):
+                payload['auxiliaryVision']['ocrFallback']['allowed'] = 'analyze_image' in payload['cowork']['allowedTools']
+                payload['auxiliaryVision']['ocrFallback']['engines'] = [
+                    selector for selector in ('quick-ocr', 'complex-ocr')
+                    if 'ocr_image' in payload['cowork']['allowedTools'] and self._cowork.allows_ocr_assets(record, selector)]
         elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
+        if record.initial_title and not record.file:
+            payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
@@ -459,12 +464,13 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _send(self, text, steering=False, *, terminal_record=None, hold=False, use_composer=True):
-        record = terminal_record or self._view
-        if terminal_record is None and self._cowork.active and not self._cowork.activeRole:
+    def _send(self, text, steering=False, *, terminal_record=None, workflow_record=None, hold=False, use_composer=True, native_steer=False):
+        targeted = terminal_record or workflow_record
+        record = targeted or self._view
+        if targeted is None and self._cowork.active and not self._cowork.activeRole:
             return False
         text = text.strip()
-        use_composer = use_composer and terminal_record is None
+        use_composer = use_composer and targeted is None
         attachments = record.attachments if use_composer else []
         self._last_send_error = ""
         if getattr(record, "history_only", False):
@@ -476,14 +482,33 @@ class PiControllerMixin:
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
+        if (not text and not attachments) or (record.busy and record.phase != "running"):
+            return False
+        # The welcome composer can start the first chat without opening the picker.
+        workspace = record.workspace
+        if (sys.platform in ('win32', 'darwin') and use_composer and not self._cowork.active
+                and not workspace and not record.id and not record.file and not record.busy
+                and not self._sessions and not self.store.data['projects'] and not self.store.data['removedProjects']):
+            workspace = self.defaultWorkspace()
+            if not workspace:
+                self._last_send_error = ("The default workspace is unavailable. Please choose a folder."
+                                         if self.language == 'en' else "默认工作目录不可用，请选择工作目录后重试。")
+                self.toast.emit(self._last_send_error)
+                return False
         locked = getattr(self.desktopPlugins, 'checkpoint_locked', None)
-        if callable(locked) and locked(record.workspace):
+        if callable(locked) and locked(workspace):
             self._last_send_error = "该工作目录正在恢复代码检查点，完成后即可发送消息。"
             self.toast.emit(self._last_send_error)
             self.changed.emit()
             return False
-        if (not text and not attachments) or (record.busy and record.phase != "running"):
-            return False
+        if workspace != record.workspace:
+            # Keep this draft's attachments and model selection when binding its first project.
+            self._project_drafts.pop(record.workspace, None)
+            record.workspace = workspace
+            self._project_drafts[workspace] = record
+            if record.process:
+                record.stale = True
+            self._activate(record)
         if record.busy and getattr(record, 'stop_token', ''):
             if terminal_record is not None or record.prompt_after_stop is not None:
                 return False
@@ -495,12 +520,13 @@ class PiControllerMixin:
                 record.terminal_owned = False
                 record.stale = bool(record.process)
             self._apply_pending_selection(record)
-        images = [] if self._cowork.image_paths_only(record) else [
+        paths_only = self._cowork.image_paths_only(record)
+        images = [] if paths_only else [
             {"type": "image", "data": item["data"], "mimeType": item["mime"]}
             for item in attachments if item["kind"] == "image"
         ]
         self._repair_model_group_selection(record)
-        if terminal_record is not None:
+        if targeted is not None:
             provider, model = record.pending_selection or (record.provider, record.model)
             vision_enabled = False
         elif record.provider == GROUP_PROVIDER:
@@ -517,6 +543,11 @@ class PiControllerMixin:
                 attachments = [{**item, "kind": "file" if item["kind"] == "image" else item["kind"]} for item in attachments]
         user_text = text
         text = attachment_prompt(user_text, attachments)
+        # Only a real desktop attachment can initiate automatic local processing.
+        ocr_files = [item['path'] for item in attachments if item['kind'] == 'image' or
+                     (item['kind'] == 'file' and Path(item['path']).suffix.lower() in
+                      ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.gif'))] if paths_only else []
+        ocr_input = {'ocrFiles': ocr_files} if ocr_files else {}
         if record.phase == "running":
             if terminal_record is not None and record.action not in ("prompt", "agent-run", "widget-notify"):
                 return False
@@ -527,8 +558,9 @@ class PiControllerMixin:
                 effort = record.pending_reasoning_effort
             else:
                 effort = reconcile_effort(effort, self._reasoning_levels(record))
-            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else ("steer" if steering else "follow-up"), "text": text, "images": images,
-                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold}, record)
+            kind = "steer" if steering else "native-steer" if native_steer else "follow-up"
+            self._write_pi({"type": ("terminal-steer" if steering else "terminal-follow-up") if terminal_record is not None else kind, "text": text, "images": images,
+                "model": model, "reasoningEffort": effort, "messageId": uuid.uuid4().hex, "hold": hold, **ocr_input}, record)
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -550,9 +582,14 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
-        if terminal_record is not None and text.startswith("/"):
+        if targeted is not None and text.startswith("/"):
             tracking["literalSlash"] = True
-        if self._command_pi("prompt", record=record, text=text, images=images, **tracking):
+        delivery = "sendNow" if steering else getattr(self, "runningInputDelivery", "afterTask")
+        if terminal_record is None and delivery != "afterTask":
+            # A background report run can start before the desktop sees it;
+            # the bridge then delivers this prompt the way Enter would.
+            tracking["runningDelivery"] = delivery
+        if self._command_pi("prompt", record=record, text=text, images=images, **ocr_input, **tracking):
             if use_composer:
                 record.attachments, record.draft = [], ""
                 self.attachmentsChanged.emit()
@@ -578,16 +615,23 @@ class PiControllerMixin:
             return False
         return True
 
-    def _restore_queued(self, record, texts, images=None):
+    def _restore_queued(self, record, texts, images=None, *, images_by_message=None):
         drafts = [record.draft] if record.draft else []
-        media = iter(images or [])
-        for raw in texts:
-            text, attachments = split_attachments(raw)
+        rows = [split_attachments(raw) for raw in texts]
+        # A legacy flat list is safe only if every image path has a payload.
+        if images and len(images) != sum(item["kind"] == "image" for _, items in rows for item in items):
+            images = None
+        flat = iter(images or [])
+        grouped = iter(images_by_message) if images_by_message is not None else None
+        for text, attachments in rows:
+            media = flat if grouped is None else iter(next(grouped, []))
             if text: drafts.append(text)
             for item in attachments:
+                # Images arrive in prompt order, so take one per image line even
+                # when the line is skipped as a duplicate.
+                image = next(media, None) if item["kind"] == "image" else None
                 if len(record.attachments) >= 20: break
                 if not any(existing["path"] == item["path"] for existing in record.attachments):
-                    image = next(media, None) if item["kind"] == "image" else None
                     record.attachments.append({**item, "id": uuid.uuid4().hex,
                         "kind": "image" if image else "file" if item["kind"] == "image" else item["kind"],
                         **({"data": image["data"], "mime": image["mimeType"]} if image else {})})
@@ -838,10 +882,11 @@ class PiControllerMixin:
             record.messages[-1][field] = record.messages[-1].get(field, "") + event["text"]
             record.tail_characters += len(event['text'])
             transcript = True
-        elif kind == "scheduled_wake":
+        elif kind in ("scheduled_wake", "widget_message"):
             row = event.get("row", {})
             if isinstance(row.get("text"), str) and row["text"].strip():
-                record.messages.append({"role": "user", "text": row["text"], "scheduledWake": True,
+                source = {"scheduledWake": True} if kind == "scheduled_wake" else {"origin": row.get("origin")}
+                record.messages.append({"role": "user", "text": row["text"], **source,
                                         "timestamp": row.get("timestamp")})
                 record.tail_characters += len(row["text"])
                 transcript = True
@@ -879,7 +924,8 @@ class PiControllerMixin:
             if visible:
                 self.toast.emit(event["message"])
         elif kind == "queue_returned":
-            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])])
+            self._restore_queued(record, [*event.get("steering", []), *event.get("followUp", [])],
+                                 event.get("images"), images_by_message=event.get("imagesByMessage"))
         elif kind == "async_compaction":
             state = event.get("state", "")
             if state == "running":
@@ -1054,6 +1100,13 @@ class PiControllerMixin:
             record.draft = event["text"]
             if visible:
                 self.editorText.emit(record.draft)
+        elif kind == "ui_request_cleared":
+            # Send-now, Ctrl+S and steering a queued item interrupt the turn
+            # in Pi, which resolves the dialog shown here without an answer.
+            if record.approval.get("id") == event.get("id"):
+                record.approval = {}
+                if visible:
+                    self.approvalChanged.emit()
         elif kind == "ui_request":
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):
@@ -1156,7 +1209,9 @@ class PiControllerMixin:
             if record.queue:
                 self._restore_queued(record, [row["text"] for row in record.queue])
                 record.queue = []
-            record.phase, record.tool_status, record.approval = "idle", "", {}
+            record.phase, record.tool_status = "idle", ""
+            if kind == 'exit' or not record.approval.get('subagent'):
+                record.approval = {}
             if getattr(record, 'stop_token', ''):
                 record.stop_token = ''
                 pending, record.prompt_after_stop = record.prompt_after_stop, None
@@ -1215,7 +1270,7 @@ class PiControllerMixin:
             return
         if visible:
             self._streaming_timer.stop()
-        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
+        if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request", "ui_request_cleared"):
             self.chatChanged.emit()
         if transcript and visible:
             self.transcriptChanged.emit()
@@ -1236,8 +1291,9 @@ class PiControllerMixin:
                 if record is self._view:
                     self.transcriptChanged.emit()
             self._pool.write(record, {"type": "abort"})
-            record.approval = {}
-            self.approvalChanged.emit()
+            if not record.approval.get('subagent'):
+                record.approval = {}
+                self.approvalChanged.emit()
             self.chatChanged.emit()
 
             def finish_unresponsive_stop():

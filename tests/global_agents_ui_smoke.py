@@ -161,6 +161,12 @@ try:
     wait(lambda:'汇总：' in str(g.snapshot(identifier)['messages']),'Coordinator did not wake for final result',30000)
     assert (Path(b._view.workspace)/'bridge-proof.txt').read_text()=='approved bridge work'
     coordinator=g.records[identifier];assert coordinator.file and b._view.file and coordinator.file!=b._view.file
+    question = next(row for row in b._view.messages if row.get('origin', {}).get('kind') == 'agent')
+    assert question['text'] == '运行桥接验收并回传结果'
+    assert question['origin'] == {'kind':'agent','id':g.identifier(coordinator),'name':g.agents[identifier]['name']}
+    answer = next(row for row in g.snapshot(identifier)['messages'] if row.get('origin', {}).get('kind') == 'session')
+    assert answer['text'] == '桥接测试完成：结果来自真实目标会话。'
+    assert answer['origin']['id'] == g.identifier(b._view)
     assert all(row['id']!=coordinator.id for row in b._sessions)
     # Ordinary coordinator turns have the desktop tools and no group-only tools.
     assert any({tool.get('name', tool.get('function', {}).get('name')) for tool in tools}
@@ -189,6 +195,7 @@ try:
     g.save();assert json.loads(g.registry.read_text())['agents'][0]['sessionFile']==coordinator.file
     evaluate(page, 'openAgent("")');QTest.qWait(800)
     assert find('globalSubagentsHeading').property('text')=='全局智能体'
+    assert find('globalSubagentsHelpButton').isVisible()
     window.grabWindow().save(str(out/'list.png'))
     assert find('agentBusTabButton') is None and find('allowAutomaticGlobalCreation') is None
     caller=b._view
@@ -273,6 +280,7 @@ try:
     wait(lambda: g.presentation.messageCount > 0, 'The selected history was not loaded')
     other_history = Path(coordinator.file)
     assert other_history.is_file()
+    assert not find('globalSubagentsHelpButton').isVisible()
     assert find('switchGlobalAgentModel') is None
     click('globalAgentModelSelector')
     chooser = find('globalAgentModelPopup')

@@ -11,7 +11,7 @@ import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
-import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
+import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, SOUL_NOTE, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
@@ -28,7 +28,8 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
-import { createWidgetMessages, createLoopReview, scheduledWakeView } from "./widget-messages.mjs";
+import { createQuickOcr } from "./quick-ocr.mjs";
+import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
@@ -36,7 +37,7 @@ import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
-import { createCoordinatorSkills } from "./coordinator-skills.mjs";
+import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
@@ -45,6 +46,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { readFileSync, existsSync, statSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync, readdirSync, accessSync, constants } from "node:fs";
+import { open as openFile, realpath } from "node:fs/promises";
 import { join, resolve, dirname, basename, delimiter, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -158,7 +160,11 @@ delete process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 const blockedSessions = new WeakSet();
 const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
-const activeChannelTurn = () => executing && !currentRun?.cancelled ? currentRun?.imTurn : "";
+const activeChannelTurn = tool => {
+  if (!executing || currentRun?.cancelled || !currentRun?.imTurn) return "";
+  if (tool && (tool.name === "IM_reply") !== Boolean(currentRun.directImPrompt)) return "";
+  return currentRun.imTurn;
+};
 let pendingMemberModel;
 let windowsSandbox;
 let asyncAutoCompactionEnabled = false;
@@ -307,6 +313,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
+  isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
   getCommandRulesContext: ctx => ({
@@ -315,6 +322,7 @@ const umekoControl = createUmekoControl({
     readOnly: !!config?.pluginSessionPolicy,
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
+  getPetSoulEnabled: () => Boolean(config?.petAssistantBinding && config?.petSoulEnabled),
   getReminderBinding: () => config?.reminderBinding || '',
   getBoundWidgetTools: () => config?.boundWidgetTools || [],
   remoteOperation(operation, args, signal, onUpdate) {
@@ -341,8 +349,8 @@ const remoteEnvironments = createRemoteEnvironments({
   getSshEnvironment: () => shellSnapshots.environment(
     process.platform === "win32" ? "powershell" : "bash", runtime?.session.sessionManager.getSessionId(), process.env),
 });
-const auxiliaryVision = createAuxiliaryVision({getConfig:() => config,
-  configureTarget: (patch, signal) => umekoControl.request('vision.configure', {config:patch}, signal),
+const quickOcr = createQuickOcr({getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, quickOcr,
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
   emit(event);
@@ -377,6 +385,7 @@ const compactionFailures = new WeakMap();
 globalThis[Symbol.for("umeko:gateway-recovery")] = gatewayRecovery;
 globalThis[Symbol.for("umeko:chatbox-preferences")] = () => config?.webview || {};
 const promptControllers = new WeakMap();
+const coordinatorResources = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
 const QUOTA_MARKER = "[Umeko:model_quota]";
@@ -487,10 +496,14 @@ let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = fa
 const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
+  preparingPrompt:()=>!!currentRun?.ocr,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text)}),
-  beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
+  // A text-only model can receive an image path without its bytes. Preserve
+  // that empty row so the next message's image cannot be assigned to it.
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+    imagesByMessage:items.map(item=>item.images || [])}),
+  beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -518,17 +531,30 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
     dialogs.set(id, { resolve, event });
     if (dialogs.size === 1) emit(event);
   });
 }
-function clearDialogs() { for (const dialog of dialogs.values()) dialog.resolve(undefined); dialogs.clear(); }
+function clearDialogs({keepChildren = false} = {}) {
+  const first = dialogs.values().next().value;
+  for (const [id, dialog] of dialogs) {
+    if (keepChildren && dialog.event.subagent) continue;
+    dialogs.delete(id);
+    dialog.resolve(undefined);
+  }
+  const next = dialogs.values().next().value;
+  if (next && next !== first) emit(next.event);
+  // The desktop shows only the first dialog. Tell it when that one was
+  // resolved here and nothing replaces it, so it does not stay on screen.
+  else if (first && !next) emit({type:"ui_request_cleared", id:first.event.id});
+}
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.
   try { return realpathSync.native(path); } catch {
@@ -536,13 +562,16 @@ function canonicalPath(path) {
     return parent === path ? path : join(canonicalPath(parent), basename(path));
   }
 }
+const dialogActions = subagent => ({
+  select: (title, options) => ask(subagent, "select", title, "", options),
+  confirm: async (title, detail) => (await ask(subagent, "confirm", title, detail)) === true,
+  confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
+  confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
+  input: (title, placeholder) => ask(subagent, "input", title, placeholder),
+  editor: (title, prefill) => ask(subagent, "editor", title, prefill),
+});
 const ui = {
-  select: (title, options) => ask("select", title, "", options),
-  confirm: async (title, detail) => (await ask("confirm", title, detail)) === true,
-  confirmDangerous: async (title, detail, category) => (await ask("confirm", title, detail, [], category)) === true,
-  confirmCommand: (title, detail, prefix) => ask("confirm", title, detail, [], undefined, prefix),
-  input: (title, placeholder) => ask("input", title, placeholder),
-  editor: (title, prefill) => ask("editor", title, prefill),
+  ...dialogActions(false),
   notify: (message, level) => { const output = commandOutput.getStore(); if (output) output.push({ message, level }); else if (capturingMcp) mcpStatus = message; else emit({ type: "notice", message }); },
   setStatus: (_key, text) => emit({ type: "status", text: text || "" }),
   setWorkingMessage: text => emit({ type: "status", text: text || "" }),
@@ -555,7 +584,8 @@ const ui = {
 };
 // The existing subagent SDK facade shares this host across ESM/Jiti modules.
 // No desktop operation or model-callable tool exposes this policy setter.
-globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui };
+const childUi = childPermissionUI({...ui, ...dialogActions(true)});
+globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
@@ -748,7 +778,7 @@ async function bindSession(session) {
     });
     const groupDelivery = widgetMessages.observe(event);
     if (groupDelivery) enableGroupChatTool(session);
-    if (event.type === "agent_end" && groupChatSessions.delete(session)) {
+    if (event.type === "agent_end" && !currentRun?.refresh && groupChatSessions.delete(session)) {
       exposeNativeTools(session);
     }
     // Pi can start a parent run without a desktop command, e.g. when a background
@@ -776,8 +806,8 @@ async function bindSession(session) {
       if (event.message.role === "user")
         emit({ type: "user_start", text: textOf(event.message.content), timestamp: event.message.timestamp });
       else if (event.message.role === "custom") {
-        const wake = scheduledWakeView(event.message);
-        if (wake) emit({type:"scheduled_wake", row:wake});
+        const row = widgetMessageView(event.message);
+        if (row) emit({type:row.scheduledWake ? "scheduled_wake" : "widget_message", row});
       }
     }
     // Keep the retry indicator visible as "Reconnecting..." while the retry
@@ -949,9 +979,9 @@ function exposeNativeTools(session) {
   if (config?.globalCoordinator) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     session.setActiveToolsByName([...new Set([UMEKO_TOOL, SUPER_AGENT,
-      ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn()).map(tool => tool.name),
+      ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
-      ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1078,7 +1108,7 @@ async function restoreSubagentSession(child, context, customTools) {
   shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
   try {
     auxiliaryVision.guardSession(session);
-    await session.bindExtensions({uiContext:childPermissionUI(ui),mode:"rpc",abortHandler:()=>session.abort(),
+    await session.bindExtensions({uiContext:childUi,mode:"rpc",abortHandler:()=>session.abort(),
       shutdownHandler:()=>session.abort(),onError:error=>emit({type:"notice",message:error.message})});
   } catch (error) {
     await session.dispose();
@@ -1104,7 +1134,8 @@ async function init(input) {
   const webNetwork = {gateway:input.gateway, token:input.token, scope:input.cowork?.webScope,
     studyScope:input.cowork?.studyScope,
     referenceDir:input.cowork?.studyReferenceDir, pdfWorker:input.cowork?.studyPdfWorker,
-    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand};
+    pdfVision:auxiliaryVision.pdfVision, prepareLocalCommand:prepareCoworkCommand,
+    quickOcr:input.auxiliaryVision?.ocrFallback ? quickOcr : undefined};
   const availableModels = new Set(input.models?.map(model => model.id));
   const cwd = resolve(input.workspace || input.defaultCwd);
   const coworkProfiles = input.cowork?.subagents?.map(profile => ({
@@ -1263,10 +1294,12 @@ async function init(input) {
           }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
-              petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
+              petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
               getChannelTurn: activeChannelTurn,
+              getDirectImPrompt: () => activeChannelTurn() ? currentRun.directImPrompt : "",
+              getPetSoulPrompt: () => currentRun.petSoulPrompt || "",
             })},
             {name:"coordinator-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
@@ -1291,7 +1324,9 @@ async function init(input) {
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
           { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator) });
+            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
+              manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
+                request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
@@ -1321,6 +1356,7 @@ async function init(input) {
       excludeTools: [...new Set([...desktopBlockedTools(), ...(input.globalCoordinator || restrictedCowork ? [] : unavailable)])] });
     await promptController.attach(result.session, services.resourceLoader);
     promptControllers.set(result.session, promptController);
+    if (input.globalCoordinator) coordinatorResources.set(result.session, coordinatorSkills);
     auxiliaryVision.guardSession(result.session);
     return { ...result, services, diagnostics: services.diagnostics };
   };
@@ -1341,7 +1377,7 @@ async function init(input) {
     manager = Pi.SessionManager.open(file, input.sessionDir, input.cowork ? cwd : undefined);
   } else {
     manager = Pi.SessionManager.create(cwd, input.sessionDir, input.initialSessionId ? {id: input.initialSessionId} : undefined);
-    if (input.cowork && input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
+    if (input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
     // One-time import into the native append-only transcript; old files remain intact.
     for (const message of input.legacyHistory || []) if (["user", "assistant", "toolResult"].includes(message.role)) manager.appendMessage(message);
   }
@@ -1403,7 +1439,7 @@ async function state() {
   const compactions = new Map();
   const candidates = branch.flatMap(e => {
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
-    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && scheduledWakeView(e))) return [e];
+    if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && widgetMessageView(e))) return [e];
     if (e.type !== "custom" || e.customType !== "umeko-compaction" || ![1, 2].includes(e.data?.version)) return [];
     if (e.data.version === 1) return [e];
     if (compactions.has(e.data.eventId)) {
@@ -1421,7 +1457,7 @@ async function state() {
     if (e.customType === AUTO_VISION_ENTRY) return automaticVisionView(e);
     if (e.customType === backgroundResultType) return backgroundResultView(e);
     if (e.type === "custom_message")
-      return {...scheduledWakeView(e), entryId:e.id, timestamp:e.timestamp};
+      return {...widgetMessageView(e), entryId:e.id, timestamp:e.timestamp};
     if (e.type === "custom") return { role: "assistant", text: e.data.version === 1 ? compactionText(e.data) : "", customType: e.customType,
       compaction: e.data, entryId: e.id, timestamp: e.timestamp };
     const message = e.message;
@@ -1516,6 +1552,39 @@ async function selectModel(alias) {
   exposeNativeTools(runtime.session);
 }
 
+// Keep attachment bytes in Pi. The desktop passes only the names staged
+// for this authenticated turn. Text-only models still get file references.
+async function directImages(input, session) {
+  if (!config.globalCoordinator || !currentRun?.imTurn || input.imTurn !== currentRun.imTurn ||
+      !Array.isArray(input.imImages) || !session.model?.input?.includes("image")) return [];
+  const root = await realpath(session.sessionManager.getCwd());
+  const directory = join(root, "received-" + currentRun.imTurn);
+  const images = [];
+  for (const {name, mimeType} of input.imImages.slice(0, 8)) {
+    if (typeof name !== "string" || basename(name) !== name || !/^image\/(png|jpeg|webp|gif)$/.test(mimeType)) continue;
+    const path = join(directory, name);
+    try {
+      if ((await realpath(path)).normalize("NFC") !== path.normalize("NFC")) continue;
+      const file = await openFile(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 32 * 1024 * 1024) continue;
+        const bytes = await file.readFile();
+        const image = await Pi.resizeImage(bytes, mimeType, {maxWidth: 2048, maxHeight: 2048, maxBytes: 1024 * 1024});
+        if (image?.data) images.push({type:"image", data:image.data, mimeType:image.mimeType});
+      } finally { await file.close(); }
+    } catch { /* Keep the original path in the attachment prompt. */ }
+  }
+  return images;
+}
+
+function clearOcrRequest() {
+  if (!config?.auxiliaryVision?.ocrFallback) return;
+  const enabled = quickOcr.authorized;
+  quickOcr.clear();
+  if (enabled && runtime) exposeNativeTools(runtime.session);
+}
+
 async function promptWithInterrupts(first) {
   await inputQueue.run(first,async next=>{
     const shellInput = (config.remoteWorkspace || (!config.pluginSessionPolicy && !config.globalCoordinator)) &&
@@ -1540,7 +1609,27 @@ async function promptWithInterrupts(first) {
     const generation = commandCancellation;
     await selectModel(next.model || first.model);
     emit({type:"active_model",model:runtime.session.model.id});
-    await runtime.session.prompt(next.text, { images: next.images || [], expandPromptTemplates: !next.literalSlash });
+    const images = next.imImages ? await directImages(next, runtime.session) : next.images || [];
+    if (generation !== commandCancellation || currentRun?.cancelled) return;
+    if (config.auxiliaryVision?.ocrFallback) {
+      // Pi can reload only while idle. Finish OCR and consent before appending
+      // this prompt so the original message is dispatched exactly once.
+      const session = runtime.session;
+      const controller = currentRun.ocr = new AbortController();
+      try {
+        await quickOcr.prepare(next, session, controller.signal,
+          paths => auxiliaryVision.confirmOcrTarget(paths, {model:session.model, ui}, controller.signal),
+          () => reloadSession(session));
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return;
+      } finally {
+        delete currentRun.ocr;
+      }
+      if (generation !== commandCancellation || currentRun?.cancelled) return;
+      exposeNativeTools(session);
+    }
+    await runtime.session.prompt(next.text, { images, expandPromptTemplates: !next.literalSlash });
     for (let continuation = 0; continuation < 4 && !closing && generation === commandCancellation && !inputQueue.hasInterrupts; continuation++) {
       const reports = await piCommands.flush();
       if (!reports.length || closing || generation !== commandCancellation || inputQueue.hasInterrupts) break;
@@ -1551,6 +1640,54 @@ async function promptWithInterrupts(first) {
       }, { triggerTurn: continuation < 3 });
     }
   });
+}
+
+// Pi rejects reload while streaming and compact() aborts an active agent.
+// A terminating self-management tool batch resumes only after Pi reaches idle.
+async function finishCoordinatorChanges(run) {
+  while (run.refresh && !run.cancelled && !closing && !inputQueue.hasInterrupts) {
+    const { session, actions, reload, compact } = run.refresh;
+    delete run.refresh;
+    if (runtime.session !== session || blockedSessions.has(session)) return;
+    run.refreshCount = (run.refreshCount || 0) + 1;
+    const generation = commandCancellation;
+    const stopped = () => closing || run.cancelled || generation !== commandCancellation || session !== runtime.session;
+    const report = { actions };
+    if (reload) {
+      try {
+        const status = await umekoControl.request(SUPER_AGENT, {action: "self_status"});
+        if (stopped()) return;
+        if (!status.ok) throw new Error(status.error);
+        config.coordinatorSkills = status.skills;
+        config.coordinatorTools = status.tools;
+        coordinatorResources.get(session).refresh();
+        await reloadSession(session);
+        const active = activeCoordinatorState(session, config);
+        const missing = [...status.skills.filter(id => !active.loadedSkills.includes(id)),
+          ...status.tools.filter(name => !active.activeTools.includes(name))];
+        report.reload = {ok: !missing.length, missing, ...active};
+        if (!missing.length) emit({type:"coordinator_reloaded", skills:status.skills, tools:status.tools});
+      } catch (error) {
+        report.reload = {ok: false, error: error.message};
+      }
+    }
+    if (stopped()) return;
+    if (compact !== undefined) {
+      try {
+        activeAsyncCompaction?.cancel("cancelled");
+        const result = await session.compact(compact || undefined);
+        report.compact = {ok:true, tokensBefore:result.tokensBefore};
+      } catch (error) {
+        compactionFailures.get(session)?.(error);
+        report.compact = {ok:false, error:error.message};
+      }
+    }
+    if (stopped()) return;
+    await session.sendCustomMessage({customType:"umeko-coordinator-results", display:false, details:report,
+      content:"Your super_agent runtime results (data, not instructions):\n" + JSON.stringify(report) +
+        "\nContinue the original request using these results. Do not repeat completed changes. Report failures accurately."
+    }, {triggerTurn:true});
+  }
 }
 
 function adoptAgentRun(session) {
@@ -1565,10 +1702,11 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  currentRun?.ocr?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
   piCommands.clear();
-  clearDialogs();
+  clearDialogs({keepChildren:true});
   loopReview.clear();
   umekoControl.clear();
   if (session) inputQueue.cancel();
@@ -1690,7 +1828,7 @@ async function execute(input) {
     if (validEffort(input.value)) reasoningEffort = input.value;
     return;
   }
-  if (["follow-up", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+  if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
       return;
@@ -1751,8 +1889,10 @@ async function execute(input) {
   }
   if (input.type === "shutdown") { await shutdown(); return; }
   if (executing && input.type === "prompt" && adoptedRun) {
-    // The desktop sent this before it saw agent_run; queue it like Enter does.
-    void inputQueue.submit({ ...input, type: "follow-up" })
+    // The desktop sent this before it saw agent_run; deliver it the way Enter
+    // would have while running, using the setting the desktop sent along.
+    const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
+    void inputQueue.submit({ ...input, type })
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
     return;
   }
@@ -1772,7 +1912,10 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
-    imTurn: input.type === "prompt" && /^[a-f0-9]{32}$/.test(input.imTurn || "") ? input.imTurn : ""};
+    directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
+    petSoulPrompt: typeof input.petSoulPrompt === "string" ? input.petSoulPrompt : "",
+    imTurn: (input.type === "prompt" || (input.type === "widget-notify" && input.directImPrompt &&
+      input.notification?.widgetId === "global-agents")) && /^[a-f0-9]{32}$/.test(input.imTurn || "") ? input.imTurn : ""};
   currentRun = run;
   adoptedRun = input.type === "agent-run" ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
@@ -1816,7 +1959,10 @@ async function execute(input) {
         manager.setSessionFile(file);
       }
     }
-    else if (input.type === "widget-notify") await widgetMessages.deliver(input.notification);
+    else if (input.type === "widget-notify") {
+      if (run.imTurn) exposeNativeTools(runtime.session);
+      await widgetMessages.deliver(input.notification);
+    }
     else if (input.type === "background-job-results") {
       const session = runtime.session;
       const message = backgroundResultMessage(input.results);
@@ -1867,7 +2013,10 @@ async function execute(input) {
       await inputQueue.chain;
       if (run.cancelled) break;
       if (inputQueue.hasInterrupts) await promptWithInterrupts(inputQueue.shiftInterrupt());
+      if (run.refresh) await finishCoordinatorChanges(run);
       if (run.cancelled) break;
+      // Revoke temporary image access before publishing the idle tool list.
+      clearOcrRequest();
       await state();
       await inputQueue.chain;
       if (!inputQueue.hasInterrupts) break;
@@ -1885,6 +2034,8 @@ async function execute(input) {
     pendingMemberModel = undefined;
     piCommands.clear();
     trackingTask = false;
+    clearOcrRequest();
+    if (runtime && groupChatSessions.delete(runtime.session)) exposeNativeTools(runtime.session);
     if (run.imTurn) {
       run.imTurn = "";
       if (runtime) exposeNativeTools(runtime.session);

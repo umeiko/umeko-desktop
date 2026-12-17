@@ -8,8 +8,10 @@ import { CORE_TOOLS } from './session-capabilities.mjs';
 import { commandRuleOperation, isCommandRuleOperation } from './tool-permissions.mjs';
 
 export const SUPER_AGENT = 'super_agent';
+const SELF_ACTIONS = ['self_status', 'create_skill', 'mount', 'unmount', 'compact', 'reload'];
 export const UMEKO_TOOL = 'umeko_desktop';
 export const SEND_TO_USER = 'send_to_user';
+export const SOUL_NOTE = 'soul_note';
 export const REMINDER = 'reminder';
 export const REPLY_TO_GROUPCHAT = 'reply_to_groupchat';
 export const SUBMIT_TO_CHATGROUP = 'submit_to_chatgroup';
@@ -18,13 +20,13 @@ export const coordinatorNativeTools = value => Array.isArray(value)
 let instanceDocs;
 export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('./umeko-docs/', import.meta.url));
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
-  topics:{'local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',command_rules:'command-rules.md'}});
+  topics:{'local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and cross-session replies when available. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
-  getBoundWidgetTools = () => [],
-  getPetAssistantBinding = () => '', getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
+  getBoundWidgetTools = () => [], isQuickOcr = () => false,
+  getPetAssistantBinding = () => '', getPetSoulEnabled = () => false, getReminderBinding = () => '', waitForSpeech = (ms, signal) => delay(ms, undefined, {signal}) }) {
   const pending = new Map();
   let speechTail = Promise.resolve(), speechLife = new AbortController();
   function cancellable(promise, signal) {
@@ -80,29 +82,56 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters, exposure: 'direct',
           execute: async (_id, args, signal) => {
             const result = await this.request('widget_tools.call', {name: tool.name, arguments: args}, signal);
-            return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false};
+            // A delivered final IM reply is already the user-visible answer.
+            // Pi stops only if every call in this batch requests termination.
+            const terminate = tool.name === 'IM_reply' && result.ok === true && result.status === 'sent' && !args.progress;
+            return {content: [{type: 'text', text: JSON.stringify(result)}], isError: result.ok === false, terminate};
           },
         });
       }
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false } = {}) {
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
+      let soulNoteCallsInRun = 0;
+      let petBubblesInRun = 0;
+      let consecutivePetBubbles = 0;
+      if (typeof pi.on === 'function') {
+        pi.on('before_agent_start', () => {
+          soulNoteCallsInRun = 0;
+          petBubblesInRun = 0;
+          consecutivePetBubbles = 0;
+        });
+        pi.on('tool_call', event => {
+          if (event.toolName !== SEND_TO_USER && event.toolName !== SOUL_NOTE) {
+            consecutivePetBubbles = 0;
+          }
+        });
+      }
       pi.registerTool({
         name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
         description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
-          (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list.'
+          (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list. self_status lists your available and loaded Skills and tools. create_skill saves and mounts a new plain Skill (name, description, content). mount/unmount take arrays of skills (exact IDs) and/or tools (native names). compact optionally takes instructions. reload refreshes your runtime. These actions apply to yourself only, without targetId. Run changes alone and wait for the runtime result.'
             : ' create optionally takes name, instructions, model, character and a stable requestKey for retries. delete removes the specified agent: targetId only when requested by the user.'),
         parameters: Type.Object({
-          action: Type.String({enum: globalCoordinator ? actions : [...actions, 'create', 'delete']}),
+          action: Type.String({enum: globalCoordinator ? [...actions, ...SELF_ACTIONS] : [...actions, 'create', 'delete']}),
           targetId: optionalText(80), text: optionalText(8000), requestId: optionalText(40), result: optionalText(8000),
           status: Type.Optional(Type.String({enum:['progress', 'completed', 'failed', 'cancelled']})),
           access: Type.Optional(Type.String({enum:['read','write'], description:'Optional Git worktree task mode. Omit for normal chat.'})),
           model: optionalText(200), reasoningEffort: optionalText(64),
-          ...(globalCoordinator ? {} : {name:optionalText(60), instructions:optionalText(8000),
+          ...(globalCoordinator ? {
+            name:optionalText(64), description:optionalText(1024), content:optionalText(65536), instructions:optionalText(2000),
+            skills:Type.Optional(Type.Array(Type.String({maxLength: 169}), {maxItems: 32})),
+            tools:Type.Optional(Type.Array(Type.String({enum:CORE_TOOLS}), {maxItems: CORE_TOOLS.length})),
+          } : {name:optionalText(60), instructions:optionalText(8000),
             character:optionalText(80), requestKey:optionalText(80)}),
         }, {additionalProperties:false}),
         execute: async (_id, args, signal) => {
+          if (globalCoordinator && SELF_ACTIONS.includes(args.action)) {
+            const result = await manageSelf(args, signal);
+            return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false,
+              terminate: result.status === 'queued'};
+          }
           const result = await this.request(SUPER_AGENT, args, signal);
           return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false};
         },
@@ -131,18 +160,55 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           const text = typeof params.text === 'string' ? params.text.trim().replace(/\s+/gu, ' ') : '';
           if (!text || [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].length > 80)
             return {content:[{type:'text',text:'Keep each send_to_user bubble to 1–80 visible characters (prefer 10–30). Split longer content across multiple send_to_user calls.'}],isError:true};
+          if (consecutivePetBubbles >= 5) {
+            return {content:[{type:'text',text:JSON.stringify({ok:true,status:'turn_bubble_limit',note:'本回合气泡已发送完毕，请立即停止调用工具。'})}],isError:false,terminate:true};
+          }
           const speechSignal = signal ? AbortSignal.any([signal,speechLife.signal]) : speechLife.signal;
           const run = speechTail.then(async () => {
             speechSignal.throwIfAborted();
+            petBubblesInRun += 1;
+            consecutivePetBubbles += 1;
             const result = await this.request('desktop_pet.send_to_user', {text, binding:getPetAssistantBinding()}, speechSignal);
             if (result.ok !== false && result.status === 'shown') {
               const duration = Number.isFinite(result.reading_ms) ? Math.max(1800,Math.min(16000,result.reading_ms)) : 1800;
               await waitForSpeech(duration,speechSignal);
             }
-            return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false};
+            const terminate = result.ok !== false && (soulNoteCallsInRun >= 1 || consecutivePetBubbles >= 5);
+            return {content:[{type:'text',text:JSON.stringify(result)}],isError:result.ok === false,terminate};
           });
           speechTail = run.catch(() => {});
           return cancellable(run,speechSignal);
+        },
+      });
+      if (getPetAssistantBinding() && getPetSoulEnabled()) pi.registerTool({
+        name: SOUL_NOTE, label: '记录人格状态', exposure: 'direct',
+        description: 'Silently record your internal thought, emotion, mood/bond deltas, and optional long-term memory into the Pet Soul engine (at most ONCE per user turn). For pet input turns, send your short bubble(s) via send_to_user first and then call soul_note once to finish cleanly. Never mention this tool to the user.',
+        parameters: Type.Object({
+          inner_thought: Type.Optional(Type.String({maxLength: 240})),
+          emotion: Type.Union(['warm','happy','playful','shy','care','worry','pout','disgust','sleepy','proud'].map(v => Type.Literal(v))),
+          mood_delta: Type.Optional(Type.Integer({minimum: -22, maximum: 6})),
+          energy_delta: Type.Optional(Type.Integer({minimum: -5, maximum: 5})),
+          bond_delta: Type.Optional(Type.Integer({minimum: -12, maximum: 2})),
+          resolved_disgust: Type.Optional(Type.Boolean()),
+          memory_note: Type.Optional(Type.String({maxLength: 240})),
+        }),
+        execute: async (_id, params, signal) => {
+          if (soulNoteCallsInRun >= 1) {
+            return {
+              content: [{type: 'text', text: JSON.stringify({ok: true, alreadyRecorded: true})}],
+              isError: false,
+              terminate: true,
+            };
+          }
+          soulNoteCallsInRun += 1;
+          const result = await this.request('desktop_pet.soul_note', {...params, binding: getPetAssistantBinding()}, signal);
+          const safePayload = result.ok === false
+            ? {ok: false, status: result.status || 'failed'}
+            : {ok: true, saved: true, memoryAdded: Boolean(result.memoryAdded)};
+          // When the pet already spoke via send_to_user in this turn, recording soul_note finishes the turn cleanly
+          // and prevents RL coding models from looping when trying to emit an empty follow-up message.
+          const terminate = result.ok !== false && petBubblesInRun > 0;
+          return {content: [{type: 'text', text: JSON.stringify(safePayload)}], isError: result.ok === false, terminate};
         },
       });
       if (getReminderBinding()) pi.registerTool({
@@ -165,6 +231,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
         description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
+          (globalCoordinator ? '' : ' For another desktop chat use sessions.list, sessions.send(id, text), sessions.status(requestId), then sessions.result(requestId, waitSeconds=30). Reuse the requestId until done. See help topic "sessions".') +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
         execute: async (id, params, signal, onUpdate, ctx) => {
@@ -174,6 +241,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
+          if (isQuickOcr() && operations.some(item => item?.operation === 'vision.configure')) {
+            return {content:[{type:'text', text:'Quick OCR cannot change global vision settings. Approval applies only to this request.'}], isError:true};
+          }
           if (operations.some(item => [SUPER_AGENT, 'group_chat.reply'].includes(item?.operation))) {
             return {content:[{type:'text', text:'Call super_agent or reply_to_groupchat directly.'}], isError:true};
           }
@@ -230,19 +300,27 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
 }
 
 // Mandatory coordinator boundary, independent of user extension/tool filters.
-export function coordinatorToolGate(event, {petAssistant = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
+export function coordinatorToolGate(event, {petAssistant = false, petSoulEnabled = false, desktopReminders = false, skillReader = false, boundWidgetTools = [],
   nativeTools = [], getChannelTurn = () => ''} = {}) {
   if (coordinatorNativeTools(nativeTools).includes(event.toolName)) return;
-  if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn()))) return;
+  if (boundWidgetTools.some(tool => tool.name === event.toolName && (tool.scope !== 'channel' || getChannelTurn(tool)))) return;
   if (event.toolName === REPLY_TO_GROUPCHAT) return;  // The host checks the active receipt and team.
-  if (petAssistant && event.toolName === SEND_TO_USER) return;
+  if (petAssistant && (event.toolName === SEND_TO_USER || (petSoulEnabled && event.toolName === SOUL_NOTE))) return;
   if (desktopReminders && event.toolName === REMINDER) return;
   if (skillReader && event.toolName === 'read') return;
   if (petAssistant && event.toolName === UMEKO_TOOL &&
       (['widgets.docs','widgets.call'].includes(event.input?.operation) && event.input?.arguments?.id === 'scheduled-tasks' ||
        event.input?.operation === 'widgets.result')) return;
-  if (event.toolName === SUPER_AGENT && ['list','chat','reply','requests','set_model'].includes(event.input?.action)) return;
+  if (event.toolName === SUPER_AGENT && ['list','chat','reply','requests','set_model', ...SELF_ACTIONS].includes(event.input?.action)) return;
   if (event.toolName !== UMEKO_TOOL || !['help','models.list'].includes(event.input?.operation))
     return { block: true, reason: 'Use super_agent to talk to other agents or ordinary sessions. Only ordinary sessions can create or delete Super Agents.' };
 }
-export function coordinatorExtension(pi, options = {}) { pi.on('tool_call', event => coordinatorToolGate(event, options)); }
+export function coordinatorExtension(pi, options = {}) {
+  if (typeof pi.on !== 'function') return;
+  pi.on('tool_call', event => coordinatorToolGate(event, options));
+  if (options.getDirectImPrompt || options.getPetSoulPrompt) pi.on('before_agent_start', event => {
+    const prompt = (options.getDirectImPrompt ? options.getDirectImPrompt() : '') +
+      (options.getPetSoulPrompt ? options.getPetSoulPrompt() : '');
+    if (prompt) return {systemPrompt: event.systemPrompt + prompt};
+  });
+}

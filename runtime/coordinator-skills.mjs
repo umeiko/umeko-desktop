@@ -3,6 +3,7 @@
 import { existsSync, lstatSync, realpathSync, readFileSync, opendirSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
 import { basename, dirname, join, relative, isAbsolute } from 'node:path';
 import { Type } from 'typebox';
+import { CORE_TOOLS } from './session-capabilities.mjs';
 import { coordinatorNativeTools } from './umeko-control.mjs';
 
 export const validSkillId = id => typeof id === 'string' && /^(builtin|imported):[^/\\\0:]{1,160}$/.test(id)
@@ -38,14 +39,17 @@ export function coordinatorSkillPaths(input) {
   return paths;
 }
 export function createCoordinatorSkills(input) {
-  const paths = coordinatorSkillPaths(input), roots = paths.filter(path => basename(path) === "SKILL.md").map(dirname);
+  // Pi retains the additionalSkillPaths array across reloads.
+  const paths = coordinatorSkillPaths(input);
+  const refresh = () => paths.splice(0, paths.length, ...coordinatorSkillPaths(input));
   return {
-    paths,
+    paths, refresh,
     resourceOptions: { noSkills: true, additionalSkillPaths: paths,
       skillsOverride: result => ({ ...result, skills: result.skills.filter(skill => paths.includes(skill.filePath)) }) },
     extension(pi) {
       // An explicitly enabled native reader has Pi's normal file/image support.
       if (coordinatorNativeTools(input.coordinatorTools).includes('read')) return;
+      const roots = paths.filter(path => basename(path) === 'SKILL.md').map(dirname);
       // Override Pi's broad reader even if all selected folders disappeared.
       pi.registerTool({ name: 'read', label: '读取 Skill', exposure: 'direct',
         description: 'Read text files inside the explicitly enabled Skill files and directories. Other files require enabling the native read tool in the agent settings.',
@@ -54,7 +58,7 @@ export function createCoordinatorSkills(input) {
           let fd;
           try {
             const target = realpathSync(args.path);
-            if (!paths.includes(target) && !roots.some(root => inside(target, root))) throw new Error('只能读取为当前子智能体启用的 Skill 文件');
+            if (!paths.includes(target) && !roots.some(root => inside(target, root))) throw new Error('只能读取当前智能体已启用的 Skill 文件');
             if (!lstatSync(target).isFile()) throw new Error('请选择 Skill 内的文本文件');
             fd = openSync(target, 'r');
             const info = fstatSync(fd);
@@ -109,4 +113,58 @@ if (import.meta.main) {
       : coordinatorSkillCatalog(Pi,input);
     process.stdout.write(JSON.stringify(value)+'\n');
   } catch(error) { process.stdout.write(JSON.stringify({ok:false,error:error.message})+'\n'); process.exitCode=1; }
+}
+
+// Only the coordinator's native super_agent tool can call this. Host changes
+// are durable, while reload and compaction belong to this exact Pi session.
+export async function manageCoordinator({Pi, input, session, run, request, args, signal}) {
+  const {action} = args;
+  if (!input.globalCoordinator || !run || run.cancelled || signal?.aborted)
+    throw new Error('全局智能体回合已结束');
+  if (run.refreshCount >= 8 && action !== 'self_status')
+    throw new Error('本轮配置已多次刷新，请停止重复调用并向用户报告当前状态');
+  if (action === 'compact' || action === 'reload') {
+    if (Object.keys(args).some(key => key !== 'action' && !(action === 'compact' && key === 'instructions')))
+      throw new Error('只允许操作当前全局智能体会话');
+  }
+  const cwd = session.sessionManager.getCwd();
+  const availableTools = () => {
+    const installed = new Set(session.getAllTools().map(t => t.name));
+    return CORE_TOOLS.filter(name => installed.has(name) && !input.blockedTools?.includes(name));
+  };
+  if (action === 'mount') {
+    for (const id of args.skills || []) {
+      const [file] = coordinatorSkillPaths({...input, coordinatorSkills:[id]});
+      if (!file || !Pi.loadSkills({cwd, agentDir:input.agentDir, skillPaths:[file], includeDefaults:false})
+          .skills.some(skill => skill.filePath === file)) throw new Error('Skill 不可用，请先调用 self_status');
+    }
+    const native = availableTools();
+    if (args.tools?.some(name => !native.includes(name)))
+      throw new Error('该原生工具在当前会话不可用');
+  }
+  const status = action === 'compact' || action === 'reload' ? {} : await request(args, signal);
+  if (status.ok === false) return status;
+  if (action === 'self_status') {
+    const {skills, truncated} = coordinatorSkillCatalog(Pi, {...input, cwd});
+    return {...status, ...activeCoordinatorState(session, input), context:session.getContextUsage(),
+      availableTools:availableTools(),
+      availableSkills:skills.filter(s => s.valid).map(s => ({id:s.id, description:s.description.slice(0,120)})), truncated};
+  }
+  if (run.cancelled || signal?.aborted) throw new Error('本轮已取消');
+  if (['mount', 'unmount'].includes(action) && !run.refresh &&
+      JSON.stringify(input.coordinatorTools) === JSON.stringify(status.tools) &&
+      JSON.stringify(input.coordinatorSkills) === JSON.stringify(status.skills)) return {...status, status:'unchanged'};
+  // One tool batch can include several edits. Reload the latest host selection
+  // once, after Pi has persisted every tool result, and never abort a live turn.
+  const pending = run.refresh ??= {session, actions:[]};
+  pending.actions.push(action);
+  if (action === 'compact') pending.compact = args.instructions || '';
+  else pending.reload = true;
+  return {...status, status:'queued', message:'Wait for the runtime result before reporting success.'};
+}
+
+export function activeCoordinatorState(session, input) {
+  const files = new Set(session.resourceLoader.getSkills().skills.map(row => row.filePath));
+  return {activeTools:session.getActiveToolNames(), skillOnlyRead:!input.coordinatorTools.includes('read') && files.size > 0,
+    loadedSkills:input.coordinatorSkills.filter(id => files.has(coordinatorSkillPaths({...input, coordinatorSkills:[id]})[0]))};
 }

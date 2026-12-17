@@ -151,8 +151,18 @@ def run(output):
             assert not backend.cowork.saveInstance('', 'study', 'Resume fixture', str(base))
             study_view = backend._view
             assert study_view.cowork
+            pane = item("webPane")
+            motion = item("webPaneMotion")
+
+            def assert_workspace_layout(opened):
+                assert pane.property("opened") == opened
+                assert not motion.property("moving"), "Automatic workspace switch still animates"
+                assert pane.width() == (pane.property("preferredWidth") if opened else 0)
+
+            assert_workspace_layout(True)
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
+            assert_workspace_layout(False)
             assert item("newChatButton").property("glyph") == "plus"
             width(200)
             incoming("协同办公", "实验版", wrapped=False)
@@ -161,6 +171,7 @@ def run(output):
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "narrow enter")
             assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
+            assert_workspace_layout(True)
             backend.cowork.showOverview()
             assert not backend.cowork.activeRole
             assert not badge.isVisible()

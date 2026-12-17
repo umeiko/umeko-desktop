@@ -32,11 +32,13 @@ Rectangle {
     signal voiceSetupRequested()
     readonly property bool voiceActive: voiceButton.activeHere
     readonly property string voiceStatus: voiceActive ? I18n.t(voiceButton.voice.statusText) : ""
-    readonly property real attachmentHeight: attachments.length ? Theme.control(45) : 0
+    readonly property real attachmentHeight: attachments.length ? Theme.control(45) + attachmentBar.height - Theme.control(36) : 0
     readonly property real footerGap: 8
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
-    readonly property bool canSubmit: canSend && (input.text.trim().length > 0 || attachments.length > 0)
+    readonly property bool hasDraft: input.text.trim().length > 0 || attachments.length > 0
+    readonly property bool canSubmit: canSend && hasDraft
+    readonly property bool showStop: root.stoppable && !root.canSubmit
     implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
     height: implicitHeight
     radius: 14
@@ -64,6 +66,7 @@ Rectangle {
         onActivated: root.submit(true)
     }
     ComposerAttachments {
+        id: attachmentBar
         objectName: root.objectName + "Attachments"
         x: 12; y: 9; width: parent.width - 24; height: implicitHeight
         visible: items.length > 0
@@ -73,9 +76,19 @@ Rectangle {
     ScrollView {
         x: 14; y: 11 + root.attachmentHeight; width: parent.width - 28
         height: Theme.control(118) - 58
+        contentWidth: availableWidth
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ChatInput {
             id: input
             objectName: root.inputObjectName
+            pasteFiles: () => {
+                const paste = backend.pastePaneAttachments()
+                if (paste.urls.length) root.filesRequested(paste.urls)
+                return paste.handled
+            }
+            Keys.onPressed: event => {
+                if (event.matches(StandardKey.Paste) && input.pasteFiles()) event.accepted = true
+            }
             font.family: Theme.fontFamily
             font.pixelSize: Theme.font(12, visible)
             color: Theme.ink
@@ -102,14 +115,24 @@ Rectangle {
             onSetupRequested: root.voiceSetupRequested()
         }
         ActionButton {
+            objectName: "paneSecondaryStopButton"
+            visible: root.stoppable && !root.showStop
+            width: sendButton.width; height: sendButton.height
+            quiet: true; glyph: "stop"
+            hint: root.stopHint
+            Accessible.name: hint
+            onClicked: root.stopRequested()
+        }
+        ActionButton {
+            id: sendButton
             objectName: root.sendObjectName
             primary: true
             width: Theme.control(32); height: width
-            glyph: root.stoppable ? "stop" : "arrow-up"
-            enabled: root.stoppable || root.canSubmit
-            hint: root.stoppable ? root.stopHint : root.sendHint
+            glyph: root.showStop ? "stop" : "arrow-up"
+            enabled: root.showStop || root.canSubmit
+            hint: root.showStop ? root.stopHint : root.sendHint
             Accessible.name: hint
-            onClicked: { if (root.stoppable) root.stopRequested(); else root.submit(false) }
+            onClicked: { if (root.showStop) root.stopRequested(); else root.submit(false) }
         }
     }
     Row {
