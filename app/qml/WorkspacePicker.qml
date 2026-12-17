@@ -626,7 +626,7 @@ Popup {
             FormDialogHeader {
                 Layout.fillWidth: true
                 artwork: "sidebar-folder"
-                tint: "#f39a12"
+                tint: Theme.lineIcons ? Theme.accent : "#f39a12"
                 title: I18n.t("选择工作目录")
                 subtitle: root.activeTab !== "local" ? "" : root.newConversation
                     ? I18n.t("在所选文件夹中开始新会话。")

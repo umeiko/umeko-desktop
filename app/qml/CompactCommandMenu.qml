@@ -128,17 +128,27 @@ Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 9; anchors.rightMargin: 20
                 spacing: 10
+                Loader {
+                    active: !!row.modelData.entry?.widgetIcon
+                    visible: active
+                    Layout.preferredWidth: Theme.icon(17)
+                    Layout.preferredHeight: Theme.icon(17)
+                    sourceComponent: WidgetIcon {
+                        plugin: row.modelData.entry?.widgetIcon || ({})
+                        color: row.selected ? Theme.ink : Theme.muted
+                    }
+                }
                 Glyph {
-                    visible: !!row.modelData.entry && row.modelData.entry.icon !== "skill" && !row.modelData.entry.iconSource
+                    visible: !!row.modelData.entry && !row.modelData.entry.widgetIcon && row.modelData.entry.icon !== "skill" && !row.modelData.entry.iconSource
                     name: row.modelData.entry && row.modelData.entry.icon !== "skill" ? row.modelData.entry.icon : ""
                     color: row.selected ? Theme.ink : Theme.muted
                     Layout.preferredWidth: Theme.icon(17)
                     Layout.preferredHeight: Theme.icon(17)
                 }
                 IconImage {
-                    visible: !!row.modelData.entry && (row.modelData.entry.icon === "skill" || !!row.modelData.entry.iconSource)
+                    visible: !!row.modelData.entry && !row.modelData.entry.widgetIcon && (row.modelData.entry.icon === "skill" || !!row.modelData.entry.iconSource)
                     source: visible ? row.modelData.entry.iconSource || Qt.resolvedUrl("skill.svg") : ""
-                    sourceSize: Qt.size(48, 48)
+                    sourceSize: width > 0 ? Qt.size(width, height) : Qt.size(48, 48)
                     color: row.selected ? Theme.ink : Theme.muted
                     Layout.preferredWidth: Theme.icon(17)
                     Layout.preferredHeight: Theme.icon(17)

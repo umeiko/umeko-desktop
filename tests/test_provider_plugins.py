@@ -62,6 +62,8 @@ class ProviderPluginTests(unittest.TestCase):
         # Import lifecycle tests install only their synthetic package fixture.
         with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
             self.controller = Controller(ROOT)
+        # The startup greeting must not acquire the fixture account during edits.
+        self.controller.desktopPlugins.pet.configure({"soulHooksEnabled": False}, persist=False)
         self.manager = self.controller.providerPlugins
         self.notices = []
         self.controller.toast.connect(self.notices.append)
@@ -483,7 +485,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.controller.selectModel(provider_id, "k3")
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0]["hidden"] = True
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.assertEqual(self.controller.config["selectedModel"], "fallback")
         self.assertEqual(self.controller._view.model, "fallback")
         self.manager.refreshModels(provider_id)

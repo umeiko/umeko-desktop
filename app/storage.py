@@ -123,7 +123,7 @@ DEFAULTS = {
     "server": {"port": 8787, "openai": True, "anthropic": True, "lan": False, "keys": []},
     "update": {"channel": "release", "customUrl": "", "deletePackageAfterInstall": False},
     "ui": {"sidebarWidth": 244, "sidebarCollapsed": False, "lineSpacing": "standard", "sessionCacheSize": 3,
-           "coworkSidebarView": "feature", "coworkCollapsed": []},
+           "iconStyle": "color", "coworkSidebarView": "feature", "coworkCollapsed": []},
 }
 
 
@@ -297,6 +297,8 @@ class Store:
             ui['language'] = os.environ.get('UMEKO_LANGUAGE') or ('zh' if system_language.lower().startswith('zh') else 'en')
             if ui['language'] not in ('zh', 'en'): ui['language'] = 'en'
         old_ui = saved.get('ui') if isinstance(saved.get('ui'), dict) else {}
+        if ui.get('iconStyle') not in ('color', 'line'):
+            ui['iconStyle'] = DEFAULTS['ui']['iconStyle']
         scale = old_ui.get('fontScale', saved.get('fontScale', ui.get('fontScale', 1.)))
         ui['fontScale'] = max(.3, min(2., float(scale))) if type(scale) in (int, float) and math.isfinite(scale) else 1.
         line_spacing = old_ui.get('lineSpacing')

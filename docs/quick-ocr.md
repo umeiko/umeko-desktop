@@ -9,4 +9,6 @@ When you attach an image to **Quick OCR**, the Agent asks the **Local capability
 
 The Agent selects based on the requested output. Quick OCR supports still PNG, JPEG, BMP, WebP, and TIFF. The published Xiaomi OCR CPU package targets Windows x64 (AVX2, FMA, F16C) and Apple Silicon. A preconfigured Xiaomi engine may also be supplied with the absolute paths `UMEKO_XIAOMI_OCR_BIN`, `UMEKO_XIAOMI_OCR_MODEL`, and `UMEKO_XIAOMI_OCR_MMPROJ`.
 
-Local inference reads the original image. The attachment path and recognized text can be visible to the selected chat model provider. Umeko asks for provider confirmation if you opt into image understanding.
+Before the first model request, Umeko runs `ocr_image` locally on each attached image. The chat model receives file paths and extracted text. It does not receive image pixels. Setup errors, cancellation and partial text do not trigger auxiliary vision.
+
+If local recognition fails or returns no text, Umeko can ask for permission to send the affected originals to a named vision provider and model. Accepting reloads only the current OCR session and temporarily makes `analyze_image` available for those images in this turn. Global vision settings and other sessions remain unchanged. Quick OCR requires fresh approval on future requests, even if the tool is already enabled in Settings.

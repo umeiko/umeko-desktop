@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def check_rendering():
-    from PySide6.QtCore import QObject, Property, QUrl
+    from PySide6.QtCore import QObject, Property, QUrl, Signal
     from PySide6.QtGui import QImage, QColor
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickWindow
@@ -15,6 +15,10 @@ def check_rendering():
     import shiboken6
 
     class Display(QObject):
+        styleChanged = Signal()
+        style = 'color'
+        @Property(str, notify=styleChanged)
+        def iconStyle(self):return self.style
         @Property(float,constant=True)
         def fontScale(self):return 1.0
         @Property('QVariantMap',constant=True)
@@ -30,6 +34,7 @@ def check_rendering():
         icons[0].update(id='file-tree', builtin=False)  # Third-party glyphs stay monochrome.
         icons.extend([{}, {'iconGlyph':'terminal','iconSource':QUrl.fromLocalFile(str(fixture)).toString()},
                       {'iconGlyph':'terminal','iconSource':QUrl.fromLocalFile(str(Path(directory)/'missing.png')).toString()}])
+        icons.append({'id':'file-tree', 'builtin':True, 'iconGlyph':'folder'})
         files = [
             (r'C:\project\index.HTML', 'code', 'file-html'),
             ('src/theme.css', 'code', 'file-css'),
@@ -37,7 +42,7 @@ def check_rendering():
             ('/dir.with.dots/notes', 'markdown', 'file-markdown'),
             ('data.json', 'folder', 'sidebar-folder'),
             ('https://example.test/test.pdf', 'web', 'settings-network'),
-            ('budget.xlsx', 'file', 'study-excel'),
+            ('budget.xlsx', 'file', 'file-spreadsheet'),
             ('settings.json', 'code', 'file-json'),
             ('unknown.xyz123', 'file', ''),
         ]
@@ -91,18 +96,38 @@ ApplicationWindow {
                 assert painted>12,f'Icon at ({index}, {top}) was blank (painted={painted})'
             for index in range(len(icons)):
                 assert_painted(index, 0)
-            artwork = {}
+            artwork, widgets = {}, {}
             stack = [window.contentItem()]
             while stack:
                 item = stack.pop()
                 if item.objectName() == 'fixtureIcon_0':
                     assert not item.property('customSource'), 'Overrode a third-party icon'
+                if item.objectName() == 'widgetCustomImage':
+                    widgets[item.parentItem().objectName()] = item
                 if item.objectName().startswith('fixtureFile_'):
                     artwork[item.objectName()] = item.property('artwork')
                 stack.extend(item.childItems())
             for index, (name, _, expected) in enumerate(files):
                 assert artwork[f'fixtureFile_{index}'] == expected, name
                 assert_painted(index, 48)
+            # Change the preference without reloading the window. Only Umeko's
+            # own artwork should switch sources or pick up the requested tint.
+            builtin = widgets['fixtureIcon_6']
+            custom = widgets['fixtureIcon_4']
+            for style in ('color', 'line', 'color'):
+                display.style = style
+                display.styleChanged.emit()
+                QTest.qWait(50)
+                folder = ROOT/'app/icons'
+                if style == 'color':
+                    folder /= 'color'
+                assert Path(builtin.property('source').toLocalFile()) == folder/'sidebar-folder.svg'
+                assert builtin.property('color').alpha() == (0 if style == 'color' else 255)
+                assert Path(custom.property('source').toLocalFile()) == fixture
+                assert custom.property('color').alpha() == 0
+                screenshot = window.grabWindow()
+                assert_painted(6, 0)
+                assert_painted(6, 48)  # Spreadsheet artwork has a different legacy name.
             print('WIDGET_ICONS_RENDERED',flush=True)
         finally:
             window.hide();shiboken6.delete(engine)

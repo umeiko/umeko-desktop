@@ -14,6 +14,7 @@ FocusScope {
         readonly property var session: root.manager.session
         readonly property var config: root.page.config || ({})
         readonly property var colors: ({bg:Theme.bg,surface:Theme.surface,ink:Theme.ink,muted:Theme.muted,line:Theme.line,hover:Theme.hover,accent:Theme.accent,accentBg:Theme.accentBg,danger:Theme.danger,dark:Theme.dark})
+        readonly property bool lineIcons: Theme.lineIcons
         readonly property real scale: Theme.fontScale
         readonly property string language: I18n.language
         readonly property string revealPath: root.page.selection || ""
