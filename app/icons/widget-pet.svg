@@ -1,15 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
   <defs>
-    <linearGradient id="paw" x1=".25" x2=".65" y2="1">
-      <stop stop-color="#ff9370"/><stop offset="1" stop-color="#ec3879"/>
+    <linearGradient id="wingL" x1="0" y1=".15" x2="1" y2=".9">
+      <stop stop-color="#58c7ff"/><stop offset="1" stop-color="#2463eb"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="1" y1=".15" x2="0" y2=".9">
+      <stop stop-color="#69d2ff"/><stop offset="1" stop-color="#2b6ef2"/>
+    </linearGradient>
+    <linearGradient id="tail" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#2b6ef2"/><stop offset="1" stop-color="#1a47b8"/>
+    </linearGradient>
+    <linearGradient id="knot" x1=".2" y1=".1" x2=".8" y2="1">
+      <stop stop-color="#ffe066"/><stop offset="1" stop-color="#f59e0b"/>
     </linearGradient>
   </defs>
-  <g fill="url(#paw)">
-    <ellipse cx="4.3" cy="13.5" rx="3.2" ry="4.7" transform="rotate(-22 4.3 13.5)"/>
-    <ellipse cx="11.6" cy="7" rx="3.65" ry="5.1" transform="rotate(-9 11.6 7)"/>
-    <ellipse cx="20.4" cy="7" rx="3.65" ry="5.1" transform="rotate(9 20.4 7)"/>
-    <ellipse cx="27.7" cy="13.5" rx="3.2" ry="4.7" transform="rotate(22 27.7 13.5)"/>
-    <path d="M16 13.5c4.1 0 5.7 3 8.9 6.6 4.8 5.4.5 11.6-5.4 9.5a10.3 10.3 0 0 0-7 0C6.6 31.7 2.3 25.5 7.1 20.1c3.2-3.6 4.8-6.6 8.9-6.6Z"/>
-  </g>
-  <path d="M16 25.6c-2-1.5-4.4-3.1-4.4-5.1 0-2.4 3-3.1 4.4-1.1 1.4-2 4.4-1.3 4.4 1.1 0 2-2.4 3.6-4.4 5.1Z" fill="white"/>
+  <path fill="url(#tail)" d="M13.6 16.8 7.8 27.6a1.4 1.4 0 0 0 1.9 1.9l4.5-2.6 1.6-9.5Zm4.8 0 5.8 10.8a1.4 1.4 0 0 1-1.9 1.9l-4.5-2.6-1.6-9.5Z"/>
+  <path fill="url(#wingL)" d="M15.2 13.8 5.6 7.4C3.5 6 1.4 7.7 1.8 10.2l1.4 8.2c.4 2.3 2.8 3.5 4.9 2.3l7.1-4.1Z"/>
+  <path fill="url(#wingR)" d="M16.8 13.8 26.4 7.4c2.1-1.4 4.2.3 3.8 2.8l-1.4 8.2c-.4 2.3-2.8 3.5-4.9 2.3l-7.1-4.1Z"/>
+  <rect x="12.2" y="10.8" width="7.6" height="8.4" rx="3.4" fill="url(#knot)"/>
 </svg>

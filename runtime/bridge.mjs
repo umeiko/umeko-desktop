@@ -11,7 +11,7 @@ import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
-import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
+import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, SOUL_NOTE, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
 import { rpcCustom } from "./rpc-ui.mjs";
 import { createSubagentExtension, projectSubagents } from "./subagents.mjs";
 import { createSubagentAdmission } from "./subagent-admission.mjs";
@@ -320,6 +320,7 @@ const umekoControl = createUmekoControl({
     readOnly: !!config?.pluginSessionPolicy,
   }),
   getPetAssistantBinding: () => config?.petAssistantBinding || '',
+  getPetSoulEnabled: () => Boolean(config?.petAssistantBinding && config?.petSoulEnabled),
   getReminderBinding: () => config?.reminderBinding || '',
   getBoundWidgetTools: () => config?.boundWidgetTools || [],
   remoteOperation(operation, args, signal, onUpdate) {
@@ -495,8 +496,11 @@ let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
   onQueue:(steering,followUp,items)=>emit({type:"queue",steering,followUp,items}),
   onEdited:item=>emit({type:"queue_edited",text:item.text,images:item.images || []}),
-  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text)}),
-  beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+  // A text-only model can receive an image path without its bytes. Preserve
+  // that empty row so the next message's image cannot be assigned to it.
+  onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
+    imagesByMessage:items.map(item=>item.images || [])}),
+  beforeInterrupt:()=>{clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -544,6 +548,9 @@ function clearDialogs({keepChildren = false} = {}) {
   }
   const next = dialogs.values().next().value;
   if (next && next !== first) emit(next.event);
+  // The desktop shows only the first dialog. Tell it when that one was
+  // resolved here and nothing replaces it, so it does not stay on screen.
+  else if (first && !next) emit({type:"ui_request_cleared", id:first.event.id});
 }
 function canonicalPath(path) {
   // Match Python's Path.resolve(), including Windows 8.3 names and missing leaves.
@@ -971,7 +978,7 @@ function exposeNativeTools(session) {
     session.setActiveToolsByName([...new Set([UMEKO_TOOL, SUPER_AGENT,
       ...(config.boundWidgetTools || []).filter(tool => tool.scope !== "channel" || activeChannelTurn(tool)).map(tool => tool.name),
       ...(groupChatSessions.has(session) ? [REPLY_TO_GROUPCHAT] : []),
-      ...(config.petAssistantBinding ? [SEND_TO_USER] : []), ...(config.reminderBinding ? [REMINDER] : []),
+      ...(config.petAssistantBinding ? (config.petSoulEnabled ? [SEND_TO_USER, SOUL_NOTE] : [SEND_TO_USER]) : []), ...(config.reminderBinding ? [REMINDER] : []),
       ...(config.coordinatorSkills?.length ? ['read'] : []), ...coordinatorNativeTools(config.coordinatorTools)])]
       .filter(name => available.has(name) && !blocked.has(name)));
     return;
@@ -1283,11 +1290,12 @@ async function init(input) {
           }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
-              petAssistant: Boolean(input.petAssistantBinding), desktopReminders: Boolean(input.reminderBinding),
+              petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
               getChannelTurn: activeChannelTurn,
               getDirectImPrompt: () => activeChannelTurn() ? currentRun.directImPrompt : "",
+              getPetSoulPrompt: () => currentRun.petSoulPrompt || "",
             })},
             {name:"coordinator-skills",hidden:true,replaceable:false,factory:pi => coordinatorSkills.extension(pi)},
           ] : []),
@@ -1365,7 +1373,7 @@ async function init(input) {
     manager = Pi.SessionManager.open(file, input.sessionDir, input.cowork ? cwd : undefined);
   } else {
     manager = Pi.SessionManager.create(cwd, input.sessionDir, input.initialSessionId ? {id: input.initialSessionId} : undefined);
-    if (input.cowork && input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
+    if (input.initialSessionTitle) manager.appendSessionInfo(input.initialSessionTitle);
     // One-time import into the native append-only transcript; old files remain intact.
     for (const message of input.legacyHistory || []) if (["user", "assistant", "toolResult"].includes(message.role)) manager.appendMessage(message);
   }
@@ -1790,7 +1798,7 @@ async function execute(input) {
     if (validEffort(input.value)) reasoningEffort = input.value;
     return;
   }
-  if (["follow-up", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+  if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
     if (stopWork || (runtime?.session && blockedSessions.has(runtime.session))) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息"});
       return;
@@ -1851,8 +1859,10 @@ async function execute(input) {
   }
   if (input.type === "shutdown") { await shutdown(); return; }
   if (executing && input.type === "prompt" && adoptedRun) {
-    // The desktop sent this before it saw agent_run; queue it like Enter does.
-    void inputQueue.submit({ ...input, type: "follow-up" })
+    // The desktop sent this before it saw agent_run; deliver it the way Enter
+    // would have while running, using the setting the desktop sent along.
+    const type = input.runningDelivery === "sendNow" ? "steer" : input.runningDelivery === "afterTools" ? "native-steer" : "follow-up";
+    void inputQueue.submit({ ...input, type })
       .catch(error => emit({ type: "queue_rejected", text: input.text || "", message: error.message }));
     return;
   }
@@ -1873,6 +1883,7 @@ async function execute(input) {
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
+    petSoulPrompt: typeof input.petSoulPrompt === "string" ? input.petSoulPrompt : "",
     imTurn: (input.type === "prompt" || (input.type === "widget-notify" && input.directImPrompt &&
       input.notification?.widgetId === "global-agents")) && /^[a-f0-9]{32}$/.test(input.imTurn || "") ? input.imTurn : ""};
   currentRun = run;

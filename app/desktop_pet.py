@@ -19,13 +19,18 @@ from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack
+from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
+from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
-            'speechIntervalMs': 95, 'speechVoice': 'fish', 'personas': {}}
+            'speechIntervalMs': 95, 'speechVoice': 'fish',
+            'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
+            'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
+            'personas': {}}
 
 
 class PetMotion:
@@ -65,10 +70,13 @@ class DesktopPet(QObject):
     settingsRequested = Signal()
     assistantSettingsRequested = Signal()
     remindersRequested = Signal()
+    personaManagerRequested = Signal()
+    soulChanged = Signal()
     resetPositionRequested = Signal()
     imported = Signal(str, object)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
+    taskAttachmentsChanged = Signal()
 
     def __init__(self, manager):
         super().__init__(manager)
@@ -95,6 +103,7 @@ class DesktopPet(QObject):
         self.directory = manager.root / 'state' / ID
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
+        self._task_attachments = []
         self.reminders = manager.reminders
         self.reminders.changed.connect(self._reminders_changed)
         self.reminders.due.connect(self._present_reminders)
@@ -106,10 +115,24 @@ class DesktopPet(QObject):
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
+            stored = dict(stored)
             stored.pop('taskCompletionSoundEnabled', None)
             stored.pop('taskCompletionSoundPath', None)
+        else:
+            stored = {}
+        is_new_user = not (
+            bool(stored)
+            or manager.registry.is_file()
+            or (self.b.store.directory / 'global-agents' / 'state.json').is_file()
+            or bool(getattr(self.b.store, 'data', {}).get('providers'))
+            or bool(getattr(self.b.store, 'data', {}).get('projects'))
+        )
+        effective_appearance = stored.get('appearance', DEFAULTS['appearance'])
+        auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
+        if auto_enable_soul:
+            stored['soulEnabled'] = True
         try:
-            self.configure(stored, persist=False)
+            self.configure(stored, persist=auto_enable_soul)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
@@ -117,6 +140,16 @@ class DesktopPet(QObject):
     def load_packs(self):
         self._input_mask.clear()
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
+        # Only the bundled puppet is trusted. Imported ZIPs keep the data-only
+        # image contract, including when their metadata has extra fields.
+        live_folder = assets / 'yanami' / 'live'
+        self._skeleton = self._spine_directory = ''
+        try:
+            if (live_folder / 'rig.json').is_file() and (live_folder / 'atlas.png').is_file() and (live_folder / 'hit.png').is_file():
+                self._skeleton = (live_folder / 'rig.json').read_text(encoding='utf-8')
+                self._spine_directory = QUrl.fromLocalFile(str(live_folder)).toString() + '/'
+        except (OSError, UnicodeError):
+            pass  # Older / incomplete installations can still play the GIFs.
         self._packs = {}
         for path, builtin_flag in [*((assets / name, True) for name in BUILTIN_APPEARANCES), *((p, False) for p in self.pack_directory.glob('*') if p.is_dir() and not p.name.startswith('.'))]:
             try:
@@ -131,6 +164,10 @@ class DesktopPet(QObject):
     def config(self):
         return copy.deepcopy(self._config)
 
+    @Slot(result=str)
+    def petSkeleton(self):
+        return self._skeleton
+
     @Property(bool, notify=changed)
     def visible(self):
         return self.running and self._config['visible'] and not self.closed
@@ -143,11 +180,103 @@ class DesktopPet(QObject):
     def assistantStatus(self):
         return self.assistant.status() if self.assistant else {}
 
+    @Property('QVariantList', notify=taskAttachmentsChanged)
+    def taskAttachments(self):
+        return [{k: item[k] for k in ('id', 'name', 'path', 'kind', 'preview', 'url') if k in item}
+                for item in self._task_attachments]
+
+    def _normalize_attachment_url(self, value):
+        if isinstance(value, QUrl):
+            return value.toString() if value.isLocalFile() else ''
+        if not isinstance(value, str):
+            return ''
+        text = value.strip()
+        if not text:
+            return ''
+        parsed = QUrl(text)
+        if parsed.isLocalFile():
+            return parsed.toString()
+        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
+            text = text[1:-1].strip()
+        if not text:
+            return ''
+        try:
+            candidate = Path(text).expanduser()
+            if candidate.is_absolute() and (candidate.is_file() or candidate.is_dir()):
+                return QUrl.fromLocalFile(str(candidate.resolve())).toString()
+        except OSError:
+            pass
+        return ''
+
+    @Slot('QVariantList', result=bool)
+    def addTaskAttachments(self, raw_urls):
+        accepted = False
+        if not isinstance(raw_urls, (list, tuple)):
+            return False
+        for raw in raw_urls:
+            url = self._normalize_attachment_url(raw)
+            if not url:
+                continue
+            try:
+                item = self.b._file_attachment(url, encode_image=False)
+            except (ValueError, OSError):
+                continue
+            if item is None:
+                continue
+            if any(existing['path'] == item['path'] for existing in self._task_attachments):
+                accepted = True
+                continue
+            if len(self._task_attachments) >= 20:
+                self.b.toast.emit('一次最多添加 20 个附件')
+                break
+            self._task_attachments.append({**item, 'url': url})
+            accepted = True
+        if accepted:
+            self.taskAttachmentsChanged.emit()
+        return accepted
+
+    @Slot(result=bool)
+    def pasteTaskAttachments(self):
+        if self.b._paste_attachments(
+            lambda urls: self.addTaskAttachments(urls),
+            lambda: self.b.store.directory / 'attachments',
+        ):
+            return True
+        from PySide6.QtGui import QGuiApplication
+        mime = QGuiApplication.clipboard().mimeData()
+        if mime is None or not mime.hasText():
+            return False
+        lines = [line.strip() for line in mime.text().replace('\r\n', '\n').split('\n') if line.strip()]
+        if not lines or len(lines) > 20:
+            return False
+        urls = [self._normalize_attachment_url(line) for line in lines]
+        if all(urls):
+            return self.addTaskAttachments(urls)
+        return False
+
+    @Slot(str)
+    def removeTaskAttachment(self, attachment_id):
+        before = len(self._task_attachments)
+        self._task_attachments = [item for item in self._task_attachments if item.get('id') != attachment_id]
+        if len(self._task_attachments) != before:
+            self.taskAttachmentsChanged.emit()
+
+    @Slot()
+    def clearTaskAttachments(self):
+        if self._task_attachments:
+            self._task_attachments = []
+            self.taskAttachmentsChanged.emit()
+
     @Slot(str, str, result='QVariantMap')
     def sendTask(self, text, identifier):
         if not self.assistant:
             return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
-        return self.assistant.submit(text, identifier)
+        urls = [item['url'] for item in self._task_attachments]
+        result = self.assistant.submit(text, identifier, attachments=urls)
+        if result.get('ok') and self._task_attachments:
+            self._task_attachments = []
+            self.taskAttachmentsChanged.emit()
+        return result
 
     @Slot(str, result=int)
     def speechDuration(self, text):
@@ -180,6 +309,10 @@ class DesktopPet(QObject):
     def speechElapsedMs(self):
         return self._voice.elapsed()
 
+    @Slot(result=float)
+    def speechAmplitude(self):
+        return self._voice.amplitude()
+
     @Slot()
     def stopSpeechSound(self):
         self._voice.stop()
@@ -191,14 +324,17 @@ class DesktopPet(QObject):
     @Property('QVariantMap', notify=changed)
     def state(self):
         pack = self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
+        use_live_yanami = bool(pack.get('builtin') and pack.get('id') == 'yanami' and self._skeleton)
+        rare_active = bool(self._rare_idle and not use_live_yanami and 'rareIdle' in pack)
         asset = pack.get('states', {}).get(self.motion.state) or pack.get('states', {}).get('idle', '')
-        if self._rare_idle:
+        if rare_active:
             asset = pack['rareIdle']['image']
         source = QUrl.fromLocalFile(str(pack['directory'] / asset)).toString() if asset else ''
         top = pack.get('images', {}).get(asset, {}).get('contentTop', 0)
         top = top if type(top) in (int, float) and 0 <= top <= 1 else 0
-        return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not self._rare_idle),
-                'rareIdle': self._rare_idle,
+        return {'action': self.motion.state, 'source': source, 'animated': pack.get('images', {}).get(asset, {}).get('animated', not rare_active),
+                'rareIdle': rare_active,
+                'spineDirectory': self._spine_directory if pack.get('builtin') and pack.get('id') == 'yanami' else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
@@ -234,15 +370,19 @@ class DesktopPet(QObject):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
             raise ValueError('未知的桌宠配置项')
         value = {**self._config, **patch}
-        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled'):
+        for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled',
+                     'soulEnabled', 'soulDnd', 'soulHooksEnabled', 'soulSleepEnabled'):
             if type(value[name]) is not bool:
                 raise ValueError(name + ' 必须是布尔值')
+        value['soulSleepTime'] = validate_hhmm(value['soulSleepTime'])
         for name, low, high in (('size', 96, 320), ('sampleIntervalMs', 1000, 2000),
                                 ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
+        if value['soulPersona'] not in persona_preset_ids():
+            raise ValueError('所选人格预设不可用。')
         if not isinstance(value['appearance'], str) or value['appearance'] not in self._packs:
             raise ValueError('形象不存在，请先导入并通过 appearances 查询可用 id')
         if (not isinstance(value['personas'], dict) or len(value['personas']) > 128
@@ -261,12 +401,17 @@ class DesktopPet(QObject):
             self._rare_idle = False
         if not value['visible'] or not value['speechSoundEnabled']:
             self._voice.stop()
+        previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
+        if (self.assistant and 'soulPersona' in patch
+                and value['soulPersona'] != previous_soul_persona):
+            self.assistant.apply_soul_persona(value['soulPersona'], previous_persona=previous_soul_persona)
         if not self.visible or not value['reminderNotificationsEnabled']:
             self.dismissReminders()
         self._reminders_changed()
         self.timer.setInterval(value['sampleIntervalMs'])
         self.changed.emit()
+        self.soulChanged.emit()
         self.manager.changed.emit()
         if self.assistant: self.assistant.reconcile()
         return self.status()
@@ -318,6 +463,7 @@ class DesktopPet(QObject):
     def status(self):
         return {'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
+                'soulPresets': persona_presets_meta(),
                 'assistant': self.assistant.status() if self.assistant else {},
                 'reminders': self.reminders.summary(), 'reminderSelection': self.reminderSelection,
                 **self.reminders.time_info()}
@@ -351,6 +497,42 @@ class DesktopPet(QObject):
         self._reminder_card = list(current.values())
         self.reminderCardChanged.emit()
         self.reminderPresented.emit(copy.deepcopy(items))
+
+    @Slot()
+    def openPersonaManager(self):
+        self.personaManagerRequested.emit()
+
+    @Property('QVariantMap', notify=soulChanged)
+    def soulState(self):
+        return self.assistant.soul_snapshot() if self.assistant else {'enabled': False, 'degraded': True, 'state': {}, 'memories': [], 'thoughts': [], 'diary': []}
+
+    @Slot(str, 'QVariantMap', result='QVariantMap')
+    def soulAction(self, action, arguments):
+        if not self.assistant:
+            return {'ok': False, 'error': '桌宠助手尚未就绪'}
+        try:
+            args = dict(arguments) if isinstance(arguments, dict) else {}
+            if action == 'snapshot':
+                return {'ok': True, 'result': self.assistant.soul_snapshot()}
+            if action == 'update':
+                return {'ok': True, 'result': self.assistant.soul_update(args)}
+            if action == 'reset':
+                return {'ok': True, 'result': self.assistant.soul_update({'reset_all': True, 'keep_soul_on_reset': bool(args.get('keepSoul', True))})}
+            if action == 'save_hook':
+                return {'ok': True, 'result': self.assistant.save_time_hook(args)}
+            if action == 'toggle_hook':
+                return {'ok': True, 'result': self.assistant.toggle_time_hook(str(args.get('id', '')), bool(args.get('enabled', True)))}
+            if action == 'delete_hook':
+                return {'ok': True, 'result': self.assistant.delete_time_hook(str(args.get('id', '')))}
+            if action == 'reset_hooks':
+                return {'ok': True, 'result': self.assistant.reset_time_hooks()}
+            if action == 'test_hook':
+                return self.assistant.test_time_hook(str(args.get('id', '')))
+            if action == 'run_sleep':
+                return self.assistant.trigger_sleep_consolidation(manual=True)
+            return {'ok': False, 'error': '未知的人格管理操作'}
+        except (ValueError, OSError) as error:
+            return {'ok': False, 'error': str(error)}
 
     @Slot(str, bool)
     def openReminders(self, identifier, create):
@@ -397,6 +579,8 @@ class DesktopPet(QObject):
 
     @Slot()
     def idleCycle(self):
+        if self._config.get('appearance') == 'yanami' and self._skeleton:
+            return
         rare = self._packs.get(self._config['appearance'], {}).get('rareIdle')
         if (not self.visible or self._config['paused'] or self.motion.state != 'idle'
                 or self.motion.target != 'idle' or self.motion.interaction or not rare):
@@ -408,6 +592,14 @@ class DesktopPet(QObject):
             self.changed.emit()
 
     def _speak(self, kind):
+        if kind in ('tap', 'hover', 'drag') and self._config.get('appearance') == 'yanami' and self._skeleton:
+            return
+        if kind in ('tap', 'hover', 'drag') and self.assistant.soul_enabled:
+            st = (self.assistant.soul_snapshot().get('state') or {})
+            if ((st.get('disgust_turns') or 0) > 0 or (st.get('upset_turns') or 0) > 0
+                    or (st.get('mood') if isinstance(st.get('mood'), (int, float)) else 76) <= 48
+                    or st.get('last_emotion') in ('disgust', 'pout', 'worry')):
+                return
         pack = self._packs.get(self._config['appearance'], {})
         lines = pack.get('dialogue', {}).get(kind, [])
         if lines:
@@ -427,7 +619,7 @@ class DesktopPet(QObject):
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'previewSpeech':
             if self.visible and self._config['speechSoundEnabled']:
-                self.assistantSpeech.emit('你好，我是桌面小宠物。')
+                self.assistantSpeech.emit('你好，我是桌面伴侣。')
             return self.status()
         specification=self.manager.entries[ID].get('agent',{}).get('methods',{}).get(method)
         if not specification or not isinstance(args,dict):
@@ -481,6 +673,9 @@ class DesktopPet(QObject):
         if method == 'resetPosition':
             self.resetPositionRequested.emit()
             self.savePosition(-1, -1)
+            return self.status()
+        if method == 'openPersonaManager':
+            self.personaManagerRequested.emit()
             return self.status()
         raise ValueError('未知的桌宠方法，请读取 widgets.docs')
 
