@@ -563,7 +563,9 @@ class PiControllerMixin:
         record.model, record.provider = model, provider
         from .conversation_titles import eligible
         # Respect the existing opt-out for extra composer model requests.
-        first = use_composer and eligible(record) and self.store.data.get('desktop', {}).get('composerSuggestions', True)
+        # Programmatic sends also use _send but have no matching user draft.
+        first = (use_composer and eligible(record) and record.draft.strip() == user_text
+                 and self.store.data.get('desktop', {}).get('composerSuggestions', True))
         if not record.id:
             record.id = "pending-" + record.key
         if not record.messages and not record.transcript and not record.initial_title:
