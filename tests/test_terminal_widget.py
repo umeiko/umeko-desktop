@@ -91,7 +91,7 @@ class TerminalTests(unittest.TestCase):
         # In PowerShell 7 the prompt can be painted before PSReadLine is ready.
         # Arm the one-shot idle notification in the same pipeline as the sleep.
         windows_command=("Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action "
-            "{ [Console]::WriteLine(('READY_'+'AFTER_CTRL_C')) } | Out-Null; "
+            "{ [Console]::WriteLine(); [Console]::WriteLine(('READY_'+'AFTER_CTRL_C')) } | Out-Null; "
             "Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 30; Write-Output ('UNINTERRUPTED_'+'SLEEP')")
         if not wait_for_idle:
             windows_command="Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 30"
