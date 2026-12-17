@@ -1,8 +1,10 @@
 """Install the full Pi Coding Agent; change only its built-in provider catalog."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -255,6 +257,46 @@ def patch_powershell_output_encoding(release: Path):
         pending.append((path, text))
     for path, text in pending:
         path.write_text(text, encoding="utf-8")
+
+
+def patch_powershell_formatted_output(release: Path):
+    path = release / "node_modules" / PACKAGE / "dist/core/tools/powershell.js"
+    if os.name != "nt" or not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    original = (
+        r'\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
+        r'("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1'
+    )
+    # 正常结束脚本会完成格式化。用静默错误保留失败退出码和已产生的结果。
+    replacement = (
+        r'\n;\nif ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
+        r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { '
+        r'Microsoft.PowerShell.Utility\\Write-Error -Message "PowerShell 命令未成功" -ErrorAction Ignore }'
+    )
+    digest = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
+    marker = "// umeko-powershell-exit "
+    declaration = re.compile(
+        rf"^(?:{re.escape(marker)}[0-9a-f]{{64}}\n)?"
+        r"const WINDOWS_POWERSHELL_EXIT_SUFFIX = '([^\n]*)';$", re.MULTILINE
+    )
+    matches = list(declaration.finditer(text))
+    updated = f"{marker}{digest}\nconst WINDOWS_POWERSHELL_EXIT_SUFFIX = '{replacement}';"
+    if len(matches) != 1:
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    match = matches[0]
+    if match[0] == updated:
+        return
+    if not match[0].startswith(marker) and match[1] not in (original, replacement):
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    text = text[:match.start()] + updated + text[match.end():]
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(text)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def patch_windows_shell_selection(release: Path):
@@ -559,6 +601,7 @@ def verify_runtime(release: Path, bridge_source: Path):
     patch_shell_environment(release, bridge_source)
     patch_command_sessions(release, bridge_source)
     patch_powershell_output_encoding(release)
+    patch_powershell_formatted_output(release)
     patch_windows_shell_selection(release)
     patch_command_previews(release, bridge_source)
     patch_search_sandbox(release)
