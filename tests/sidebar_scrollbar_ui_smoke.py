@@ -151,6 +151,11 @@ try:
     QTest.qWait(150)
     assert backend._view.workspace == last["path"], backend._view.workspace
 
+    # Leave the pointer outside the sidebar before moving its viewport via
+    # positionViewAtIndex. Otherwise a new delegate under the old pointer
+    # starts speculative I/O for an unrelated row before the explicit click.
+    QTest.mouseMove(window, QPoint(900, 400))
+
     # Populate one expanded project with native histories and switch among
     # visible rows well below the top, including a return to a cached chat.
     histories = PROFILE / "sidebar-history"
