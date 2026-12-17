@@ -22,6 +22,8 @@ if ($LASTEXITCODE -ne 0) { throw '系统信息采集程序构建失败' }
 if ($LASTEXITCODE -ne 0) { throw '本地能力组件构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-pet-speech.py
 if ($LASTEXITCODE -ne 0) { throw '桌宠语音合成库构建失败' }
+& '.venv/Scripts/python.exe' scripts/build-pet-soul.py
+if ($LASTEXITCODE -ne 0) { throw '桌宠人格灵魂库构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-umeko-core.py
 if ($LASTEXITCODE -ne 0) { throw 'umeko-core 原生加速库构建失败' }
 & '.venv/Scripts/python.exe' scripts/build-transcript-worker.py

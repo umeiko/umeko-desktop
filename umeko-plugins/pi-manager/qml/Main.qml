@@ -268,7 +268,7 @@ Rectangle {
                         contentItem:RowLayout {
                             spacing:7
                             IconImage {source:"assets/ui/chevron.svg";color:root.sdk.colors.muted;Layout.preferredWidth:12*root.sdk.scale;Layout.preferredHeight:12*root.sdk.scale;rotation:root.expandedId===entry.modelData.id ? 90 : 0;Behavior on rotation {NumberAnimation {duration:120}}}
-                            ExtensionIcon {colors:root.paletteColors;iconName:entry.modelData.info.icon || "package";Layout.preferredWidth:25;Layout.preferredHeight:25}
+                            ExtensionIcon {colors:root.paletteColors;lineIcons:root.sdk.lineIcons === true;iconName:entry.modelData.info.icon || "package";Layout.preferredWidth:25;Layout.preferredHeight:25}
                             ColumnLayout {Layout.fillWidth:true;spacing:1
                                 Text {Layout.fillWidth:true;text:entry.modelData.id==="builtin:pi-tools" ? root.t("Pi 原生工具","Native Pi tools") : entry.modelData.name;elide:Text.ElideRight;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:12*root.sdk.scale}
                                 Text {Layout.fillWidth:true;visible:entry.modelData.source==="mcp" || entry.modelData.toolCount>0;text:entry.modelData.source==="mcp" ? [entry.modelData.scope==="project" ? root.scopeChoices[1] : root.scopeChoices[0], root.mcpStatus(entry.modelData)].filter(Boolean).join(" · ") : entry.modelData.enabledToolCount+" / "+entry.modelData.toolCount;textFormat:Text.PlainText;elide:Text.ElideRight;color:root.sdk.colors.muted;font.pixelSize:11*root.sdk.scale}
@@ -305,7 +305,7 @@ Rectangle {
                 id:detailBody;objectName:"piManagerDetailBody";width:detailScroll.availableWidth;spacing:16
                 RowLayout {
                     width:parent.width;spacing:12
-                    ExtensionIcon {colors:root.paletteColors;iconName:root.selected ? root.selected.info.icon || "package" : "package";Layout.preferredWidth:52;Layout.preferredHeight:52}
+                    ExtensionIcon {colors:root.paletteColors;lineIcons:root.sdk.lineIcons === true;iconName:root.selected ? root.selected.info.icon || "package" : "package";Layout.preferredWidth:52;Layout.preferredHeight:52}
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:4
                         Text {objectName:"piManagerName";text:root.selected ? root.selected.name : "";Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;color:root.sdk.colors.ink;font.pixelSize:20*root.sdk.scale;font.bold:true}

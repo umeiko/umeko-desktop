@@ -20,12 +20,11 @@ RowLayout {
             GradientStop { position: 1; color: Qt.alpha(root.tint, Theme.dark ? .12 : .14) }
         }
         border.color: Qt.alpha(root.tint, .14)
-        Image {
+        StyledIcon {
             anchors.centerIn: parent
-            source: "../icons/" + root.artwork + ".svg"
-            width: Theme.control(28); height: width
-            sourceSize: Qt.size(width, height)
-            fillMode: Image.PreserveAspectFit
+            assetName: root.artwork
+            width: Theme.control(useColor ? 28 : 24); height: width
+            tint: root.tint
         }
     }
     ColumnLayout {

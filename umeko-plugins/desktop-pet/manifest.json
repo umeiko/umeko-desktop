@@ -2,11 +2,11 @@
   "kind": "umeko-plugin",
   "apiVersion": 1,
   "id": "desktop-pet",
-  "name": "桌面小宠物",
+  "name": "桌面伴侣",
   "version": "1.0.0",
   "icon": "pet",
-  "summary": "桌宠陪伴、悬浮小助手、提醒与待办",
-  "description": "官方内置桌宠。显示桌宠且启用全局智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动与导入形象。",
+  "summary": "桌面伴侣陪伴、悬浮小助手、提醒与待办",
+  "description": "官方内置桌面伴侣。显示桌面伴侣且启用全局智能体时自动绑定悬浮小助手，以当前形象人设简短报告长任务结果。支持提醒、待办、互动、附件与导入形象。",
   "author": "Umeko",
   "lifecycle": "application",
   "entrypoint": "scripts/plugin.py:create_plugin",
@@ -49,6 +49,14 @@
       },
       "resetPosition": {
         "description": "把桌宠放回屏幕右下角",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "openPersonaManager": {
+        "description": "打开桌宠人格管理窗口（实验性）",
         "parameters": {
           "type": "object",
           "properties": {},
@@ -108,6 +116,15 @@
               "minimum": 3000,
               "maximum": 30000
             },
+            "soulEnabled": {
+              "type": "boolean"
+            },
+            "soulDnd": {
+              "type": "boolean"
+            },
+            "soulHooksEnabled": {
+              "type": "boolean"
+            },
             "personas": {
               "type": "object",
               "additionalProperties": true
@@ -117,7 +134,7 @@
         }
       },
       "importAppearance": {
-        "description": "导入数据型形象 ZIP、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
+        "description": "导入数据型形象 ZIP（支持 1.0 帧动画与 2.0 Live2D/2.5D 皮套）、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
         "parameters": {
           "type": "object",
           "properties": {

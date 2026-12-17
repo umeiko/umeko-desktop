@@ -254,7 +254,8 @@ def test():
             assert {skill['name'] for skill in record.resources['skills']} == ocr_skills
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
-            assert 'analyze_image' in record.resources['tools']
+            assert 'ocr_image' in record.resources['tools']
+            assert 'analyze_image' not in record.resources['tools']
 
             image = workspace / 'sample text.png'
             fixture = QImage(24, 24, QImage.Format_RGB32)
@@ -266,6 +267,7 @@ def test():
             with patch.object(backend, '_command_pi', return_value=True) as command:
                 assert backend._send('Read this screenshot.')
                 assert command.call_args.kwargs['images'] == []
+                assert command.call_args.kwargs['ocrFiles'] == [str(image)]
                 assert str(image) in command.call_args.kwargs['text']
 
             # An inherited role can opt in to a Cowork tool while disabling

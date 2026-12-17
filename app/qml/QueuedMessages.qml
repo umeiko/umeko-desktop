@@ -31,7 +31,10 @@ Item {
                     width: parent.width; height: Theme.control(32); radius: 5
                     color: editArea.containsMouse ? Theme.accentBg : "transparent"
                     Glyph { x: 2; width: Theme.icon(13); height: Theme.icon(13); name: "queue"; anchors.verticalCenter: parent.verticalCenter; opacity: 0.65 }
-                    Text { font.family: Theme.fontFamily; x: 12 + Theme.icon(13); width: Math.max(20, parent.width - Theme.control(150)); anchors.verticalCenter: parent.verticalCenter; text: [(root.showSourceNames && row.modelData.sourceTitle ? row.modelData.sourceTitle + "：" : "") + row.modelData.text.replace(/\n/g, " "), ...(row.modelData.attachments || []).map(item => item.name)].filter(part => part.length).join(" · "); textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: Theme.font(13, visible); color: Theme.ink }
+                    // Steering rows reach the model after the current tool round;
+                    // follow-up and deferred rows wait for the whole task.
+                    Text { id: modeTag; objectName: root.objectPrefix + "queuedMode_" + row.index; visible: !!row.modelData.mode; font.family: Theme.fontFamily; x: 12 + Theme.icon(13); anchors.verticalCenter: parent.verticalCenter; text: row.modelData.mode === "steering" && !row.modelData.deferred ? I18n.t("工具后") : I18n.t("任务后"); font.pixelSize: Theme.font(11, visible); color: Theme.muted }
+                    Text { font.family: Theme.fontFamily; x: 12 + Theme.icon(13) + (modeTag.visible ? modeTag.implicitWidth + 6 : 0); width: Math.max(20, parent.width - Theme.control(150) - (modeTag.visible ? modeTag.implicitWidth + 6 : 0)); anchors.verticalCenter: parent.verticalCenter; text: [(root.showSourceNames && row.modelData.sourceTitle ? row.modelData.sourceTitle + "：" : "") + row.modelData.text.replace(/\n/g, " "), ...(row.modelData.attachments || []).map(item => item.name)].filter(part => part.length).join(" · "); textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: Theme.font(13, visible); color: Theme.ink }
                     MouseArea {
                         id: editArea
                         objectName: root.objectPrefix + "editQueued_" + row.index

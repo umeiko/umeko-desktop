@@ -90,7 +90,7 @@ Item {
                         background: Rectangle { radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
                         contentItem: RowLayout {
                             spacing: 9
-                            WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
+                            WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
                             Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
                             Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
                         }

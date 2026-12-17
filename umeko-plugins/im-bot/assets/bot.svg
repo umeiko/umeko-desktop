@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="bubble" x2=".75" y2="1">
-      <stop stop-color="#41d9bd"/><stop offset="1" stop-color="#008f94"/>
-    </linearGradient>
-    <linearGradient id="antenna" x2=".4" y2="1">
-      <stop stop-color="#50b7fc"/><stop offset="1" stop-color="#2470d6"/>
-    </linearGradient>
-  </defs>
-  <path fill="#107e9c" d="M14.5 4h3v6h-3z"/>
-  <circle fill="url(#antenna)" cx="16" cy="4" r="3.1"/>
-  <path fill="url(#bubble)" d="M8.5 8h15a7 7 0 0 1 7 7v5a7 7 0 0 1-7 7h-9l-7 4v-4a7 7 0 0 1-6-7v-5a7 7 0 0 1 7-7Z"/>
-  <path d="M11 16v3m10-3v3" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#7c877d" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6V2H8M15 11v2M2 12h2M20 12h2M9 11v2"/><path d="M20 16a2 2 0 0 1-2 2H8.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 4 20.286V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>

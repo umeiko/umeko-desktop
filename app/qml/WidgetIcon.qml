@@ -1,4 +1,5 @@
 import QtQuick
+import "iconArtwork.js" as Artwork
 
 Item {
     id: root
@@ -8,20 +9,20 @@ Item {
     implicitHeight: Theme.icon(20)
 
     // Keep the public glyph catalog unchanged for third-party widgets.
-    readonly property string customSource: {
-        if (plugin.iconSource) return plugin.iconSource
-        if (!plugin.builtin) return ""
+    readonly property string customSource: plugin.iconSource || (assetName ? "../icons/" + assetName + ".svg" : "")
+    readonly property string assetName: {
+        if (!plugin.builtin || plugin.iconSource) return ""
         switch (plugin.id) {
-        case "file-tree":       return "../icons/sidebar-folder.svg"
-        case "global-agents":   return "../icons/tool-agent.svg"
-        case "terminal":        return "../icons/file-shell.svg"
-        case "desktop-pet":     return "../icons/widget-pet.svg"
-        case "git-viewer":      return "../icons/widget-branch.svg"
-        case "pi-manager":      return "../icons/widget-tools.svg"
-        case "scheduled-tasks": return "../icons/widget-alarm.svg"
-        case "side-chat":       return "../icons/widget-chat.svg"
-        case "web-browser":     return "../icons/widget-browser.svg"
-        case "widget-market":   return "../icons/widget-market.svg"
+        case "file-tree":       return "sidebar-folder"
+        case "global-agents":   return "tool-agent"
+        case "terminal":        return "file-shell"
+        case "desktop-pet":     return "widget-pet"
+        case "git-viewer":      return "widget-branch"
+        case "pi-manager":      return "widget-tools"
+        case "scheduled-tasks": return "widget-alarm"
+        case "side-chat":       return "widget-chat"
+        case "web-browser":     return "widget-browser"
+        case "widget-market":   return "widget-market"
         default: return ""
         }
     }
@@ -32,14 +33,15 @@ Item {
         color: root.color
         visible: custom.status !== Image.Ready
     }
-    Image {
+    StyledIcon {
         id: custom
         objectName: "widgetCustomImage"
         anchors.fill: parent
-        source: root.customSource
+        lineSource: root.customSource
+        colorSource: root.plugin.colorIconSource || Artwork.colorPath(root.assetName)
         asynchronous: !root.plugin.builtin
-        sourceSize: root.plugin.builtin ? Qt.size(root.width, root.height) : Qt.size(64, 64)
-        fillMode: Image.PreserveAspectFit
+        sourceSize: root.plugin.builtin && root.width > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
+        tint: root.plugin.builtin ? root.color : "transparent"
         visible: status === Image.Ready
     }
 }

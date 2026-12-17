@@ -56,7 +56,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
             self.assertTrue(folder.name and folder.parent == self.root and folder not in folders)
             folders.add(folder)
             self.assertTrue((folder / 'reference').is_dir() and (folder / 'output').is_dir())
-            self.assertIn(str(folder / 'output'), config['agent']['instructions'])
+            self.assertIn(json.dumps(str(folder / 'output'), ensure_ascii=False), config['agent']['instructions'])
             self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
             self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
         custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
@@ -94,7 +94,7 @@ class CoworkCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(options[key]['valid'], role == 'study')
                 selected = set(cowork.typeDetails(role)['tools']) & expected
                 self.assertEqual(selected, expected - {'ocr_image'} if role == 'study' else
-                                 {'read_pdf_text'} if role == 'knowledge' else set())
+                                 {'read_pdf_text'} if role == 'knowledge' else {'ocr_image'} if role == 'ocr' else set())
                 children = {row['id']: row for row in cowork.subagentToolOptions}
                 self.assertTrue(all(not children[key]['valid'] for key in FRONTEND_SLIDES_TOOLS))
                 self.assertFalse(children.keys() & set(DELEGATION_TOOLS))
@@ -103,12 +103,14 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         cowork = self.cowork
         plugins = self.backend.desktopPlugins
         widget = {'name': 'widget_note', 'scope': 'session', 'widget': 'notes'}
+        shared = dict(widget, name='widget_shared_note', scope='global')
         cowork.selectMcpScope('study')
         cowork._mcp_catalog = {'mcp__notes__add': {'name': 'mcp__notes__add', 'owner': 'cowork:mcp:notes'}}
         with patch.dict(plugins.entries, {'notes': {'name': 'Notes', 'builtin': False}}), \
-                patch.object(plugins.widget_tools, 'catalog', return_value=[widget]):
+                patch.object(plugins.widget_tools, 'catalog', return_value=[widget, shared]):
             options = {row['id']: row for row in cowork.toolOptions}
             self.assertEqual(options['widget_note']['sourceGroup'], 'custom')
+            self.assertEqual(options['widget_shared_note']['sourceGroup'], 'custom')
             self.assertEqual(options['mcp__notes__add']['sourceGroup'], 'custom')
             self.assertTrue(options['mcp__notes__add']['scopedMcp'])
             cowork.selectMcpScope('media')

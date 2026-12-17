@@ -39,7 +39,10 @@ class WidgetTools:
             method, scope = declaration.get('method'), declaration.get('scope')
             if not isinstance(method, str) or method not in methods:
                 continue
-            if scope != 'session' and (timer_tool or not bound or scope not in ('binding', 'channel', 'private')):
+            if scope == 'global':
+                if timer_tool or entry.get('lifecycle') != 'application':
+                    continue
+            elif scope != 'session' and (timer_tool or not bound or scope not in ('binding', 'channel', 'private')):
                 continue
             spec = methods[method]
             if not isinstance(spec, dict) or not isinstance(spec.get('description'), str) or not isinstance(spec.get('parameters'), dict):
@@ -85,10 +88,13 @@ class WidgetTools:
         self.set_bindings(widget, set(agents) & bus.agents.keys() - {bus.pet_assistant_id}, scope)
         return {}
 
-    def session_tools_changed(self, record=None):
+    def session_tools_changed(self, record=None, *, include_global=False):
         pool = self.manager.b._pool
         for current in (record,) if record is not None else tuple(pool.records.values()):
             if not getattr(current, 'process', None):
+                continue
+            if current.global_agent and include_global:
+                current.stale = True
                 continue
             if current.global_agent and current.global_agent != self.manager.global_agents.pet_assistant_id:
                 continue
@@ -132,7 +138,7 @@ class WidgetTools:
         return tools
 
     def configurable(self, record):
-        return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] == 'session']
+        return [tool for tool in self._available(record, include_pi_disabled=True) if tool['scope'] in ('session', 'global')]
 
     def _available(self, record, *, agent='', include_pi_disabled=False):
         bus = self.manager.global_agents
@@ -150,7 +156,18 @@ class WidgetTools:
             if sandbox is not None and sandbox.state['enabled'] and 'process.execute' in self.manager.entries[widget].get('permissions', []):
                 continue
             scope = tool['scope']
-            if scope == 'session':
+            if scope == 'global' and identifier:
+                if not bus.active or identifier not in bus.agents:
+                    continue
+                if record and (getattr(record, 'agent_task_id', '') or getattr(record, 'terminal_owned', False)):
+                    continue
+                if identifier == bus.pet_assistant_id and not self.manager.pet.assistant.owns(
+                        record or bus.records.get(identifier)):
+                    continue
+                if not record or include_pi_disabled or tool['name'] not in getattr(record, 'blocked_tools', ()):
+                    tools.append(tool)
+                continue
+            if scope in ('session', 'global'):
                 if self._session_allowed(tool, record, include_pi_disabled=include_pi_disabled):
                     tools.append(tool)
                 continue
@@ -175,7 +192,7 @@ class WidgetTools:
         arguments = json.dumps(args['arguments'], ensure_ascii=False)
         if len(arguments.encode('utf-8')) > 65536:
             return {'ok': False, 'error': 'Widget tool arguments exceed 64 KiB'}
-        if tool['scope'] == 'session':
+        if tool['scope'] == 'session' or (tool['scope'] == 'global' and not record.global_agent):
             if not self.manager.application(tool['widget']) and record is not self.manager.b._view:
                 return {'ok': False, 'error': '请切回原会话后再使用该会话级 Widget 工具。'}
             self.manager.bridge.remember(record)
