@@ -133,6 +133,46 @@
           "additionalProperties": false
         }
       },
+      "recommendedAppearances": {
+        "description": "读取推荐目录和安装状态，可按 id 请求本地预览",
+        "parameters": {
+          "type": "object",
+          "properties": {"previewId": {"type": "string", "maxLength": 48}},
+          "additionalProperties": false
+        }
+      },
+      "refreshRecommendedAppearances": {
+        "description": "异步刷新官方推荐目录",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "installRecommendedAppearance": {
+        "description": "按目录 id 下载并校验形象，不覆盖已有形象",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "maxLength": 48
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "cancelRecommendedInstall": {
+        "description": "取消当前推荐形象安装",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
       "importAppearance": {
         "description": "导入数据型形象 ZIP（支持 1.0 帧动画与 2.0 Live2D/2.5D 皮套）、pet.json 或单段 WebP/GIF/PNG；完成后返回新形象 id",
         "parameters": {

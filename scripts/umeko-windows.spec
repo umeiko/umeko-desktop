@@ -21,6 +21,7 @@ runtime_files = (
     'conversation-search.mjs',
     'session-files.mjs',
     'update-engine.mjs',
+    'pet-catalog.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
     'async-compaction.mjs',

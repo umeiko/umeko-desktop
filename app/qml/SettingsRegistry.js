@@ -52,7 +52,7 @@ var ITEMS = [
 
     // --- 桌宠与陪伴 (tab 8) ---
     { id: "pet-companion", title: "桌宠显示、形象与声线", titleEn: "Desktop pet appearance & voice", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
-      keywords: "桌宠 小宠物 八奈见 小鞠 天爱星 鲸鱼娘 豆包 形象 声音 声线 音高 语速 pet yanami",
+      keywords: "桌宠 小宠物 八奈见 小鞠 天爱星 鲸鱼娘 豆包 形象 声音 声线 音高 语速 pet yanami 推荐 推荐形象 导入 安装 recommended pets install catalog import",
       tab: 8 },
     { id: "pet-soul", title: "小宠物人格注入、记忆与 Hook 规则", titleEn: "Pet persona, memory & hooks", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
       keywords: "人格 灵魂 soul user.md 记忆 手账 睡眠 整理 hook 定时 提醒 午饭 问候 勿扰",

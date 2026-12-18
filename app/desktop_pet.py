@@ -7,17 +7,22 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import random
 import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
 from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
+from threading import Event
+from .pet_catalog import Catalog, safe_reason
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
@@ -73,6 +78,8 @@ class DesktopPet(QObject):
     personaManagerRequested = Signal()
     soulChanged = Signal()
     resetPositionRequested = Signal()
+    catalogFinished = Signal(object)
+    catalogUpdated = Signal(object)
     imported = Signal(str, object)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
@@ -111,6 +118,22 @@ class DesktopPet(QObject):
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.CoarseTimer)
         self.timer.timeout.connect(self.sample)
+        self.catalog = Catalog(self.b.root, manager.root.parent, self.directory)
+        self._catalog_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-catalog')
+        self._refresh_cancel = Event()
+        self._install_cancel = Event()
+        self._entries = {}
+        self._preview_requests = set()
+        self.recommendedCatalog = []
+        self.recommendedCategories = []
+        self.recommendedPreviews = {}
+        self.recommendedLoading = False
+        self.recommendedError = ''
+        self.recommendedInstallingId = ''
+        self.recommendedImportId = ''
+        self.recommendedStatus = ''
+        self.catalogFinished.connect(self._catalog_finished)
+        self.catalogUpdated.connect(self._catalog_updated)
         self.imported.connect(self.finish_import)
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
@@ -410,6 +433,13 @@ class DesktopPet(QObject):
     def close(self):
         self.closed = True
         self.stop()
+        self._refresh_cancel.set()
+        self._install_cancel.set()
+        self._catalog_worker.shutdown(wait=False, cancel_futures=True)
+        if self.recommendedImportId:
+            self._future.add_done_callback(lambda _: self.catalog.sweep())
+        else:
+            self.catalog.sweep()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -509,7 +539,7 @@ class DesktopPet(QObject):
             self.changed.emit()
 
     def status(self):
-        return {'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
+        return {**self.recommendations(), 'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
                 'soulPresets': persona_presets_meta(),
                 'assistant': self.assistant.status() if self.assistant else {},
@@ -702,6 +732,43 @@ class DesktopPet(QObject):
         if method == 'interact':
             self.interact(args.get('kind', 'tap'))
             return self.status()
+        if method == 'recommendedAppearances':
+            identifier = args.get('previewId')
+            if (identifier in self._entries and identifier not in self._preview_requests
+                    and not self.closed and not self.recommendedLoading):
+                self._preview_requests.add(identifier)
+                self._catalog_worker.submit(self._load_preview, self._entries[identifier], self._refresh_cancel)
+            return self.recommendations()
+        if method == 'refreshRecommendedAppearances':
+            if not self.recommendedLoading and not self.closed and not self.recommendedInstallingId:
+                self._refresh_cancel.set()
+                self._refresh_cancel = Event()
+                self.recommendedLoading = True
+                self.recommendedStatus = ''
+                self.recommendedError = ''
+                self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel)
+            return self.status()
+        if method == 'cancelRecommendedInstall':
+            if self.recommendedInstallingId and not self._install_cancel.is_set():
+                self._install_cancel.set()
+                self._future.add_done_callback(self._cancel_done)
+            return self.status()
+        if method == 'installRecommendedAppearance':
+            identifier = args['id']
+            if self.closed or self.importing or identifier not in self._entries:
+                raise ValueError('无法安装该形象')
+            target = self.pack_directory / identifier
+            if identifier in BUILTIN_APPEARANCES or identifier in self._packs or target.exists() or target.is_symlink():
+                raise ValueError('已安装')
+            self._install_cancel = Event()
+            self.recommendedInstallingId = identifier
+            self.recommendedImportId = uuid.uuid4().hex
+            self.recommendedStatus = '正在安装 ' + identifier + '…'
+            self.importing = True
+            self._future = self._executor.submit(self.catalog.install, self._entries[identifier], self._install_cancel)
+            self._future.add_done_callback(self._install_done)
+            self.changed.emit()
+            return self.status()
         if method == 'importAppearance':
             return self.begin_import(args.get('path', ''))
         if method == 'selectAppearance':
@@ -756,6 +823,104 @@ class DesktopPet(QObject):
             raise OSError('无法导出伴侣制作 Skill')
         self.b.toast.emit('伴侣制作 Skill 已导出')
         return {'ok': True, 'path': target}
+
+    def recommendations(self):
+        return dict(recommendedCategories=self.recommendedCategories, recommendedPreviews=self.recommendedPreviews,
+                    recommendedCatalog=self.recommendedCatalog, recommendedLoading=self.recommendedLoading,
+                    recommendedError=self.recommendedError, recommendedInstallingId=self.recommendedInstallingId,
+                    recommendedImportId=self.recommendedImportId, recommendedStatus=self.recommendedStatus)
+
+    def _refresh_catalog(self, cancel):
+        try:
+            rows, categories, offline = self.catalog.refresh(cancel)
+        except Exception:
+            rows, categories, offline = None, [], False
+        if self.closed or cancel.is_set():
+            return
+        try:
+            self.catalogUpdated.emit((cancel, rows, categories, offline))
+        except RuntimeError:
+            pass
+
+    def _load_preview(self, row, cancel):
+        if self.closed or cancel.is_set():
+            return
+        try:
+            url = self.catalog.preview(row, cancel)
+        except (ValueError, OSError, RuntimeError):
+            return
+        if self.closed or cancel.is_set():
+            return
+        try:
+            self.catalogUpdated.emit((cancel, row['id'], None, url))
+        except RuntimeError:
+            pass
+
+    def _catalog_updated(self, update):
+        cancel, rows, categories, info = update
+        if self.closed or cancel.is_set():
+            return
+        if isinstance(rows, str):
+            self.recommendedPreviews[rows] = info
+            return
+        self.recommendedLoading = False
+        if rows is None:
+            self.recommendedError = '推荐目录加载失败'
+            return
+        self.recommendedError = '无法更新，正在显示缓存目录' if info else ''
+        self.recommendedCategories = categories
+        self.recommendedPreviews = {}
+        self._entries = {r['id']: r for r in rows}
+        fields = ('id', 'name', 'category', 'description', 'version', 'bytes')
+        self.recommendedCatalog = [{k: r.get(k, '') for k in fields} for r in rows]
+        self._preview_requests = set(self._entries)
+        for row in rows:
+            self._catalog_worker.submit(self._load_preview, row, cancel)
+
+    def _install_done(self, future):
+        if self.closed or self._install_cancel.is_set():
+            return
+        try:
+            self.catalogFinished.emit(future)
+        except RuntimeError:
+            pass
+
+    def _cancel_done(self, future):
+        # Cancellation suppresses the worker signal. Finish on the GUI thread
+        # after the worker has released its files, including a late commit.
+        if not self.closed:
+            try:
+                QTimer.singleShot(0, self, lambda: self._catalog_finished(future))
+            except RuntimeError:
+                pass
+
+    def _catalog_finished(self, future):
+        if self.closed or self._future is not future or not self.recommendedInstallingId:
+            return
+        exc = None if future.cancelled() else future.exception()
+        success = not future.cancelled() and exc is None
+        if not success and not self._install_cancel.is_set():
+            failed_id = self.recommendedInstallingId
+            if not re.fullmatch('[a-z][a-z0-9-]{0,47}', failed_id):
+                failed_id = 'unknown'
+            kind = type(exc).__name__ if exc is not None else 'CancelledError'
+            if not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,63}', kind):
+                kind = 'Exception'
+            reason = f'{kind}: {safe_reason(exc)}'[:200]
+            logging.getLogger(__name__).warning('Recommended pet install failed (%s): %s', failed_id, reason)
+            diagnostics = os.environ.get('UMEKO_DIAGNOSTICS')
+            if diagnostics:
+                with suppress(OSError, ValueError):
+                    with open(diagnostics, 'a', encoding='utf8') as stream:
+                        stream.write(f'RECOMMENDED_PET_INSTALL_FAILED:{failed_id}:{reason}\n')
+        self.importing = False
+        self.recommendedInstallingId = self.recommendedImportId = ''
+        self.recommendedStatus = ('安装成功' if success else
+                                  '已取消' if self._install_cancel.is_set() else '下载或校验失败')
+        if not self.closed:
+            if success:
+                self.load_packs()
+            self.changed.emit()
 
     def begin_import(self, source):
         if self.importing or self.closed:

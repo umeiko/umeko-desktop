@@ -142,6 +142,7 @@ export async function proxyTunnel(proxy, target, signal, timeout, ca) {
   finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 async function requestOnRoute(url, options, redirects = 0) {
+  if (redirects && options.rejectRedirects) throw Error("Redirect blocked");
   const parsed=new URL(url);
   const allowHttp = options.allowHttp === true;
   const schemeOk = parsed.protocol === 'https:' || (allowHttp && parsed.protocol === 'http:');
@@ -183,6 +184,7 @@ async function requestOnRoute(url, options, redirects = 0) {
         },res=>{
           clearTimeout(deadline);
           if([301,302,303,307,308].includes(res.statusCode)){
+            if(options.rejectRedirects){res.destroy();reject(Error("Redirect blocked"));return;}
             res.resume();
             try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
           } else resolve(res);
@@ -198,6 +200,7 @@ async function requestOnRoute(url, options, redirects = 0) {
     const req=(isHttps ? https : http).get(parsed,{agent,...(isHttps ? {ca,rejectUnauthorized:true} : {}),signal:options.signal,headers:{'User-Agent':'Umeko-Updater','Accept-Encoding':'identity',...options.headers}},res=>{
       clearTimeout(deadline);
       if([301,302,303,307,308].includes(res.statusCode)){
+        if(options.rejectRedirects){res.destroy();reject(Error("Redirect blocked"));return;}
         res.resume();
         try{requestOnRoute(new URL(res.headers.location,url).href,nextOptions,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
       } else resolve(res);

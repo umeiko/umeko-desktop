@@ -24,6 +24,187 @@ ColumnLayout {
     readonly property string selectedSoulPersona:root.cfg.soulPersona || "yanami"
     implicitHeight:childrenRect.height
     spacing:14
+    Popup {
+        id: catalog
+        objectName: "petCatalog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.35) }
+        focus: true
+        padding: 18
+        width: Math.min(680 * root.sdk.scale, parent ? parent.width - 24 : 0)
+        height: Math.min(610 * root.sdk.scale, parent ? parent.height - 24 : 0)
+        readonly property var colors: root.sdk.colors
+        readonly property var rows: root.snapshot.recommendedCatalog || []
+        readonly property string installing: root.snapshot.recommendedInstallingId || ""
+        readonly property var previewUrls: root.snapshot.recommendedPreviews || ({})
+        property var categories: []
+        property bool showStatus: false
+        property string category: ""
+        property var filtered: []
+        function updateRows() {
+            const labels = root.snapshot.recommendedCategories || []
+            if (JSON.stringify(labels) !== JSON.stringify(categories)) {
+                categories = labels
+                if (category && !labels.some(c => c.id === category)) category = ""
+            }
+            const next = rows.filter(r => !category || category === r.category)
+            if (JSON.stringify(next) !== JSON.stringify(filtered)) {
+                const offset = cards.contentY
+                filtered = next
+                cards.contentY = offset
+            }
+        }
+        onRowsChanged: updateRows()
+        onCategoryChanged: { updateRows(); cards.positionViewAtBeginning() }
+        Timer { interval: 350; repeat: true; running: catalog.visible && root.sdk.active; onTriggered: root.refresh() }
+        onOpened: {
+            root.error = ""
+            showStatus = !!installing
+            if (!rows.length && !root.snapshot.recommendedLoading)
+                root.call("refreshRecommendedAppearances")
+            else root.refresh()
+        }
+        background: Rectangle { radius: 14; color: catalog.colors.bg; border.color: catalog.colors.line }
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Text {
+                    Layout.fillWidth: true
+                    text: root.sdk.t("推荐形象")
+                    color: catalog.colors.ink
+                    font.bold: true
+                    font.pixelSize: 19 * root.sdk.scale
+                }
+                PetButton { text: root.sdk.t("关闭"); onClicked: catalog.close() }
+            }
+            RowLayout {
+                Repeater {
+                    model: [{id:"", name:"全部"}].concat(catalog.categories)
+                    PetButton {
+                        id: chip
+                        required property var modelData
+                        objectName: "petCategory_" + modelData.id
+                        text: !modelData.id ? root.sdk.t("全部")
+                              : modelData.id === "animals" ? root.sdk.t("动物")
+                              : modelData.id === "characters" ? root.sdk.t("人物") : modelData.name
+                        highlighted: catalog.category === modelData.id
+                        background: Rectangle {
+                            radius: 8
+                            color: chip.down ? catalog.colors.accentBg : chip.hovered ? catalog.colors.hover
+                                   : chip.highlighted ? catalog.colors.accentBg : catalog.colors.surface
+                            border.color: chip.highlighted ? catalog.colors.accent : catalog.colors.line
+                        }
+                        onClicked: catalog.category = modelData.id
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                PetButton {
+                    objectName: "petRefresh"
+                    text: root.sdk.t("刷新")
+                    enabled: !root.snapshot.recommendedLoading && !catalog.installing
+                    onClicked: root.call("refreshRecommendedAppearances")
+                }
+            }
+            Text {
+                objectName: "petNotice"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.error || root.snapshot.recommendedError || (catalog.showStatus && root.snapshot.recommendedStatus === "下载或校验失败")
+                       ? catalog.colors.danger : catalog.colors.muted
+                text: [root.error, root.snapshot.recommendedLoading ? "正在加载推荐形象…" : root.snapshot.recommendedError,
+                       catalog.showStatus && root.snapshot.recommendedStatus].filter(Boolean).map(s => root.sdk.t(s)).join(" · ")
+                visible: !!text
+            }
+            ListView {
+                id: cards
+                objectName: "petCards"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: catalog.filtered
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    id: card
+                    required property var modelData
+                    readonly property bool busy: catalog.installing === modelData.id
+                    readonly property bool installed: root.packs.some(p => p.id === modelData.id)
+                    width: ListView.view ? ListView.view.width - 12 : 0
+                    height: Math.max(108 * root.sdk.scale, details.implicitHeight + 24)
+                    color: catalog.colors.surface
+                    border.color: catalog.colors.line
+                    radius: 10
+                    RowLayout {
+                        id: details
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 12
+                        Rectangle {
+                            Layout.preferredWidth: 76 * root.sdk.scale
+                            Layout.preferredHeight: Layout.preferredWidth
+                            color: catalog.colors.accentBg
+                            radius: 8
+                            Image {
+                                id: preview
+                                objectName: "petPreview_" + card.modelData.id
+                                anchors.fill: parent
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectFit
+                                sourceSize.width: 152
+                                source: catalog.previewUrls[card.modelData.id] || ""
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: preview.status !== Image.Ready
+                                text: "◇"
+                                font.pixelSize: 28
+                                color: catalog.colors.accent
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                font.bold: true
+                                color: catalog.colors.ink
+                                textFormat: Text.PlainText
+                                text: card.modelData.name
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                color: catalog.colors.muted
+                                textFormat: Text.PlainText
+                                text: card.modelData.description
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                color: catalog.colors.muted
+                                textFormat: Text.PlainText
+                                objectName: "petSize_" + card.modelData.id
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: "v" + card.modelData.version + "  ·  " + (card.modelData.bytes < 1048576
+                                      ? Math.max(1, Math.round(card.modelData.bytes / 1024)) + " KB"
+                                      : (card.modelData.bytes / 1048576).toFixed(1) + " MB")
+                            }
+                        }
+                        BusyIndicator { running: card.busy; visible: running; implicitWidth: 26; implicitHeight: 26; palette.dark: catalog.colors.accent }
+                        PetButton {
+                            objectName: "petAction_" + card.modelData.id
+                            text: root.sdk.t(card.busy ? "取消" : card.installed ? "已安装" : "安装")
+                            enabled: card.busy || (!card.installed && !root.snapshot.state.importing)
+                            onClicked: card.busy ? root.call("cancelRecommendedInstall")
+                                                 : root.call("installRecommendedAppearance", {id: card.modelData.id})
+                        }
+                    }
+                }
+            }
+        }
+    }
     component PetButton:Button {
         id:control
         hoverEnabled:true;opacity:enabled?1:0.45
@@ -32,9 +213,12 @@ ColumnLayout {
         leftPadding:14*root.sdk.scale;rightPadding:14*root.sdk.scale
         HoverHandler {cursorShape:control.enabled?Qt.PointingHandCursor:Qt.ArrowCursor}
         background:Rectangle {radius:8;color:control.down?root.sdk.colors.accentBg:control.hovered?root.sdk.colors.hover:root.sdk.colors.surface;border.color:root.sdk.colors.line}
-        contentItem:Text {text:control.text;font:control.font;color:root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
+        contentItem:Text {textFormat:Text.PlainText;text:control.text;font:control.font;color:root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
     }
     function call(method,args) {
+        if(method!=="status") error=""
+        if(method==="refreshRecommendedAppearances") catalog.showStatus=false
+        if(method==="installRecommendedAppearance") catalog.showStatus=true
         const id=sdk.call(method,args || {})
         if(id) pending[id]=method
         return id
@@ -53,11 +237,11 @@ ColumnLayout {
                 if(!root.personaDirty || root.personaId!==(result.config || {}).appearance){
                     personaField.text=result.persona || "";root.personaId=(result.config || {}).appearance || "";root.personaDirty=false
                 }
-                root.snapshot=result;root.error=""
+                root.snapshot=result
             }
         }
     }
-    Timer {interval:1500;repeat:true;running:root.visible && root.sdk.active;onTriggered:root.refresh()}
+    Timer {interval:1500;repeat:true;running:root.visible && !catalog.visible && root.sdk.active;onTriggered:root.refresh()}
     FileDialog {
         id:picker;title:root.sdk.t("导入伴侣形象")
         nameFilters:["Pet appearance (*.zip *.json *.webp *.gif *.png)"]
@@ -300,6 +484,12 @@ ColumnLayout {
     }
     Flow {
         Layout.fillWidth:true;spacing:8
+        PetButton {
+            objectName: "desktopPetRecommendedButton"
+            text: root.sdk.t("推荐形象…")
+            enabled: root.sdk.active
+            onClicked: catalog.open()
+        }
         PetButton {objectName:"desktopPetImportAppearanceButton";text:root.sdk.t("导入形象…");enabled:root.sdk.active && !root.snapshot.state.importing;onClicked:picker.open()}
         PetButton {objectName:"desktopPetExportSkillButton";text:root.sdk.t("导出制作 Skill");enabled:root.sdk.active;onClicked:{skillPicker.selectedFile=String(skillPicker.currentFolder)+"/create-umeko-pet.zip";skillPicker.open()}}
         PetButton {text:root.sdk.t("删除形象");enabled:root.sdk.active && !!root.packs[appearance.currentIndex] && !root.packs[appearance.currentIndex].builtin;onClicked:removeDialog.open()}
