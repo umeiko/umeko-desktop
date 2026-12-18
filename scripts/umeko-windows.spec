@@ -108,6 +108,8 @@ analysis = Analysis(
 )
 modules = PYZ(analysis.pure)
 entry = dict(exclude_binaries=True, icon=str(root / "app/icons/app.ico"))
-desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False, **entry)
+# The desktop process keeps PyInstaller's default manifest and adds the Windows segment heap.
+desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False,
+              manifest=str(root / "scripts/umeko-windows.manifest"), **entry)
 cli = EXE(modules, analysis.scripts, [], name="Umeko-cli", console=True, **entry)
 bundle = COLLECT(desktop, cli, analysis.binaries, analysis.datas, name="Umeko")
