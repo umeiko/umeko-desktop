@@ -11,6 +11,7 @@ import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI
 import { createRecentImagesExtension } from "./recent-images.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
+import { localGlobalContextFile, remoteProjectFor, remoteResourceLoaderOptions } from "./remote-project-resources.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
 const remoteWorkspaceFactory = () => globalThis[Symbol.for("umeko:remote-workspace-factory")];
@@ -19,6 +20,14 @@ export class DefaultResourceLoader extends NativeResourceLoader {
   constructor(options = {}) {
     const profile = coworkSubagentFromPrompt(options.systemPromptOverride);
     const scoped = profile ? coworkSubagentResources(profile) : {};
+    // A child of a remote session works in the same mirror folder: use the
+    // server project's files, and never treat the mirror as a local project.
+    const remote = profile ? undefined : remoteProjectFor(options.cwd);
+    if (remote) {
+      options.settingsManager?.setProjectTrusted?.(false);
+      options = { ...options, ...remoteResourceLoaderOptions(remote,
+        { globalContextFile: localGlobalContextFile(options.agentDir), base: options }) };
+    }
     const factories = scoped.extensionFactories || options.extensionFactories || [];
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,

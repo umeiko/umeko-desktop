@@ -5,6 +5,7 @@ import copy
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
@@ -28,14 +29,19 @@ def _menu_description(value):
 
 class SlashCommands(QObject):
     changed = Signal()
+    loadingChanged = Signal()
     CACHE_SECONDS = 30
 
     def __init__(self, backend):
         super().__init__(backend)
         self.b, self._skills, self._context, self._pending = backend, [], None, None
+        # A list read only to prepare the menu ahead of time reports no error;
+        # the menu reads again and reports when the user opens it.
+        self._pending_quiet = False
         self._loaded_at = 0
         self._entries = []
         backend.viewChanged.connect(self.invalidate)
+        backend.viewChanged.connect(self._prefetch_remote_project)
         backend.desktopPlugins.changed.connect(self._widgets_changed)
         backend.jobDone.connect(self.finished)
         backend.appearanceChanged.connect(self._publish)
@@ -48,10 +54,24 @@ class SlashCommands(QObject):
                 tuple(self.b.cowork.skill_paths(r)) if r.cowork else None)
 
     @Slot()
+    def _prefetch_remote_project(self):
+        """Start reading a remote project's server configuration as soon as it is shown.
+
+        The menu's own Skill list is prepared too, so the first "/" does not wait
+        for the server and the Skill parser.
+        """
+        lookup = getattr(self.b, '_remote_project_for_workspace', None)
+        record = self.b._view
+        if lookup and not getattr(record, 'cowork', '') and record.workspace and lookup(record.workspace):
+            self.b.remoteProjectConfig.prefetch(record)
+            self._load(quiet=True)
+
+    @Slot()
     def invalidate(self):
         self._context = None
         self._skills = []
         self._publish()
+        self.loadingChanged.emit()
 
     def _widgets_changed(self):
         if self._context is not None and self._context != self.key():
@@ -67,6 +87,11 @@ class SlashCommands(QObject):
     @Property('QVariantList', notify=changed)
     def entries(self):
         return self._entries
+
+    @Property(bool, notify=loadingChanged)
+    def loading(self):
+        """The Skill list of the current chat is still being read (for example from the server)."""
+        return self._pending is not None and self._context is None
 
     def _build_entries(self):
         english = self.b.language == 'en'
@@ -91,10 +116,16 @@ class SlashCommands(QObject):
 
     @Slot()
     def refresh(self):
+        """The user opened the menu: a read already running now reports its error."""
+        self._load(quiet=False)
+
+    def _load(self, quiet):
         if self.b._closing:
             return
         key = self.key()
         self._publish()
+        if self._pending and not quiet:
+            self._pending_quiet = False
         if self._pending or not key[4] or (self._context == key and time.monotonic() - self._loaded_at < self.CACHE_SECONDS):
             return
         release, cwd, agent_dir, agent = self.b.piManagement._context()
@@ -103,17 +134,27 @@ class SlashCommands(QObject):
                        loadedSkills=copy.deepcopy(list(r.known_skills.values())))
         if key[6] is not None:
             options['selectedSkillPaths'] = list(key[6])
-        self._pending = key
-        self.b._job('slash-skills', lambda: skill_command(release, cwd, agent_dir, agent, action='list', **options))
+        from .remote_project_config import remote_project
+        remote = remote_project(self.b, r) if key[6] is None else None
+        def load():
+            # A remote project's Skills are on the server; read them on this worker thread.
+            if remote:
+                options['remoteProject'] = {'skills': self.b.remoteProjectConfig.resources(remote).get('skills', [])}
+            return skill_command(release, cwd, agent_dir, agent, action='list', **options)
+        self._pending, self._pending_quiet = key, quiet
+        self.loadingChanged.emit()
+        self.b._job('slash-skills', load)
 
     def finished(self, name, result):
         if name != 'slash-skills':
             return
         key, self._pending = self._pending, None
+        quiet, self._pending_quiet = self._pending_quiet, False
+        self.loadingChanged.emit()
         if self.b._closing:
             return
         if key != self.key():
-            self.refresh()
+            self._load(quiet=quiet)
             return
         if result.get('ok'):
             self._context, self._skills = key, []
@@ -126,8 +167,8 @@ class SlashCommands(QObject):
                         description=_menu_description(row['description']),
                         descriptions={lang: _menu_description(value)
                                       for lang, value in row.get('descriptions', {}).items()},
-                        path=row['path'], scopeKey=row['scope']))
-        else:
+                        path=row['path'], scopeKey=row['scope'], remote=bool(row.get('remote'))))
+        elif not quiet:
             self.b.toast.emit('无法读取技能列表 / Could not read Skills: ' + str(result.get('value', ''))[:200])
         self._publish()
 
@@ -138,12 +179,33 @@ class SlashCommands(QObject):
             return False
         if row['group'] == 'Widgets':
             return self.b.desktopPlugins.openPage(row['widgetId'])
+        if row['group'] == '技能' and row.get('remote'):
+            return self._attach_server_skill(row)
         if row['group'] == '技能':
             path = Path(row['path'])
             if path.is_file():
                 target = path.parent if path.name == 'SKILL.md' else path
                 return self.b.addAttachments(json.dumps([QUrl.fromLocalFile(str(target)).toString()]))
         return False
+
+    def _attach_server_skill(self, row):
+        """Attach the server folder of a remote project's Skill by its server path."""
+        from . import remote_paths
+        from .remote_project_config import remote_project
+        record = self.b._view
+        remote = remote_project(self.b, record)
+        if not remote:
+            return False
+        platform = remote.get('platform') or 'linux'
+        target = remote_paths.dirname(row['path'], platform) if remote_paths.base_name(row['path']) == 'SKILL.md' else row['path']
+        if not any(item.get('path') == target for item in record.attachments):
+            if len(record.attachments) >= 20:
+                self.b.toast.emit('一次最多添加 20 个附件')
+                return False
+            record.attachments.append({'id': uuid.uuid4().hex, 'name': remote_paths.base_name(target), 'path': target,
+                                       'kind': 'folder', **remote_paths.source_fields(remote, target)})
+            self.b.attachmentsChanged.emit()
+        return True
 
     @Slot(str, result=bool)
     def execute(self, text):

@@ -4,7 +4,7 @@ import uuid
 
 from PySide6.QtCore import QObject, QLockFile, QTimer, Signal
 
-from .task_records import TaskStore, versions_of
+from .task_records import TaskStore, set_remote_checker, versions_of
 
 
 class TaskRecords(QObject):
@@ -20,6 +20,22 @@ class TaskRecords(QObject):
         self._updates.setSingleShot(True)
         self._updates.setInterval(200)
         self._updates.timeout.connect(self.changed)
+        set_remote_checker(self._remote_file_state)
+
+    def _remote_file_state(self, remote, path):
+        """Check a remote project's file on the server; called on a worker thread."""
+        result = self.host._workspace_executor.execute({'remoteWorkspace': remote}, 'workspace.stat',
+                                                       {'path': path, 'allowOutside': True})
+        if not result.get('ok'):
+            return 'unavailable'
+        if not result.get('exists'):
+            return 'missing'
+        # The server file exists; its version was not recorded (versions_of runs on the UI thread).
+        return 'unverified' if result.get('isFile', True) else 'unsupported'
+
+    def _versions(self, record, items):
+        lookup = getattr(self.host, '_remote_project_for_workspace', None)
+        return versions_of(items, lookup(record.workspace) if lookup and record.workspace else None, record.workspace)
 
     def _storage(self):
         if self.store is None:
@@ -100,7 +116,7 @@ class TaskRecords(QObject):
             self.host.toast.emit("当前会话无法继续此任务")
             return False
         attempt_id = self._write(self.store.begin, task_id, self._cwd(record),
-                                 record.id if record.file else "", record.file, versions_of(attachments))
+                                 record.id if record.file else "", record.file, self._versions(record, attachments))
         if attempt_id is None:
             return False
         record.task_attempt = attempt_id
@@ -110,7 +126,7 @@ class TaskRecords(QObject):
         return True
 
     def input_files(self, record, attachments):
-        versions = versions_of(attachments)
+        versions = self._versions(record, attachments)
         if versions:
             self._attempt_write(record, self.store.files, "input", uuid.uuid4().hex, versions)
 
@@ -136,7 +152,7 @@ class TaskRecords(QObject):
             self._attempt_write(record, self.store.step, "tool", event["id"], event["name"] + " · " + event["state"])
         elif kind == "task_delivery":
             self._attempt_write(record, self.store.files, event["source"], event["id"],
-                                versions_of(event["items"]), event.get("failed", 0))
+                                self._versions(record, event["items"]), event.get("failed", 0))
 
     def end_turn(self, record, exited):
         if exited:

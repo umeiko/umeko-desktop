@@ -582,6 +582,8 @@ ApplicationWindow {
         function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
         function onDocumentRequested(path, title, kind) { window.previewChatDocument({path:path, title:title, kind:kind}) }
         function onWidgetDocumentRequested(path, title, kind, widget) {
+            // Task records keep a remote project's files by server path; preview them from the server.
+            if (widget === "task-records" && backend.remoteProjectConfig.previewRecordedFile(path, title)) return
             const info = backend.chatboxFileInfo(path)
             if (info.kind === "image") {
                 if (info.preview) window.previewChatImage(info)

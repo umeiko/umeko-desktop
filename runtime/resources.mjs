@@ -120,11 +120,37 @@ function checkErrors(settings) {
   const errors = settings.drainErrors();
   if (errors.length) throw new Error(errors.map(e => e.error?.message || e.message || "Pi 设置无法读写").join("; "));
 }
+// The allowed .pi/settings.json fields of a remote project's server folder, per
+// settings manager. Pi's applyOverrides merges them over the user's settings with
+// Pi's own deepMergeSettings; a reload or a save recomputes the merged settings
+// without them, so they are applied again after a reload.
+const remoteProjectSettings = new WeakMap();
+function keepRemoteProjectSettings(settings, project) {
+  if (!project || !Object.keys(project).length) return settings;
+  remoteProjectSettings.set(settings, project);
+  settings.applyOverrides(project);
+  const reload = settings.reload.bind(settings);
+  settings.reload = async () => { await reload(); settings.applyOverrides(project); };
+  return settings;
+}
+
+/**
+ * ``input.remoteProject`` is the server resources of a remote project
+ * (remote-project-resources.mjs) or ``{}`` while they are not read yet.
+ */
 export async function prepareNativeSettings(Pi, input) {
+  const settings = await prepareLocalSettings(Pi, input);
+  return input.remoteProject ? keepRemoteProjectSettings(settings, input.remoteProject.settings) : settings;
+}
+
+async function prepareLocalSettings(Pi, input) {
   const { cwd, agentDir, agent = {} } = input;
   mkdirSync(agentDir, { recursive: true });
   if (agent.safeMode) return Pi.SettingsManager.inMemory({}, { projectTrusted: false });
-  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+  // A remote project's cwd is a local mirror folder, not the project: Pi must not
+  // read its .pi folder or treat local folders above it as project folders. The
+  // server project's resources come from remote-project-resources.mjs instead.
+  const settings = Pi.SettingsManager.create(cwd, agentDir, { projectTrusted: !input.remoteProject });
   checkErrors(settings);
   // Import the desktop's extra paths once. Native pi config then owns their
   // +/- filters, so reopening a session never re-enables a disabled resource.
@@ -207,9 +233,11 @@ export async function sessionResourceSettings(Pi, input, native) {
   if(!selected.length) return native;
   const data = {global:JSON.stringify(native.getGlobalSettings()), project:JSON.stringify(native.getProjectSettings())};
   const storage = {withLock(scope, fn) { const next=fn(data[scope]); if(typeof next === "string") data[scope]=next; }};
-  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:true});
+  const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
   await settings.flush(); checkErrors(settings);
+  const project=remoteProjectSettings.get(native);
+  if(project) settings.applyOverrides(project);
   const reload=settings.reload.bind(settings);
   settings.reload=async()=>{
     await native.reload(); checkErrors(native);
@@ -219,6 +247,9 @@ export async function sessionResourceSettings(Pi, input, native) {
     await reload();
     for(const row of rows) if(typeof overrides[row.path] === "boolean") selectExtension(settings,input,row,overrides[row.path]);
     await settings.flush(); checkErrors(settings);
+    // Saving recomputes the merged settings without overrides (settings-manager.js save).
+    const project=remoteProjectSettings.get(native);
+    if(project) settings.applyOverrides(project);
   };
   return settings;
 }

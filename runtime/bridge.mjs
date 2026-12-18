@@ -7,6 +7,7 @@ import { excludedSessionTools, toolSelection, collectToolCatalog } from "./sessi
 import { installProviderPolicy, setGateway, setMcpNetwork } from "./provider-policy.mjs";
 import { prepareNativeSettings, sessionResourceSettings, sessionExtensionPaths, manageResources, builtins, extensionName, SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { sessionSkillOptions, manageSkills } from "./skills.mjs";
+import { createRemoteProjectSession, localGlobalContextFile } from "./remote-project-resources.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
@@ -163,6 +164,8 @@ delete process.env.UMEKO_COMMAND_HOST_LOG_PROFILE;
 const blockedSessions = new WeakSet();
 const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
+// Stop ends the wait for the remote project files before a prompt (see promptWithInterrupts).
+let remoteWaitStop = new AbortController();
 const activeChannelTurn = tool => {
   if (!executing || currentRun?.cancelled || !currentRun?.imTurn) return "";
   if (tool && (tool.name === "IM_reply") !== Boolean(currentRun.directImPrompt)) return "";
@@ -259,8 +262,9 @@ function createBridgeSandboxMcp(loadConfig) {
 function loadSessionMcpConfig(input, ctx, child = false) {
   const { agentDir } = input;
   const parentCwd = child ? input.workspace || input.defaultCwd : undefined;
+  // A remote project's MCP servers are configured on the server and never start here.
   return loadMcpForContext(loadMcpConfig, ctx, { agentDir, parentCwd,
-    safeMode: input.agent?.safeMode, trustStore: new Pi.ProjectTrustStore(agentDir) });
+    safeMode: input.agent?.safeMode || Boolean(remoteProject), trustStore: new Pi.ProjectTrustStore(agentDir) });
 }
 
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
@@ -510,6 +514,8 @@ registerSessionResourceCleanup(id => {
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
+// Server project files of a remote workspace session (remote-project-resources.mjs).
+let remoteProject = null;
 const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
@@ -1057,7 +1063,9 @@ function outputContinuationExtension(pi) {
   });
 }
 
-async function reloadSession(session) {
+async function reloadSession(session, signal) {
+  await remoteProject?.refresh(signal);
+  if (signal?.aborted) return;
   await session.reload();
   exposeNativeTools(session);
 }
@@ -1075,7 +1083,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const scoped = profile ? coworkSubagentResources(profile) : undefined;
   const storedPrompt = context?.systemPrompt?.replace(
     "完成任务后，如有需要，请使用 notify_parent 工具向主智能体简要汇报结果。", SUBAGENT_COMPLETION_HINT);
-  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent});
+  const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,remoteProject:remoteProject && (remoteProject.resources || {})});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
   const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
   // New children persist their exact resolved prompt and allowlist. Older
@@ -1101,8 +1109,12 @@ async function restoreSubagentSession(child, context, customTools) {
     // 未保存工具列表时，Pi 按子会话记录恢复内置工具，并启用扩展注册的直接工具。
     if (restoredMcpTools.length && tools !== undefined) tools = [...tools, ...restoredMcpTools];
   }
+  const childSkills = scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native);
+  // The mirror folder is not the project: Pi must not read its .pi folder (same as the main session).
+  if (remoteProject) policy.setProjectTrusted(false);
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
-    ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
+    ...childSkills,
+    ...(remoteProject && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
     extensionFactories: [
       compactionExtension,
       ...(scoped?.extensionFactories || []),
@@ -1209,6 +1221,10 @@ async function init(input) {
         remoteWorkspace: input.remoteWorkspace, getEntry: remoteEnvironments.getEntry, emit, localCwd: cwd, toolsApi: remoteToolsApi,
       })
       : undefined;
+  remoteProject?.close();
+  remoteProject = input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator && !input.agent?.safeMode
+    ? createRemoteProjectSession({ remoteWorkspace: input.remoteWorkspace, getEntry: remoteEnvironments.getEntry, emit, mirrorDir: cwd })
+    : null;
   if (!existsSync(cwd)) throw new Error("工作目录不存在");
   mkdirSync(input.sessionDir, { recursive: true });
   mkdirSync(input.agentDir, { recursive: true });
@@ -1233,7 +1249,8 @@ async function init(input) {
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const coordinatorSkills = input.globalCoordinator || input.cowork ? createCoordinatorSkills(input) : null;
     // Load normal Pi settings/resources without importing auth.json or models.json.
-    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent });
+    if (remoteProject) await remoteProject.load();
+    const nativeManager = await prepareNativeSettings(Pi, { cwd, agentDir, agent: input.agent, remoteProject: remoteProject && (remoteProject.resources || {}) });
     const settingsManager = await sessionResourceSettings(Pi, {...input,cwd,agentDir}, nativeManager);
     const nativeSettings = settingsManager.getSettings();
     let selectedExtensions = input.piCapabilities && !input.globalCoordinator && !restrictedCowork ?
@@ -1263,6 +1280,7 @@ async function init(input) {
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
     }, { projectTrusted: !input.agent?.safeMode });
+    if (remoteProject) settings.setProjectTrusted(false);
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
     const desktopControlPrompt = restrictedCowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
@@ -1294,12 +1312,14 @@ async function init(input) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
+    const skillOptions = coordinatorSkills ? null : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager);
     const services = await Pi.createAgentSessionServices({ cwd, agentDir, modelRuntime, settingsManager,
       resourceLoaderOptions: {
         extensionsOverride: promptController.extensionsOverride,
         ...(input.agent?.safeMode || input.globalCoordinator ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
           additionalExtensionPaths: builtins.map(name => "builtin:" + name) } : {}),
-        ...(coordinatorSkills ? coordinatorSkills.resourceOptions : await sessionSkillOptions(Pi, {...input,cwd,agentDir}, nativeManager)),
+        ...(coordinatorSkills ? coordinatorSkills.resourceOptions : skillOptions),
+        ...(remoteProject && !coordinatorSkills ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions} : {}),
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
@@ -1559,8 +1579,9 @@ async function capabilities() {
   }
   const active = session.getActiveToolNames();
   const catalog = collectToolCatalog(session, mcpTools);
-  const entries = runningMcp ? mcpEntries : config.agent?.safeMode || config.cowork || config.terminalOwned ? [] :
-    loadMcpConfig({ agentDir: config.agentDir, cwd: session.sessionManager.getCwd(), projectTrusted: true }).servers;
+  const entries = [...(runningMcp ? mcpEntries : config.agent?.safeMode || config.cowork || config.terminalOwned ? [] :
+    loadMcpConfig({ agentDir: config.agentDir, cwd: session.sessionManager.getCwd(), projectTrusted: !remoteProject }).servers),
+    ...(remoteProject && !config.cowork ? remoteProject.mcpEntries() : [])];
   return {
     tools: active,
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
@@ -1574,8 +1595,9 @@ async function capabilities() {
     mcp: entries.map(entry => {
       const line = mcpStatus.split("\n").find(line => line.startsWith(entry.name + ": "));
       const owner = (entry.displayName ? "cowork:mcp:" : "mcp:") + (entry.displayName || entry.name);
-      const state = line ? redactMcpDiagnostic(line.slice(entry.name.length + 2), [entry]) : !runningMcp || entry.config.enabled === false ? "disabled" : "starting";
+      const state = entry.remote ? "remote" : line ? redactMcpDiagnostic(line.slice(entry.name.length + 2), [entry]) : !runningMcp || entry.config.enabled === false ? "disabled" : "starting";
       return { name: entry.name, scope: entry.override ? "project" : entry.scope, state, exposure: entry.config.exposure || "codemode",
+        ...(entry.remote ? { remote: true, path: remoteProject?.resources?.mcp?.path || "" } : {}),
         tools: catalog.filter(tool => tool.owner === owner).map(tool => ({ name: tool.name, description: tool.description })) };
     }),
     mcpStatus: redactMcpDiagnostic(mcpStatus, entries),
@@ -1656,6 +1678,12 @@ async function promptWithInterrupts(first) {
     const generation = commandCancellation;
     await selectModel(next.model || first.model);
     emit({type:"active_model",model:runtime.session.model.id});
+    if (remoteWaitStop.signal.aborted) remoteWaitStop = new AbortController();
+    const stopSignal = remoteWaitStop.signal;
+    if (generation === commandCancellation && !currentRun?.cancelled) {
+      await remoteProject?.settle(stopSignal);
+      if (!stopSignal.aborted && remoteProject?.takeReloadPending()) await reloadSession(runtime.session, stopSignal);
+    }
     const images = next.imImages ? await directImages(next, runtime.session) : next.images || [];
     if (generation !== commandCancellation || currentRun?.cancelled) return;
     if (config.auxiliaryVision?.ocrFallback) {
@@ -1752,6 +1780,7 @@ function stopRun() {
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
+  remoteWaitStop.abort();
   currentRun?.ocr?.abort();
   pendingMemberModel = undefined;
   commandCancellation++;
@@ -1817,7 +1846,8 @@ async function execute(input) {
     // state(), reload(), prompt() or emit done for a management-page read.
     try {
       if (!runtime || closing || config.globalCoordinator) throw new Error("Pi instance is not available");
-      const context = {...config, cwd: runtime.session.sessionManager.getCwd(), includeProject: !!config.workspace};
+      const context = {...config, cwd: runtime.session.sessionManager.getCwd(), includeProject: !!config.workspace,
+        ...(remoteProject ? {remoteProject: remoteProject.resources || {skills: []}} : {})};
       let value;
       if (input.kind === "background-jobs") value = {jobs: (await backgroundJobs.getManager(runtime?.session.sessionManager.getSessionId())).list().map(({id,cwd,status}) => ({id,cwd,status}))};
       else if (input.kind === "skills") value = await manageSkills(Pi, {...context, action: "browse"});
@@ -1893,6 +1923,8 @@ async function execute(input) {
     return;
   }
   if (input.type === "resources") {
+    // Saving a remote project's MCP file updates the list only; nothing reloads or connects.
+    if (typeof input.remoteProjectMcp === "string") remoteProject?.setMcpText(input.remoteProjectMcp);
     if (runtime && !executing && !pollingResources && runtime.session.isIdle) {
       pollingResources = true;
       try { emit({ type: "resources", resources: await capabilities() }); } catch (error) { emit({ type: "notice", message: error.message }); }
@@ -2259,6 +2291,8 @@ async function checkMcpImport(input, signal) {
 
 async function commitMcpImport(input) {
   return addMcpFromInput(input, async entries => {
+    // A remote project's servers belong to the server; nothing is prepared on this computer.
+    if (input.remoteProject) return;
     const local = entries.filter(server => server.config.enabled !== false && usesUvx(server.config));
     if (!local.length) return;
     if (!input.stage) throw new Error("Missing uvx installation staging directory");
