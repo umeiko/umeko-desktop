@@ -272,7 +272,7 @@ function loadSessionMcpConfig(input, ctx, child = false) {
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
   const loaded = loadSessionMcpConfig(config, ctx);
   if (loaded.servers.some(entry => entry.name === DATABASE_SERVER_NAME)) {
-    emit({ type: "notice", message: "umeko_database is reserved for Database. Rename that entry in mcp.json." });
+    emit({ type: "notice", message: "mcp.json 中的 umeko_database 为 Database 保留名称，请重命名该外部服务器后再试。" });
     loaded.servers = loaded.servers.filter(entry => entry.name !== DATABASE_SERVER_NAME);
   }
   mcpEntries = loaded.servers;

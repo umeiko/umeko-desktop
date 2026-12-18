@@ -48,6 +48,11 @@ class DatabaseSourceTests(unittest.TestCase):
         self.manager.finish_builds('global', 'global', [dict(source_id='s', state='ready')])
         self.assertIsNone(grants.resolve(token))
 
+    def test_duplicate_import_shows_rebuild_hint(self):
+        self.request.side_effect = DatabaseRequestError(409, {'error': 'duplicate_source'})
+        self.manager.addSource(self.uri, 'global', 'global')
+        self.b.toast.emit.assert_called_once_with('这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。')
+
     def test_delete_conflict_is_visible(self):
         self.request.side_effect = DatabaseRequestError(409, {'error': 'source_in_use'})
         self.manager.deleteSource('s', 'global', 'global')

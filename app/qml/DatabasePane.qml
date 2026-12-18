@@ -23,7 +23,7 @@ Item {
     Column {
         anchors.fill: parent
         spacing: 0
-        Rectangle { width: parent.width; height: Theme.control(52); color: Theme.surface; border.color: Theme.line
+        Rectangle { id: headerRect; width: parent.width; height: Theme.control(52); color: Theme.surface; border.color: Theme.line
             RowLayout { anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                 Text { text: "Database"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
                 Label {
@@ -33,13 +33,44 @@ Item {
                 }
                 Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: !backend.config.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
                 ActionButton { objectName: "databasePaneSettingsButton"; glyph: "settings"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("设置"); onClicked: root.openSettingsRequested() }
+                ActionButton { objectName: "closeDatabasePaneButton"; glyph: "x"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("关闭"); onClicked: root.closed() }
             }
         }
-        TabBar { id: tabs; width: parent.width; currentIndex: root.tab; onCurrentIndexChanged: root.tab = currentIndex
-            TabButton { text: I18n.t("数据源") }
-            TabButton { text: I18n.t("SQL 回溯") }
+        TabBar {
+            id: tabs
+            objectName: "databaseTabs"
+            width: parent.width
+            padding: 3
+            spacing: 3
+            currentIndex: root.tab
+            onCurrentIndexChanged: if (currentIndex >= 0) root.tab = currentIndex
+            background: Rectangle { color: Theme.bg; border.color: Theme.line; radius: 8 }
+            Repeater {
+                model: [I18n.t("数据源"), I18n.t("SQL 回溯")]
+                TabButton {
+                    id: tabButton
+                    required property string modelData
+                    required property int index
+                    objectName: "databaseTab_" + index
+                    text: modelData
+                    implicitHeight: Theme.control(34)
+                    background: Rectangle {
+                        radius: 6
+                        color: tabButton.checked ? Theme.accentBg : tabButton.hovered ? Theme.surface : "transparent"
+                        border.color: tabButton.activeFocus ? Theme.accent : "transparent"
+                    }
+                    contentItem: Text {
+                        text: tabButton.text
+                        color: tabButton.checked ? Theme.accent : Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
         }
-        StackLayout { width: parent.width; height: parent.height - Theme.control(88); currentIndex: root.tab
+        StackLayout { width: parent.width; height: Math.max(0, parent.height - headerRect.height - tabs.height); currentIndex: root.tab
             Flickable { contentWidth: width; contentHeight: sourceBody.implicitHeight + 30; clip: true; boundsBehavior: Flickable.StopAtBounds
                 Column { id: sourceBody; x: 14; y: 14; width: parent.width - 28; spacing: 16
                     Text { visible: !root.enabledForSession; width: parent.width; text: I18n.t("当前对话已关闭 Database，打开上方开关即可继续查数。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap }
@@ -78,7 +109,7 @@ Item {
                                     Label { text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
                                 Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString(Qt.locale(I18n.language === "en" ? "en_US" : "zh_CN"), Locale.ShortFormat) : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
-                                Text { text: (modelData.source_name || modelData.source || "") + " · " + ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                Text { text: [modelData.source_name || modelData.source, ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || "")].filter(Boolean).join(" · "); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 Text { visible: !!modelData.error; text: modelData.error || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger; font.pixelSize: Theme.font(11) }
                                 TextArea {
                                     visible: !!modelData.sql; Layout.fillWidth: true; text: modelData.sql || ""; readOnly: true; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true

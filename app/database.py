@@ -345,7 +345,9 @@ class SharedDataDaemon:
         remaining = []
         deadline = time.monotonic() + self.PURGE_TIMEOUT
         for key in queue:
-            if not re.fullmatch('[0-9a-f]{12,32}', key) or time.monotonic() >= deadline:
+            if not re.fullmatch('[0-9a-f]{12,32}', key):
+                continue
+            if time.monotonic() >= deadline:
                 remaining.append(key)
                 continue
             try:
@@ -572,8 +574,11 @@ class DatabaseManager(QObject, SourceOperations):
             return self._key(self._current(), create)
         if scope == 'global':
             return 'global'
-        if scope == 'project' and scope_id in {p['id'] for p in self.projects}:
-            return scope_id
+        if scope == 'project':
+            if scope_id and any(p['id'] == scope_id for p in self.projects):
+                return scope_id
+            if not create:
+                return ''
         raise ValueError('Database 服务请求失败')
 
     @staticmethod
@@ -682,7 +687,8 @@ class DatabaseManager(QObject, SourceOperations):
 
     @Slot(str, str)
     def refreshSources(self, scope, scope_id):
-        self._refresh(scope, self._scope_key(scope, scope_id))
+        if key := self._scope_key(scope, scope_id):
+            self._refresh(scope, key)
 
     def _engine_paths(self):
         if self.manager.activeOperation in ('remove', 'moveRoot', 'setRoot') or getattr(
@@ -703,8 +709,8 @@ class DatabaseManager(QObject, SourceOperations):
             raise ValueError('安全模式下 Database 暂停使用。关闭安全模式后即可继续。')
         engine, weights = self._engine_paths()
         work = Path(record.workspace or self.b.store.default_workspace).resolve()
-        if any(self.private_root.resolve().is_relative_to(Path(p).resolve())
-               for p in [work, *(row['workspace'] for row in self.projects)]):
+        priv = self.private_root.resolve()
+        if priv.is_relative_to(work) or work.is_relative_to(priv):
             raise ValueError('当前工作区包含 Database 的内部数据目录，请换一个工作区。')
         release(record)
         key = self._key(record, True)

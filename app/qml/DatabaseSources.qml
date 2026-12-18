@@ -74,11 +74,25 @@ Item {
     }
     Dialog {
         id: confirmDelete
+        objectName: "databaseDeleteDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
         property var source: null
         function openFor(value) { source = value; open() }
         title: I18n.t("确认删除数据源？")
         modal: true
-        width: 420
+        width: Math.min(420, parent.width - 32)
+        background: Rectangle { color: Theme.surface; radius: 12; border.color: Theme.line }
+        header: Text {
+            text: confirmDelete.title
+            padding: 18
+            bottomPadding: 0
+            color: Theme.ink
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(16)
+            font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
+        }
         footer: RowLayout {
             spacing: 8
             Item { Layout.fillWidth: true }

@@ -1,5 +1,7 @@
 .pragma library
 var strings = {
+  "这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。": "This spreadsheet is already in the current data source list. Use \"Refresh & rebuild\" to update it.",
+  "mcp.json 中的 umeko_database 为 Database 保留名称，请重命名该外部服务器后再试。": "umeko_database is reserved for Database. Rename that entry in mcp.json and try again.",
   "请等待当前任务结束后管理供应商": "Wait for the current task to finish before managing providers.",
   "当前平台没有可安装的本地供应商": "No local providers are available to install on this platform.",
   "供应商安装已取消": "Provider installation cancelled.",

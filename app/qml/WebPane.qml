@@ -177,7 +177,7 @@ Rectangle {
     Loader {
         id: pluginSurface; objectName: "desktopPluginSurfaceLoader"
         x: 1; y: heading.height; width: Math.max(0,pane.contentWidth-1); height: parent.height-y
-        active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget)
+        active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget && pane.previewWidget !== "database")
         visible: pane.mode === "plugin"
         source: active ? "DesktopPluginSurface.qml" : ""
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "plugin" })

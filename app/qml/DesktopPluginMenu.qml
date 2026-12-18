@@ -127,7 +127,7 @@ Item {
                             scale: 0.82
                             checked: !!backend.database.sessionEnabled
                             enabled: !backend.config.agent.safeMode
-                            onClicked: backend.database.setSessionEnabled(checked)
+                            onToggled: backend.database.setSessionEnabled(checked)
                             HoverTip { active: databaseSwitch.hovered && backend.config.agent.safeMode; text: I18n.t("安全模式下 Database 暂停使用。关闭安全模式后即可继续。") }
                         }
                     }

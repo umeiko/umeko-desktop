@@ -12,6 +12,10 @@ Item {
     readonly property bool installed: !!db?.installed
     property string projectId: db?.workspaceScopeId || ""
     readonly property var projects: db?.projects || []
+    onProjectsChanged: {
+        if (!projects.some(item => item.id === projectId))
+            projectId = projects.find(item => item.id === db?.workspaceScopeId)?.id || projects[0]?.id || ""
+    }
     Connections { target: backend; function onWorkspaceChanged() { root.projectId = db?.workspaceScopeId || "" } }
     implicitHeight: supported ? body.implicitHeight : unsupported.implicitHeight
     FileDialog {
@@ -144,13 +148,13 @@ Item {
                     Text { text: I18n.t("项目数据源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
                     Text { text: I18n.t("仅在对应项目工作区的对话中自动可见，不同项目互不干扰。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                 }
-                ComboBox {
+                Picker {
                     objectName: "databaseProjectSelector"
                     visible: root.projects.length > 0
-                    model: root.projects
-                    textRole: "name"; valueRole: "id"
+                    model: root.projects.map(item => item.name)
+                    plainText: true
                     currentIndex: Math.max(0, root.projects.findIndex(item => item.id === root.projectId))
-                    onActivated: root.projectId = currentValue
+                    onActivated: index => root.projectId = root.projects[index]?.id || ""
                     Layout.preferredWidth: Theme.control(180)
                 }
                 ActionButton { text: I18n.t("添加表格"); glyph: "plus"; quiet: true; onClicked: if (root.projectId) projectPicker.open() }

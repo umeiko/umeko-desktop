@@ -11,6 +11,16 @@ from app.database import DatabaseRequestError, SharedDataDaemon, remove_deleted_
 
 
 class SharedDaemonTests(unittest.TestCase):
+    def test_invalid_keys_are_discarded_even_when_retry_budget_expires(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon = SharedDataDaemon(Path(td))
+            self.addCleanup(daemon.close)
+            daemon.PURGE_TIMEOUT = 0
+            journal = daemon.home / 'pending-deletes.json'
+            journal.write_text(json.dumps(['../bad', 'global', 'a' * 16, None]))
+            daemon._drain_pending_journal()
+            self.assertEqual(json.loads(journal.read_text()), ['a' * 16])
+
     def test_stale_revoke_does_not_touch_new_generation(self):
         with tempfile.TemporaryDirectory() as td:
             daemon = SharedDataDaemon(Path(td) / 'shared')

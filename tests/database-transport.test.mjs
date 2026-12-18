@@ -29,6 +29,17 @@ function fakeChild({ initialize = 'ok', close = async () => {}, callDelay = 0 } 
   return child;
 }
 
+test('materialized cancellation is forwarded once with its original reason', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({ activate: async () => ({}), createChild: () => child });
+  t.after(() => transport.close());
+  await transport.start();
+  await transport.send(call(7));
+  const message = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7, reason: 'stop' } };
+  await transport.send(message);
+  assert.deepEqual(child.sent.filter(m => m.method === message.method), [message]);
+});
+
 test('concurrent first calls wait for the complete child initialize handshake', async () => {
   let child;
   const output = [];

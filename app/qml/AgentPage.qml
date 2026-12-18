@@ -15,7 +15,7 @@ Column {
     function openPlugins(identifier, importZip) { piOpen = false; desktopOpen = false; databaseOpen = false; pluginsOpen = true; if(identifier)pluginManager.selectedId=identifier; if(importZip)Qt.callLater(()=>pluginManager.openImport()) }
     function openDatabaseSettings() { piOpen = false; pluginsOpen = false; desktopOpen = false; databaseOpen = true }
     spacing: 18
-    onPiOpenChanged: { if (!piOpen) toolsOpen = false; else { pluginsOpen = false; desktopOpen = false; backend.piManagement.scan() }; navigated() }
+    onPiOpenChanged: { if (!piOpen) toolsOpen = false; else { pluginsOpen = false; desktopOpen = false; databaseOpen = false; backend.piManagement.scan() }; navigated() }
     onToolsOpenChanged: navigated()
     onPluginsOpenChanged: navigated()
     onDesktopOpenChanged: { requestHeadersOpen = false; if (desktopOpen) { piOpen = false; pluginsOpen = false; databaseOpen = false }; navigated() }

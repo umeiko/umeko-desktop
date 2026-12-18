@@ -34,6 +34,7 @@ class DatabaseTranslations(unittest.TestCase):
                 if english[m.end():m.end()+1] == ":"}
         missing = []
         for path in [ROOT / "app/database.py", ROOT / "app/database_sources.py", ROOT / "app/local_capabilities.py",
+                     QML / "AgentPage.qml", QML / "DesktopPluginMenu.qml", QML / "WebPane.qml",
                      QML / "LocalCapabilitiesDialog.qml", *QML.glob("Database*.qml"),
                      ROOT / "native/local-capabilities/src/data_qa.rs",
                      ROOT / "native/local-capabilities/src/bin/umeko-data-launcher.rs"]:

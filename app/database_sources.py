@@ -94,8 +94,11 @@ class SourceOperations:
                 self._release_build(grant)
                 self.changed.emit()
                 code = getattr(error, 'payload', {}).get('error')
-                self.b.toast.emit('数据源正在被查询，请等待当前查询结束或停止后再删除。'
-                                  if code == 'source_in_use' else 'Database 服务请求失败')
+                messages = {
+                    'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
+                    'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
+                }
+                self.b.toast.emit(messages.get(code, 'Database 服务请求失败'))
                 return
             if grant:
                 self._build_grants[grant] = (scope, key, result.get('source_id') or value)

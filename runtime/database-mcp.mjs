@@ -352,7 +352,6 @@ export class LazyDatabaseMcpTransport {
 
   #cancel(requestId) {
     if (this.activation && (requestId === this.activationId || this.activationRequestIds.has(requestId))) void this.rollback();
-    if (this.materialized) void this.child?.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } });
   }
 
   #emitRollback(id) {

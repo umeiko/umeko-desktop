@@ -14,6 +14,10 @@ on:
       - 'scripts/capture-documentation.py'
   workflow_dispatch:
     inputs:
+      database_offline:
+        description: Upload optional Database engine and embedding archives
+        type: boolean
+        default: false
       all_platforms:
         description: Build stable release platforms (macOS Intel only for versions ending in .0)
         type: boolean
@@ -526,19 +530,30 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path build/database-offline | Out-Null
           $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
-          foreach ($asset in $assets | Where-Object capability -eq 'data-qa') {
-            $variant = if ($asset.variants.'windows-x64') { $asset.variants.'windows-x64' } else { $asset.variants.all }
-            $archive = "build/database-offline/$($asset.id).zip"
-            Invoke-WebRequest -Uri $variant.url -OutFile $archive
-            if ($asset.id -eq 'data-qa-engine') {
-              Expand-Archive -LiteralPath $archive -DestinationPath build/database-contract
-              $env:RUBIK_V030_EXE = (Resolve-Path "build/database-contract/$($variant.paths.engine)").Path
-            }
+          $variant = ($assets | Where-Object id -eq 'data-qa-engine').variants.'windows-x64'
+          $zip = 'build/database-offline/data-qa-engine.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database engine SHA-256 mismatch'
           }
+          Expand-Archive -LiteralPath $zip -DestinationPath build/database-contract
+          $env:RUBIK_V030_EXE = (Resolve-Path "build/database-contract/$($variant.paths.engine)").Path
           node --test --test-timeout=60000 --test-name-pattern="Database schemas" tests/database.test.mjs
 
+      - name: Download optional Database weights
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
+        shell: pwsh
+        run: |
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          $variant = ($assets | Where-Object id -eq 'data-qa-bge-base-zh').variants.all
+          $zip = 'build/database-offline/data-qa-bge-base-zh.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database weights SHA-256 mismatch'
+          }
+
       - name: Upload optional Database offline archives
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Database-offline-windows-x64

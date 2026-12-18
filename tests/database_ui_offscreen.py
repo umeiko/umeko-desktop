@@ -31,6 +31,14 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         self.assertEqual(manifest["lifecycle"], "session")
         self.assertEqual(manifest["page"], "native:database")
 
+    def test_database_resolves_the_requested_chat(self):
+        from types import SimpleNamespace
+        manager = DesktopPlugins.__new__(DesktopPlugins)
+        record = SimpleNamespace(database_enabled=True)
+        manager.b = SimpleNamespace(database=SimpleNamespace(sessionEnabled=False,
+                                    enabled_for=lambda chat: chat.database_enabled))
+        self.assertTrue(manager.session_enabled_for("database", record))
+
     def test_database_is_exempt_from_worker_cap(self):
         manager = DesktopPlugins.__new__(DesktopPlugins)
         manager.entries = {
@@ -66,7 +74,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
     def test_menu_keeps_database_switch_hit_target_isolated(self):
         menu = (ROOT / "app/qml/DesktopPluginMenu.qml").read_text(encoding="utf-8")
         self.assertIn('entry.databaseEntry ? "databaseSessionSwitch"', menu)
-        self.assertIn("backend.database.setSessionEnabled(checked)", menu)
+        self.assertIn("onToggled: backend.database.setSessionEnabled(checked)", menu)
         self.assertIn('anchors.right: databaseSwitch.left', menu)
         self.assertIn('backend.config.agent.safeMode', menu)
 
@@ -190,6 +198,22 @@ ApplicationWindow {
         self._click(self._find("databasePaneSessionSwitch"))
         self.assertTrue(b.database.sessionEnabled)
         pane = self._find("databasePane")
+        closed = []
+        pane.closed.connect(lambda: closed.append(True))
+        self._click(self._find("closeDatabasePaneButton"))
+        self.assertEqual(closed, [True])
+        self.assertTrue(b.database.sessionEnabled)
+        tabs = self._find("databaseTabs")
+        self._click(self._find("databaseTab_1"))
+        self.assertEqual(tabs.property("currentIndex"), 1)
+        self.assertTrue(self._find("databaseTab_1").property("checked"))
+        self._click(self._find("databaseTab_0"))
+        dialog = pane.findChild(QObject, "databaseDeleteDialog")
+        dialog.open()
+        QTest.qWait(100)
+        self.assertAlmostEqual(dialog.property("x") + dialog.property("width") / 2, cls.window.width() / 2, delta=1)
+        self.assertAlmostEqual(dialog.property("y") + dialog.property("height") / 2, cls.window.height() / 2, delta=1)
+        dialog.close()
         texts = set(self._all_text(pane))
         expected = {"当前会话", "当前项目", "全局", "SQL 回溯"} if b.language == "zh" else {"Current chat", "Current project", "Global", "SQL Trace"}
         self.assertTrue(expected.issubset(texts), texts)

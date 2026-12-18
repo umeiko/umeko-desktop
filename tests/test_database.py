@@ -102,6 +102,38 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertFalse(manager.sessionEnabled)
             self.assertTrue(manager.defaultEnabled)
 
+    def test_unrelated_sidebar_parent_does_not_block_current_workspace(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            b.store.data['projects'] = [dict(path=td)]
+            manager = DatabaseManager(b)
+            self.addCleanup(manager.close)
+            manager._submit = Mock()
+            manager._activate(b._view, 'allowed')
+            manager._submit.assert_called_once()
+
+    def test_current_workspace_must_not_overlap_private_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            manager = DatabaseManager(b)
+            self.addCleanup(manager.close)
+            for work in (td, manager.private_root, manager.private_root / 'shared'):
+                b._view.workspace = str(work)
+                with self.assertRaisesRegex(ValueError, '当前工作区包含 Database'):
+                    manager._activate(b._view, 'blocked')
+
+    def test_missing_project_is_inert_for_display(self):
+        with tempfile.TemporaryDirectory() as td:
+            manager = DatabaseManager(self.make_backend(td))
+            self.addCleanup(manager.close)
+            manager._refresh = Mock()
+            for key in ('', 'deadbeefdeadbeef'):
+                self.assertEqual(manager.sourcesFor('project', key), [])
+                manager.refreshSources('project', key)
+                with self.assertRaises(ValueError):
+                    manager._scope_key('project', key, create=True)
+            manager._refresh.assert_not_called()
+
     def test_cancel_during_registration_does_not_publish_late_lease(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)

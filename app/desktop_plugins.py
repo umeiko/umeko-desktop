@@ -284,7 +284,7 @@ class DesktopPlugins(QObject):
         return identifier in sessions[self.storage_key] if self.storage_key in sessions else self.entries[identifier].get('builtin',False)
     def session_enabled_for(self, identifier, record):
         if identifier == 'database':
-            return self._database_session_enabled()
+            return self.b.database.enabled_for(record)
         if self.application(identifier):
             return self.enabled(identifier)
         sessions = self.settings.get('sessions', {})
