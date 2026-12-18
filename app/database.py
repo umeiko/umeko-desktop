@@ -795,6 +795,13 @@ class DatabaseManager(QObject, SourceOperations):
         if re.fullmatch('[a-zA-Z0-9_-]+', identifier or ''):
             (self.private_root / (identifier + '.database-traces.json')).unlink(missing_ok=True)
 
+    @Slot(str)
+    def copySql(self, sql):
+        from PySide6.QtGui import QGuiApplication
+        self.b._copy_request += 1
+        QGuiApplication.clipboard().setText(sql)
+        self.b.toast.emit('已复制 SQL')
+
     def _trace_path(self, record):
         if getattr(record, 'file', ''):
             path = Path(record.file)

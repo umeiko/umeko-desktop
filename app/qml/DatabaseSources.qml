@@ -49,10 +49,10 @@ Item {
                     }
                     ProgressBar { Layout.fillWidth: true; visible: root.progress(sourceCard.modelData) > 0 && root.progress(sourceCard.modelData) < 1; value: root.progress(sourceCard.modelData) }
                     RowLayout { Layout.fillWidth: true; spacing: 6
-                        ActionButton { text: sourceCard.expanded ? I18n.t("收起表结构") : I18n.t("查看表结构"); quiet: true; glyph: sourceCard.expanded ? "chevron-up" : "chevron-down"; onClicked: sourceCard.expanded = !sourceCard.expanded }
+                        ActionButton { text: sourceCard.expanded ? I18n.t("收起表结构") : I18n.t("查看表结构"); quiet: true; glyph: root.width < 540 ? "" : sourceCard.expanded ? "chevron-up" : "chevron-down"; onClicked: sourceCard.expanded = !sourceCard.expanded }
                         Item { Layout.fillWidth: true }
-                        ActionButton { visible: root.canEdit; text: I18n.t("刷新重建"); quiet: true; glyph: "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
-                        ActionButton { visible: root.canEdit; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
+                        ActionButton { visible: root.canEdit; text: I18n.t("刷新重建"); quiet: true; glyph: root.width < 540 ? "" : "refresh"; enabled: !!sourceCard.modelData.source_id; onClicked: root.rebuild(sourceCard.modelData) }
+                        ActionButton { visible: root.canEdit; text: I18n.t("删除数据源"); quiet: true; destructive: true; glyph: root.width < 540 ? "" : "trash"; enabled: !!sourceCard.modelData.source_id; onClicked: confirmDelete.openFor(sourceCard.modelData) }
                     }
                     ColumnLayout { visible: sourceCard.expanded; Layout.fillWidth: true; spacing: 5
                         Repeater { model: sourceCard.modelData.tables || []
@@ -60,7 +60,7 @@ Item {
                                 ColumnLayout { width: parent.width; spacing: 4
                                     RowLayout { Layout.fillWidth: true
                                         Text { text: modelData.name || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); font.weight: Font.Medium; Layout.fillWidth: true }
-                                        Text { text: I18n.t("%1 行").arg(modelData.row_count || 0); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                        Text { text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + I18n.t("%1 列").arg(modelData.column_count || (modelData.columns || []).length); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                     }
                                     Text { Layout.fillWidth: true; text: (modelData.columns || []).map(c => (c.name || "") + " · " + (c.type || "TEXT")).join("   "); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); wrapMode: Text.Wrap }
                                 }
@@ -79,7 +79,23 @@ Item {
         title: I18n.t("确认删除数据源？")
         modal: true
         width: 420
-        standardButtons: Dialog.Cancel | Dialog.Ok
+        footer: RowLayout {
+            spacing: 8
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                text: I18n.t("取消")
+                Layout.bottomMargin: 12
+                onClicked: confirmDelete.reject()
+            }
+            ActionButton {
+                objectName: "databaseDeleteConfirmed"
+                text: I18n.t("删除数据源")
+                destructive: true
+                Layout.rightMargin: 12
+                Layout.bottomMargin: 12
+                onClicked: confirmDelete.accept()
+            }
+        }
         contentItem: Text { width: 360; height: Math.max(70, contentHeight + 40); text: I18n.t("将永久移除「%1」的索引和缓存，原始文件不会被删除。").arg(confirmDelete.source?.name || confirmDelete.source?.filename || ""); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap; padding: 20 }
         onAccepted: {
             if (!root.manager || typeof root.manager.deleteSource !== "function") return

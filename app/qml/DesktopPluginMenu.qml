@@ -123,6 +123,7 @@ Item {
                             visible: entry.databaseEntry
                             objectName: entry.databaseEntry ? "databaseSessionSwitch" : ""
                             anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                            Accessible.name: I18n.t("在当前对话启用")
                             scale: 0.82
                             checked: !!backend.database.sessionEnabled
                             enabled: !backend.config.agent.safeMode

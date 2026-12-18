@@ -31,7 +31,7 @@ Item {
                     color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
                     background: Rectangle { color: Theme.accentBg; radius: 8 }
                 }
-                Switch { objectName: "databasePaneSessionSwitch"; checked: root.enabledForSession; enabled: !backend.config.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
+                Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: !backend.config.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
                 ActionButton { objectName: "databasePaneSettingsButton"; glyph: "settings"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("设置"); onClicked: root.openSettingsRequested() }
             }
         }
@@ -77,7 +77,7 @@ Item {
                                     Text { text: modelData.question || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); Layout.fillWidth: true; elide: Text.ElideRight }
                                     Label { text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
-                                Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString() : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
+                                Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString(Qt.locale(I18n.language === "en" ? "en_US" : "zh_CN"), Locale.ShortFormat) : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
                                 Text { text: (modelData.source_name || modelData.source || "") + " · " + ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 Text { visible: !!modelData.error; text: modelData.error || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger; font.pixelSize: Theme.font(11) }
                                 TextArea {
@@ -87,7 +87,7 @@ Item {
                                 }
                                 RowLayout { Layout.fillWidth: true
                                     Text { text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + (modelData.duration_ms || 0) + " ms"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.fillWidth: true }
-                                    ActionButton { visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: if (backend.copy) backend.copy(modelData.sql || "") }
+                                    ActionButton { visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: backend.database.copySql(modelData.sql) }
                                     ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: root.previewCsv(modelData.csv_path || modelData.csv) }
                                     ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("所在文件夹"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, true) }
                                 }

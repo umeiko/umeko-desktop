@@ -197,6 +197,10 @@ ApplicationWindow {
         b.database.handle_event(b._view, dict(type="database_trace", phase="end", id="test", result={"sql": sql}))
         pane.setProperty("tab", 1)
         self._wait(lambda: sql in self._all_text(pane), "SQL trace")
+        b.database.copySql(sql)
+        self.assertEqual(cls.application.clipboard().text(), sql)
+        self.assertEqual(self._find("databaseDeleteConfirmed").property("text"),
+                         "Delete source" if b.language == "en" else "删除数据源")
         with patch("app.database.SUPPORTED", False):
             from PySide6.QtQml import QQmlComponent
             component = QQmlComponent(engine, QUrl.fromLocalFile(str(qml / 'DatabaseSettings.qml')))
