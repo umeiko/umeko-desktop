@@ -6,7 +6,7 @@ from . import PluginError
 MAX_BYTES=128*1024*1024
 MAX_FILES=2048
 PERMISSIONS={'workspace.read','workspace.write','session.read','session.write','sessions.manage','process.execute','git.read','git.write','pi.read','pi.manage','pi.observe','skills.read','skills.manage','tasks.read','tasks.manage'}
-PERMISSIONS.add('workflows.run')
+PERMISSIONS.update({'workflows.run','window.open'})
 BUILTIN_ICONS={row['id'] for row in json.loads(Path(__file__).with_name('icons.json').read_text(encoding='utf-8'))}
 SEMVER=r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
 
@@ -89,6 +89,17 @@ def validate(folder):
     for key in ('builtin','enabled','sessionEnabled','hasPage','path','readmeText','configText'):m.pop(key,None)
     if m.get('page'):file(m['page'])
     if m.get('settingsPage'):file(m['settingsPage'])
+    if 'window' in m or 'window.open' in perms:
+        name = m.get('window')
+        if (lifecycle != 'application' or 'window.open' not in perms or not m.get('page')
+                or not isinstance(name, str) or not name.endswith('.qml')
+                or any(part in ('', '.', '..') for part in name.split('/'))):
+            raise PluginError('Widget window 需要应用级页面、独立 QML 文件及 window.open 权限')
+        if file(name).resolve() != root / name:
+            raise PluginError('Widget window 不允许符号链接或重定向')
+        if name == relative(m['page']) or (m.get('settingsPage') and name == relative(m['settingsPage'])):
+            raise PluginError('Widget window 不可复用面板页面')
+
     if 'liveConfig' in m and type(m['liveConfig']) is not bool:raise PluginError('liveConfig 必须为 boolean')
     m['readme']=m.get('readme','README.md')
     with file(m['readme']).open(encoding='utf-8') as document:document.read(65536)

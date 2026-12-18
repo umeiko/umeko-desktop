@@ -1,0 +1,11 @@
+{
+  "kind": "umeko-plugin", "apiVersion": 1,
+  "id": "standalone-window-demo", "name": "Standalone window demo", "version": "1.0.0",
+  "summary": "独立窗口与插件通信示例",
+  "lifecycle": "application",
+  "entrypoint": "scripts/plugin.py:create_plugin",
+  "permissions": ["window.open"],
+  "page": "qml/Main.qml",
+  "window": "qml/Window.qml",
+  "agent": {"document": "README.md"}
+}

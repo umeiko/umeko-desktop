@@ -5,6 +5,7 @@ from threading import Thread
 from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
+from .widget_windows import WidgetWindows, has_window
 
 LIMIT=2*1024*1024
 
@@ -60,6 +61,7 @@ class DesktopPlugins(QObject):
         self.bridge=WidgetChannel(self)
         from .widget_host import WidgetHost
         self._host_services=WidgetHost(self)
+        self._widget_windows=WidgetWindows(self)
         tasks = getattr(backend, '_task_records', None)
         if tasks is not None:
             tasks.changed.connect(self._task_records_changed)
@@ -373,7 +375,7 @@ class DesktopPlugins(QObject):
         if self._native_browser(self._page):
             return {'id': self._page, 'title': e['name'], 'builtin': True,
                     **self.icon_for(self._page), 'loading': False, 'error': ''}
-        return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error,'loading':not worker or not worker['ready']}
+        return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'hasWindow':has_window(e),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error,'loading':not worker or not worker['ready']}
     @Property(bool,notify=changed)
     def busy(self):return self._busy
     @Property(str,notify=changed)
@@ -524,6 +526,10 @@ class DesktopPlugins(QObject):
             self.start(identifier)
             self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
         self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
+    @Slot(str, 'QVariantMap', result=bool)
+    def openStandaloneWindow(self, identifier, appearance):
+        return self._widget_windows.open(identifier, appearance)
+
     @Slot()
     def closePage(self):
         if not self._page:return
@@ -570,6 +576,7 @@ class DesktopPlugins(QObject):
         def failed(*_):
             if self.workers.get(identifier) is not w:return
             if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
+            self._widget_windows.close(identifier)
             self.workers.pop(identifier);self._host_services.stop(identifier);error='插件进程已停止，重新启用可重试'
             if self.application(identifier):self._failed_services.add(identifier)
             if self._page==identifier:self._error=error
@@ -596,6 +603,7 @@ class DesktopPlugins(QObject):
             return
         w['process'].write(self.frame(request))
     def stop(self,identifier):
+        self._widget_windows.close(identifier)
         if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set())
         if identifier == 'change-review':
             self._cards_refresh.stop()
@@ -748,8 +756,11 @@ class DesktopPlugins(QObject):
                 self._cards_refresh.start(0)
             target=args.get('session')
             if target is not None and (not isinstance(target,dict) or target.get('token')!=self._session.get('token') or target.get('workspace')!=self._session.get('workspace')):return
-            if identifier==self._page and isinstance(args.get('topic'),str) and 0<len(args['topic'])<=80 and isinstance(args.get('data'),dict) and len(json.dumps(args['data'],ensure_ascii=False).encode('utf-8'))<=65536:
-                self.event.emit(args['topic'],args['data'])
+            if isinstance(args.get('topic'),str) and 0<len(args['topic'])<=80 and isinstance(args.get('data'),dict) and len(json.dumps(args['data'],ensure_ascii=False).encode('utf-8'))<=65536:
+                if identifier == self._page:
+                    self.event.emit(args['topic'],args['data'])
+                if target is None:
+                    self._widget_windows.event(identifier,args['topic'],args['data'])
             return
         if self.application(identifier) and kind!='notification':
             target=args.get('session',{})
@@ -969,6 +980,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self._widget_windows.close_all()
         self.reminders.close()
         self.global_agents.close()
         self._pet.close()

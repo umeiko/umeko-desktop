@@ -307,6 +307,23 @@ Widget 管理接口在忙碌时会拒绝写操作。
 查询权限随实例停止而撤销。
 响应同时发给 Python worker 和当前可见的所属页面；页面按请求 ID 过滤。
 
+
+### 应用级 Widget 独立窗口
+
+仅应用级 Widget 可在清单中声明固定的独立入口和权限，例如：
+
+```json
+{"lifecycle":"application","page":"qml/Main.qml","window":"qml/Window.qml","permissions":["window.open"]}
+```
+
+独立入口须是包内相对的 `.qml` 文件，不能与面板或设置页相同。根组件为 Qt Quick `Window`，声明 `required property var sdk`，默认不显示。宿主不会为 Widget 增加通用“展开”按钮，也不接受运行时传入的路径。插件可在自己的面板按钮上检查 `sdk.canOpenWindow === true && typeof sdk.openWindow === "function"`，然后调用无参数的 `sdk.openWindow()`。返回 true 表示启动请求已受理（或窗口已打开并尝试激活）；异步加载错误由宿主提示。后台 worker、Agent 或未启用的面板不能调用此入口。
+
+面板关闭或切换会话不影响窗口。每个启用的 Widget 最多一个独立窗口；用户关闭后可从面板再打开。停用、卸载、升级、服务停止或退出应用时窗口销毁。窗口只获得自己的 `sdk.call(method, arguments)`、`sdk.response`、未指定会话的 `sdk.event`，以及打开时的外观快照 `sdk.colors`、`sdk.scale` 和界面语言 `sdk.language`。调用没有当前聊天或工作区绑定；窗口没有面板的会话、配置写入或宿主操作 API。独立 QQmlEngine 不注入主界面的 backend 或上下文变量。独立窗口可显式导入 `QtQuick.Controls.Basic`，不依赖主应用的 UmekoStyle。此接口仍遵循现有可信 Widget 模型，不是 QML 文件沙箱。
+
+参考 [standalone-window](examples/standalone-window)。旧宿主可能拒绝未知权限 `window.open`，这是正常的。若宿主接受该包但没有这项能力，则插件应隐藏入口并提示版本不支持。此功能目前由本仓库的 Python/Qt 宿主实现；共享 ZIP 格式与 API v1 并不表示其他宿主同步支持。
+
+English: Application Widgets may opt into a native independent Qt window by declaring a fixed package-relative `window` QML entry and `window.open`. The active panel offers its own user-facing button calling the zero-argument `sdk.openWindow()`. The window is owned by the Widget, survives panel/tab changes, and is revoked when the service stops. Its restricted bridge has owner-bound calls/push events and appearance data; it does not inherit chat/workspace context or host operations. This is an opt-in presentation API, not a sandbox for untrusted QML.
+
 ### 复用内嵌 Node
 
 清单可声明 `"executables": {"node": {"runtime": "node"}}`，再调用

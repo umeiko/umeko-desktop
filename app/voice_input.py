@@ -1086,8 +1086,10 @@ class VoiceHotkeyFilter(QObject):
             return False
         if hasattr(self._app, "applicationState") and self._app.applicationState() != Qt.ApplicationState.ApplicationActive:
             return False
-        if hasattr(self._app, "focusWindow") and self._app.focusWindow() is None:
-            return False
+        if hasattr(self._app, "focusWindow"):
+            focused = self._app.focusWindow()
+            if focused is None or (self._filter_target is self._window and focused is not self._window):
+                return False
         if self._window is not None:
             try:
                 if self._window.property("page") != "chat" or self._window.property("localCapabilitiesVisible"):
@@ -1107,7 +1109,7 @@ class VoiceHotkeyFilter(QObject):
             self._release_hold()
 
     def _on_focus_window(self, window):
-        if window is None:
+        if window is None or (self._filter_target is self._window and window is not self._window):
             self._release_hold()
 
     def _check_windows_release(self):
