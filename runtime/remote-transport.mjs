@@ -30,6 +30,17 @@ const quotePs = value => `'${String(value).replaceAll("'", "''")}'`;
 const exists = async path => access(path).then(() => true, () => false);
 const abortError = () => Object.assign(new Error("Remote request cancelled"), { name: "AbortError" });
 const connectionError = () => Object.assign(new Error("Remote connection interrupted"), { transport: true });
+// ws rejects a frame over maxPayload with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH and
+// closes the socket; a peer that finds our message too big closes with 1009.
+// Replaying such a request would close the connection again, forever.
+const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const payloadLost = (side, alone) => Object.assign(new Error("Remote connection interrupted"), { transport: true, payloadTooLarge: side, alone });
+function payloadTooLarge(method, side, limitBytes) {
+  const message = side === "reply"
+    ? `Remote ${method} reply is larger than the ${limitBytes / (1024 * 1024)} MiB message limit; the request was not retried`
+    : `Remote ${method} was closed by the server as a message too big (1009); the request was not retried`;
+  return Object.assign(new Error(message), { code: "REMOTE_PAYLOAD_TOO_LARGE" });
+}
 const fatalSsh = /permission denied|authentication failed|host key verification failed|remote host identification has changed|no matching host key|too many authentication failures|bad configuration|could not resolve hostname|unprotected private key|bad permissions|sign_and_send_pubkey: signing failed|posix_spawnp: no such file/i;
 const disconnectedSsh = /connection (?:reset|timed out|closed)|connection to .+ closed by remote host|broken pipe|send\(\) failed,\s*10054|lost connection/i;
 const rejectedSsh = /host key verification failed|remote host identification has changed|permission denied \(|no matching host key type found/i;
@@ -845,7 +856,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
   }
 
   async _openSocket(port, token) {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: handshakeTimeoutMs, maxPayload: 32 * 1024 * 1024 });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: handshakeTimeoutMs, maxPayload: this.options.maxPayloadBytes ?? MAX_PAYLOAD_BYTES });
     this.socket = ws;
     ws.on("message", bytes => {
       let message; try { message = JSON.parse(bytes.toString()); } catch { return; }
@@ -854,8 +865,10 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
         if (pending) { this.pending.delete(message.id); pending.cleanup(); message.error ? pending.reject(new RemoteRpcError(message.error)) : pending.resolve(message.result); }
       } else if (typeof message.method === "string") this.options.onNotification?.(message.method, message.params);
     });
-    ws.on("close", () => { if (this.socket === ws) { this.socket = null; this._lost(); } });
-    ws.on("error", () => {}); // Handshake failure is sanitized below.
+    let oversize;
+    ws.on("close", code => { if (this.socket === ws) { this.socket = null; this._lost(oversize ?? (code === 1009 ? "request" : undefined)); } });
+    // Handshake failure is sanitized below.
+    ws.on("error", error => { if (error?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") oversize = "reply"; });
     await new Promise((resolve, reject) => {
       ws.once("open", resolve);
       ws.once("unexpected-response", (_request, response) => {
@@ -883,8 +896,11 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
     });
   }
 
-  _lost() {
-    for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(connectionError()); }
+  _lost(payload) {
+    // With one request in flight it is the one that was too big. With several,
+    // each may replay once; a second oversize close while it waits ends it.
+    const alone = this.pending.size === 1;
+    for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(payload ? payloadLost(payload, alone) : connectionError()); }
     this.pending.clear();
     if (this.closed || this.connecting) return;
     this._beginOutage();
@@ -1060,6 +1076,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
     if (signal?.aborted) throw abortError();
     const optedInWrite = retry === true && (method === "fs/writeFile" || method === "fs/writeBlock" || method === "fs/createDirectory" && params?.recursive === true);
     const canReplay = wait && retry !== false && (retryable.has(method) || optedInWrite);
+    let payloadStrikes = 0;
     for (;;) {
       if (wait) await this.waitForReady(signal);
       else if (this.state !== "connected" || this.socket?.readyState !== WebSocket.OPEN) throw connectionError();
@@ -1078,6 +1095,9 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
         if (this.socket === socket) {
           this._drop();
           this._lost();
+        }
+        if (error.payloadTooLarge && (error.alone || !canReplay || payloadStrikes++ > 0)) {
+          throw payloadTooLarge(method, error.payloadTooLarge, this.options.maxPayloadBytes ?? MAX_PAYLOAD_BYTES);
         }
         if (!canReplay) throw error;
       }
