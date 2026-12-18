@@ -256,7 +256,7 @@ try:
     source_worker=manager.workers['file-tree'];source_page=find('fileTreePluginPage')
     click('fileTreeRow_renamed.md',Qt.RightButton);click('fileManagerPreview')
     wait(lambda:find('webPane').property('mode')=='document','File did not open in document preview')
-    assert manager.page.get('id')=='file-tree' and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','file-tree'}
+    assert manager.page.get('id')=='file-tree' and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','umeko-morning','file-tree'}
     assert manager.workers['file-tree'] is source_worker
     click('backDocumentPreviewButton')
     wait(lambda:find('webPane').property('mode')=='plugin' and find('fileTreeEntries') is not None,'Preview Back did not return to its Widget')
@@ -309,7 +309,7 @@ try:
     wait(lambda:find('globalSubagentsHeading').property('text') == '全局智能体',
          'Super Agent heading did not follow the language switch')
     window.setProperty('page','settings');QTest.qWait(200);assert not manager.page;assert not find('webPane').property('opened')
-    window.setProperty('page','chat');assert manager.openPage('file-tree');QTest.qWait(200);backend.newSession();QTest.qWait(250);assert not manager.page and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'}
+    window.setProperty('page','chat');assert manager.openPage('file-tree');QTest.qWait(200);backend.newSession();QTest.qWait(250);assert not manager.page and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','umeko-morning'}
     manager.setSessionEnabled('file-tree',False);manager.setSessionEnabled('git-viewer',False);manager.setEnabled('global-agents',False);manager.setSessionEnabled('pi-manager',False);manager.setSessionEnabled('skill-manager',False);manager.setSessionEnabled('widget-market',False);manager.setSessionEnabled('task-records',False)
     manager.setEnabled('scheduled-tasks',False)
     manager.setEnabled('terminal',False)
