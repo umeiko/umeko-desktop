@@ -14,6 +14,9 @@ from . import morning, morning_ritual
 _FEED_RETRY_DELAYS = (120, 300, 900)
 _PREBUILD_AT = time(16)
 _REFRESH_LEAD = timedelta(hours=2)
+# Feed collection is capped at 14s and normal optional curation at 45s.
+_PREPARE_LIMIT = 90
+_MAX_PREPARE_WORKERS = 2
 
 
 def issue_slots(day, hhmm):
@@ -47,9 +50,12 @@ class MorningService(QObject):
         self.prepared.connect(self.complete_prepare, Qt.QueuedConnection)
         self.published.connect(self.complete_publish, Qt.QueuedConnection)
         self.plan_serial = 0
+        # A logical timeout cannot kill a blocking provider call. Keep it in
+        # the worker budget until its callback, even after settings reset/stop.
+        self.prepare_workers = set()
         self.prep_job = None
         self.publish_job = None
-        self.plan_attempts = set()
+        self.plan_attempts = {}
         self.last_pending = ''
         self.publish_retry_at = 0.0
         self.serial = 0
@@ -65,7 +71,8 @@ class MorningService(QObject):
         self.running = True
         try:
             self.cfg = morning.settings(morning.read_json(self.config_path, {}))
-            self.dates = morning.editions(self.folder)[:morning.DAYS]
+            self.dates = [day for day in morning.editions(self.folder)
+                          if morning.read_edition(self.folder, day)][:morning.DAYS]
             receipt = morning.read_json(self.notice_path, {})
             self.notified = receipt.get('date', '') if isinstance(receipt, dict) else ''
             self.error = ''
@@ -172,7 +179,9 @@ class MorningService(QObject):
         day = today.isoformat()
         if self.feed_retry_day and self.feed_retry_day != day:
             self.reset_feed_retry()
-        self.plan_attempts = {slot for slot in self.plan_attempts if slot[0] >= today}
+        self.plan_attempts = {slot: state for slot, state in self.plan_attempts.items()
+                              if slot[0] >= today}
+        self.expire_prepare(now)
         pending = self.pending_date(now)
         if pending != self.last_pending:
             self.last_pending = pending
@@ -189,8 +198,13 @@ class MorningService(QObject):
             if row:
                 # Publication uses only local data and never waits on prepare/refresh.
                 self.publish_cached(today, now, row)
-            elif not self.busy and not self.publish_job and not (
-                    self.prep_job and self.prep_job['day'] == today):
+            else:
+                # Waking just before the deadline can start a fresh refresh.
+                # With no local draft, hand off to bounded catch-up at the
+                # deadline instead of waiting out that refresh's watchdog.
+                if self.prep_job and self.prep_job['day'] == today:
+                    self.expire_prepare(now, at_deadline=True)
+            if not row and not self.busy and not self.publish_job:
                 # If the app was closed during both windows, recover with the
                 # previous bounded generate/retry behavior, without claiming success.
                 if self.feed_retry_day == day:
@@ -216,7 +230,31 @@ class MorningService(QObject):
             if self.prepare(target, now, phase):
                 break
 
+    def expire_prepare(self, now, *, at_deadline=False):
+        job = self.prep_job
+        if job is None:
+            return
+        age = max(now.timestamp() - job['started'], monotonic() - job['started_mono'])
+        if not at_deadline and age < _PREPARE_LIMIT and job['day'] >= now.date():
+            return
+        job['cancel'].set()
+        self.prep_job = None
+        self.defer_prepare(job, now)
+        self.changed()
+
+    def defer_prepare(self, job, now):
+        slot = (job['day'], job['phase'], job['run'])
+        state = self.plan_attempts.get(slot)
+        if state is None:
+            return
+        attempt, _ = state
+        if attempt <= len(_FEED_RETRY_DELAYS):
+            delay = _FEED_RETRY_DELAYS[attempt - 1]
+            self.plan_attempts[slot] = (attempt, now.timestamp() + delay)
+
     def prepare(self, day, now, phase):
+        if len(self.prepare_workers) >= _MAX_PREPARE_WORKERS:
+            return False
         cfg = self.cfg
         english = self.english()
         cancel = Event()
@@ -224,20 +262,22 @@ class MorningService(QObject):
         fingerprint = morning.news_fingerprint(cfg, english)
         run = self.run_fingerprint(cfg, english, context)
         slot = (day, phase, run)
-        if slot in self.plan_attempts:
+        attempts_so_far, retry_at = self.plan_attempts.get(slot, (0, 0))
+        if retry_at is None or now.timestamp() < retry_at:
             return False
         saved = self.load_draft(day, fingerprint)
         prebuild, refresh, _ = issue_slots(day, cfg['time'])
         cutoff = refresh if phase == 'refresh' else prebuild
         attempts = saved.get('phases', {})
-        if isinstance(attempts, dict) and attempts.get(phase, 0) >= cutoff:
+        saved_at = attempts.get(phase, 0) if isinstance(attempts, dict) else 0
+        if isinstance(saved_at, (int, float)) and saved_at >= cutoff:
             return False
-        self.plan_attempts.add(slot)
+        self.plan_attempts[slot] = (attempts_so_far + 1, None)
         self.plan_serial += 1
         serial = self.plan_serial
         self.prep_job = dict(serial=serial, day=day, phase=phase,
                              fingerprint=fingerprint, run=run, cancel=cancel,
-                             started=now.timestamp())
+                             started=now.timestamp(), started_mono=monotonic())
 
         def work():
             try:
@@ -249,12 +289,20 @@ class MorningService(QObject):
             except RuntimeError:
                 pass
 
-        Thread(target=work, name='morning-prebuild', daemon=True).start()
+        self.prepare_workers.add(serial)
+        try:
+            Thread(target=work, name='morning-prebuild', daemon=True).start()
+        except RuntimeError:
+            self.prepare_workers.discard(serial)
+            job, self.prep_job = self.prep_job, None
+            self.defer_prepare(job, now)
+            return False
         self.changed()
         return True
 
     @Slot(int, object)
     def complete_prepare(self, serial, draft):
+        self.prepare_workers.discard(serial)
         job = self.prep_job
         if not self.running or not job or job['serial'] != serial:
             return
@@ -262,17 +310,23 @@ class MorningService(QObject):
         day = job['day']
         fingerprint = job['fingerprint']
         now = datetime.now().astimezone()
-        if (day >= now.date() and day.isoformat() not in self.dates and draft is not None
+        if (day >= now.date() and day.isoformat() not in self.dates
                 and fingerprint == self.current_fingerprint()
-                and job['run'] == self.current_run_fingerprint()
-                and draft.get('date') == day.isoformat()):
+                and job['run'] == self.current_run_fingerprint()):
+            if draft is None or draft.get('date') != day.isoformat():
+                self.defer_prepare(job, now)
+                self.changed()
+                self.check()
+                return
             existing = self.load_draft(day, fingerprint)
             fails = len(draft.get('failed', ()))
             full_outage = draft.get('sourceCount', 0) and fails == draft['sourceCount']
             chosen = existing.get('edition')
             source_phases = existing.get('phases', {})
             phases = dict(source_phases) if isinstance(source_phases, dict) else {}
-            if not full_outage:
+            if full_outage:
+                self.defer_prepare(job, now)
+            else:
                 phases[job['phase']] = job['started']
                 # Never trade useful coverage for an empty partial response.
                 weaker_empty = chosen and chosen.get('news') and fails and not draft.get('news')
@@ -286,7 +340,7 @@ class MorningService(QObject):
                     morning.write_json(self.drafts / f'{day.isoformat()}.json', row)
                     self.clear_old_drafts(now.date())
                 except OSError:
-                    pass  # Keep the old, valid draft; deadline will still check it.
+                    self.defer_prepare(job, now)  # Preserve the last valid draft.
         # A winning late result (no cache at deadline) can release immediately.
         self.changed()
         self.check()

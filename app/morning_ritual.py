@@ -3,14 +3,41 @@ from hashlib import sha256
 from secrets import randbelow
 
 SIGNLIST = ['白羊座', '金牛座', '双子座', '巨蟹座', '狮子座', '处女座', '天秤座', '天蝎座', '射手座', '摩羯座', '水瓶座', '双鱼座']
-THEMES = ['把第一步变小', '留点缓冲，不用一次做完', '先把问题说清，再找答案', '给自己留一点安静时间', '把进展讲给能帮你的人听', '先检查最容易遗漏的一步', '比较取舍，不追求面面俱到', '先解决卡住进度的一个点', '先试一条新路，不急着下注', '按优先级做完手边一件事', '换一个角度看同一个问题', '把灵感记下，稍后再决定']
-TAROT = [['节制 · XIV', '不同节奏也能找到平衡。今天哪一件事值得放慢一点？'], ['星星 · XVII', '先给自己留一点希望。哪一件小事能让你重新看到方向？'], ['隐士 · IX', '给自己留一段安静时间。你最想独立想清楚什么？']]
-LOTS = [['上上签', '顺风开篇', '先做最重要的小事，趁思路清楚把它落地。'], ['大吉签', '水到渠成', '挑一件准备好的事开始，比再做一轮计划更有用。'], ['中吉签', '稳步前行', '节奏平稳，按原计划完成一件，比临时加码更合适。'], ['小凶签', '慢一步无妨', '留点余量，先复核一处容易忽略的小细节。']]
+# Original editorial copy. The lot cadence is inspired by classical images,
+# not presented as temple verses or literal hexagram readings:
+# https://ctext.org/book-of-changes/jian5/zhs
+# Tarot motifs follow the cards described by A. E. Waite with Pamela Colman Smith's art:
+# https://commons.wikimedia.org/wiki/File:The_Pictorial_Key_to_the_Tarot.pdf
+THEMES = [
+    '晨星只照渡口，不照全程。先迈过脚边这一道浅水。',
+    '弦月未满，恰有余白。今日不必把每一刻都许给旁人。',
+    '雾里看山，最易认错来路。先问清所求，再寻去处。',
+    '月落中庭，静处自有回声。不妨给自己留一盏茶的工夫。',
+    '微光出窗，方有远人照见。把手头的新进展说给一位知音。',
+    '疏星在天，灯下另有细影。落笔之前，回看最易略过的一处。',
+    '天平不以满为贵。今日轻放一端，另一端才有分量。',
+    '满盘纠结，未必处处都是结。沿着星线，只解最紧的一扣。',
+    '长夜常有别径。可以探路，不必把所有行囊都带上。',
+    '群星虽繁，行人只辨一星。先做手头最要紧的一件。',
+    '月照两岸，各有明暗。换到对岸，再看原先过不去的那一处。',
+    '念头如流星，未必都要追。记下它来过的方向，明日再看。',
+]
+TAROT = [
+    ['节制 · XIV', '水在两盏之间往复，一足在岸，一足在水。今日的平衡不在静止，而在给两种节奏各留一步。'],
+    ['星星 · XVII', '星悬高处，双壶一注清池，一润裸地。不妨把一点希望分给远方，也分给眼下能做的小事。'],
+    ['隐士 · IX', '山巅举灯，灯中有星。它不照整座山，只照下一步。把喧声留在门外，再听一遍自己的答案。'],
+]
+LOTS = [
+    ['上上签', '鹤过晴川云自开，晓光先到小舟来。', '解签：时机明朗，宜先行一件早有把握的事。'],
+    ['大吉签', '春水一篙通旧浦，锦鳞随浪过朱门。', '解签：此前的准备已有着落，顺水推舟，不必再等万全。'],
+    ['中吉签', '竹径苔痕深复浅，踏稳一阶又一阶。', '解签：此签贵在渐进。守住原有节奏，不必临时加码。'],
+    ['小凶签', '薄雾藏桥灯在檐，且停半步听溪声。', '解签：眼下所见未全，宜缓决断，先核对一处遗漏。'],
+]
 
 SHORT_THEMES = (
-    '拆小第一步', '留点缓冲', '先说清问题', '给自己留白',
-    '让进展可见', '先查易漏项', '敢做取舍', '先解一卡点',
-    '试条新路', '先做要紧事', '换个角度', '先记下灵感',
+    '晨星照渡', '弦月留白', '雾中问径', '清庭听月',
+    '微光出窗', '灯下见微', '星衡知舍', '循星解结',
+    '长夜有径', '认定一星', '月照两岸', '拾取流光',
 )
 
 
@@ -19,14 +46,14 @@ def face(kind, index, day, sign):
         if sign not in SIGNLIST:
             return {}
         token = sha256((day + sign).encode()).digest()[0] % len(THEMES)
-        return {'title': SHORT_THEMES[token], 'detail': sign + ' · 今日寄语：' + THEMES[token],
+        return {'title': SHORT_THEMES[token], 'detail': sign + ' · 星笺：' + THEMES[token],
                 'artKey': f'fortune-{token + 1:02d}'}
     if kind == 'tarot' and type(index) is int and 0 <= index < len(TAROT):
         title, detail = TAROT[index]
         return {'title': title, 'detail': detail, 'artKey': f'tarot-{index + 1:02d}'}
     if kind == 'draw' and type(index) is int and 0 <= index < len(LOTS):
         title, subtitle, detail = LOTS[index]
-        return {'title': title, 'detail': subtitle + '。' + detail, 'artKey': f'draw-{index + 1:02d}'}
+        return {'title': title, 'detail': subtitle + '\n' + detail, 'artKey': f'draw-{index + 1:02d}'}
     return {}
 
 

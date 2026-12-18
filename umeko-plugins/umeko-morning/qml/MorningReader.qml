@@ -712,16 +712,10 @@ Window {
         onSaveRequested: cfg => {
             const data = root.service.reader("save",cfg)
             if (data.error) {prefs.error=data.error;return}
-            if (prefs.signOnly) {
-                prefs.close()
-                if (cfg.sign) {
-                    root.action("reveal", {kind:"fortune"})
-                    root.sync()
-                }
-            } else {
-                prefs.close()
-                root.generate()
-            }
+            const revealFortune = prefs.signOnly && !!cfg.sign
+            prefs.close()
+            if (revealFortune) root.action("reveal", {kind:"fortune"})
+            root.sync()
         }
     }
     Rectangle {

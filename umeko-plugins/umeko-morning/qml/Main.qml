@@ -77,8 +77,8 @@ Rectangle {
             if (root.action === "save") {
                 root.editing = false
                 scroll.contentY = 0
-                root.call("generate")
-            } else if (root.again) {
+            }
+            if (root.again) {
                 root.again = false
                 root.call("read")
             } else if (root.action === "read" && !root.editing) {
@@ -458,7 +458,7 @@ Rectangle {
                     spacing: 8
                     MorningButton {
                         objectName: "morningSave"
-                        text: root.t("保存并生成", "Save & generate")
+                        text: root.t("仅保存设置", "Save settings")
                         primary: true
                         enabled: !root.busy
                         onClicked: root.save()

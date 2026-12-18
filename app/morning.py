@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from queue import Empty, Queue
 import re
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -209,21 +209,36 @@ def parse_feed(data, url, now, hours=24):
     return sorted(items, key=lambda row: row['published'], reverse=True)[:24]
 
 
+# A timed-out DNS or proxy operation can outlive the collection deadline.
+# Reserve two full batches across manual generation and scheduled preparation.
+_FEED_WORKERS = BoundedSemaphore(16)
+
+
 def collect(lines, now, english, fetch=download, timeout=14):
     """Fan out up to eight explicitly selected feeds. Don't let one host stall an edition."""
     results = Queue()
 
     def read(line):
-        url = feed_url(line, english)
+        rows = None
         try:
+            url = feed_url(line, english)
             rows = parse_feed(fetch(url), url, now)
         except (OSError, HTTPException, ET.ParseError, ValueError, LookupError):
-            rows = None
-        results.put((line, rows))
+            pass
+        finally:
+            _FEED_WORKERS.release()
+            results.put((line, rows))
 
     deadline = monotonic() + timeout
     for line in lines:
-        Thread(target=read, args=(line,), daemon=True, name='morning-feed').start()
+        if not _FEED_WORKERS.acquire(blocking=False):
+            results.put((line, None))
+            continue
+        try:
+            Thread(target=read, args=(line,), daemon=True, name='morning-feed').start()
+        except RuntimeError:
+            _FEED_WORKERS.release()
+            results.put((line, None))
     groups = {}
     for _ in lines:
         try:
@@ -290,11 +305,25 @@ def editions(directory):
                    if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', p.stem)), reverse=True)
 
 
+def read_edition(directory, day):
+    """Ignore unreadable/partial editions rather than counting a filename as published."""
+    key = str(day)
+    try:
+        issue = read_json(directory / f'{key}.json', {})
+    except (OSError, ValueError):
+        return {}
+    if (isinstance(issue, dict) and issue.get('date') == key
+            and isinstance(issue.get('news'), list)
+            and all(isinstance(row, dict) for row in issue['news'])):
+        return issue
+    return {}
+
+
 def _build_news(directory: Path, cfg, now, day, english, fetch, *, reuse_same_day):
     # Only a manual generation can mix still-useful rows from a published issue.
     # Draft refreshes never mix timestamps: the scheduler can keep the old whole draft.
-    previous = read_json(directory / f'{day}.json', {}) if reuse_same_day else {}
-    yesterday = read_json(directory / f'{day - timedelta(days=1)}.json', {})
+    previous = read_edition(directory, day) if reuse_same_day else {}
+    yesterday = read_edition(directory, day - timedelta(days=1))
     lines = edition_sources(cfg)
     groups = collect(lines, now.astimezone(timezone.utc), english, fetch)
     guided = cfg['defaultGuide'] and not (cfg['ai'] and cfg['focus'].strip())

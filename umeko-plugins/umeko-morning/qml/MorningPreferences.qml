@@ -138,7 +138,7 @@ Popup {
                 Row {
                     width:parent.width;spacing:18
                     SwitchRow {id:autoRun;anchors.verticalCenter:parent.verticalCenter;text:root.t("按本机时间自动生成","Auto-generate in local time")}
-                    Input {id:clock;width:90;maximumLength:5;enabled:autoRun.checked;opacity:enabled ? 1 : .55}
+                    Input {id:clock;objectName:"morningReaderTime";width:90;maximumLength:5;enabled:autoRun.checked;opacity:enabled ? 1 : .55}
                 }
                 Note {
                     objectName: "morningScheduleHint"
@@ -162,7 +162,7 @@ Popup {
             Layout.fillWidth:true;spacing:8
             Item {Layout.fillWidth:true}
             Btn {text:root.t("取消","Cancel");onClicked:root.close()}
-            Btn {objectName:"morningReaderSave";primary:true;enabled:!root.running;text:root.signOnly ? root.t("保存星座","Save sign") : root.t("保存并生成","Save & generate");onClicked:root.save()}
+            Btn {objectName:"morningReaderSave";primary:true;enabled:!root.running;text:root.signOnly ? root.t("保存星座","Save sign") : root.t("仅保存设置","Save settings");onClicked:root.save()}
         }
     }
 }
