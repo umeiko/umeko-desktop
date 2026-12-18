@@ -27,6 +27,18 @@ ATOM = b"""<feed xmlns="http://www.w3.org/2005/Atom">
 
 
 class DailyTests(unittest.TestCase):
+    def test_editorial_results_have_distinct_local_art(self):
+        from app.morning_ritual import LOTS, SIGNLIST, TAROT, face
+        art = Path(__file__).resolve().parents[1] / 'umeko-plugins/umeko-morning/qml/result-art'
+        cards = [face(kind, i, NOW.date().isoformat(), '')['artKey']
+                 for kind, group in (('tarot', TAROT), ('draw', LOTS)) for i in range(len(group))]
+        fortune = {face('fortune', True, (NOW + timedelta(days=i)).date().isoformat(), SIGNLIST[0])['artKey']
+                   for i in range(180)}
+        self.assertEqual(len(fortune), 12)
+        self.assertEqual(len(set(cards) | fortune), 19)
+        self.assertEqual({p.stem for p in art.glob('*.jpg')}, set(cards) | fortune)
+        self.assertEqual(len({p.read_bytes() for p in art.glob('*.jpg')}), 19)
+
     def test_sources_and_settings(self):
         cfg = morning.settings({'subscriptions': [' test', '', 'test ', 'Umeko']})
         self.assertEqual(cfg['subscriptions'], ['test', 'Umeko'])

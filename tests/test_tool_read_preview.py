@@ -49,6 +49,10 @@ def run_child(base, screenshots=None):
     class QuietNotifications(QObject):
         activated = Signal(str)
         reminderActivated = Signal(str)
+        morningActivated = Signal()
+
+        def post(self, *args):
+            pass
 
         def reminders_due(self, items):
             pass

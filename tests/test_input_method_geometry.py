@@ -50,6 +50,10 @@ def run_trace(source_root=ROOT, output=None, exhaustive=False):
     class QuietNotifications(QObject):
         activated = Signal(str)
         reminderActivated = Signal(str)
+        morningActivated = Signal()
+
+        def post(self, *args):
+            pass
 
         def reminders_due(self, items):
             pass

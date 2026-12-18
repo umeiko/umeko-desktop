@@ -36,6 +36,10 @@ class TrayFixture(QObject):
 class NotificationFixture(QObject):
     activated = Signal(str)
     reminderActivated = Signal(str)
+    morningActivated = Signal()
+
+    def post(self, *args):
+        pass
 
     def reminders_due(self, items):
         raise AssertionError('Login startup with an empty profile must not post a reminder')

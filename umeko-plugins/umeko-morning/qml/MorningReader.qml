@@ -31,8 +31,21 @@ Window {
     property int selected: 0
     property int tab: 0
     property string day: ""
+    function cardArt(kind) {
+        return kind === "fortune" || kind === "tarot" || kind === "draw"
+              ? Qt.resolvedUrl("morning-art-" + kind + ".jpg") : ""
+    }
+    function resultArt(kind, key) {
+        const patterns = {fortune: /^fortune-(0[1-9]|1[0-2])$/,
+                          tarot: /^tarot-0[1-3]$/, draw: /^draw-0[1-4]$/}
+        const pattern = patterns[kind]
+        return pattern && pattern.test && typeof key === "string" && pattern.test(key)
+               ? Qt.resolvedUrl("result-art/" + key + ".jpg") : cardArt(kind)
+    }
     function cardTap(kind, before) {
         if (before && before.title) {
+            cardDetail.artKind = kind
+            cardDetail.artKey = before.artKey || ""
             cardDetail.titleText = before.title
             cardDetail.detailText = before.detail
             cardDetail.open()
@@ -303,7 +316,13 @@ Window {
                                 transform: Rotation { id: hinge; origin.x:cardLabel.width/2; origin.y:cardLabel.height/2; axis.y:1; angle:0 }
                                 RowLayout {
                                     anchors.fill:parent; anchors.margins: 6; spacing:7
-                                    Image { source:"morning-"+card.modelData.key+".svg"; Layout.preferredWidth:22; Layout.preferredHeight:34; fillMode:Image.PreserveAspectFit }
+                                    Image {
+                                        objectName: "morningArtThumb-" + card.modelData.key
+                                        source: root.cardArt(card.modelData.key)
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 42
+                                        sourceSize: Qt.size(80,160)
+                                        fillMode: Image.PreserveAspectCrop
+                                    }
                                     Column {
                                         Layout.fillWidth:true; spacing:4
                                         Small {
@@ -650,14 +669,34 @@ Window {
         objectName: "morningCardDetails"
         property string titleText: ""
         property string detailText: ""
-        width: Math.min(root.width - 56, 410)
+        property string artKind: ""
+        property string artKey: ""
+        readonly property url artSource: resultIllustration.source
+        readonly property int artStatus: resultIllustration.status
+        width: Math.min(root.width - 56, 472)
         anchors.centerIn: Overlay.overlay
         modal: true; focus:true; padding:24
         background:Rectangle {color:"#101c2c"; radius:14; border.color:"#46576e"}
         contentItem: ColumnLayout {
             spacing:16
-            LabelText {text:cardDetail.titleText; Layout.fillWidth:true}
-            Type {text:cardDetail.detailText; Layout.fillWidth:true}
+            RowLayout {
+                spacing: 18
+                Layout.fillWidth: true
+                Image {
+                    id: resultIllustration
+                    objectName: "morningArtDetail"
+                    source: root.resultArt(cardDetail.artKind, cardDetail.artKey)
+                    Layout.preferredWidth: 154; Layout.preferredHeight: 206
+                    fillMode: Image.PreserveAspectFit
+                }
+                ColumnLayout {
+                    spacing: 12
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    LabelText {text:cardDetail.titleText; Layout.fillWidth:true}
+                    Type {text:cardDetail.detailText; Layout.fillWidth:true; wrapMode: Text.Wrap}
+                }
+            }
             Small {text:root.t("不作为现实事件的预测。","Not a prediction of real events."); Layout.fillWidth:true}
             Press {text:root.t("关闭","Close"); Layout.alignment:Qt.AlignRight; onClicked:cardDetail.close()}
         }
