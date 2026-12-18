@@ -208,7 +208,14 @@ def check_terminal_chip(label, ref):
     row = find("composerAttachments")
     assert inside(remove, row), f"{label}: the terminal remove button is clipped"
     # Hovering the chip (not its remove button) shows the tip after its delay.
-    QTest.mouseMove(window, chip.mapToScene(QPointF(12, chip.height() / 2)).toPoint())
+    # Complete the pointer transition after the preceding wheel/resize events.
+    # In offscreen Qt the item geometry can be ready before hover delivery is.
+    QTest.mouseMove(window, QPoint(5, 5))
+    QTest.qWait(30)
+    point = chip.mapToScene(QPointF(12, chip.height() / 2)).toPoint()
+    assert row.contains(row.mapFromScene(QPointF(point))), f"{label}: hover point is clipped"
+    QTest.mouseMove(window, point)
+    wait(lambda: tip.property("active"), f"{label}: terminal chip did not receive hover at {point}")
     wait(lambda: tip.property("shown"), f"{label}: hover tip not shown")
     QTest.mouseMove(window, QPoint(5, 5))
     return chip, remove
