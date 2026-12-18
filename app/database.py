@@ -546,7 +546,7 @@ class DatabaseManager(QObject, SourceOperations):
         for item in [dict(path=str(active)), *self.b.store.data.get('projects', [])]:
             if path := item.get('path'):
                 key = self.scope_id(path)
-                projects[key] = dict(id=key, workspace=str(path), name=item.get('name') or str(path))
+                projects[key] = dict(id=key, workspace=str(path), name=item.get('name') or Path(path).name or str(path))
         return list(projects.values())
 
     def _key(self, record, create=False):
@@ -825,34 +825,35 @@ class DatabaseManager(QObject, SourceOperations):
                 rows.append(row)
         return rows
 
+    @staticmethod
+    def _reconcile(rows, incoming):
+        # Bridge events use milliseconds. The engine persists Unix seconds.
+        merged = {}
+        for row in [*rows, *incoming]:
+            if not isinstance(row, dict):
+                continue
+            item = merged.setdefault(row.get('run_id') or object(), {})
+            item.update({k: v for k, v in row.items() if v is not None})
+            stamp = item.get('timestamp')
+            if isinstance(stamp, (float, int)) and stamp < 100_000_000_000:
+                item['timestamp'] = int(stamp * 1000)
+        # A transport without a structured result can only identify the call.
+        # Ignore those empty provisional entries left by earlier desktop builds.
+        result = [r for r in merged.values() if not (str(r.get('run_id', '')).startswith('call_')
+                  and not r.get('sql') and not r.get('source_id') and not r.get('error'))]
+        return sorted(result, key=lambda r: r.get('timestamp') or 0, reverse=True)
+
     @Slot(str, result='QVariantList')
     def traceRows(self, session_id):
         record = self._current()
         if not record:
             return []
         rows = self._traces(self._trace_path(record))
-        if not self.daemon.live():
-            history = self._cold_history(record)
-            if history:
-                by_id = {row.get('run_id'): row for row in rows if row.get('run_id')}
-                for row in history:
-                    run_id = row.get('run_id')
-                    if run_id and run_id in by_id:
-                        by_id[run_id].update({k: v for k, v in row.items() if v is not None})
-                    else:
-                        rows.append(row)
-        return rows
+        return self._reconcile(rows, [] if self.daemon.live() else self._cold_history(record))
 
     def _merge(self, record, incoming):
         path = self._trace_path(record)
-        rows = self._traces(path)
-        by_id = {row.get('run_id'): row for row in rows if row.get('run_id')}
-        for row in reversed(incoming):
-            existing = by_id.get(row.get('run_id'))
-            if existing:
-                existing.update({k: v for k, v in row.items() if v is not None})
-            else:
-                rows.insert(0, row)
+        rows = self._reconcile(self._traces(path), incoming)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(rows, ensure_ascii=False), 'utf8')
@@ -875,7 +876,8 @@ class DatabaseManager(QObject, SourceOperations):
                    csv_path=data.get('csv_path') or data.get('csv'),
                    status=data.get('status') or ('failed' if event.get('isError') else
                            'clarification' if data.get('clarification') else 'success'))
-        self._merge(record, [row])
+        if data.get('run_id') or data.get('sql') or data.get('error'):
+            self._merge(record, [row])
         self._history(record)
         for scope, scope_id in [('session', self._key(record)), ('project', self.scope_id(record.workspace)), ('global', 'global')]:
             self._refresh(scope, scope_id)

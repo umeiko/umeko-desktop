@@ -139,6 +139,14 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertEqual((row['sql'], row['question']), (sql, 'total'))
             self.assertFalse(cold.daemon.live())
 
+    def test_engine_seconds_and_bridge_milliseconds_merge_without_phantom_calls(self):
+        rows = DatabaseManager._reconcile([
+            dict(run_id="call_1", timestamp=1797569936877),
+            dict(run_id="old", timestamp=1797569913.754, status="cancelled"),
+        ], [dict(run_id="real", timestamp=1797569936.874, sql="select 1")])
+        self.assertEqual([r["run_id"] for r in rows], ["real", "old"])
+        self.assertEqual(rows[0]["timestamp"], 1797569936874)
+
     def test_draft_and_scope_isolation(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)

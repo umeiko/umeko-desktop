@@ -77,7 +77,7 @@ Item {
                                     Label { text: modelData.status === "failed" ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
                                 Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString() : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
-                                Text { text: (modelData.source_name || modelData.source || "") + " · " + (modelData.scope || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                Text { text: (modelData.source_name || modelData.source || "") + " · " + ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 TextArea {
                                     Layout.fillWidth: true; text: modelData.sql || ""; readOnly: true; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true
                                     font.family: Theme.monoFont; font.pixelSize: Theme.font(10); color: Theme.ink; Layout.preferredHeight: contentHeight + 12
