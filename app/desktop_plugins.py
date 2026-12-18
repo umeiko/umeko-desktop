@@ -1,6 +1,7 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
 import copy, hashlib, json, os, re, sys, uuid
+from threading import Thread
 from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
@@ -25,6 +26,7 @@ class DesktopPlugins(QObject):
     inputRequested=Signal()
     response=Signal(str,"QVariantMap")
     managed=Signal(str,"QVariantMap")
+    uninstallSettled=Signal(str,bool)
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
     def __init__(self, backend):
@@ -48,6 +50,9 @@ class DesktopPlugins(QObject):
         self._cards_refresh.timeout.connect(self._load_review_cards)
         self.response.connect(self.review_response)
         self.workers={};self._failed_services=set();self.application_token='application:'+uuid.uuid4().hex;self._page='';self._selection='';self._error='';self._session={};self.storage_key='';self._busy=False;self._status='';self.closed=False
+        self._retiring={}
+        self._uninstalling=""
+        self.uninstallSettled.connect(self._finish_uninstall,Qt.QueuedConnection)
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
         backend.chatChanged.connect(lambda: self.refresh.start() if not self.refresh.isActive() else None)
@@ -255,7 +260,7 @@ class DesktopPlugins(QObject):
     def _native_browser(self, identifier):
         return identifier == 'web-browser' and self.entries.get(identifier, {}).get('builtin', False)
     def enabled(self,identifier):
-        if identifier not in self.entries:return False
+        if identifier not in self.entries or self._pending_uninstall(identifier):return False
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
             or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal','change-review') and self.entries[identifier].get('builtin',False))
         return self.settings.get('enabled',{}).get(identifier,default)
@@ -316,7 +321,7 @@ class DesktopPlugins(QObject):
             if key and key in sessions:return identifier in sessions[key]
         return self.entries[identifier].get('builtin', False)
     @Property('QVariantList',notify=changed)
-    def rows(self):return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready']} for k,e in self.entries.items()],key=lambda e:e['name'])
+    def rows(self):return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'cleanupPending':self._pending_uninstall(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready']} for k,e in self.entries.items()],key=lambda e:e['name'])
     @Property('QVariantList',constant=True)
     def iconCatalog(self):return self._icons
     def icon_for(self,identifier):
@@ -439,7 +444,7 @@ class DesktopPlugins(QObject):
             if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):self.start(identifier)
     @Slot(str,bool)
     def setEnabled(self,identifier,value):
-        if identifier not in self.entries:return
+        if identifier not in self.entries or self._pending_uninstall(identifier):return
         if value and self.application(identifier) and sum(self.application(k) and self.enabled(k) for k in self.entries if k!=identifier)>=8:
             self.b.toast.emit('应用级后台服务最多同时启用 8 个');return
         was_enabled = self.enabled(identifier)
@@ -460,7 +465,7 @@ class DesktopPlugins(QObject):
         self.changed.emit()
     @Slot(str,bool)
     def setSessionEnabled(self,identifier,value):
-        if identifier not in self.entries:return
+        if identifier not in self.entries or self._pending_uninstall(identifier):return
         if self.application(identifier):self.setEnabled(identifier,value);return
         # Native Pi can promote the session identity before the 200 ms UI
         # notification catches up. Persist this action under the current ID.
@@ -539,13 +544,24 @@ class DesktopPlugins(QObject):
             if re.search(r'(API_KEY|ACCESS_TOKEN|SECRET_KEY|PASSWORD|_AK|_SK)$',key,re.I):env.remove(key)
         env.insert('PYTHONDONTWRITEBYTECODE','1');process.setProcessEnvironment(env);return process
     def start(self,identifier):
-        if self.closed or identifier in self.workers or identifier in self._failed_services:return
+        if self.closed or identifier in self.workers or identifier in self._failed_services or self._pending_uninstall(identifier):return
         if identifier in ('desktop-pet','global-agents') and self.entries[identifier].get('builtin'):
             service=self._pet if identifier=='desktop-pet' else self.global_agents
             self.workers[identifier]={'service':service,'ready':True,'pending':set(),'token':self.application_token}
             service.start();self.changed.emit();return
         application=self.application(identifier)
         p=self.process();w={'process':p,'buffer':b'','pending':set(),'queue':[],'ready':False,'token':self.application_token if application else self._session['token']};self.workers[identifier]=w
+        if not self.entries[identifier].get('builtin'):
+            from .widget_uninstall import ProcessTree
+            tree=ProcessTree(p,track_children='process.execute' in self.entries[identifier].get('permissions',[]))
+            held=self._retiring.setdefault(identifier,[])
+            held[:]=[item for item in held if not item.done()]
+            if len(held)>=8:
+                tree.close()
+                self.workers.pop(identifier,None);p.deleteLater()
+                self._status='旧插件进程尚未退出，请稍后重试'
+                self.changed.emit();return
+            held.append(tree)
         def initialize():
             e=self.entries[identifier];config=self.settings.get('config',{}).get(identifier,read(self.path(identifier)/e.get('config','config.json'),{}))
             state=self.worker_state(identifier)
@@ -856,10 +872,10 @@ class DesktopPlugins(QObject):
             if old_tools or self.has_session_tools(identifier):
                 self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
             self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
-        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},done)
+        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin') or self._pending_uninstall(k)],'configs':self.settings.get('config',{})}},done)
     @Slot(str,str,result=str)
     def saveConfig(self,identifier,raw):
-        if identifier not in self.entries or len(raw)>65536:return ''
+        if identifier not in self.entries or self._pending_uninstall(identifier) or len(raw)>65536:return ''
         try:value=json.loads(raw);assert isinstance(value,dict)
         except (ValueError,AssertionError):self._status='请输入有效的 JSON 配置对象';self.changed.emit();return ''
         if identifier=='desktop-pet' and self.entries[identifier].get('builtin'):
@@ -882,20 +898,61 @@ class DesktopPlugins(QObject):
             self.stop(identifier)
             if self.application(identifier) and self.enabled(identifier):self._failed_services.discard(identifier);self.start(identifier)
         return self.manage({'id':'config','operation':'config','arguments':{'path':str(self.path(identifier)),'config':value}},done)
+    def _pending_uninstall(self,identifier):
+        return identifier in self.settings.get('uninstallPending',[])
+
     @Slot(str,result=bool)
     def uninstall(self,identifier):
-        if identifier not in self.entries or self.entries[identifier].get('builtin') or self._busy:return False
-        old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
-        old_tools = self.has_session_tools(identifier)
-        old_global = self.has_global_tools(identifier)
+        """True means cleanup was accepted; only completion reports removal."""
+        if (self.closed or self._busy or identifier not in self.entries
+                or self.entries[identifier].get('builtin')
+                or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}',identifier)):
+            return False
+        old=copy.deepcopy(self.settings)
+        from .widget_uninstall import clean_package
+        pending=self.settings.setdefault('uninstallPending',[])
+        if identifier not in pending:
+            pending.append(identifier)
+            if not self.save():self.settings=old;return False
+        self._busy=True;self._uninstalling=identifier
+        self._status='正在关闭插件并清理安装文件…'
         if self._page==identifier:self.closePage()
-        self.stop(identifier);del self.entries[identifier];self.settings.get('config',{}).pop(identifier,None)
-        self.settings.get('enabled',{}).pop(identifier,None)
-        for key,ids in self.settings.get('sessions',{}).items():self.settings['sessions'][key]=[item for item in ids if item!=identifier]
-        if not self.save():self.entries=old;self.settings=options;return False
-        if old_tools:
-            self.widget_tools.session_tools_changed(include_global=old_global)
-        import shutil;shutil.rmtree(self.root/'packages'/identifier,ignore_errors=True);self.changed.emit();return True
+        self.stop(identifier)
+        containers=tuple(self._retiring.get(identifier,()))
+        for tree in containers:tree.request_exit()
+        if self.has_session_tools(identifier):
+            self.widget_tools.session_tools_changed(include_global=self.has_global_tools(identifier))
+        self.changed.emit()
+        def attempt():
+            try:removed=clean_package(self.root/'packages',identifier,containers)
+            except Exception:removed=False
+            if self.closed:return
+            try:self.uninstallSettled.emit(identifier,removed)
+            except RuntimeError:pass  # Host closed; persisted pending entry permits retry.
+        try:Thread(target=attempt,name='widget-uninstall',daemon=True).start()
+        except RuntimeError:self._finish_uninstall(identifier,False)
+        return True
+
+    @Slot(str,bool)
+    def _finish_uninstall(self,identifier,removed):
+        if self.closed or self._uninstalling!=identifier:return
+        self._uninstalling="";self._busy=False
+        if removed:
+            entry=self.entries.pop(identifier)
+            old=copy.deepcopy(self.settings)
+            self.settings['uninstallPending'].remove(identifier)
+            self.settings.get('config',{}).pop(identifier,None)
+            self.settings.get('enabled',{}).pop(identifier,None)
+            for key,ids in self.settings.get('sessions',{}).items():
+                self.settings['sessions'][key]=[item for item in ids if item!=identifier]
+            if not self.save():
+                self.entries[identifier]=entry;self.settings=old;removed=False
+            else:
+                for tree in self._retiring.pop(identifier,[]):tree.close()
+        self._status=('插件已卸载，已保留本地数据' if removed else
+                      '卸载待完成：安装文件或设置尚未清理，可再次点击卸载重试')
+        self.changed.emit();self.b.toast.emit(self._status)
+
     @Slot(str,result=bool)
     def exportSdk(self,url):
         path=QUrl(url).toLocalFile()
@@ -930,3 +987,7 @@ class DesktopPlugins(QObject):
                         timeout=3,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 except (OSError, subprocess.TimeoutExpired):pass
             process.kill();process.waitForFinished(1000)
+        # Qt timers stop at app shutdown. Release only jobs owned by imported Widgets.
+        for containers in self._retiring.values():
+            for tree in containers:tree.close()
+        self._retiring.clear()

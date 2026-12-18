@@ -89,7 +89,7 @@ Item {
                                 Layout.fillWidth:true
                                 WidgetIcon {plugin:root.selected || ({});Layout.preferredWidth:Theme.icon(24);Layout.preferredHeight:Theme.icon(24)}
                                 Text { font.family: Theme.fontFamily;text:root.selected ? I18n.widgetText(root.selected,root.selected.name) : "";textFormat:Text.PlainText;color:Theme.ink;font.pixelSize: Theme.font(20, visible);font.weight:Font.DemiBold;Layout.fillWidth:true;wrapMode:Text.Wrap}
-                                Switch {palette.windowText:Theme.ink;palette.buttonText:Theme.ink;palette.dark:Theme.accent;objectName:"desktopPluginGlobalSwitch";checked:!!root.selected && !!root.selected.enabled;onToggled:root.manager.setEnabled(root.selectedId,checked)}
+                                Switch {palette.windowText:Theme.ink;palette.buttonText:Theme.ink;palette.dark:Theme.accent;objectName:"desktopPluginGlobalSwitch";enabled:!!root.selected && !root.selected.cleanupPending;checked:!!root.selected && !!root.selected.enabled;onToggled:root.manager.setEnabled(root.selectedId,checked)}
                             }
                             Text { font.family: Theme.fontFamily;text:root.selected?"v"+root.selected.version+"  ·  "+(root.selected.author || root.selected.id):"";textFormat:Text.PlainText;color:Theme.muted;font.pixelSize: Theme.font(11, visible)}
                             Text { font.family: Theme.fontFamily;visible:!!root.selected && root.selected.lifecycle==="application";text:I18n.t(root.selected.hasPage?"应用级插件":"应用级后台服务")+" · "+I18n.t(root.selected && root.selected.running?"运行中":root.selected && root.selected.starting?"正在启动":"已停止");color:Theme.muted;font.pixelSize: Theme.font(11, visible)}
@@ -122,7 +122,7 @@ Item {
                                 Layout.fillWidth:true
                                 ActionButton {visible:!root.detail.settingsUrl;objectName:"saveDesktopPluginConfigButton";text:I18n.t("保存配置");enabled:!root.manager.busy;onClicked:root.manager.saveConfig(root.selectedId,config.text)}
                                 Item {Layout.fillWidth:true}
-                                ActionButton {objectName:"uninstallDesktopPluginButton";text:I18n.t("卸载插件");visible:!!root.selected && !root.selected.builtin;enabled:!root.manager.busy;destructive:true;onClicked:uninstall.open()}
+                                ActionButton {objectName:"uninstallDesktopPluginButton";text:root.selected?.cleanupPending ? I18n.t("重试卸载") : I18n.t("卸载插件");visible:!!root.selected && !root.selected.builtin;enabled:!root.manager.busy;destructive:true;onClicked:uninstall.open()}
                             }
                             Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                         }

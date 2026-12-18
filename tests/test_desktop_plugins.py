@@ -700,7 +700,7 @@ def create_plugin(context):return Fixture(context)
         self.wait(lambda:not self.manager.busy);self.assertTrue(self.manager.settings['config']['session-demo']['showHidden'])
         self.manager.saveConfig('session-demo','{"directoryLimit":1000000}')
         self.wait(lambda:not self.manager.busy);self.assertEqual(self.manager.settings['config']['session-demo']['directoryLimit'],200)
-        self.assertFalse(self.manager.uninstall('file-tree'));self.assertTrue(self.manager.uninstall('session-demo'));self.assertNotIn('session-demo',self.manager.entries)
+        self.assertFalse(self.manager.uninstall('file-tree'));self.assertTrue(self.manager.uninstall('session-demo'));self.wait(lambda:not self.manager.busy);self.assertNotIn('session-demo',self.manager.entries)
     def test_worker_unknown_method_reports_error_without_stopping_host(self):
         self.manager.openPage('file-tree');value=self.call('not-advertised');self.assertFalse(value['ok']);self.assertTrue(self.manager.page)
     def test_file_manager_rename_delete_clipboard_and_scope(self):

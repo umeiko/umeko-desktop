@@ -44,6 +44,30 @@ if sys.platform == "win32":
     close_handle = api("CloseHandle", boolean, handle)
     assign_job = api("AssignProcessToJobObject", boolean, handle, handle)
     open_process = api("OpenProcess", handle, dword, boolean, dword)
+    terminate_job = api("TerminateJobObject", boolean, handle, dword)
+    query_job = api("QueryInformationJobObject", boolean, handle, ctypes.c_int, pointer, dword, pointer)
+
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [("user_time", ctypes.c_longlong), ("kernel_time", ctypes.c_longlong),
+                    ("period_user_time", ctypes.c_longlong), ("period_kernel_time", ctypes.c_longlong),
+                    ("page_faults", dword), ("total", dword), ("active", dword), ("terminated", dword)]
+
+    def scoped_job_for_pid(pid):
+        child = expect(open_process(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid))
+        job = None
+        try:
+            job = create_kill_on_close_job()
+            expect(assign_job(job, child))
+            return job
+        except OSError:
+            if job: close_handle(job)
+            raise
+        finally: close_handle(child)
+
+    def scoped_job_active(job):
+        info = BasicAccounting()
+        expect(query_job(job, 1, ctypes.byref(info), ctypes.sizeof(info), None))
+        return info.active
 
     def expect(result):
         if not result:
