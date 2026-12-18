@@ -138,12 +138,14 @@ try:
     window.setProperty('settingsTab',10);QTest.qWait(150)
     assert not find('desktopAutoOpenSubmissions').property('checked')
     assert find('desktopChatWidthHints').property('checked')
+    window.setProperty('settingsTab',12);QTest.qWait(150)
     assert find('desktopQuickWake').property('checked')
     click('desktopQuickWake')
     assert not find('desktopQuickWake').property('checked')
     assert Store(store.directory).data['desktop']['quickWakeEnabled'] is False
     click('desktopQuickWake')
     assert Store(store.directory).data['desktop']['quickWakeEnabled'] is True
+    window.setProperty('settingsTab',10);QTest.qWait(150)
     assert find('desktopWebDisplay').property('currentIndex')==1
     assert find('desktopGraphicsCompatibility') is None
     for language,scale in [('zh',1.0),('en',2.0)]:

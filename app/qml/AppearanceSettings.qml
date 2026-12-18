@@ -6,6 +6,19 @@ import QtQuick.Window
 
 Column {
     id: root; objectName: "appearanceSettings"; spacing: 18
+    property real draftScale: backend.fontScale
+    readonly property real displayScale: scaleSlider.pressed ? draftScale : backend.fontScale
+    function commitFontScale(value) {
+        const rounded = Math.round(Math.max(0.3, Math.min(2.0, value)) * 100) / 100
+        draftScale = rounded
+        backend.setFontScale(rounded)
+    }
+    Connections {
+        target: backend
+        function onAppearanceChanged() {
+            if (!scaleSlider.pressed) root.draftScale = backend.fontScale
+        }
+    }
 
     component ScaleStep: Rectangle {
         required property string glyph
@@ -28,7 +41,11 @@ Column {
             width: parent.width; spacing: 12
             Rectangle {
                 width: Theme.control(36); height: width; radius: 9; color: Theme.accentBg
-                Glyph { name: "user"; color: Theme.accent; anchors.centerIn: parent }
+                Glyph {
+                    name: Theme.lineIcons ? "user" : "widget-pet"
+                    width: Theme.icon(Theme.lineIcons ? 20 : 22); height: width
+                    color: Theme.accent; anchors.centerIn: parent
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 3
@@ -62,7 +79,11 @@ Column {
             width: parent.width; spacing: 12
             Rectangle {
                 width: Theme.control(36); height: width; radius: 9; color: Theme.accentBg
-                Glyph { name: "image"; color: Theme.accent; anchors.centerIn: parent }
+                Glyph {
+                    name: Theme.lineIcons ? "image" : "settings-image"
+                    width: Theme.icon(Theme.lineIcons ? 20 : 22); height: width
+                    color: Theme.accent; anchors.centerIn: parent
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 3
@@ -125,8 +146,8 @@ Column {
                 Layout.fillWidth: true
                 Text { font.family: Theme.fontFamily; text: I18n.t("字体大小"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Item { Layout.fillWidth: true }
-                Text { font.family: Theme.fontFamily; objectName: "fontScaleLabel"; text: Math.round(backend.fontScale * 100) + "%"; color: Theme.accent; font.pixelSize: Theme.font(13, visible) }
-                ActionButton { text: I18n.t("恢复默认"); quiet: true; onClicked: backend.setFontScale(1) }
+                Text { font.family: Theme.fontFamily; objectName: "fontScaleLabel"; text: Math.round(root.displayScale * 100) + "%"; color: Theme.accent; font.pixelSize: Theme.font(13, visible) }
+                ActionButton { text: I18n.t("恢复默认"); quiet: true; onClicked: root.commitFontScale(1) }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
@@ -137,8 +158,8 @@ Column {
                         objectName: "fontPreset_" + Math.round(modelData.scale * 100)
                         text: I18n.t(modelData.label); checkable: true; autoExclusive: true
                         primary: checked
-                        checked: Math.abs(backend.fontScale - modelData.scale) < .001
-                        onClicked: backend.setFontScale(modelData.scale)
+                        checked: Math.abs(root.displayScale - modelData.scale) < .001
+                        onClicked: root.commitFontScale(modelData.scale)
                     }
                 }
                 Slider {
@@ -149,7 +170,14 @@ Column {
                     padding: 0
                     from: .3; to: 2; stepSize: .01
                     value: backend.fontScale
-                    onMoved: backend.setFontScale(value)
+                    onPressedChanged: {
+                        if (pressed) root.draftScale = value
+                        else if (Math.abs(root.draftScale - backend.fontScale) >= 0.005) root.commitFontScale(root.draftScale)
+                    }
+                    onMoved: {
+                        if (pressed) root.draftScale = value
+                        else root.commitFontScale(value)
+                    }
                     Accessible.name: I18n.t("字体大小")
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
 
@@ -182,7 +210,7 @@ Column {
                     implicitHeight: Math.max(38, font.pixelSize + 16)
                     padding: 0
                     leftPadding: stepWidth + 3; rightPadding: leftPadding
-                    value: Math.round(backend.fontScale * 100); onValueModified: backend.setFontScale(value / 100)
+                    value: Math.round(root.displayScale * 100); onValueModified: root.commitFontScale(value / 100)
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
                     textFromValue: value => value + "%"
                     valueFromText: text => parseInt(text)
@@ -214,8 +242,8 @@ Column {
                     }
                 }
             }
-            Text { font.family: Theme.fontFamily; text: I18n.t("30%–200%，即时预览并自动保存。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-            Text { font.family: Theme.fontFamily; text: I18n.t("这是字体大小预览 Aa 0123456789"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; text: I18n.t("30%–200%，拖动时实时预览字号，松手后应用到全局并自动保存。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+            Text { font.family: Theme.fontFamily; text: I18n.t("这是字体大小预览 Aa 0123456789"); color: Theme.ink; font.pixelSize: Math.max(5, Math.round(16 * (visible ? root.displayScale : 1))); wrapMode: Text.Wrap; Layout.fillWidth: true }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Text { font.family: Theme.fontFamily; text: I18n.t("聊天行距"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }

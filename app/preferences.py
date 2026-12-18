@@ -295,6 +295,12 @@ class PreferencesMixin:
         if (old.get('taskCompletionSoundEnabled') and not value['taskCompletionSoundEnabled']
                 and (sound := getattr(self, '_task_completion_sound', None)) is not None and not sound.selecting):
             sound.stop()
+        if old.get('soundVolume', 70) != value.get('soundVolume', 70):
+            vol = value.get('soundVolume', 70) / 100.0
+            if (sound := getattr(self, '_task_completion_sound', None)) is not None:
+                sound.set_volume(vol)
+            if (plugins := getattr(self, 'desktopPlugins', None)) is not None and getattr(plugins, 'pet', None) is not None:
+                plugins.pet._voice.set_volume(vol)
         if sys.platform == 'win32':
             power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
             if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):

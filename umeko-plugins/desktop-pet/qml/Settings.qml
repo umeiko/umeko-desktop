@@ -36,6 +36,39 @@ ColumnLayout {
         background:Rectangle {radius:8;color:control.down?root.sdk.colors.accentBg:control.hovered?root.sdk.colors.hover:root.sdk.colors.surface;border.color:root.sdk.colors.line}
         contentItem:Text {text:control.text;font:control.font;color:root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
     }
+    component PetSlider:Slider {
+        id:slider
+        padding:0
+        implicitHeight:Math.max(24, 24*root.sdk.scale)
+        opacity:enabled?1:0.45
+        hoverEnabled:true
+        HoverHandler {cursorShape:slider.enabled?Qt.PointingHandCursor:Qt.ArrowCursor}
+        background:Rectangle {
+            x:slider.handle.width / 2
+            y:(slider.height - height) / 2
+            width:Math.max(0, slider.availableWidth - slider.handle.width)
+            height:Math.max(4, Math.round(4*root.sdk.scale))
+            radius:height / 2
+            color:root.sdk.colors.line
+            Rectangle {
+                x:slider.mirrored ? parent.width - width : 0
+                width:parent.width * slider.position
+                height:parent.height
+                radius:parent.radius
+                color:root.sdk.colors.accent
+            }
+        }
+        handle:Rectangle {
+            x:slider.visualPosition * Math.max(0, slider.availableWidth - width)
+            y:(slider.height - height) / 2
+            width:Math.max(16, Math.round(16*root.sdk.scale))
+            height:width
+            radius:width / 2
+            color:slider.pressed ? root.sdk.colors.accent : root.sdk.colors.surface
+            border.color:root.sdk.colors.accent
+            border.width:(slider.visualFocus || slider.hovered || slider.pressed) ? 2 : 1.5
+        }
+    }
     component PetComboBox:ComboBox {
         id:combo
         hoverEnabled:true;opacity:enabled?1:0.45
@@ -204,7 +237,7 @@ ColumnLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled
         Label {text:root.sdk.t("语音引擎");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        ComboBox {
+        PetComboBox {
             id:engine
             objectName:"desktopPetSpeechEngine"
             Layout.fillWidth:true
@@ -212,8 +245,6 @@ ColumnLayout {
             textRole:"name";valueRole:"id"
             currentIndex:Math.max(0,root.engines.findIndex(row=>row.id===root.cfg.speechEngine))
             enabled:root.sdk.active
-            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
-            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:engine.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
             onActivated:root.call("configure",{speechEngine:currentValue})
         }
         PetButton {text:root.sdk.t("导入 ZIP…");onClicked:speechFile.open()}
@@ -248,7 +279,7 @@ ColumnLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        Slider {
+        PetSlider {
             id:speechPitch
             objectName:"desktopPetSpeechPitchSlider"
             Layout.fillWidth:true
@@ -275,7 +306,7 @@ ColumnLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled
         Label {text:root.sdk.t("语速");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        Slider {
+        PetSlider {
             id:speechInterval
             objectName:"desktopPetSpeechIntervalSlider"
             Layout.fillWidth:true
@@ -444,8 +475,8 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("伴侣大小");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        Slider {objectName:"desktopPetSizeSlider";Layout.fillWidth:true;from:96;to:320;stepSize:8;value:root.cfg.size || 192;enabled:root.sdk.active;onPressedChanged:if(!pressed)root.call("configure",{size:Math.round(value)})}
-        Label {text:String(root.cfg.size || 192)+" px";color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+        PetSlider {id:sizeSlider;objectName:"desktopPetSizeSlider";Layout.fillWidth:true;from:96;to:320;stepSize:8;value:root.cfg.size || 192;enabled:root.sdk.active;onPressedChanged:if(!pressed)root.call("configure",{size:Math.round(value)});onMoved:if(!pressed)root.call("configure",{size:Math.round(value)})}
+        Label {text:String(Math.round(sizeSlider.value))+" px";color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     }
     RowLayout {
         Layout.fillWidth:true

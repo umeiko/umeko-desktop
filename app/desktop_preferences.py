@@ -19,7 +19,7 @@ DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHin
             'runningInputDelivery': 'afterTask',
             'showVoiceInputButton': True, 'quickWakeEnabled': True,
             'taskCompletionSoundEnabled': False, 'taskCompletionSound': COMPLETION_SOUND_PRESETS[0],
-            'taskCompletionSoundFile': ''}
+            'taskCompletionSoundFile': '', 'soundVolume': 70}
 
 
 def custom_completion_sound_file(value):
@@ -33,6 +33,7 @@ def normalize(value):
     limit = value.get('subagentConcurrency')
     retention = value.get('backgroundJobLogRetentionHours')
     sound = value.get('taskCompletionSound')
+    volume = value.get('soundVolume')
     return {'autoOpenSubmissions': value.get('autoOpenSubmissions') if type(value.get('autoOpenSubmissions')) is bool else True,
             'webDisplay': value.get('webDisplay') if value.get('webDisplay') in ('embedded', 'external') else 'embedded',
             'chatWidthHints': value.get('chatWidthHints') if type(value.get('chatWidthHints')) is bool else True,
@@ -43,6 +44,7 @@ def normalize(value):
             'taskCompletionSoundEnabled': value.get('taskCompletionSoundEnabled') is True,
             'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
+            'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
             'coworkEnabled': value.get('coworkEnabled') is not False,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
@@ -70,6 +72,10 @@ def validate_patch(value):
         raise ValueError('runningInputDelivery must be afterTools, sendNow or afterTask')
     if 'taskCompletionSound' in value and value['taskCompletionSound'] not in COMPLETION_SOUND_CHOICES:
         raise ValueError('Unknown task completion sound')
+    if 'soundVolume' in value:
+        volume = value['soundVolume']
+        if type(volume) is not int or not 0 <= volume <= 100:
+            raise ValueError('soundVolume must be an integer between 0 and 100')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
     if 'subagentConcurrency' in value and not valid_subagent_limit(value['subagentConcurrency']):

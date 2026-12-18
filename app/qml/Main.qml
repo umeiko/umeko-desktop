@@ -752,7 +752,8 @@ ApplicationWindow {
                             I18n.t("桌宠与陪伴"),
                             I18n.t("消息接入"),
                             I18n.t("常规"),
-                            I18n.t("本地能力与环境")
+                            I18n.t("本地能力与环境"),
+                            I18n.t("快捷键设置")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
@@ -2059,7 +2060,7 @@ ApplicationWindow {
                 onConfigureProvider: window.settings(0)
                 onSetupVoiceInput: window.openLocalCapabilities("speech-input")
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
-                anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
+                anchors.bottomMargin: Math.max(57, desktopPluginMenu.height + Theme.control(10) + 13)
                 width: chatWidth.composerWidth
                 modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
@@ -2083,10 +2084,6 @@ ApplicationWindow {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
                 contentHeld: conversationHost.revealPending
                 onRevealed: if (window.page === "chat") composer.focusInput()
-            }
-            Row { id: footerActions; visible: !window.coworkEmpty; x: composer.x + (composer.width - width) / 2; anchors.bottom: parent.bottom; anchors.bottomMargin: 13; spacing: 8
-                ActionButton { height: Theme.control(28); quiet: true; text: "Agent"; glyph: "sliders"; onClicked: window.settings(3) }
-                ActionButton { objectName: "forkSessionButton"; visible: !window.studyBuddyActive && backend.messageCount > 0 && !backend.historyOnly; enabled: !backend.busy; height: Theme.control(28); quiet: true; text: I18n.t("分支"); glyph: "chat-fork"; onClicked: backend.forkSession() }
             }
             DesktopPluginMenu {
                 id: desktopPluginMenu

@@ -41,17 +41,20 @@ MOON_FRAMES = tuple("🌑🌒🌓🌔🌕🌖🌗🌘")
 LOADER_SECONDS = 0.120
 TICKER_SECONDS = 0.080
 
-# Each character represents two vertically stacked pixels.
+# Each character represents two vertically stacked pixels (matches logo.svg ~48:38 ratio).
 UMEKO_LOGO = (
-    "▄██████████████▄",
+    " ▄▄██████████▄▄ ",
+    "████████████████",
     "████  ████  ████",
-    "▀███▄▄████▄▄████",
-    "  ▀████████████▀",
+    "████  ████  ████",
+    " ▀██████████████",
+    "   ▀█████████▀▀ ",
 )
 UMEKO_LOGO_COMPACT = (
-    "▄████████████▄",
-    "███  ████  ███",
-    " ▀███████████▀",
+    " ▄███████▄ ",
+    "███ ███ ███",
+    "▀██████████",
+    "  ▀██████▀ ",
 )
 
 
@@ -140,7 +143,9 @@ class TerminalUI:
             color_depth=_terminal_color_depth(),
             style=Style.from_dict({
                 "header": "bold", "accent": "ansicyan bold", "line": "ansibrightblack",
-                "logo": "#3b6cf6", "logo-ansi": "ansiblue",
+                "logo": "#3b6cf6", "logo-fill": "#3b6cf6 bg:#3b6cf6", "logo-eye": "#ffffff bg:#ffffff",
+                "logo-ansi": "ansiblue", "logo-ansi-fill": "ansiblue bg:ansiblue",
+                "logo-ansi-eye": "ansiwhite bg:ansiwhite",
                 "muted": "ansibrightblack", "user": "ansicyan", "warn": "ansiyellow",
                 "success": "ansigreen", "error": "ansired", "queue": "ansibrightblack",
                 "thinking": "ansibrightblack italic",
@@ -190,9 +195,9 @@ class TerminalUI:
             ("", "Model      " + clean(self.state.get("model") or "Configure with /models")),
             ("", "Version    " + VERSION + " · Experimental"),
         ])
-        logo_style = (
-            "class:logo-ansi" if self.app.color_depth == ColorDepth.DEPTH_4_BIT else "class:logo"
-        )
+        depth = self.app.color_depth
+        monochrome = depth == ColorDepth.DEPTH_1_BIT
+        prefix = "class:logo-ansi" if depth == ColorDepth.DEPTH_4_BIT else "class:logo"
         rows = [("class:accent", "╭" + "─" * interior + "╮\n")] if framed else []
         for logo_row, line in values:
             spacing = gap if logo_row and line else ""
@@ -202,7 +207,24 @@ class TerminalUI:
             if framed:
                 rows.extend([("class:accent", "│"), ("", indent)])
             if logo_row:
-                rows.extend([(logo_style, logo_row.ljust(logo_width)), ("", spacing)])
+                padded = logo_row.ljust(logo_width)
+                if monochrome:
+                    rows.append((prefix, padded))
+                else:
+                    left = len(padded) - len(padded.lstrip(" "))
+                    right = len(padded.rstrip(" "))
+                    for index, ch in enumerate(padded):
+                        if ch == "█":
+                            rows.append((prefix + "-fill", ch))
+                        elif ch == " ":
+                            if left < index < right:
+                                rows.append((prefix + "-eye", " "))
+                            else:
+                                rows.append(("", " "))
+                        else:
+                            rows.append((prefix, ch))
+                if spacing:
+                    rows.append(("", spacing))
             rows.append(("", line))
             if framed:
                 rows.extend([("", " " * (interior - padding - get_cwidth(line))), ("class:accent", "│")])

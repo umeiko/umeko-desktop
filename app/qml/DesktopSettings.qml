@@ -226,6 +226,75 @@ Column {
                 wrapMode: Text.Wrap
                 color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line; opacity: 0.65 }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 6
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    Text {
+                        text: I18n.t("提示音与小助手音量")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                        wrapMode: Text.Wrap; Layout.fillWidth: true
+                    }
+                    Text {
+                        objectName: "desktopSoundVolumeLabel"
+                        text: Math.round(soundVolumeSlider.value) + "%"
+                        color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 10
+                    Glyph {
+                        name: Math.round(soundVolumeSlider.value) === 0 ? "audio-muted" : "audio-volume"
+                        width: Theme.icon(16); height: width; color: Theme.muted
+                    }
+                    Slider {
+                        id: soundVolumeSlider
+                        objectName: "desktopSoundVolumeSlider"
+                        Layout.fillWidth: true
+                        padding: 0
+                        implicitHeight: Theme.control(24)
+                        from: 0; to: 100; stepSize: 1
+                        value: backend.desktopSettings.soundVolume !== undefined ? backend.desktopSettings.soundVolume : 70
+                        function saveVolume() {
+                            const vol = Math.round(value)
+                            if (vol !== backend.desktopSettings.soundVolume)
+                                backend.saveDesktopSettings(JSON.stringify({soundVolume: vol}))
+                        }
+                        onPressedChanged: if (!pressed) saveVolume()
+                        onMoved: if (!pressed) saveVolume()
+                        Accessible.name: I18n.t("提示音与小助手音量")
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        background: Rectangle {
+                            x: soundVolumeSlider.handle.width / 2
+                            y: (soundVolumeSlider.height - height) / 2
+                            width: Math.max(0, soundVolumeSlider.availableWidth - soundVolumeSlider.handle.width)
+                            height: Theme.control(4); radius: height / 2
+                            color: Theme.line
+                            Rectangle {
+                                x: soundVolumeSlider.mirrored ? parent.width - width : 0
+                                width: parent.width * soundVolumeSlider.position
+                                height: parent.height; radius: parent.radius
+                                color: Theme.accent
+                            }
+                        }
+                        handle: Rectangle {
+                            x: soundVolumeSlider.visualPosition * Math.max(0, soundVolumeSlider.availableWidth - width)
+                            y: (soundVolumeSlider.height - height) / 2
+                            width: Theme.control(16); height: width; radius: width / 2
+                            color: soundVolumeSlider.pressed ? Theme.accent : Theme.surface
+                            border.color: Theme.accent
+                            border.width: (soundVolumeSlider.visualFocus || soundVolumeSlider.hovered || soundVolumeSlider.pressed) ? 2 : 1.5
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("同时调节任务完成提示音与桌面小助手的音频音量。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                    wrapMode: Text.Wrap
+                }
+            }
         }
     }
     SectionCard {
@@ -243,50 +312,6 @@ Column {
         }
     }
     GroupHeading { text: I18n.t("启动与系统") }
-    SectionCard {
-        width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 8
-            RowLayout {
-                Layout.fillWidth: true; spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 5
-                    Text {
-                        Layout.fillWidth: true; text: I18n.t("快捷唤醒")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: I18n.t(Qt.platform.os === "osx" ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-                    }
-                }
-                Toggle {
-                    id: quickWakeToggle
-                    objectName: "desktopQuickWake"
-                    checked: backend.desktopSettings.quickWakeEnabled !== false
-                    Accessible.name: I18n.t("快捷唤醒")
-                    onClicked: {
-                        const value = checked
-                        checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
-                        backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: quickWakeToggle.checked && text.length > 0
-                text: I18n.t(root.quickWakeState === "wayland" ? "Wayland 会话暂不支持双击 Alt。"
-                    : root.quickWakeState === "unavailable" ? "当前桌面环境无法启用快捷唤醒。" : "")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-            }
-            ActionButton {
-                visible: quickWakeToggle.checked && root.quickWakeState === "permission"
-                text: I18n.t("允许输入监控")
-                onClicked: quickWake.requestPermission()
-            }
-        }
-    }
     SectionCard {
         width: parent.width
         ColumnLayout {

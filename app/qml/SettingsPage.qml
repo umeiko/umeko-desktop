@@ -360,9 +360,18 @@ Item {
                         if (row && !row.modelData.header && row.modelData.id === root.tab) { selected = row; break }
                     }
                     selectedButton = selected
-                    if (selected) {
+                    if (selected && settingsNavScroll.height > 0) {
                         const maxY = Math.max(0, settingsNavScroll.contentHeight - settingsNavScroll.height)
-                        settingsNavScroll.contentY = Math.max(0, Math.min(maxY, selected.y - (settingsNavScroll.height - selected.height) / 2))
+                        const pad = 8
+                        const itemTop = selected.y - pad
+                        const itemBottom = selected.y + selected.height + pad
+                        const viewTop = settingsNavScroll.contentY
+                        const viewBottom = viewTop + settingsNavScroll.height
+                        if (itemTop < viewTop) {
+                            settingsNavScroll.contentY = Math.max(0, itemTop)
+                        } else if (itemBottom > viewBottom) {
+                            settingsNavScroll.contentY = Math.min(maxY, itemBottom - settingsNavScroll.height)
+                        }
                     }
                 }
                 Component.onCompleted: Qt.callLater(syncTarget)
@@ -412,6 +421,7 @@ Item {
                                 { header: true, title: I18n.t("基础") },
                                 { id: 10, title: I18n.t("常规") },
                                 { id: 5,  title: I18n.t("外观") },
+                                { id: 12, title: I18n.t("快捷键设置") },
                                 { id: 8,  title: I18n.t("桌宠与陪伴") },
                                 { id: 9,  title: I18n.t("消息接入") },
                                 { header: true, title: I18n.t("模型与能力") },
@@ -877,6 +887,12 @@ Item {
                 }
 
                 AppearanceSettings { visible: root.tab === 5; width: parent.width }
+                ShortcutsSettings {
+                    visible: root.tab === 12
+                    width: parent.width
+                    onOpenAppearance: root.tabSelected(5)
+                    onOpenTranscription: root.openTranscriptionSettings()
+                }
                 AboutPage { visible: root.tab === 6; width: parent.width }
                 Item { visible: !root.widgetSettingsOpen; width: 1; height: 12 }
             }

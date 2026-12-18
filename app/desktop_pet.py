@@ -97,6 +97,7 @@ class DesktopPet(QObject):
         self._packs = {}
         self._config = dict(DEFAULTS)
         self._voice = PetVoice(self)
+        self._sync_voice_volume()
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
@@ -361,6 +362,7 @@ class DesktopPet(QObject):
             options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                            intervalMs=cfg['speechIntervalMs'])
             if options['engine'] == 'bibibobo':
+                self._sync_voice_volume()
                 return self._voice.gen_voice(text, options, boundaries)
             token = self._speech_token = threading.Event()
 
@@ -391,6 +393,7 @@ class DesktopPet(QObject):
         self._speech_future = self._speech_token = None
         if audio:
             try:
+                self._sync_voice_volume()
                 self._voice.play_wav(text, audio)
             except Exception as exc:
                 error = str(exc)
@@ -405,6 +408,11 @@ class DesktopPet(QObject):
         return self._speech_token is not None
 
     @Slot(result=int)
+    def _sync_voice_volume(self):
+        desktop = getattr(getattr(self.b, 'store', None), 'data', {}).get('desktop', {})
+        vol = desktop.get('soundVolume', 70) if isinstance(desktop, dict) else 70
+        self._voice.set_volume((vol if isinstance(vol, (int, float)) else 70) / 100.0)
+
     def speechElapsedMs(self):
         return self._voice.elapsed()
 

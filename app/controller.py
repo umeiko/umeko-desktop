@@ -240,6 +240,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = self.store.directory / 'task-completion-sound' / relative
         else:
             path = self.root / 'app/qml/sounds' / (preset + '.wav')
+        self._task_completion_sound.set_volume(settings.get('soundVolume', 70) / 100.0)
         self._task_completion_sound.play(str(path), restart=preview)
 
     @Slot()

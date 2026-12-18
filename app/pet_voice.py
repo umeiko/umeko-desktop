@@ -223,8 +223,9 @@ def _build_envelope(audio: bytes, rate: int, channels: int, encoding: int, sampl
 class PetVoice(QObject):
     def __init__(self, parent):
         super().__init__(parent)
-        self._player = self._wav = None
+        self._player = self._wav = self._output = None
         self._sink = None
+        self._volume = 0.7
         self._buffer = None
         self._format = None
         self._clock = QElapsedTimer()
@@ -252,6 +253,14 @@ class PetVoice(QObject):
         self._format = fmt.sampleRate(), fmt.channelCount(), encoding
         self._sink = QAudioSink(output, fmt, self)
         self._sink.setBufferSize(fmt.bytesForDuration(75_000))
+        self._sink.setVolume(self._volume)
+
+    def set_volume(self, volume):
+        self._volume = max(0.0, min(1.0, float(volume)))
+        if self._sink is not None:
+            self._sink.setVolume(self._volume)
+        if self._output is not None:
+            self._output.setVolume(self._volume)
 
     def gen_voice(self, content, options, boundaries):
         return self.play(content, boundaries, options['voice'], options['pitch'], options['intervalMs'])
@@ -266,6 +275,7 @@ class PetVoice(QObject):
         # A Python-owned QIODevice can deadlock FFmpeg on setSourceDevice(None)
         # while a read is in flight. The worker prepares a private local file.
         self._wav, self._reading_ms, self._envelope = result
+        self._output.setVolume(self._volume)
         self._player.setSource(QUrl.fromLocalFile(str(Path(self._wav.name) / 'reply.wav')))
         self._text = text
         self._clock.start()
@@ -290,6 +300,7 @@ class PetVoice(QObject):
         self._text = text
         self._envelope = _build_envelope(audio, rate, channels, encoding, sample_bytes, self._envelope_hop_ms)
         self._reading_ms = max(timeline[-1] + 900, round(len(audio) * 1000 / (rate * channels * sample_bytes)))
+        self._sink.setVolume(self._volume)
         self._sink.start(self._buffer)
         self._clock.start()
         return timeline
