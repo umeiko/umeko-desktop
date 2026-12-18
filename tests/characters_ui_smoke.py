@@ -80,7 +80,13 @@ try:
                for child in welcome.childItems()), expected_sources
     backend.setLanguage('en')
     QMetaObject.invokeMethod(welcome,'tap')
-    assert welcome.property('reactionText').startswith(('Take your','Hm?','I’m right')),welcome.property('reactionText')
+    # A tap randomly chooses one of Kaju's three localized tap lines.
+    # The greeting is a separate pool and must never be used here.
+    assert welcome.property('reactionText') in {
+        'Hm? Were you calling Kaju?',
+        'I’m right here.',
+        'Hehe, more pokes will cost you a snack.',
+    }, welcome.property('reactionText')
     backend.setLanguage('zh')
     assert backend.selectCharacter('kaju')
     QTest.qWait(250)

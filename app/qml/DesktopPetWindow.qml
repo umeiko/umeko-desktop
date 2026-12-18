@@ -76,6 +76,7 @@ Window {
         typing.stop()
         speech.stop()
         speech.waitedForTyping = false
+        speech.audioMs = 0
         stopSpeechBounce()
         revealedGlyphs = 0
         captionBoundaries = []
@@ -215,6 +216,11 @@ Window {
             if(root.reminderCard.length || root.assistantCaption && speech.running)return
             root.showCaption(text, false)
         }
+        function onSpeechReady(duration) {
+            if (!root.assistantCaption) return
+            speech.audioMs = duration
+            speech.restart()
+        }
         function onAssistantSpeech(text) {
             if(!text){root.clearCaption();return}
             if(root.reminderCard.length)return
@@ -251,14 +257,17 @@ Window {
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
         property bool waitedForTyping: false
+        property int audioMs: 0
         interval: {
             const extra = root.assistantCaption ? 2500 : 0
             if (root.modelFailureCaption) return Math.max(12000, root.pet.speechDuration(root.caption) + extra)
+            if (audioMs) return audioMs + extra
             if (waitedForTyping) return 900 + extra
             if (root.assistantCaption) return root.pet.speechDuration(root.caption) + extra
             return Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         }
         onTriggered: {
+            if (root.pet.awaitingSpeech()) { restart(); return }
             if (typing.running) waitedForTyping = true
             else root.clearCaption()
         }

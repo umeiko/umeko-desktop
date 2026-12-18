@@ -445,7 +445,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             host = Host()
             host.store = SimpleNamespace(directory=profile, data={'providers': accounts, 'multimodal': {
                 spec.kind: {'providerId': spec.plugin, 'model': spec.model, 'toolEnabled': True,
-                            'voiceInputEnabled': True} for spec in PROVIDERS.values()}})
+                            'voiceInputEnabled': True} for spec in PROVIDERS.values() if spec.plugin in (TTS, ASR, IMAGE)}})
             host.providerPlugins = SimpleNamespace(_package_path=package, _state_path=lambda identifier: state / identifier,
                                                    _secrets=lambda identifier: {'local_tts_paths': {
                                                        'model_directory': '"' + str(custom) + '"',
@@ -478,7 +478,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                              {identifier: paths for identifier, paths in expected.items()
                               if not identifier.startswith('image-q8-')})
             self.assertEqual({row['id']: row['state'] for row in manager.providerRows}, {
-                'speech-input': 'legacy', 'speech-output': 'legacy', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
+                'speech-input': 'legacy', 'speech-output': 'legacy', 'speech-qwen3': 'unsupported', 'image-q8': 'legacy', 'image-bf16': 'unsupported',
             })
             self.assertFalse(any(row['removable'] for row in manager.providerRows))
             self.assertEqual(calls, [(target, 'list', {})])

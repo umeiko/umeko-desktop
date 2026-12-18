@@ -87,6 +87,10 @@
               "minimum": 50,
               "maximum": 140
             },
+            "speechEngine": {
+              "type": "string",
+              "maxLength": 48
+            },
             "speechVoice": {
               "type": "string",
               "enum": ["fish", "lumo"]
