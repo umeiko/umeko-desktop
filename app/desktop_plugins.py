@@ -213,6 +213,45 @@ class DesktopPlugins(QObject):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
     def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+
+    def worker_state(self, identifier):
+        scope = 'application' if self.application(identifier) else hashlib.sha256(self.storage_key.encode()).hexdigest()
+        return self.root / 'state' / identifier / scope
+
+    @Slot(str, str, result=str)
+    def downloadAction(self, action, raw):
+        """Handle the active page's local downloads without granting access to other files."""
+        identifier = self._page
+        if (not identifier or not self.enabled(identifier) or action not in ('preview', 'reveal', 'open')
+                or 'process.execute' not in self.entries[identifier].get('permissions', ())):
+            return '该插件无法打开下载文件'
+        try:
+            root = self.worker_state(identifier) / 'downloads'
+            path = Path(raw)
+            if (not path.is_absolute() or '..' in path.parts or not path.is_relative_to(root)
+                    or (os.name == 'nt' and ':' in raw[len(path.drive):])):
+                return '仅能访问本插件的下载文件'
+            root = root.absolute()
+            # Reject redirects through links or junctions, including the downloads directory.
+            if root.resolve(strict=True) != root or path.resolve(strict=True) != path or not path.is_file():
+                return '下载文件不可用'
+        except (OSError, RuntimeError, ValueError):
+            return '下载文件已移动或不存在，请重新下载'
+        suffix = path.suffix.lower()
+        if action == 'preview':
+            if suffix in {'.html', '.htm', '.xhtml'}:
+                return '网页文件请在文件管理器中查看'
+            self.b.widgetDocumentRequested.emit(str(path), path.name, 'file', identifier)
+        elif action == 'reveal':
+            self.b.openChatboxPath(str(path), True)
+        else:
+            if suffix not in {'.txt', '.md', '.csv', '.tsv', '.json', '.log', '.pdf', '.rtf',
+                              '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp',
+                              '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.heic',
+                              '.mp3', '.m4a', '.wav', '.mp4', '.mov', '.mkv', '.zip', '.7z', '.rar'}:
+                return '请在文件管理器中确认此类型的文件'
+            self.b.openChatboxPath(str(path), False)
+        return ''
     def _native_browser(self, identifier):
         return identifier == 'web-browser' and self.entries.get(identifier, {}).get('builtin', False)
     def enabled(self,identifier):
@@ -509,7 +548,7 @@ class DesktopPlugins(QObject):
         p=self.process();w={'process':p,'buffer':b'','pending':set(),'queue':[],'ready':False,'token':self.application_token if application else self._session['token']};self.workers[identifier]=w
         def initialize():
             e=self.entries[identifier];config=self.settings.get('config',{}).get(identifier,read(self.path(identifier)/e.get('config','config.json'),{}))
-            state=self.root/'state'/identifier/('application' if application else hashlib.sha256(self.storage_key.encode()).hexdigest())
+            state=self.worker_state(identifier)
             p.write(self.frame({'id':'initialize','operation':'initialize','arguments':{'path':str(self.path(identifier)),'stateDir':str(state),'config':config,'session':self.worker_session(identifier,self._session),'hostCapabilities':self._host_services.capabilities,'runtimes':self._host_services.runtimes()}}))
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         def failed(*_):

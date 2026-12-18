@@ -729,6 +729,39 @@ def create_plugin(context):return Fixture(context)
         (workspace/'nested').mkdir();(workspace/'nested/child.txt').write_text('fixture')
         self.assertTrue(self.call('delete',{'path':'nested'})['ok']);self.assertFalse((workspace/'nested').exists())
         self.assertTrue(self.call('delete',{'path':'renamed.txt'})['ok']);self.assertFalse((workspace/'renamed.txt').exists())
+    def test_download_actions_stay_in_the_active_plugin_and_worker_scope(self):
+        manager = self.manager
+        widget = 'fixture-downloads'
+        manager.entries[widget] = {'permissions': ['process.execute']}
+        manager._page = widget
+        root = manager.worker_state(widget) / 'downloads'
+        root.mkdir(parents=True)
+        path = root / 'read me.txt'
+        path.write_text('example')
+        previews = []
+        self.host.widgetDocumentRequested.connect(lambda *args: previews.append(args))
+        self.assertEqual(manager.downloadAction('preview', str(path)), '')
+        self.assertEqual(previews, [(str(path), path.name, 'file', widget)])
+        for action in ('open', 'reveal'):
+            self.assertEqual(manager.downloadAction(action, str(path)), '')
+        self.assertEqual(self.host.revealed, [(str(path), False), (str(path), True)])
+        outside = root.parent / 'private.txt'
+        outside.write_text('other')
+        unsafe = root / 'test.cmd'
+        unsafe.touch()
+        self.assertTrue(manager.downloadAction('open', str(unsafe)))
+        self.assertTrue(manager.downloadAction('open', str(root)))
+        self.assertTrue(manager.downloadAction('preview', str(outside)))
+        self.assertTrue(manager.downloadAction('reveal', str(root / '..' / outside.name)))
+        self.assertTrue(manager.downloadAction('preview', 'relative.txt'))
+        self.assertTrue(manager.downloadAction('unknown', str(path)))
+        manager.storage_key = 'another-session'
+        self.assertTrue(manager.downloadAction('preview', str(path)))
+        manager._page = ''
+        self.assertTrue(manager.downloadAction('open', str(path)))
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(len(self.host.revealed), 2)
+
     def test_file_reveal_events_are_scoped_and_explorer_selects_requested_file(self):
         target=Path(self.host._view.workspace)/'nested/file.txt';target.parent.mkdir();target.write_text('fixture')
         self.manager.host_event('git-viewer',{'event':'file.reveal','arguments':{'path':str(target)}})
