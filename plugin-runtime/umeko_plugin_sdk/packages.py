@@ -6,7 +6,6 @@ from pathlib import Path, PurePosixPath
 from . import PluginError
 MAX_BYTES=128*1024*1024
 MAX_FILES=2048
-_REPARSE_POINT = 0x0400
 PERMISSIONS={'workspace.read','workspace.write','session.read','session.write','sessions.manage','process.execute','git.read','git.write','pi.read','pi.manage','pi.observe','skills.read','skills.manage','tasks.read','tasks.manage'}
 PERMISSIONS.add('workflows.run')
 BUILTIN_ICONS={row['id'] for row in json.loads(Path(__file__).with_name('icons.json').read_text(encoding='utf-8'))}
@@ -21,7 +20,7 @@ def relative(value):
     return '/'.join(x for x in parts if x!='.')
 
 def _is_link_or_junction(path):
-    """Return true for symbolic links and Windows reparse-point directories."""
+    """Return true for symbolic links and Windows junctions."""
     path = Path(path)
     try:
         if path.is_symlink():
@@ -30,9 +29,8 @@ def _is_link_or_junction(path):
         if callable(is_junction) and is_junction():
             return True
         if os.name == 'nt':
-            attributes = getattr(os.lstat(path), 'st_file_attributes', 0)
-            if attributes & _REPARSE_POINT:
-                return True
+            tag = getattr(os.lstat(path), "st_reparse_tag", None)
+            return tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
     except OSError:
         # A path which cannot be inspected is unsafe to import.
         return True

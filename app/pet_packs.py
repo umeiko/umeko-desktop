@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 import uuid
@@ -384,7 +385,7 @@ def import_pack(source, destination, *, overwrite=False):
         raise ValueError('请选择本机形象目录、ZIP、pet.json 或动画文件')
     if _is_link_or_junction(source):
         raise ValueError('形象目录不能是链接')
-    if any(_is_link_or_junction(path) for path in (destination, *destination.parents)):
+    if _is_link_or_junction(destination):
         raise ValueError('形象安装目录不能是链接或目录联接')
     source = source.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -488,7 +489,14 @@ def import_pack(source, destination, *, overwrite=False):
             raise
         if backup is not None:
             try:
-                shutil.rmtree(backup, onerror=lambda fn, p, exc: (os.chmod(p, stat.S_IWRITE), fn(p)))
+                def remove_readonly(fn, path, exc):
+                    os.chmod(path, stat.S_IWRITE)
+                    fn(path)
+
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(backup, onexc=remove_readonly)
+                else:
+                    shutil.rmtree(backup, onerror=remove_readonly)
             except OSError:
                 # The replacement is already committed. A stale backup locked
                 # by Defender or the indexer must not report a false failure.

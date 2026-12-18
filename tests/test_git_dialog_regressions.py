@@ -1,5 +1,6 @@
 """Git dialog and localization contracts, paired with git_install_ui_smoke.py."""
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,17 @@ class GitDialogTests(unittest.TestCase):
                      'onAccepted:gitImportDialog.startImport()'):
             with self.subTest(part=part):
                 self.assertIn(part, settings)
+
+    def test_filename_error_prefixes(self):
+        source = (QML / 'I18n.qml').read_text(encoding='utf8')
+        english = (QML / 'english.js').read_text(encoding='utf8')
+        pattern = source.split('const packError = text.match(/')[1].split('/)')[0]
+        for prefix in '无法读取形象文件|形象目录包含非目录特殊文件|形象目录包含非普通文件|插件缺少文件或使用了符号链接'.split('|'):
+            with self.subTest(prefix=prefix):
+                match = re.fullmatch(pattern, prefix + '：cat.png')
+                self.assertEqual(match.groups(), (prefix, 'cat.png'))
+                self.assertIn('"' + prefix + '："', english)
+        self.assertIn('English.strings[prefix] + packError[2]', source)
 
     def test_plugin_dialog_reset_and_contrast(self):
         dialog = (QML / 'GitInstallDialog.qml').read_text(encoding='utf8')

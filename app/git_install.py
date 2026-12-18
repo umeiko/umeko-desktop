@@ -15,6 +15,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -386,7 +387,8 @@ def _command(git: str, hooks: Path, args: list[str]) -> list[str]:
         ("core.fsmonitor", "false"),
         ("core.symlinks", "false"),
         ("protocol.allow", "never"),
-        ("http.followRedirects", "false"),
+        ("http.followRedirects", "initial"),
+        ("credential.helper", ""),
         ("protocol.https.allow", "always"),
         ("protocol.ssh.allow", "always"),
         ("protocol.file.allow", "never"),
@@ -505,7 +507,10 @@ def cleanup(path: str | os.PathLike | None) -> None:
         if _is_link_or_junction(target):
             return
         if target.exists() or target.is_symlink():
-            shutil.rmtree(target, onerror=_remove_readonly)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(target, onexc=_remove_readonly)
+            else:
+                shutil.rmtree(target, onerror=_remove_readonly)
     except OSError:
         # A second pass handles directories made read-only by antivirus/indexers.
         try:
@@ -520,7 +525,7 @@ def cleanup(path: str | os.PathLike | None) -> None:
 
 
 def _is_link_or_junction(path: Path) -> bool:
-    """Detect symlinks and Windows reparse points, including directory junctions."""
+    """Detect symlinks and Windows directory junctions."""
     try:
         if path.is_symlink():
             return True
@@ -528,9 +533,8 @@ def _is_link_or_junction(path: Path) -> bool:
         if is_junction is not None and is_junction():
             return True
         if os.name == "nt":
-            attributes = getattr(os.lstat(path), "st_file_attributes", 0)
-            if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-                return True
+            tag = getattr(os.lstat(path), "st_reparse_tag", None)
+            return tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
     except FileNotFoundError:
         return False
     except OSError:

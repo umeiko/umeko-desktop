@@ -16,6 +16,13 @@ sys.path.insert(0, str(ROOT))
 from app import git_install
 
 
+def _git(*args, input=None):
+    return subprocess.run(
+        ["git", *args], input=input, check=True, stdout=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.decode("utf8")
+
+
 class GitGuardTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".umeko-git-")
@@ -27,7 +34,7 @@ class GitGuardTests(unittest.TestCase):
         for item in ("protocol.allow=never", "protocol.ssh.allow=always",
                      "protocol.https.allow=always", "protocol.file.allow=never",
                      "protocol.ext.allow=never", "core.askPass=", "core.pager=cat",
-                     "diff.external=", "http.followRedirects=false"):
+                     "diff.external=", "http.followRedirects=initial", "credential.helper="):
             with self.subTest(item=item):
                 self.assertIn(item, args)
 
@@ -189,22 +196,20 @@ class GitFetchTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.source = self.base / "source.git"
         self.work = self.base / "work"
-        subprocess.run(["git", "init", "--bare", str(self.source)], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["git", "init", str(self.work)], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _git("init", "--bare", str(self.source))
+        _git("init", str(self.work))
         for key, value in (("user.email", "tests@example.invalid"), ("user.name", "Umeko tests")):
-            subprocess.run(["git", "-C", str(self.work), "config", key, value], check=True)
+            _git("-C", str(self.work), "config", key, value)
         (self.work / "nested").mkdir()
         (self.work / "nested" / "payload.txt").write_text("safe", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.work), "add", "."], check=True)
-        subprocess.run(["git", "-C", str(self.work), "commit", "-qm", "fixture"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "branch", "-M", "main"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "remote", "add", "origin", str(self.source)], check=True)
-        subprocess.run(["git", "-C", str(self.work), "push", "-q", "origin", "main"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "tag", "v1.0.0"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "push", "-q", "origin", "v1.0.0"], check=True)
-        self.commit = subprocess.check_output(["git", "-C", str(self.work), "rev-parse", "HEAD"], text=True).strip()
+        _git("-C", str(self.work), "add", ".")
+        _git("-C", str(self.work), "commit", "-qm", "fixture")
+        _git("-C", str(self.work), "branch", "-M", "main")
+        _git("-C", str(self.work), "remote", "add", "origin", str(self.source))
+        _git("-C", str(self.work), "push", "-q", "origin", "main")
+        _git("-C", str(self.work), "tag", "v1.0.0")
+        _git("-C", str(self.work), "push", "-q", "origin", "v1.0.0")
+        self.commit = _git("-C", str(self.work), "rev-parse", "HEAD").strip()
         self.ssh_shim = self.base / "git-ssh-shim.py"
         self.ssh_shim.write_text(
             "import os, sys, time\n"
@@ -239,7 +244,7 @@ class GitFetchTests(unittest.TestCase):
             return git_install.clone_git_source(source, timeout=timeout, cancel=cancel, parent=parent)
 
     def test_shallow_branch_tag_sha_and_subdirectory(self):
-        subprocess.run(["git", "-C", str(self.source), "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+        _git("-C", str(self.source), "symbolic-ref", "HEAD", "refs/heads/main")
         for ref in ("", "main", "v1.0.0", self.commit):
             staging, target, resolved, _ = self._clone(ref, "nested")
             try:
@@ -319,14 +324,11 @@ class GitFetchTests(unittest.TestCase):
         self.assertFalse(list(parent.glob(".umeko-git-*")))
 
     def test_symlink_index_is_rejected_before_checkout(self):
-        link_blob = subprocess.check_output(
-            ["git", "-C", str(self.work), "hash-object", "-w", "--stdin"],
-            input=b"nested/payload.txt\n",
-        ).decode().strip()
-        subprocess.run(["git", "-C", str(self.work), "update-index", "--add", "--cacheinfo",
-                        f"120000,{link_blob},linked.txt"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "commit", "-qm", "symlink"], check=True)
-        subprocess.run(["git", "-C", str(self.work), "push", "-q", "origin", "main"], check=True)
+        link_blob = _git("-C", str(self.work), "hash-object", "-w", "--stdin", input=b"nested/payload.txt\n").strip()
+        _git("-C", str(self.work), "update-index", "--add", "--cacheinfo",
+                        f"120000,{link_blob},linked.txt")
+        _git("-C", str(self.work), "commit", "-qm", "symlink")
+        _git("-C", str(self.work), "push", "-q", "origin", "main")
         with self.assertRaisesRegex(git_install.GitInstallError, "符号链接"):
             self._clone("main")
 

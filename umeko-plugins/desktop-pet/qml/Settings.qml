@@ -76,6 +76,7 @@ ColumnLayout {
                     if(result.importId) root.call("cancelGitImport",{importId:result.importId})
                     return
                 }
+                if(result.importId) gitUrl.text = ""
                 root.gitImportToken=result.importId
                 root.gitImportCallId=""
                 root.refresh()
