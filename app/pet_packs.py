@@ -17,7 +17,7 @@ from pathlib import Path
 from PySide6.QtGui import QImageReader
 
 STATES = ('idle', 'thinking', 'working', 'waiting', 'done', 'error')
-BUILTIN_APPEARANCES = ('yanami', 'komari', 'tiara', 'whale-girl', 'doubao')
+BUILTIN_APPEARANCES = ('yanami', 'komari', 'tiara', 'whale-girl')
 MAX_BYTES = 128 * 1024 * 1024
 MAX_RIG_BYTES = 256 * 1024
 LIVE_KEYS = ('rig', 'atlas', 'hit', 'faces')

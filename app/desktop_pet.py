@@ -127,12 +127,16 @@ class DesktopPet(QObject):
             or bool(getattr(self.b.store, 'data', {}).get('providers'))
             or bool(getattr(self.b.store, 'data', {}).get('projects'))
         )
+        migrated_appearance = False
+        if stored.get('appearance') == 'doubao' and 'doubao' not in self._packs:
+            stored['appearance'] = DEFAULTS['appearance']
+            migrated_appearance = True
         effective_appearance = stored.get('appearance', DEFAULTS['appearance'])
         auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
         if auto_enable_soul:
             stored['soulEnabled'] = True
         try:
-            self.configure(stored, persist=auto_enable_soul)
+            self.configure(stored, persist=auto_enable_soul or migrated_appearance)
         except ValueError:
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)

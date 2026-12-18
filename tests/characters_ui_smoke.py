@@ -68,16 +68,7 @@ try:
     assert not find('deleteCharacter_komari').isVisible()
     assert not find('deleteCharacter_kaju').isVisible()
     assert window.grabWindow().save(str(out/'character-picker.png'))
-    doubao=find('character_doubao')
-    assert doubao and doubao.isVisible()
-    listing=find('characterList')
-    listing.setProperty('contentY',max(0,listing.property('contentHeight')-listing.height()))
-    window.grabWindow()
-    QTest.mouseClick(window,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,doubao.mapToScene(doubao.boundingRect().center()).toPoint())
-    QTest.qWait(200)
-    assert backend.characterStyle['id']=='doubao'
-    assert not find('deleteCharacter_doubao').isVisible()
-    assert window.grabWindow().save(str(out/'character-doubao-picker.png'))
+    assert find('character_doubao') is None
     QMetaObject.invokeMethod(find('closeCharacterDialog'),'clicked')
     QTest.qWait(350)
     window.setProperty('page','chat')
@@ -87,10 +78,9 @@ try:
     expected_sources = {backend.characterStyle['assets']['welcome'], backend.characterStyle['easterEgg']['source']}
     assert any(isinstance(source := child.property('source'), QUrl) and source.toString() in expected_sources
                for child in welcome.childItems()), expected_sources
-    assert window.grabWindow().save(str(out/'character-doubao-welcome.png'))
     backend.setLanguage('en')
     QMetaObject.invokeMethod(welcome,'tap')
-    assert welcome.property('reactionText').startswith(('I know','Take your','Rest assured')),welcome.property('reactionText')
+    assert welcome.property('reactionText').startswith(('Take your','Hm?','I’m right')),welcome.property('reactionText')
     backend.setLanguage('zh')
     assert backend.selectCharacter('kaju')
     QTest.qWait(250)

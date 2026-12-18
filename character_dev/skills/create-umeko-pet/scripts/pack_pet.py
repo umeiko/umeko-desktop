@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageFilter
 
 STATES = ('idle', 'thinking', 'working', 'waiting', 'done', 'error')
-BUILTIN_IDS = {'yanami', 'komari', 'tiara', 'whale-girl', 'doubao'}
+BUILTIN_IDS = {'yanami', 'komari', 'tiara', 'whale-girl'}
 LIVE_KEYS = ('rig', 'atlas', 'hit', 'faces')
 
 # Default rigging metadata per standard layer ID: (group, z, depth, mode, anchorY, mesh)

@@ -18,7 +18,7 @@ from PySide6.QtGui import QImageReader
 SLOTS = frozenset('picker welcome avatarSmile avatarWink avatarHappy reply loading catch push pull background subagent0 subagent1 subagent2 subagent3 subagentCatch0 subagentCatch1 subagentCatch2 subagentCatch3'.split())
 LINES = frozenset(('tap', 'celebration', 'greeting'))
 DEFAULT = {'id': 'yanami', 'name': '八奈见杏菜', 'assets': {}, 'lines': {}}
-BUILTINS = frozenset(('yanami', 'komari', 'kaju', 'tiara', 'whale-girl', 'doubao', 'kazuhiko', 'system'))
+BUILTINS = frozenset(('yanami', 'komari', 'kaju', 'tiara', 'whale-girl', 'kazuhiko', 'system'))
 CONFIG_DEFAULTS = json.loads((Path(__file__).parent/'character-defaults.json').read_text(encoding='utf-8'))
 
 
@@ -219,7 +219,7 @@ class CharactersMixin:
 
     def _character_packs(self, subagents=False):
         rows = [dict(DEFAULT, builtin=True)]
-        identifiers = ('komari', 'kaju', 'tiara', 'whale-girl', 'doubao', 'system') + (('kazuhiko',) if subagents else ())
+        identifiers = ('komari', 'kaju', 'tiara', 'whale-girl', 'system') + (('kazuhiko',) if subagents else ())
         files = [(self.root/f'app/icons/characters/{identifier}/manifest.json', True)
                  for identifier in identifiers if (self.root/f'app/icons/characters/{identifier}/manifest.json').is_file()]
         files += [(path, False) for path in sorted((self.store.directory/'characters').glob('*/manifest.json'))

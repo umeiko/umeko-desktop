@@ -292,7 +292,8 @@ try:
     page=find('desktopPluginsPage');page.setProperty('selectedId','desktop-pet')
     wait(lambda:find('desktopPetSettings') is not None,'Pet settings did not load')
     wait(lambda:find('desktopPetAppearancePicker').property('count')==len(pet.appearances),'Appearance list did not load')
-    assert {'yanami','komari','whale-girl','doubao'} <= {row['id'] for row in pet.appearances}
+    assert {'yanami','komari','tiara','whale-girl'} <= {row['id'] for row in pet.appearances}
+    assert 'doubao' not in {row['id'] for row in pet.appearances}
     assert all(row['builtin'] for row in pet.appearances)
     pet.ui('selectAppearance',{'id':'whale-girl'})
     main.grabWindow().save(str(out/'settings.png'))
@@ -449,17 +450,6 @@ try:
     wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/tiara/idle-rare.gif'),'Tiara rare idle did not decode')
     assert animation.property('frameCount')==107
     window.grabWindow().save(str(out/'tiara-idle-rare.png'))
-    pet._rare_idle=False;pet.changed.emit()
-    pet.ui('selectAppearance',{'id':'doubao'})
-    for state in ('idle','thinking','working','waiting','done','error'):
-        pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and '/doubao/'+state+'.gif' in str(animation.property('source')),'Doubao state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
-        window.grabWindow().save(str(out/('doubao-'+state+'.png')))
-    pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and '/doubao/idle-rare.gif' in str(animation.property('source')),'Doubao rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'doubao-idle-rare.png'))
     pet._rare_idle=False;pet.changed.emit()
     pet.ui('configure',{'paused':False})
     window.grabWindow().save(str(out/'pet.png'))

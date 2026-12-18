@@ -253,13 +253,6 @@
       "gitBlob": "937d7392553d4eec163f24e2e9ac3bf76d42fef2"
     },
     {
-      "path": "art/characters/doubao-v1/source/reply.png",
-      "reason": "superseded",
-      "bytes": 1575060,
-      "sha256": "597eafc5cde9d1eed4eba5615d49086dc003d95e95acbff5baa589d23c565ccd",
-      "gitBlob": "5120fb6ea89f36f9f6acd8311aee8e496083617c"
-    },
-    {
       "path": "art/characters/whale-girl-v1/reference/current-main-rare.png",
       "reason": "duplicate",
       "bytes": 2027020,

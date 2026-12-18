@@ -1681,7 +1681,7 @@ Item {
                         readonly property bool eligible: !pane.officeMode && (pane.controller !== backend || !backend.historyOnly) && !modelData._loading && !messageRow.statusNotice && messageRow.index === conversation.count - 1 && modelData.role === "assistant" && !modelData.error && (modelData.text || "").trim().length > 0 && !pane.running && (pane.turnStatus.state === "finished" || modelData.stopReason === "stop")
                         property bool created: false
                         objectName: active ? "" : mascotName
-                        width: Character.id === "doubao" ? Theme.icon(72) : 56
+                        width: 56
                         active: eligible || created
                         visible: eligible
                         x: 33
