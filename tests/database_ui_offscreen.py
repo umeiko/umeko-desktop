@@ -166,6 +166,8 @@ ApplicationWindow {
         self._wait(lambda: self._find("openDatabaseSettingsButton"), "Database card")
         self._click(self._find("openDatabaseSettingsButton"))
         self._wait(lambda: self._find("databaseDownloadButton").isVisible(), "onboarding")
+        settings = self._find("databaseSettings")
+        self.assertEqual(settings.sizeText(203186193), "193.8 MiB")
         self.assertNotIn("database", [p["id"] for p in b.desktopPlugins.sessionPlugins])
         original = b.localCapabilities.paths
         self.enterContext(patch.object(b.localCapabilities, "paths",

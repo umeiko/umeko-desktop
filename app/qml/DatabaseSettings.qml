@@ -55,10 +55,10 @@ Item {
     }
     function sizeText(value) {
         if (!value) return ""
-        const units = ["B", "MB", "GB"]
+        const units = ["B", "KiB", "MiB", "GiB"]
         let n = value, i = 0
         while (n >= 1024 && i < units.length - 1) { n /= 1024; ++i }
-        return " · " + n.toFixed(i ? 1 : 0) + " " + units[i]
+        return n.toFixed(i ? 1 : 0) + " " + units[i]
     }
     function downloadState() {
         const d = capabilities?.downloads || {}
@@ -79,11 +79,19 @@ Item {
             ColumnLayout { width: parent.width; spacing: 12
                 Text { text: I18n.t("安装 Database 组件"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16); font.weight: Font.DemiBold }
                 Text { Layout.fillWidth: true; text: I18n.t("使用前需一次性下载本地数据引擎与中文向量模型，安装完成后即可在此配置全局和项目数据源，并在主对话中直接使用。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap }
-                Text { visible: componentSize() > 0; text: I18n.t("正在准备 Database 组件：%1%").arg(Math.round(downloadProgress() * 100)) + sizeText(componentSize()); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
+                Text { visible: componentSize() > 0; text: (downloadState() === "active" ? I18n.t("正在准备 Database 组件：%1%").arg(Math.round(downloadProgress() * 100)) + " · " : "") + sizeText(componentSize()); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t(capabilities?.downloads?.failed?.["data-qa"] || capabilities?.error || "")
+                    visible: text.length > 0 && downloadState() !== "active"
+                    textFormat: Text.PlainText
+                    color: Theme.muted
+                    wrapMode: Text.Wrap
+                }
                 ProgressBar { Layout.fillWidth: true; visible: downloadState() === "active"; value: downloadProgress() }
                 Text { visible: downloadState() === "queued"; text: I18n.t("正在排队，等待前面的本地能力下载完成…"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
                 RowLayout { Layout.fillWidth: true; spacing: 8
-                    ActionButton { objectName: "databaseDownloadButton"; text: I18n.t("下载并安装"); primary: true; visible: downloadState() !== "active"; enabled: !!capabilities; onClicked: capabilities.perform("download", "data-qa") }
+                    ActionButton { objectName: "databaseDownloadButton"; text: I18n.t("下载并安装"); primary: true; visible: downloadState() !== "active"; enabled: !!capabilities && downloadState() !== "queued"; onClicked: capabilities.perform("download", "data-qa") }
                     ActionButton { objectName: "databasePauseDownloadButton"; text: I18n.t("暂停下载"); visible: downloadState() === "active"; onClicked: capabilities.cancelDataDownload() }
                     ActionButton { objectName: "databaseImportZipButton"; text: I18n.t("从本地文件导入…"); quiet: true; onClicked: zipPicker.open() }
                     Item { Layout.fillWidth: true }
