@@ -185,7 +185,7 @@ Rectangle {
     Loader {
         id: databaseSurface; objectName: "databaseSurfaceLoader"
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
-        active: pane.opened && pane.mode === "database"
+        active: pane.opened && (pane.mode === "database" || (pane.mode === "document" && pane.previewWidget === "database"))
         visible: pane.mode === "database"
         source: active ? "DatabasePane.qml" : ""
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "database" })
@@ -193,6 +193,7 @@ Rectangle {
     Connections {
         target: databaseSurface.item
         function onOpenSettingsRequested() { window.openDatabaseSettings() }
+        function onPreviewCsv(path) { pane.showDocument({path: path, kind: "file"}, "database") }
         function onClosed() { pane.dismiss() }
     }
     Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "database" || pane.mode === "web") pane.opened = false } }

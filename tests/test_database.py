@@ -163,6 +163,13 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertTrue(manager.building)
             self.assertEqual(manager.sessionId, '')
 
+    def test_history_errors_without_run_ids_are_idempotent(self):
+        error = dict(timestamp=1797573590.031, status='error', error='ambiguous_source', question='sum')
+        prior = DatabaseManager._reconcile([], [error])
+        merged = DatabaseManager._reconcile(prior, [error, dict(error, timestamp=1797573591.031)])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]['status'], 'error')
+
     def test_draft_and_scope_isolation(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)

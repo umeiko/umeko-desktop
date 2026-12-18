@@ -839,11 +839,17 @@ class DatabaseManager(QObject, SourceOperations):
         for row in [*rows, *incoming]:
             if not isinstance(row, dict):
                 continue
-            item = merged.setdefault(row.get('run_id') or object(), {})
-            item.update({k: v for k, v in row.items() if v is not None})
-            stamp = item.get('timestamp')
+            stamp = row.get('timestamp')
             if isinstance(stamp, (float, int)) and stamp < 100_000_000_000:
-                item['timestamp'] = int(stamp * 1000)
+                stamp = int(stamp * 1000)
+            # Engine errors prior to SQL execution have no run_id. Re-reading
+            # the same history page must not add a second copy of that event.
+            identity = row.get('run_id') or (stamp, row.get('scope_id'), row.get('source_id'),
+                                              row.get('question'), row.get('status'), str(row.get('error')))
+            item = merged.setdefault(identity, {})
+            item.update({k: v for k, v in row.items() if v is not None})
+            if stamp is not None:
+                item['timestamp'] = stamp
         # A transport without a structured result can only identify the call.
         # Ignore those empty provisional entries left by earlier desktop builds.
         result = [r for r in merged.values() if not (str(r.get('run_id', '')).startswith('call_')

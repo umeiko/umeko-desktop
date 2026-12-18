@@ -13,6 +13,7 @@ Item {
     property int tab: 0
     signal closed()
     signal openSettingsRequested()
+    signal previewCsv(string path)
     FileDialog {
         id: filePicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
         nameFilters: ["Excel/CSV (*.xlsx *.csv)", I18n.t("所有文件 (*)")]
@@ -74,19 +75,20 @@ Item {
                             ColumnLayout { width: parent.width; spacing: 7
                                 RowLayout { Layout.fillWidth: true
                                     Text { text: modelData.question || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); Layout.fillWidth: true; elide: Text.ElideRight }
-                                    Label { text: modelData.status === "failed" ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                    Label { text: ["failed", "error"].includes(modelData.status) ? I18n.t("失败") : modelData.status === "clarification" ? I18n.t("待澄清") : modelData.status === "cancelled" ? I18n.t("已取消") : I18n.t("成功"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
                                 }
                                 Text { text: modelData.timestamp ? new Date(modelData.timestamp).toLocaleString() : ""; color: Theme.muted; font.pixelSize: Theme.font(10) }
                                 Text { text: (modelData.source_name || modelData.source || "") + " · " + ({global: I18n.t("全局"), project: I18n.t("当前项目"), session: I18n.t("当前会话")}[modelData.scope] || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10) }
+                                Text { visible: !!modelData.error; text: modelData.error || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger; font.pixelSize: Theme.font(11) }
                                 TextArea {
-                                    Layout.fillWidth: true; text: modelData.sql || ""; readOnly: true; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true
+                                    visible: !!modelData.sql; Layout.fillWidth: true; text: modelData.sql || ""; readOnly: true; wrapMode: TextEdit.WrapAnywhere; selectByMouse: true
                                     font.family: Theme.monoFont; font.pixelSize: Theme.font(10); color: Theme.ink; Layout.preferredHeight: contentHeight + 12
                                     background: Rectangle { color: Theme.bg; radius: 5; border.color: Theme.line }
                                 }
                                 RowLayout { Layout.fillWidth: true
                                     Text { text: I18n.t("%1 行").arg(modelData.row_count || 0) + " · " + (modelData.duration_ms || 0) + " ms"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); Layout.fillWidth: true }
-                                    ActionButton { text: I18n.t("复制 SQL"); quiet: true; onClicked: if (backend.copy) backend.copy(modelData.sql || "") }
-                                    ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, false) }
+                                    ActionButton { visible: !!modelData.sql; text: I18n.t("复制 SQL"); quiet: true; onClicked: if (backend.copy) backend.copy(modelData.sql || "") }
+                                    ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("打开 CSV"); quiet: true; onClicked: root.previewCsv(modelData.csv_path || modelData.csv) }
                                     ActionButton { visible: !!modelData.csv_path || !!modelData.csv; text: I18n.t("所在文件夹"); quiet: true; onClicked: backend.openChatboxPath(modelData.csv_path || modelData.csv, true) }
                                 }
                             }
