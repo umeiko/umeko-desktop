@@ -74,6 +74,20 @@ class DatabaseManagerTests(unittest.TestCase):
             path.write_text(json.dumps({'items': [{'question': 'total', 'sql': 'select 1'}]}), encoding='utf8')
             self.assertEqual(manager.traceRows('chat')[0]['sql'], 'select 1')
 
+    def test_cold_trace_read_includes_promoted_engine_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            record = backend._view
+            record.data_qa_id = 'a' * 12
+            manager.daemon.home.joinpath('history').mkdir(parents=True)
+            manager.daemon.home.joinpath('history', 'a' * 12 + '.jsonl').write_text(
+                json.dumps({'run_id': 'engine-run', 'sql': 'select 2', 'row_count': 1}) + '\n', encoding='utf8')
+            rows = manager.traceRows('')
+            self.assertEqual(rows[0]['run_id'], 'engine-run')
+            self.assertEqual(rows[0]['sql'], 'select 2')
+
     def test_default_and_session_toggles_are_independent(self):
         with tempfile.TemporaryDirectory() as td:
             backend = self.make_backend(td)

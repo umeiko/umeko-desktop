@@ -174,13 +174,24 @@ class SharedDataDaemon:
 
     @staticmethod
     def _scopes(scopes):
+        if scopes is None:
+            return []
+        if isinstance(scopes, dict):
+            scopes = [scopes]
+        if not isinstance(scopes, (list, tuple)) or len(scopes) > 8:
+            raise ValueError('Database 服务请求失败')
         result = []
+        seen = set()
         for row in scopes:
-            key, kind = row['id'], row['kind']
-            if (not re.fullmatch('global|[0-9a-f]{12,32}', key)
+            if not isinstance(row, dict):
+                raise ValueError('Database 服务请求失败')
+            key, kind = row.get('id'), row.get('kind')
+            if (not isinstance(key, str) or not re.fullmatch('global|[0-9a-f]{12,32}', key)
                     or kind not in ('global', 'project') or (kind == 'global') != (key == 'global')):
                 raise ValueError('Database 服务请求失败')
-            result.append(dict(id=key, kind=kind))
+            if key not in seen:
+                seen.add(key)
+                result.append(dict(id=key, kind=kind))
         return result
 
     def request(self, method, path, body=None, timeout=5, headers=None):
@@ -597,7 +608,7 @@ class DatabaseManager(QObject, SourceOperations):
 
     @staticmethod
     def _building(rows):
-        return any(r.get('state') in ('received', 'reading', 'learning', 'rebuilding', 'resuming') for r in rows)
+        return any(r.get('pending_rebuild') or r.get('state') in ('received', 'reading', 'learning', 'rebuilding', 'resuming') for r in rows)
 
     def _refresh(self, scope, key):
         pair = (scope, key)
@@ -787,10 +798,50 @@ class DatabaseManager(QObject, SourceOperations):
         rows = self._read(path, [])
         return rows.get('items', []) if isinstance(rows, dict) else rows if isinstance(rows, list) else []
 
+    def _cold_history(self, record):
+        """Read v0.3.0 engine history without waking the daemon.
+
+        The promoted bridge stores one JSON object per line in
+        ``shared/history/<session-id>.jsonl`` and returns newest-first pages
+        from the admin endpoint.  A cold UI follows the same ordering.
+        """
+        key = self._key(record)
+        if not key:
+            return []
+        path = self.daemon.home / 'history' / (key + '.jsonl')
+        try:
+            lines = path.read_bytes().splitlines()
+        except OSError:
+            return []
+        rows = []
+        for line in reversed(lines):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line.decode('utf8'))
+            except (UnicodeError, ValueError, RecursionError):
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
     @Slot(str, result='QVariantList')
     def traceRows(self, session_id):
         record = self._current()
-        return self._traces(self._trace_path(record)) if record else []
+        if not record:
+            return []
+        rows = self._traces(self._trace_path(record))
+        if not self.daemon.live():
+            history = self._cold_history(record)
+            if history:
+                by_id = {row.get('run_id'): row for row in rows if row.get('run_id')}
+                for row in history:
+                    run_id = row.get('run_id')
+                    if run_id and run_id in by_id:
+                        by_id[run_id].update({k: v for k, v in row.items() if v is not None})
+                    else:
+                        rows.append(row)
+        return rows
 
     def _merge(self, record, incoming):
         path = self._trace_path(record)

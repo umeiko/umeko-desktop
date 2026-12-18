@@ -8,31 +8,62 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 export const DATABASE_SERVER_NAME = 'umeko_database';
-export const DATABASE_TOOL_NAMES = ['add_data_file', 'list_data', 'data_status', 'ask'];
+export const DATABASE_TOOL_NAMES = ['add_data_file', 'data_status', 'list_data', 'ask'];
 export const DATABASE_TOOLS = [
   {
     name: 'add_data_file',
-    description: 'Add a spreadsheet or CSV file to the current Database session.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
-  },
-  {
-    name: 'list_data',
-    description: 'List visible Database sources across session, project, and global scopes.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: '学习本地 Excel 或 CSV 文件，传入附件的绝对路径。',
+    inputSchema: { properties: { path: { title: 'Path', type: 'string' } }, required: ['path'], title: 'add_data_fileArguments', type: 'object' },
+    outputSchema: { properties: { result: { title: 'Result', type: 'string' } }, required: ['result'], title: 'add_data_fileOutput', type: 'object' },
   },
   {
     name: 'data_status',
-    description: 'Inspect Database source build status.',
-    inputSchema: { type: 'object', properties: { source: { type: 'string' }, scope: { type: 'string' } }, additionalProperties: false },
+    description: '返回学习进度，默认最近添加的数据。',
+    inputSchema: { properties: { source: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Source' }, scope: { anyOf: [{ enum: ['session', 'project', 'global'], type: 'string' }, { type: 'null' }], default: null, title: 'Scope' } }, title: 'data_statusArguments', type: 'object' },
+    outputSchema: {
+      $defs: {
+        FileInfo: { additionalProperties: false, properties: {
+          file: { title: 'File', type: 'string' },
+          source_id: { anyOf: [{ type: 'string' }, { type: 'null' }], title: 'Source Id' },
+          state: { enum: ['received', 'reading', 'learning', 'resuming', 'rebuilding', 'ready', 'paused', 'failed'], title: 'State', type: 'string' },
+          progress: { anyOf: [{ maximum: 100, minimum: 0, type: 'integer' }, { type: 'null' }], title: 'Progress' },
+          error_code: { anyOf: [{ enum: ['file_error', 'build_error', 'chat_model_required'], type: 'string' }, { type: 'null' }], title: 'Error Code' },
+          scope: { anyOf: [{ enum: ['session', 'project', 'global'], type: 'string' }, { type: 'null' }], default: null, title: 'Scope' },
+          scope_id: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Scope Id' },
+          starters: { items: { type: 'string' }, maxItems: 5, title: 'Starters', type: 'array' },
+        }, required: ['file', 'source_id', 'state', 'progress', 'error_code', 'starters'], title: 'FileInfo', type: 'object' },
+        Versions: { additionalProperties: false, properties: {
+          engine: { anyOf: [{ type: 'string' }, { type: 'null' }], title: 'Engine' },
+          bridge: { const: '0.3.0', title: 'Bridge', type: 'string' },
+          schema: { anyOf: [{ type: 'integer' }, { type: 'null' }], title: 'Schema' },
+          embed_model: { title: 'Embed Model', type: 'string' },
+        }, required: ['engine', 'bridge', 'schema', 'embed_model'], title: 'Versions', type: 'object' },
+      },
+      additionalProperties: false,
+      properties: {
+        file: { anyOf: [{ $ref: '#/$defs/FileInfo' }, { type: 'null' }] },
+        error_code: { anyOf: [{ enum: ['source_not_found', 'ambiguous_source'], type: 'string' }, { type: 'null' }], title: 'Error Code' },
+        candidates: { anyOf: [{ items: { additionalProperties: true, type: 'object' }, type: 'array' }, { type: 'null' }], default: null, title: 'Candidates' },
+        versions: { $ref: '#/$defs/Versions' },
+      },
+      required: ['file', 'error_code', 'versions'], title: 'Status', type: 'object',
+    },
+  },
+  {
+    name: 'list_data',
+    description: '列出可以引用的数据源、文件名和进度。',
+    inputSchema: { properties: {}, title: 'list_dataArguments', type: 'object' },
+    outputSchema: { properties: { result: { anyOf: [{ items: { additionalProperties: true, type: 'object' }, type: 'array' }, { type: 'string' }], title: 'Result' } }, required: ['result'], title: 'list_dataOutput', type: 'object' },
   },
   {
     name: 'ask',
-    description: 'Ask a question about a visible Database source.',
-    inputSchema: {
-      type: 'object', properties: {
-        question: { type: 'string' }, source: { type: 'string' }, run_id: { type: 'string' }, scope: { type: 'string' },
-      }, required: ['question'], additionalProperties: false,
-    },
+    description: '提问，或用 run_id 回答澄清问题。返回所用文件、答案、SQL 和完整 CSV 路径。',
+    inputSchema: { properties: {
+      question: { title: 'Question', type: 'string' },
+      source: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Source' },
+      run_id: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Run Id' },
+      scope: { anyOf: [{ enum: ['session', 'project', 'global'], type: 'string' }, { type: 'null' }], default: null, title: 'Scope' },
+    }, required: ['question'], title: 'askArguments', type: 'object' },
   },
 ];
 

@@ -520,6 +520,32 @@ jobs:
             verify_desktop
           fi
 
+      - name: Verify Database schemas against the published Windows engine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build/database-offline | Out-Null
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          foreach ($asset in $assets | Where-Object capability -eq 'data-qa') {
+            $variant = if ($asset.variants.'windows-x64') { $asset.variants.'windows-x64' } else { $asset.variants.all }
+            $archive = "build/database-offline/$($asset.id).zip"
+            Invoke-WebRequest -Uri $variant.url -OutFile $archive
+            if ($asset.id -eq 'data-qa-engine') {
+              Expand-Archive -LiteralPath $archive -DestinationPath build/database-contract
+              $env:RUBIK_V030_EXE = (Resolve-Path "build/database-contract/$($variant.paths.engine)").Path
+            }
+          }
+          node --test --test-timeout=60000 --test-name-pattern="Database schemas" tests/database.test.mjs
+
+      - name: Upload optional Database offline archives
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Database-offline-windows-x64
+          path: build/database-offline/*.zip
+          retention-days: 7
+          compression-level: 0
+
       - name: Windows IME caret positions
         if: runner.os == 'Windows'
         env:

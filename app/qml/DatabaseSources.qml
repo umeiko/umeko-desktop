@@ -95,12 +95,12 @@ Item {
         }
     }
     function progress(source) {
-        const value = Number(source.progress || 0)
+        const value = Number(source.pending_rebuild?.progress ?? source.progress ?? 0)
         return value > 1 ? value / 100 : Math.max(0, value)
     }
     function statusText(source) {
         const p = Math.round(progress(source) * 100)
-        const state = source.state || ""
+        const state = source.pending_rebuild ? "rebuilding" : source.state || ""
         const labels = {received: I18n.t("等待学习"), reading: I18n.t("读取中 %1%").arg(p), learning: I18n.t("学习中 %1%").arg(p), rebuilding: I18n.t("重建中 %1%").arg(p), paused: I18n.t("已暂停"), ready: I18n.t("已就绪"), failed: I18n.t("失败")}
         return labels[state] || state || I18n.t("等待学习")
     }

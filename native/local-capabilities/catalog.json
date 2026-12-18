@@ -1091,17 +1091,17 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "names": [
         "Database 本地数据引擎",
         "Database local data engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 125897280,
-          "sha256": "10bbc7efe6da497cd0d93def3ffbd1d6de9679eb12134519d17e8cee9fcb28dc",
+          "bytes": 125941931,
+          "sha256": "9c41baf40d29c41a6a47b860513a3a9ad6c8b637aad40d77212ce51bbebf5bb7",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/rubik-0.2.0-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/rubik-0.3.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },

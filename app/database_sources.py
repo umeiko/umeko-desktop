@@ -1,5 +1,7 @@
 """Database Admin operations. Only the daemon worker makes network calls."""
 import base64
+import secrets
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -58,7 +60,8 @@ class SourceOperations:
                 else:
                     path += '/rebuild'
             headers, grant = self._grant_headers(scope, key) if method == 'POST' else ({}, None)
-            workspace = self.scope_id(getattr(self._current(), 'workspace', ''))
+            workdir = Path(getattr(self._current(), 'workspace', '') or self.b.store.default_workspace).resolve()
+            workspace = self.scope_id(workdir)
         except (ValueError, OSError, RuntimeError) as exc:
             self.b.toast.emit(str(exc))
             return
@@ -69,8 +72,20 @@ class SourceOperations:
         def work():
             self.daemon.ensure(engine, weights)
             if scope == 'session':
-                self.daemon.request('POST', '/admin/sessions', dict(session_id=key, read_scopes=[
-                    dict(id='global', kind='global'), dict(id=workspace, kind='project')]))
+                scopes = [dict(id='global', kind='global'), dict(id=workspace, kind='project')]
+                active = self.daemon.active_tokens.get(key)
+                temporary = active is None
+                if active:
+                    generation, token, exports = active[:3]
+                else:
+                    generation, token = 'admin-' + uuid4().hex, secrets.token_urlsafe(32)
+                    exports = workdir / 'exports' / key
+                self.daemon.register(key, (generation, token, exports, scopes))
+                try:
+                    return self.daemon.request(method, path, body, timeout=30, headers=headers)
+                finally:
+                    if temporary:
+                        self.daemon.revoke(key, generation)
             return self.daemon.request(method, path, body, timeout=30, headers=headers)
 
         def done(result, error):
@@ -91,7 +106,7 @@ class SourceOperations:
         self._submit(work, done)
 
     def finish_builds(self, scope, key, rows):
-        active = {row['source_id'] for row in rows if row.get('state') not in ('ready', 'failed', 'paused')}
+        active = {row['source_id'] for row in rows if row.get('pending_rebuild') or row.get('state') not in ('ready', 'failed', 'paused')}
         for grant, (kind, target, source) in tuple(self._build_grants.items()):
             if (kind, target) == (scope, key) and source and source not in active:
                 self._release_build(grant)

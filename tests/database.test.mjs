@@ -7,6 +7,10 @@ import { McpServerConnection, createDefaultTransport } from '../runtime/node_mod
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as Pi from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
 import { sessionSkillOptions } from '../runtime/skills.mjs';
 
@@ -24,6 +28,28 @@ test('Database transport starts without a child process and advertises the four 
   assert.equal(events.find(event => event.id === 1).result.serverInfo.name, DATABASE_SERVER_NAME);
   assert.deepEqual(events.find(event => event.id === 2).result.tools.map(tool => tool.name), DATABASE_TOOLS.map(tool => tool.name));
   await transport.close();
+});
+
+test('Database schemas match the promoted Rubik v0.3.0 stdio handshake', { skip: !process.env.RUBIK_V030_EXE }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rubik-schema-'));
+  const child = spawn(process.env.RUBIK_V030_EXE, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: {
+    ...process.env, RUBIK_SHARED_MODE: '1', RUBIK_LAZY_DAEMON: '1', RUBIK_SESSION_TOKEN: 'schema-fixture-token-123456',
+    RUBIK_HOME: home, RUBIK_HB_HOME: join(home, 'h'), RUBIK_WEIGHTS: join(home, 'weights'),
+  } });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const request = async (message) => {
+    child.stdin.write(JSON.stringify(message) + '\n');
+    return JSON.parse((await lines.next()).value);
+  };
+  try {
+    await request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    const listed = await request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    assert.deepEqual(listed.result.tools, DATABASE_TOOLS);
+  } finally {
+    child.stdin.end();
+    await new Promise(resolve => child.once('exit', resolve));
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('Database pool entries are isolated even with identical workspace configuration', async () => {

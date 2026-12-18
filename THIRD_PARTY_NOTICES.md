@@ -163,14 +163,14 @@ Study Buddy includes visual design references from [Frontend Slides](https://git
 
 The CLI uses the Braille and moon activity frames and frame scheduling from [Kimi Code at 1c684ee](https://github.com/MoonshotAI/kimi-code/tree/1c684ee2b34c316cc6f67080ceca46d804da934c/apps/kimi-code/src/tui), copyright 2026 Moonshot AI (MIT). See `licenses/kimi-code-MIT.txt`.
 
-## Data Q&A optional assets
+## Database optional assets
 
-[RubikSQL v0.2.0](https://github.com/umekolab/umeko-rubiksql/releases/tag/v0.2.0) (MIT), revision 9ce1d4eb4dca55af30cce531d99d6e379e0fdaa6. [Publisher inventory including individual file records](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/inventory.json). Missing fields are unspecified by the publisher.
+[RubikSQL v0.3.0](https://github.com/umekolab/umeko-rubiksql/releases/tag/v0.3.0) (MIT), revision 1de74da91801408f3f0a6fda7f4cb79a366628a8. [Publisher inventory including individual file records](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/inventory.json). Missing fields are unspecified by the publisher.
 
-- [data-qa-engine 0.2.0](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/rubik-0.2.0-windows-x64.zip) SHA-256 10bbc7efe6da497cd0d93def3ffbd1d6de9679eb12134519d17e8cee9fcb28dc
+- [data-qa-engine 0.3.0](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/rubik-0.3.0-windows-x64.zip) SHA-256 9c41baf40d29c41a6a47b860513a3a9ad6c8b637aad40d77212ce51bbebf5bb7
 - [data-qa-bge-base-zh 1.0.0](https://github.com/umekolab/umeko-rubiksql/releases/download/weights-bge-base-zh-v1.5-r1/bge-base-zh-v1.5-r1.zip) SHA-256 620da20987342cc62002a375c391eb378bbd966ad9e08e76fbd6b174cc7ffa33
 
-The engine archive includes CPython and its packaged Python and native dependencies. The embedding archive contains the BAAI bge-base-zh-v1.5 tokenizer and ONNX weights distributed via Xenova. The [release inventory](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/inventory.json) lists component versions, sources, licenses and file-level records.
+The engine archive includes CPython and its packaged Python and native dependencies. The embedding archive contains the BAAI bge-base-zh-v1.5 tokenizer and ONNX weights distributed via Xenova. The [release inventory](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/inventory.json) lists component versions, sources, licenses and file-level records.
 
 Packages in the publisher inventory:
 
