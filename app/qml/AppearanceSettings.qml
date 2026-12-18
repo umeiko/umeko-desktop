@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Window
 
 Column {
     id: root; objectName: "appearanceSettings"; spacing: 18
@@ -21,6 +22,35 @@ Column {
     }
 
     ThemeSettings { width: parent.width }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 12
+            Rectangle {
+                width: Theme.control(36); height: width; radius: 9; color: Theme.accentBg
+                Glyph { name: "user"; color: Theme.accent; anchors.centerIn: parent }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 3
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("桌宠形象与人格"); color: Theme.ink; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("前往「桌宠与陪伴」配置桌面小宠物形象、声线、人格与 Hook 规则")
+                    color: Theme.muted; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(11); wrapMode: Text.Wrap
+                }
+            }
+            ActionButton {
+                objectName: "appearanceOpenPetSettings"
+                text: I18n.t("前往设置")
+                onClicked: if (root.Window.window && root.Window.window.settings) root.Window.window.settings(8)
+            }
+        }
+    }
     Loader {
         id: wallpaperDialog
         active: false

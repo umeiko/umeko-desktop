@@ -113,9 +113,8 @@ def run(output):
             try:
                 assert backend.desktopSettings['subagentConcurrency'] is None and broker.limit is None
                 def open_limit_settings():
-                    expression(window, 'settings(3)')
-                    click('openUmekoDesktopSettingsButton')
-                    return wait(lambda: find('desktopSubagentLimitEnabled'), 'concurrency checkbox in Umeko Desktop')
+                    expression(window, 'settings(11)')
+                    return wait(lambda: find('desktopSubagentLimitEnabled'), 'concurrency checkbox in Local & Environment')
 
                 checkbox = open_limit_settings()
                 assert not checkbox.property('checked') and not find('desktopSubagentConcurrency')

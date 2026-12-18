@@ -288,9 +288,8 @@ try:
     pet.ui('hide',{})
     wait(lambda:window_loader.property('item') is None,'Hidden pet retained its window')
     # Select the real Widget settings page, not a test-only control surface.
-    main.setProperty('settingsTab',3);main.setProperty('page','settings');QTest.qWait(100)
+    main.setProperty('settingsTab',7);main.setProperty('page','settings');QTest.qWait(150)
     page=find('desktopPluginsPage');page.setProperty('selectedId','desktop-pet')
-    agent=page.parentItem().parentItem();agent.setProperty('pluginsOpen',True)
     wait(lambda:find('desktopPetSettings') is not None,'Pet settings did not load')
     wait(lambda:find('desktopPetAppearancePicker').property('count')==len(pet.appearances),'Appearance list did not load')
     assert {'yanami','komari','whale-girl','doubao'} <= {row['id'] for row in pet.appearances}
@@ -299,7 +298,6 @@ try:
     main.grabWindow().save(str(out/'settings.png'))
     reminder_settings_smoke()
     page=find('desktopPluginsPage')
-    page.parentItem().parentItem().setProperty('pluginsOpen',True)
     settings_loader=find('desktopPluginSettingsLoader')
     for identifier in ('git-viewer','file-tree','desktop-pet','git-viewer','desktop-pet'):
         page.setProperty('selectedId',identifier);QTest.qWait(50)

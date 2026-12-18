@@ -37,7 +37,8 @@ Column {
         keyValue.clear(); draftKeyVisible = false
         keyEditor.open()
     }
-    Component.onCompleted: reloadServer()
+    Component.onCompleted: { reloadServer(); if (visible) backend.loginStartup.refresh() }
+    onVisibleChanged: if (visible) backend.loginStartup.refresh()
     Connections { target: backend; function onChanged() { root.reloadServer() } }
 
     SectionCard {
@@ -76,6 +77,22 @@ Column {
                 HelpButton { help: I18n.t("开启后监听所有 IPv4 网卡（0.0.0.0），同一网络的设备可使用本机 IP 和有效 Key 连接。当前服务使用 HTTP，请在可信网络使用；实际连通性受本机防火墙影响。") }
                 Item { Layout.fillWidth: true }
                 Toggle { id: lan; objectName: "proxyLanToggle" }
+            }
+            RowLayout { Layout.fillWidth: true
+                Text { font.family: Theme.fontFamily; text: I18n.t("开机启动 API 代理"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+                HelpButton { help: I18n.t("登录系统后在后台启动 API 代理，无需打开 Umeko 窗口。") }
+                Item { Layout.fillWidth: true }
+                Toggle {
+                    objectName: "proxyLoginStartupToggle"
+                    enabled: backend.loginStartup.state.available
+                    checked: backend.loginStartup.state.proxy
+                    Accessible.name: I18n.t("开机启动 API 代理")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => backend.loginStartup.state.proxy)
+                        backend.loginStartup.setEnabled(backend.loginStartup.state.umeko, value)
+                    }
+                }
             }
             RowLayout { Layout.fillWidth: true
                 Item { Layout.fillWidth: true }

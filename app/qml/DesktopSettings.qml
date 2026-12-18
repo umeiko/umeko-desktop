@@ -7,6 +7,10 @@ import QtQuick.Window
 Column {
     id: root
     objectName: "umekoDesktopSettings"
+    property string section: "all" // "general" | "environment" | "advanced" | "all"
+    readonly property bool showGeneral: section === "all" || section === "general"
+    readonly property bool showEnvironment: section === "all" || section === "environment"
+    readonly property bool showAdvanced: section === "all" || section === "advanced"
     readonly property string quickWakeState: typeof quickWake === "undefined" ? "" : quickWake.state
     spacing: 16
     signal requestHeadersRequested()
@@ -18,358 +22,30 @@ Column {
     Component.onCompleted: {
         startupSettingsReady = true
         if (visible) {
-            backend.loginStartup.refresh()
-            if (remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
+            if (root.showGeneral) backend.loginStartup.refresh()
+            if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
         }
     }
     onVisibleChanged: if (startupSettingsReady && visible) {
-        backend.loginStartup.refresh()
-        if (remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
+        if (root.showGeneral) backend.loginStartup.refresh()
+        if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     }
-    SectionCard {
+    component GroupHeading: Text {
+        property bool first: false
         width: parent.width
-        contentItem: RowLayout {
-            spacing: 12
-            SettingsIcon { name: "settings-local" }
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 5
-                Text {
-                    text: I18n.t("本地能力管理")
-                    color: Theme.ink; font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: I18n.t("安装和校验 Cowork、语音及生图使用的本地引擎与权重。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                }
-            }
-            ActionButton {
-                objectName: "openLocalCapabilities"
-                text: I18n.t("管理")
-                onClicked: root.Window.window.openLocalCapabilities("")
-            }
-        }
+        topPadding: first ? 2 : 12
+        bottomPadding: -4
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.font(12)
+        font.weight: Font.DemiBold
+        wrapMode: Text.Wrap
     }
     Loader {
-        id: coworkWeb
-        active: false
-        sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }
-        onLoaded: item.open()
-    }
-    SectionCard {
-        width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 9
-            RowLayout {
-                Layout.fillWidth: true; spacing: 12
-            SettingsIcon { name: "cowork-mode" }
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 5
-                RowLayout {
-                    spacing: 8
-                    Text { text: "Cowork"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-                    ExperimentalBadge {}
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: backend.language === "en" ? "Show Cowork above Settings in the sidebar and organize tasks by role." : "在侧栏设置上方显示 Cowork，按角色管理不同目录下的任务。"
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                }
-            }
-            Toggle {
-                objectName: "desktopCoworkEnabled"
-                checked: root.coworkEnabled
-                Accessible.name: "Cowork"
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(() => root.coworkEnabled)
-                    backend.saveDesktopSettings(JSON.stringify({coworkEnabled:value}))
-                }
-            }
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        visible: !!root.webNetwork
-        RowLayout {
-            width: parent.width; spacing: 12
-            SettingsIcon { name: "settings-network" }
-            Text {
-                Layout.fillWidth: true; text: I18n.t("联网工具")
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
-            }
-            ActionButton {
-                objectName: "openCoworkWebNetwork"
-                glyph: "settings"; text: I18n.t("网络设置")
-                onClicked: {
-                    if (coworkWeb.item) coworkWeb.item.open()
-                    else coworkWeb.active = true
-                }
-            }
-        }
-    }
-    SectionCard {
-        id: subagentLimit
-        width: parent.width
-        readonly property var savedLimit: backend.desktopSettings.subagentConcurrency
-
-        function resetDraft() {
-            const limit = Number(savedLimit)
-            limitEnabled.checked = limit >= 1
-            limitInput.text = limitEnabled.checked ? String(limit) : "1"
-        }
-        function confirm() {
-            if (limitEnabled.checked && confirmLimit.enabled)
-                backend.saveDesktopSettings(JSON.stringify({subagentConcurrency: Number(limitInput.text)}))
-        }
-
-        Component.onCompleted: resetDraft()
-        onSavedLimitChanged: resetDraft()
-        onVisibleChanged: if (visible) resetDraft()
-
-        ColumnLayout {
-            width: parent.width; spacing: 8
-            CheckBox {
-                id: limitEnabled
-                objectName: "desktopSubagentLimitEnabled"
-                text: I18n.t("限制子智能体并发")
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
-                onToggled: {
-                    if (checked) return
-                    if (subagentLimit.savedLimit >= 1 && !backend.saveDesktopSettings(JSON.stringify({subagentConcurrency: null})))
-                        checked = true
-                }
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: I18n.t("默认不限并发。设限后，超出的任务会排队，等有空位再运行。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-            }
-            RowLayout {
-                visible: limitEnabled.checked
-                Layout.fillWidth: true; spacing: 8
-                InputField {
-                    id: limitInput
-                    objectName: "desktopSubagentConcurrency"
-                    Layout.fillWidth: true; Layout.maximumWidth: Theme.control(180)
-                    placeholderText: I18n.t("至少 1 个")
-                    Accessible.name: I18n.t("子智能体并发上限")
-                    maximumLength: 16
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]*/ }
-                    onAccepted: subagentLimit.confirm()
-                }
-                ActionButton {
-                    id: confirmLimit
-                    objectName: "desktopSubagentConcurrencyConfirm"
-                    text: I18n.t("确认"); primary: true
-                    enabled: limitInput.acceptableInput && Number.isSafeInteger(Number(limitInput.text))
-                    onClicked: subagentLimit.confirm()
-                }
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        RowLayout {
-            width: parent.width
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("后台任务日志保留时间")
-                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14)
-                    font.weight: Font.DemiBold; wrapMode: Text.Wrap
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("从任务结束时开始计时。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                    wrapMode: Text.Wrap
-                }
-            }
-            Picker {
-                id: retentionChoice
-                objectName: "desktopBackgroundJobLogRetention"
-                Layout.preferredWidth: Theme.control(120)
-                model: [I18n.t("24 小时"), I18n.t("1 小时")]
-                Accessible.name: I18n.t("后台任务日志保留时间")
-                function syncSelection() {
-                    currentIndex = backend.desktopSettings.backgroundJobLogRetentionHours === 1 ? 1 : 0
-                }
-                onModelChanged: Qt.callLater(syncSelection)
-                Component.onCompleted: syncSelection()
-                Connections { target: backend; function onDesktopSettingsChanged() { retentionChoice.syncSelection() } }
-                onActivated: index => {
-                    backend.saveDesktopSettings(JSON.stringify({backgroundJobLogRetentionHours: index === 1 ? 1 : 24}))
-                    syncSelection()
-                }
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        RowLayout {
-            width: parent.width
-            spacing: 12
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t("远程工作区设置")
-                color: Theme.ink
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(14)
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-            Toggle {
-                objectName: "desktopRemoteWorkspaceEnabled"
-                checked: root.remoteWorkspaceEnabled
-                Accessible.name: I18n.t("远程工作区设置")
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(() => root.remoteWorkspaceEnabled)
-                    backend.saveDesktopSettings(JSON.stringify({remoteWorkspaceEnabled: value}))
-                }
-            }
-        }
-    }
-    Loader {
-        width: parent.width
-        active: root.remoteWorkspaceEnabled
-        visible: active
-        sourceComponent: remoteEnvironmentSettings
-    }
-    Button {
-        id: customRequestsEntry
-        objectName: "openRequestHeaders"
-        width: parent.width
-        implicitHeight: Math.max(Theme.control(64), customRequestsRow.implicitHeight + 32)
-        padding: 20; hoverEnabled: true
-        Accessible.name: I18n.t("自定义请求")
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-        background: Rectangle { radius: 12; color: customRequestsEntry.hovered ? Theme.hover : Theme.surface; border.color: customRequestsEntry.activeFocus ? Theme.accent : Theme.line }
-        contentItem: RowLayout {
-            id: customRequestsRow; spacing: 12
-            Glyph { name: "sliders"; color: Theme.muted; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20) }
-            Text { Layout.fillWidth: true; text: I18n.t("自定义请求"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); elide: Text.ElideRight }
-            Glyph { name: "chevron-right"; color: Theme.muted; Layout.preferredWidth: Theme.icon(16); Layout.preferredHeight: Theme.icon(16) }
-        }
-        onClicked: root.requestHeadersRequested()
-    }
-    SectionCard {
-        width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 20
-            Text { text: I18n.t("开机启动"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                Text { text: I18n.t("开机启动 Umeko"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                HelpButton { help: I18n.t("登录系统后在托盘中启动 Umeko。"); Layout.alignment: Qt.AlignVCenter }
-                Toggle {
-                    objectName: "desktopLoginUmeko"
-                    enabled: backend.loginStartup.state.available
-                    checked: backend.loginStartup.state.umeko
-                    Accessible.name: I18n.t("开机启动 Umeko")
-                    onClicked: { const value = checked; checked = Qt.binding(function() { return backend.loginStartup.state.umeko }); backend.loginStartup.setEnabled(value, backend.loginStartup.state.proxy) }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                Text { text: I18n.t("开机启动 API 代理"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                HelpButton { help: I18n.t("登录系统后在后台启动 API 代理，无需打开 Umeko 窗口。"); Layout.alignment: Qt.AlignVCenter }
-                Toggle {
-                    objectName: "desktopLoginProxy"
-                    enabled: backend.loginStartup.state.available
-                    checked: backend.loginStartup.state.proxy
-                    Accessible.name: I18n.t("开机启动 API 代理")
-                    onClicked: { const value = checked; checked = Qt.binding(function() { return backend.loginStartup.state.proxy }); backend.loginStartup.setEnabled(backend.loginStartup.state.umeko, value) }
-                }
-            }
-            Text {
-                objectName: "desktopLoginStartupReason"
-                Layout.fillWidth: true
-                visible: !backend.loginStartup.state.available && text.length > 0
-                text: I18n.t(backend.loginStartup.state.reason)
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 8
-            RowLayout {
-                Layout.fillWidth: true; spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 5
-                    Text {
-                        Layout.fillWidth: true; text: I18n.t("快捷唤醒")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: I18n.t(Qt.platform.os === "osx" ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-                    }
-                }
-                Toggle {
-                    id: quickWakeToggle
-                    objectName: "desktopQuickWake"
-                    checked: backend.desktopSettings.quickWakeEnabled !== false
-                    Accessible.name: I18n.t("快捷唤醒")
-                    onClicked: {
-                        const value = checked
-                        checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
-                        backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: quickWakeToggle.checked && text.length > 0
-                text: I18n.t(root.quickWakeState === "wayland" ? "Wayland 会话暂不支持双击 Alt。"
-                    : root.quickWakeState === "unavailable" ? "当前桌面环境无法启用快捷唤醒。" : "")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
-            }
-            ActionButton {
-                visible: quickWakeToggle.checked && root.quickWakeState === "permission"
-                text: I18n.t("允许输入监控")
-                onClicked: quickWake.requestPermission()
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        RowLayout {
-            width: parent.width; spacing: 8
-            Text { text: I18n.t("聊天区域左右展开提示"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
-            HelpButton { help: I18n.t("鼠标移到聊天区域两侧时显示展开或收起提示。关闭后保留当前布局。"); Layout.alignment: Qt.AlignVCenter }
-            Toggle {
-                objectName: "desktopChatWidthHints"
-                checked: backend.desktopSettings.chatWidthHints
-                Accessible.name: I18n.t("聊天区域左右展开提示")
-                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.chatWidthHints }); backend.saveDesktopSettings(JSON.stringify({chatWidthHints:value})) }
-            }
-        }
-    }
-    SectionCard {
-        width: parent.width
-        RowLayout {
-            width: parent.width; spacing: 8
-            Text { text: I18n.t("推荐后续提问"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
-            HelpButton { help: I18n.t("输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。"); Layout.alignment: Qt.AlignVCenter }
-            Toggle {
-                objectName: "desktopComposerSuggestions"
-                checked: backend.desktopSettings.composerSuggestions !== false
-                Accessible.name: I18n.t("推荐后续提问")
-                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.composerSuggestions !== false }); backend.saveDesktopSettings(JSON.stringify({composerSuggestions:value})) }
-            }
-        }
-    }
+        width: parent.width; active: root.showGeneral; visible: active
+        sourceComponent: Column {
+            width: parent ? parent.width : 0; spacing: 16
+    GroupHeading { text: I18n.t("常用与聊天交互"); first: true }
     SectionCard {
         objectName: "runningInputSettings"
         width: parent.width
@@ -406,6 +82,42 @@ Column {
                     : I18n.t("消息排队，等整个任务完成后再发送。"))
                     + " " + I18n.t("Ctrl+S 始终立即发送。切换立即保存并生效。")
                 color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("推荐后续提问"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。"); Layout.alignment: Qt.AlignVCenter }
+            Toggle {
+                objectName: "desktopComposerSuggestions"
+                checked: backend.desktopSettings.composerSuggestions !== false
+                Accessible.name: I18n.t("推荐后续提问")
+                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.composerSuggestions !== false }); backend.saveDesktopSettings(JSON.stringify({composerSuggestions:value})) }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
+            Text { text: I18n.t("显示语音输入按钮"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            ActionButton {
+                text: I18n.t("配置语音转写")
+                quiet: true
+                onClicked: if (root.Window.window && root.Window.window.openVoiceInputSettings) root.Window.window.openVoiceInputSettings()
+            }
+            Toggle {
+                objectName: "desktopShowVoiceInputButton"
+                checked: backend.desktopSettings.showVoiceInputButton !== false
+                Accessible.name: I18n.t("显示语音输入按钮")
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(function() { return backend.desktopSettings.showVoiceInputButton !== false })
+                    backend.saveDesktopSettings(JSON.stringify({showVoiceInputButton:value}))
+                }
             }
         }
     }
@@ -520,19 +232,117 @@ Column {
         width: parent.width
         RowLayout {
             width: parent.width; spacing: 8
-            Text { text: I18n.t("显示语音输入按钮"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { text: I18n.t("聊天区域左右展开提示"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            HelpButton { help: I18n.t("鼠标移到聊天区域两侧时显示展开或收起提示。关闭后保留当前布局。"); Layout.alignment: Qt.AlignVCenter }
             Toggle {
-                objectName: "desktopShowVoiceInputButton"
-                checked: backend.desktopSettings.showVoiceInputButton !== false
-                Accessible.name: I18n.t("显示语音输入按钮")
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(function() { return backend.desktopSettings.showVoiceInputButton !== false })
-                    backend.saveDesktopSettings(JSON.stringify({showVoiceInputButton:value}))
-                }
+                objectName: "desktopChatWidthHints"
+                checked: backend.desktopSettings.chatWidthHints
+                Accessible.name: I18n.t("聊天区域左右展开提示")
+                onClicked: { const value = checked; checked = Qt.binding(function() { return backend.desktopSettings.chatWidthHints }); backend.saveDesktopSettings(JSON.stringify({chatWidthHints:value})) }
             }
         }
     }
+    GroupHeading { text: I18n.t("启动与系统") }
+    SectionCard {
+        width: parent.width
+        ColumnLayout {
+            width: parent.width; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    Text {
+                        Layout.fillWidth: true; text: I18n.t("快捷唤醒")
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: I18n.t(Qt.platform.os === "osx" ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+                    }
+                }
+                Toggle {
+                    id: quickWakeToggle
+                    objectName: "desktopQuickWake"
+                    checked: backend.desktopSettings.quickWakeEnabled !== false
+                    Accessible.name: I18n.t("快捷唤醒")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
+                        backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: quickWakeToggle.checked && text.length > 0
+                text: I18n.t(root.quickWakeState === "wayland" ? "Wayland 会话暂不支持双击 Alt。"
+                    : root.quickWakeState === "unavailable" ? "当前桌面环境无法启用快捷唤醒。" : "")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+            }
+            ActionButton {
+                visible: quickWakeToggle.checked && root.quickWakeState === "permission"
+                text: I18n.t("允许输入监控")
+                onClicked: quickWake.requestPermission()
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        ColumnLayout {
+            width: parent.width; spacing: 20
+            Text { text: I18n.t("开机启动"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text { text: I18n.t("开机启动 Umeko"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                HelpButton { help: I18n.t("登录系统后在托盘中启动 Umeko。"); Layout.alignment: Qt.AlignVCenter }
+                Toggle {
+                    objectName: "desktopLoginUmeko"
+                    enabled: backend.loginStartup.state.available
+                    checked: backend.loginStartup.state.umeko
+                    Accessible.name: I18n.t("开机启动 Umeko")
+                    onClicked: { const value = checked; checked = Qt.binding(function() { return backend.loginStartup.state.umeko }); backend.loginStartup.setEnabled(value, backend.loginStartup.state.proxy) }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text { text: I18n.t("开机启动 API 代理"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                HelpButton { help: I18n.t("登录系统后在后台启动 API 代理，无需打开 Umeko 窗口。"); Layout.alignment: Qt.AlignVCenter }
+                Toggle {
+                    objectName: "desktopLoginProxy"
+                    enabled: backend.loginStartup.state.available
+                    checked: backend.loginStartup.state.proxy
+                    Accessible.name: I18n.t("开机启动 API 代理")
+                    onClicked: { const value = checked; checked = Qt.binding(function() { return backend.loginStartup.state.proxy }); backend.loginStartup.setEnabled(backend.loginStartup.state.umeko, value) }
+                }
+            }
+            Text {
+                objectName: "desktopLoginStartupReason"
+                Layout.fillWidth: true
+                visible: !backend.loginStartup.state.available && text.length > 0
+                text: I18n.t(backend.loginStartup.state.reason)
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 3
+                Text { text: I18n.t("界面语言"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: backend.language === "zh" ? "简体中文" : "English"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12) }
+            }
+            ActionButton {
+                objectName: "desktopOpenLanguageSettings"
+                text: I18n.t("前往外观设置")
+                quiet: true
+                onClicked: if (root.Window.window && root.Window.window.settings) root.Window.window.settings(5)
+            }
+        }
+    }
+    GroupHeading { text: I18n.t("预览与浏览器") }
     SectionCard {
         width: parent.width
         ColumnLayout {
@@ -578,18 +388,193 @@ Column {
             }
         }
     }
+    GroupHeading { text: I18n.t("数据与存储") }
     Loader {
-        active: backend.dataLocation !== undefined
+        objectName: "dataDirectorySettings"
+        active: root.showGeneral && backend.dataLocation !== undefined
         visible: active
         width: parent.width
         sourceComponent: DataDirectorySettings {}
     }
-    Loader {
-        active: Qt.platform.os === "windows"
-        visible: active
-        width: parent.width
-        sourceComponent: WindowsShellSettings {}
+        }
     }
+    Loader {
+        width: parent.width; active: root.showEnvironment; visible: active
+        sourceComponent: Column {
+            width: parent ? parent.width : 0; spacing: 16
+    GroupHeading { text: I18n.t("本地能力与环境"); first: root.section === "environment" }
+    SectionCard {
+        width: parent.width
+        contentItem: RowLayout {
+            spacing: 12
+            SettingsIcon { name: "settings-local" }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                Text {
+                    text: I18n.t("本地能力管理")
+                    color: Theme.ink; font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: I18n.t("安装和校验 Cowork、语音及生图使用的本地引擎与权重。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+            }
+            ActionButton {
+                objectName: "openLocalCapabilities"
+                text: I18n.t("管理")
+                onClicked: root.Window.window.openLocalCapabilities("")
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        ColumnLayout {
+            width: parent.width; spacing: 9
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+            SettingsIcon { name: "cowork-mode" }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                RowLayout {
+                    spacing: 8
+                    Text { text: "Cowork"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                    ExperimentalBadge {}
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: backend.language === "en" ? "Show Cowork above Settings in the sidebar and organize tasks by role." : "在侧栏设置上方显示 Cowork，按角色管理不同目录下的任务。"
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                }
+            }
+            Toggle {
+                objectName: "desktopCoworkEnabled"
+                checked: root.coworkEnabled
+                Accessible.name: "Cowork"
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(() => root.coworkEnabled)
+                    backend.saveDesktopSettings(JSON.stringify({coworkEnabled:value}))
+                }
+            }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        visible: !!root.webNetwork
+        RowLayout {
+            width: parent.width; spacing: 12
+            SettingsIcon { name: "settings-network" }
+            Text {
+                Layout.fillWidth: true; text: I18n.t("联网工具")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+            }
+            ActionButton {
+                objectName: "openCoworkWebNetwork"
+                glyph: "settings"; text: I18n.t("网络设置")
+                onClicked: {
+                    if (coworkWeb.item) coworkWeb.item.open()
+                    else coworkWeb.active = true
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width
+            spacing: 12
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("远程工作区设置")
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(14)
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Toggle {
+                objectName: "desktopRemoteWorkspaceEnabled"
+                checked: root.remoteWorkspaceEnabled
+                Accessible.name: I18n.t("远程工作区设置")
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(() => root.remoteWorkspaceEnabled)
+                    backend.saveDesktopSettings(JSON.stringify({remoteWorkspaceEnabled: value}))
+                }
+            }
+        }
+    }
+    Loader {
+        width: parent.width
+        active: root.remoteWorkspaceEnabled
+        visible: active
+        sourceComponent: remoteEnvironmentSettings
+    }
+    SectionCard {
+        id: subagentLimit
+        width: parent.width
+        readonly property var savedLimit: backend.desktopSettings.subagentConcurrency
+
+        function resetDraft() {
+            const limit = Number(savedLimit)
+            limitEnabled.checked = limit >= 1
+            limitInput.text = limitEnabled.checked ? String(limit) : "1"
+        }
+        function confirm() {
+            if (limitEnabled.checked && confirmLimit.enabled)
+                backend.saveDesktopSettings(JSON.stringify({subagentConcurrency: Number(limitInput.text)}))
+        }
+
+        Component.onCompleted: resetDraft()
+        onSavedLimitChanged: resetDraft()
+        onVisibleChanged: if (visible) resetDraft()
+
+        ColumnLayout {
+            width: parent.width; spacing: 8
+            CheckBox {
+                id: limitEnabled
+                objectName: "desktopSubagentLimitEnabled"
+                text: I18n.t("限制子智能体并发")
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                onToggled: {
+                    if (checked) return
+                    if (subagentLimit.savedLimit >= 1 && !backend.saveDesktopSettings(JSON.stringify({subagentConcurrency: null})))
+                        checked = true
+                }
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: I18n.t("默认不限并发。设限后，超出的任务会排队，等有空位再运行。")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            }
+            RowLayout {
+                visible: limitEnabled.checked
+                Layout.fillWidth: true; spacing: 8
+                InputField {
+                    id: limitInput
+                    objectName: "desktopSubagentConcurrency"
+                    Layout.fillWidth: true; Layout.maximumWidth: Theme.control(180)
+                    placeholderText: I18n.t("至少 1 个")
+                    Accessible.name: I18n.t("子智能体并发上限")
+                    maximumLength: 16
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]*/ }
+                    onAccepted: subagentLimit.confirm()
+                }
+                ActionButton {
+                    id: confirmLimit
+                    objectName: "desktopSubagentConcurrencyConfirm"
+                    text: I18n.t("确认"); primary: true
+                    enabled: limitInput.acceptableInput && Number.isSafeInteger(Number(limitInput.text))
+                    onClicked: subagentLimit.confirm()
+                }
+            }
+        }
+    }
+    GroupHeading { text: I18n.t("命令行与外部集成") }
     SectionCard {
         width: parent.width
         RowLayout {
@@ -615,6 +600,85 @@ Column {
                 onClicked: backend.configureCliPath()
             }
         }
+    }
+        }
+    }
+    Loader {
+        width: parent.width; active: root.showAdvanced; visible: active
+        sourceComponent: Column {
+            width: parent ? parent.width : 0; spacing: 16
+    GroupHeading { text: I18n.t("系统与请求高级设置"); first: root.section === "advanced" }
+    Loader {
+        objectName: "windowsShellSettings"
+        active: root.showAdvanced && Qt.platform.os === "windows"
+        visible: active
+        width: parent.width
+        sourceComponent: WindowsShellSettings {}
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("后台任务日志保留时间")
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14)
+                    font.weight: Font.DemiBold; wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("从任务结束时开始计时。")
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    wrapMode: Text.Wrap
+                }
+            }
+            Picker {
+                id: retentionChoice
+                objectName: "desktopBackgroundJobLogRetention"
+                Layout.preferredWidth: Theme.control(120)
+                model: [I18n.t("24 小时"), I18n.t("1 小时")]
+                Accessible.name: I18n.t("后台任务日志保留时间")
+                function syncSelection() {
+                    currentIndex = backend.desktopSettings.backgroundJobLogRetentionHours === 1 ? 1 : 0
+                }
+                onModelChanged: Qt.callLater(syncSelection)
+                Component.onCompleted: syncSelection()
+                Connections { target: backend; function onDesktopSettingsChanged() { retentionChoice.syncSelection() } }
+                onActivated: index => {
+                    backend.saveDesktopSettings(JSON.stringify({backgroundJobLogRetentionHours: index === 1 ? 1 : 24}))
+                    syncSelection()
+                }
+            }
+        }
+    }
+    Button {
+        id: customRequestsEntry
+        objectName: "openRequestHeaders"
+        width: parent.width
+        implicitHeight: Math.max(Theme.control(64), customRequestsRow.implicitHeight + 32)
+        padding: 20; hoverEnabled: true
+        Accessible.name: I18n.t("自定义请求")
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle { radius: 12; color: customRequestsEntry.hovered ? Theme.hover : Theme.surface; border.color: customRequestsEntry.activeFocus ? Theme.accent : Theme.line }
+        contentItem: RowLayout {
+            id: customRequestsRow; spacing: 12
+            Glyph { name: "sliders"; color: Theme.muted; Layout.preferredWidth: Theme.icon(20); Layout.preferredHeight: Theme.icon(20) }
+            Text { Layout.fillWidth: true; text: I18n.t("自定义请求"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); elide: Text.ElideRight }
+            Glyph { name: "chevron-right"; color: Theme.muted; Layout.preferredWidth: Theme.icon(16); Layout.preferredHeight: Theme.icon(16) }
+        }
+        onClicked: root.requestHeadersRequested()
+    }
+        }
+    }
+    Loader {
+        id: coworkWeb
+        active: false
+        sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }
+        onLoaded: item.open()
     }
     Component {
         id: remoteEnvironmentSettings

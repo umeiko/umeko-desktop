@@ -78,23 +78,32 @@ def submit(media):
 try:
     assert webview.configuration().get('disabled') and not webview._libraries
     assert not backend.webviewAvailable
-    window.setProperty('settingsTab',3);window.setProperty('page','settings');QTest.qWait(100)
-    assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
+    window.setProperty('settingsTab',11);window.setProperty('page','settings');QTest.qWait(150)
+    assert find('openLocalCapabilities').isVisible()
     with patch.object(cli_path, 'configure_path') as configure:
-        click('openUmekoDesktopSettingsButton')
-        assert not find('openPiSettingsButton').isVisible()
         button = find('configureUmekoCliPath')
         assert button.isEnabled()
-        settings = find('umekoDesktopSettings')
-        card = button
-        while card.parentItem() != settings:
-            card = card.parentItem()
-        visible_sections = [item for item in settings.childItems() if item.isVisible() and item.height() > 0]
-        assert visible_sections[-1] == card
         click('configureUmekoCliPath')
         configure.assert_called_once_with(launcher)
         assert window.property('notification') == '已配置 CLI 到 PATH，请关闭并重新打开终端。'
     window.grabWindow().save(str(output/'cli-path.png'))
+    assert find('desktopCoworkEnabled').property('checked')
+    assert find('openCoworkButton').isVisible()
+    assert find('teamCollaborationSettings') is None
+    assert not find('desktopRemoteWorkspaceEnabled').property('checked')
+    assert find('teamRole_planningModelPicker') is None
+    assert find('remoteEnvironmentHostInput') is None
+    click('desktopCoworkEnabled')
+    assert not find('openCoworkButton').isVisible()
+    assert Store(store.directory).data['desktop']['coworkEnabled'] is False
+    click('desktopCoworkEnabled')
+    assert find('coworkSidebarExperimentalBadge').isVisible()
+    click('desktopRemoteWorkspaceEnabled')
+    assert find('remoteEnvironmentHostInput').isVisible()
+    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']
+    click('desktopRemoteWorkspaceEnabled')
+    assert find('remoteEnvironmentHostInput') is None
+    window.setProperty('settingsTab',4);QTest.qWait(150)
     assert (find('desktopGitBashSettings') is not None) == (sys.platform == 'win32')
     if sys.platform == 'win32':
         assert find('desktopGitBashSettings').isVisible()
@@ -115,13 +124,6 @@ try:
         desktop = Store(store.directory).data['desktop']
         assert desktop['preferGitBash'] and desktop['gitBashPath'] == git_path
         assert backend.saveDesktopSettings(json.dumps({'preferGitBash': False, 'gitBashPath': ''}))
-    assert not find('desktopAutoOpenSubmissions').property('checked')
-    assert find('desktopCoworkEnabled').property('checked')
-    assert find('openCoworkButton').isVisible()
-    assert find('teamCollaborationSettings') is None
-    assert not find('desktopRemoteWorkspaceEnabled').property('checked')
-    assert find('teamRole_planningModelPicker') is None
-    assert find('remoteEnvironmentHostInput') is None
     retention = find('desktopBackgroundJobLogRetention')
     assert retention.property('displayText') == '24 小时'
     click('desktopBackgroundJobLogRetention')
@@ -133,16 +135,8 @@ try:
     QTest.keyClick(window, Qt.Key_Home); QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
     assert retention.property('displayText') == '24 小时'
     assert Store(store.directory).data['desktop']['backgroundJobLogRetentionHours'] == 24
-    click('desktopCoworkEnabled')
-    assert not find('openCoworkButton').isVisible()
-    assert Store(store.directory).data['desktop']['coworkEnabled'] is False
-    click('desktopCoworkEnabled')
-    assert find('coworkSidebarExperimentalBadge').isVisible()
-    click('desktopRemoteWorkspaceEnabled')
-    assert find('remoteEnvironmentHostInput').isVisible()
-    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']
-    click('desktopRemoteWorkspaceEnabled')
-    assert find('remoteEnvironmentHostInput') is None
+    window.setProperty('settingsTab',10);QTest.qWait(150)
+    assert not find('desktopAutoOpenSubmissions').property('checked')
     assert find('desktopChatWidthHints').property('checked')
     assert find('desktopQuickWake').property('checked')
     click('desktopQuickWake')
@@ -187,8 +181,6 @@ try:
     assert not voice_button.property('checked') and not Store(store.directory).data['desktop']['showVoiceInputButton']
     click('desktopShowVoiceInputButton')
     assert voice_button.property('checked') and backend.desktopSettings['showVoiceInputButton']
-    click('backFromUmekoDesktopButton')
-    assert find('openPiSettingsButton').isVisible() and find('openDesktopPluginsButton').isVisible()
     window.setProperty('settingsTab', 0); QTest.qWait(100)
     multimodal = find('multimodalSettingsEntry')
     group = find('modelGroupSettingsEntry')

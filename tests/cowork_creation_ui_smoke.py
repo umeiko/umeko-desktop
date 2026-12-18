@@ -141,8 +141,7 @@ def test():
             assert backend.desktopSettings['coworkEnabled']
             assert find('openCoworkButton').isVisible()
             click('settingsButton')
-            click('settingsTab_3')
-            click('openUmekoDesktopSettingsButton')
+            click('settingsTab_11')
             click('openCoworkWebNetwork')
             assert find('coworkWebProxyMode').property('currentIndex') == 0
             click('coworkWebProxyDns')
