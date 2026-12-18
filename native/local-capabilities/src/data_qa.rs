@@ -54,7 +54,7 @@ pub fn expanded(path: &Path) -> Result<u64> {
     Ok(size)
 }
 
-const INVALID: &str = "这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。";
+const INVALID: &str = "这个表格文件已损坏或无法读取，请检查文件后重试。";
 
 fn table(path: &Path) -> Result<()> {
     inspect_table(path).map_err(|err| {
@@ -88,7 +88,7 @@ fn inspect_table(path: &Path) -> Result<()> {
         read += n;
     }
     if read == 0 {
-        bail!("这个文件里没有数据，请换一个有内容的文件。")
+        bail!("这个文件是空的，没有可学习的表格数据。")
     }
     if ext == "csv" {
         use std::io::Seek;
@@ -97,7 +97,7 @@ fn inspect_table(path: &Path) -> Result<()> {
         loop {
             let n = file.read(&mut buf)?;
             if n == 0 {
-                bail!("这个文件里没有数据，请换一个有内容的文件。")
+                bail!("这个文件是空的，没有可学习的表格数据。")
             }
             if buf[..n]
                 .strip_prefix(b"\xef\xbb\xbf")
@@ -110,17 +110,17 @@ fn inspect_table(path: &Path) -> Result<()> {
         }
     }
     if head == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
-        bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
+        bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
     }
     use std::io::Seek;
     file.rewind()?;
     let mut book = zip::ZipArchive::new(file).map_err(|_| {
-        anyhow!("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
+        anyhow!("这个表格文件已损坏或无法读取，请检查文件后重试。")
     })?;
     for i in 0..book.len() {
         let entry = book.by_index_raw(i)?;
         if entry.encrypted() {
-            bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
+            bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
         }
     }
     if book.file_names().any(|name| {
@@ -129,13 +129,13 @@ fn inspect_table(path: &Path) -> Result<()> {
             || name.eq_ignore_ascii_case("xl/EncryptedPackage")
             || name.eq_ignore_ascii_case("xl/EncryptionInfo")
     }) {
-        bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
+        bail!("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。")
     }
     if !book
         .file_names()
         .any(|name| name.eq_ignore_ascii_case("xl/workbook.xml"))
     {
-        bail!("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
+        bail!("这个表格文件已损坏或无法读取，请检查文件后重试。")
     }
     for i in 0..book.len() {
         let name = book.by_index_raw(i)?.name().to_ascii_lowercase();
@@ -170,7 +170,7 @@ fn inspect_table(path: &Path) -> Result<()> {
                 .collect();
         }
     }
-    bail!("这个文件里没有数据，请换一个有内容的文件。")
+    bail!("这个文件是空的，没有可学习的表格数据。")
 }
 
 pub fn preflight(req: &Request) -> Result<Value> {
@@ -248,12 +248,12 @@ mod tests {
             (
                 "a.csv",
                 b"  \n",
-                "这个文件里没有数据，请换一个有内容的文件。",
+                "这个文件是空的，没有可学习的表格数据。",
             ),
             (
                 "a.xlsx",
                 b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
-                "这个文件设了密码。请在 Excel 里取消密码后重新拖入。",
+                "这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。",
             ),
         ] {
             let path = dir.path().join(name);
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(&bytes[..8], &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
         fs::write(&path, bytes)?;
         let error = table(&path).unwrap_err().to_string();
-        assert!(error.ends_with("这个文件设了密码。请在 Excel 里取消密码后重新拖入。"));
+        assert!(error.ends_with("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。"));
         Ok(())
     }
 
@@ -289,7 +289,7 @@ mod tests {
         zip.write_all(b"encrypted")?;
         zip.finish()?;
         let error = table(&path).unwrap_err().to_string();
-        assert!(error.ends_with("这个文件设了密码。请在 Excel 里取消密码后重新拖入。"));
+        assert!(error.ends_with("这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。"));
         Ok(())
     }
 

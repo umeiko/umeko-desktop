@@ -1747,7 +1747,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 added_paths = {item.get('path') for item in table_files}
                 self._view.attachments = [item for item in self._view.attachments
                                           if item.get('path') not in added_paths]
-                accepted = False
+                # Consume a rejected file paste so Qt does not insert its URI as text.
+                accepted = True
                 self.toast.emit(str(error))
         self.attachmentsChanged.emit()
         return accepted
