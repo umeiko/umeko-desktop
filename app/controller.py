@@ -33,6 +33,7 @@ from .controller_runtime import PiControllerMixin
 from .remote_environments import RemoteEnvironments
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
+from . import remote_projects
 from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
@@ -334,6 +335,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     sidebarChanged = Signal()
     layoutChanged = Signal()
     toast = Signal(str)
+    # Takes back a toast that no longer applies; Main.qml clears it only while it still shows that text.
+    toastWithdrawn = Signal(str)
     requestDetailsRequested = Signal(str)
     webRequested = Signal(str, str)
     documentRequested = Signal(str, str, str)
@@ -1502,11 +1505,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
         if not project:
             return
-        if project.get("environment") and project.get("remotePath"):
-            host = project.get("remoteHost") or project["environment"]
-            self.copy(f"{host}:{project['remotePath']}")
+        if remote_projects.is_remote_project(project):
+            remote_projects.reveal_in_file_tree(self, project)
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(project["path"]))
+
+    @Slot(str)
+    def copyRemoteProjectPath(self, project_id):
+        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
+        if remote_projects.is_remote_project(project):
+            self.copy(remote_projects.remote_label(project))
 
     @Slot(str, str)
     def renameProject(self, project_id, title):
@@ -1667,9 +1675,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (OSError, ValueError, RuntimeError):
             return False
         if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+            if is_remote:
+                remote_projects.check_folder(self, project)
             return True
         project = self._ensure_project(str(resolved), reopen=True)
         self._use_project(project, fresh=fresh)
+        if is_remote:
+            remote_projects.check_folder(self, project)
         return True
 
     @Slot(str, bool, result=bool)
@@ -2531,7 +2543,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(result=str)
     def defaultWorkspace(self):
         active = next((p for p in self.store.data['projects']
-                       if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not p.get('remote')), None)
+                       if p['id'] == self.store.data.get('activeProject') and not p.get('archived') and not remote_projects.is_remote_project(p)), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
         path = conversation_workspace(self.store.default_workspace)
@@ -2541,7 +2553,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def projectPickerDefaultPath(self):
         active = next((row for row in self.store.data['projects']
                        if row['id'] == self.store.data.get('activeProject')
-                       and not row.get('archived') and not row.get('remote')), None)
+                       and not row.get('archived') and not remote_projects.is_remote_project(row)), None)
         if active and active.get('path') and Path(active['path']).is_dir():
             return active['path']
         return str(self.store.default_workspace)

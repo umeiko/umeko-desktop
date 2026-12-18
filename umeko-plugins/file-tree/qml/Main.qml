@@ -23,6 +23,20 @@ Rectangle {
     property bool workspaceOpen:true
     property var contextEntry:({})
     property string pendingReveal: sdk.revealPath || ""
+    // A remote workspace opens on a local mirror folder; the header names the
+    // server folder from the start instead of the mirror until the listing
+    // returns its own root (plugin.py _remote_root_label).
+    function remoteRootLabel() {
+        const remote=sdk.session.remoteWorkspace
+        if(!remote || !remote.remotePath)return ""
+        const path=String(remote.remotePath).replace(/[\\/]+$/,"")
+        const base=path.replace(/\\/g,"/").split("/").pop() || path || "workspace"
+        return remote.host ? remote.host+":"+base : base
+    }
+    function remotePathLabel() {
+        const remote=sdk.session.remoteWorkspace
+        return remote && remote.remotePath ? (remote.host ? remote.host+":" : "")+remote.remotePath : ""
+    }
     function t(zh,en) { return sdk.language.indexOf("zh") === 0 ? zh : en }
     function saveDoubleClickAction(value) {
         error=""
@@ -179,8 +193,8 @@ Rectangle {
         Rectangle {
             Layout.fillWidth:true;implicitHeight:22*root.sdk.scale;color:root.c.surface
             VsIcon {x:3*root.sdk.scale;anchors.verticalCenter:parent.verticalCenter;name:root.workspaceOpen?"chevron-down":"chevron-right";size:16*root.sdk.scale;color:root.c.ink}
-            Text {anchors.verticalCenter:parent.verticalCenter;x:22*root.sdk.scale;width:parent.width-x-8*root.sdk.scale;text:(root.rootName || root.sdk.session.workspace.split(/[\\/]/).pop() || Umeko.I18n.t("工作目录")).toUpperCase();elide:Text.ElideRight;color:root.c.ink;font.family:"Segoe UI";font.pixelSize:11*root.sdk.scale;font.weight:Font.DemiBold;textFormat:Text.PlainText}
-            MouseArea {anchors.fill:parent;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse;ToolTip.text:root.sdk.session.workspace || ""}
+            Text {anchors.verticalCenter:parent.verticalCenter;x:22*root.sdk.scale;width:parent.width-x-8*root.sdk.scale;text:(root.rootName || root.remoteRootLabel() || root.sdk.session.workspace.split(/[\\/]/).pop() || Umeko.I18n.t("工作目录")).toUpperCase();elide:Text.ElideRight;color:root.c.ink;font.family:"Segoe UI";font.pixelSize:11*root.sdk.scale;font.weight:Font.DemiBold;textFormat:Text.PlainText}
+            MouseArea {anchors.fill:parent;onClicked:{root.workspaceOpen=!root.workspaceOpen;root.rebuild()}ToolTip.visible:containsMouse;ToolTip.text:root.remotePathLabel() || root.sdk.session.workspace || ""}
         }
         Text {visible:!!root.error;Layout.fillWidth:true;Layout.margins:14;text:root.error;textFormat:Text.PlainText;color:root.c.danger;wrapMode:Text.Wrap;font.pixelSize:12*root.sdk.scale}
         ListView {
@@ -235,6 +249,7 @@ Rectangle {
                 }
             }
             Text {anchors.centerIn:parent;visible:list.count===0 && !root.loading && !root.error;text:Umeko.I18n.t("当前目录为空");color:root.c.muted;font.pixelSize:12*root.sdk.scale}
+            Text {objectName:"fileTreeLoading";anchors.centerIn:parent;visible:list.count===0 && root.loading>0 && !root.error;text:Umeko.I18n.t("正在加载…");color:root.c.muted;font.pixelSize:12*root.sdk.scale}
         }
         Text {visible:root.clipped;Layout.fillWidth:true;Layout.margins:10;wrapMode:Text.Wrap;text:Umeko.I18n.t("目录条目较多，已限制单层及总预览数量。刷新可重新加载。");color:root.c.muted;font.pixelSize:10*root.sdk.scale}
     }

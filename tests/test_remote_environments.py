@@ -31,6 +31,22 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         self.assertEqual(self.registry.rows(), [])
         self.assertEqual(self.store.data['remoteEnvironments'], [])
 
+    def test_download_progress_is_kept_while_connecting_only(self):
+        environment = self.registry.add('build', 'ssh-build', 'linux')
+        download = {'asset': 'codex-exec-server.tar.gz', 'cacheDir': 'C:/cache', 'received': 1024.0, 'total': 4096,
+                    'url': 'ignored', 'extra': True}
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': download})
+        self.assertEqual(self.registry.rows()[0]['download'],
+                         {'asset': 'codex-exec-server.tar.gz', 'cacheDir': 'C:/cache', 'received': 1024, 'total': 4096})
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': True}})
+        self.assertIs(self.registry.rows()[0]['download']['discarded'], True)
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': 'yes'}})
+        self.assertNotIn('discarded', self.registry.rows()[0]['download'])
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {'received': 5}})
+        self.assertNotIn('download', self.registry.rows()[0])
+        self.registry.observe('desktop', {**environment, 'state': 'error', 'message': 'boom', 'download': download})
+        self.assertNotIn('download', self.registry.rows()[0])
+
     def test_rejects_options_and_conflicting_names(self):
         with self.assertRaises(ValueError):
             self.registry.add('build', '-oProxyCommand=example', 'linux')
