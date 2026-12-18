@@ -177,6 +177,7 @@ jobs:
             tests/conversation-title-bridge.test.mjs \
             tests/subagent-approval-interrupt-bridge.test.mjs \
             tests/rpc-ui.test.mjs \
+            tests/compaction-policy.test.mjs \
             tests/compaction-bridge.test.mjs \
             tests/recent-images.test.mjs \
             tests/recent-images-bridge.test.mjs \

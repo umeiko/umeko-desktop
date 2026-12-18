@@ -55,7 +55,12 @@ def normalize(value):
 
 
 def validate_patch(value):
-    if not isinstance(value, dict) or set(value) - DEFAULTS.keys() or 'taskCompletionSoundFile' in value:
+    if isinstance(value, dict) and 'agent' in value:
+        from .compaction_policy import validate
+        if not isinstance(value['agent'], dict) or set(value['agent']) != {'compaction'}:
+            raise ValueError('Expected agent.compaction')
+        validate(value['agent']['compaction'])
+    if not isinstance(value, dict) or set(value) - DEFAULTS.keys() - {'agent'} or 'taskCompletionSoundFile' in value:
         raise ValueError('Unknown Umeko Desktop setting')
     if 'autoOpenSubmissions' in value and type(value['autoOpenSubmissions']) is not bool:
         raise ValueError('autoOpenSubmissions must be boolean')

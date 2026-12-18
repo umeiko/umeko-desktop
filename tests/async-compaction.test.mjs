@@ -365,3 +365,60 @@ test("failure emits failure cleanup and respects cooldown", async () => {
 
   controller.dispose();
 });
+
+async function pendingDesktop(tokens=2700) {
+  const session=createFakeSession();
+  session.isIdle=false;
+  session.setReportedTokens(tokens);
+  for(let i=0;i<4;i++){
+    session.sessionManager.appendMessage(makeMessage('user','history '.repeat(80)));
+    session.sessionManager.appendMessage(makeMessage('assistant','reply '.repeat(80),tokens));
+  }
+  const events=[];
+  const policy={usage:u=>u,early:()=>false,warm:()=>true,canStage:()=>true,external:()=>false,
+    committed(){},details:()=>({}),observe(){},idle(){},
+    run:async({preparation:p})=>({summary:'checkpoint',firstKeptEntryId:p.firstKeptEntryId,tokensBefore:tokens})};
+  const control=createAsyncCompactionController({session,isEnabled:()=>true,getPolicy:()=>policy,
+    emit:e=>events.push(e),compactionApi:{prepareCompaction,estimateMessagesTokens,estimateProjectedContextTokens}});
+  assert.ok(control.maybeTrigger());
+  await control.inFlightPromise;
+  return {control,session,count:()=>events.filter(e=>e.type==='compaction_event' && e.state==='success').length};
+}
+
+test('desktop defers all three tool boundaries until settlement',async()=>{
+  const {session,control,count}=await pendingDesktop();
+  await session._compactBeforeNextAssistantResponse({});
+  control.beforePrepareRequest();
+  await session._checkCompaction({stopReason:'toolUse'});
+  assert.equal(count(),0);
+  assert.ok(control.active);
+  session.isIdle=true;
+  control.observeEvent({type:'agent_settled'});
+  await Promise.resolve();
+  control.beforePrepareRequest();
+  assert.equal(count(),1);
+  control.dispose();
+});
+
+test('hard capacity takes priority with Pi or the usage fallback',async()=>{
+  for(const native of [true,false]){
+    const {session,control,count}=await pendingDesktop();
+    await session._checkCompaction({stopReason:'toolUse'});
+    assert.equal(count(),0);
+    if(native) session._exceedsCompactionThreshold=(m,p)=>m===session.model && p.messages.length>0;
+    else session.setReportedTokens(3501);
+    control.beforePrepareRequest();
+    assert.equal(count(),1);
+    control.dispose();
+  }
+});
+
+test('a model change discards a warm staged result below onset',async()=>{
+  const {session,control,count}=await pendingDesktop(2300);
+  session.model={...session.model,id:'second'};
+  session.isIdle=true;
+  control.beforePrepareRequest();
+  assert.equal(control.active,false);
+  assert.equal(count(),0);
+  control.dispose();
+});

@@ -21,6 +21,7 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     const factories = scoped.extensionFactories || options.extensionFactories || [];
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...[globalThis[Symbol.for("umeko:compaction")]?.extension].filter(Boolean),
       ...(profile || factories.some(item => item.name === "chatbox") ? [] : [{name: "chatbox", builtin: true, replaceable: false,
         factory: pi => chatboxExtension(pi, globalThis[Symbol.for("umeko:chatbox-preferences")])}]),
       ...(globalThis[Symbol.for("umeko:gateway-recovery")] ? [{name: "gateway-continuation", hidden: true, replaceable: false,

@@ -38,6 +38,7 @@ import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
+import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
@@ -85,8 +86,9 @@ function configureGatewayFetch(gatewayUrl) {
 const { isRetryableAssistantError, isContextOverflow } = await import("@earendil-works/pi-ai/compat");
 const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { AuthStorage } = await import(new URL("./core/auth-storage.js", entry));
-const { prepareCompaction, compact: compactContext, estimateMessagesTokens, estimateProjectedContextTokens } =
-  await import(new URL("./core/compaction/index.js", entry));
+const compactionModule = await import(new URL("./core/compaction/index.js", entry));
+const compactionApi = { ...compactionModule, estimateMessagesTokens: messages =>
+  messages.reduce((sum,message)=>sum+compactionModule.estimateTokens(message),0) };
 const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", entry));
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
@@ -505,6 +507,17 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   onReturned:items=>emit({type:"queue_returned",steering:[],followUp:items.map(item=>item.text),
     imagesByMessage:items.map(item=>item.images || [])}),
   beforeInterrupt:()=>{currentRun?.ocr?.abort(); clearDialogs({keepChildren:true}); commandCancellation++; piCommands.clear(); if (currentRun) delete currentRun.refresh;}});
+globalThis[Symbol.for("umeko:compaction")] = {
+  extension: compactionExtension,
+  usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
+  bind(session,refresh,dispatch) {
+    const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh});
+    const controller=createAsyncCompactionController({session,compactionApi,getPolicy:()=>policy,
+      isEnabled:()=>asyncAutoCompactionEnabled && !closing,emit:dispatch,publishContext:refresh});
+    return {policy,controller};
+  },
+};
+
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
@@ -627,11 +640,12 @@ async function bindSession(session) {
     // Pi may report exhausted overflow recovery without a fresh start event.
     if (!activeCompaction) startCompaction(event.reason);
     const success = !!event.result && !event.aborted;
-    publishCompaction({ ...activeCompaction, state: success ? "success" : "failure",
+    const diagnostics=policyFor(session)?.details();
+    publishCompaction({ ...activeCompaction, ...diagnostics, state: success ? "success" : "failure",
       before: event.result?.tokensBefore ?? activeCompaction.before,
       after: event.result?.estimatedTokensAfter ?? null,
       summary: success ? event.result.summary || "" : "",
-      error: success ? "" : event.errorMessage || (event.aborted ? "Compaction cancelled" : "Compaction failed") });
+      error: success ? "" : diagnostics?.failure || event.errorMessage || (event.aborted ? "Compaction cancelled" : "Compaction failed") });
     activeCompaction = undefined;
   };
   compactionFailures.set(session, error => {
@@ -656,12 +670,9 @@ async function bindSession(session) {
   };
   const asyncCompaction = createAsyncCompactionController({
     session,
-    compactionApi: {
-      prepareCompaction,
-      compact: compactContext,
-      estimateMessagesTokens,
-      estimateProjectedContextTokens,
-    },
+    compactionApi,
+    getPolicy: () => policyFor(session),
+    hasInput: () => inputQueue.items.length>0 || inputQueue.hasInterrupts,
     isEnabled: () => asyncAutoCompactionEnabled && !closing,
     isCurrentSession: () => runtime?.session === session,
     emit,
@@ -702,6 +713,14 @@ async function bindSession(session) {
     return configured;
   };
   session.agent.onPayload = configurePayload;
+  const policy = registerPolicy(session, {
+    api:compactionApi,config:()=>config,refresh:publishContext,
+    interactive:!sideWorker && !config.globalCoordinator && !config.pluginSessionPolicy,
+    jobs:()=>[
+      ...[...activeBackgroundJobs.keys()].map(id=>({kind:"background",id})),
+      ...subagents.runningIds().map(id=>({kind:"child",id})),
+    ],
+  });
   if (!sideWorker) sideChat.bind(session, {
     settings: input => {
       const models = input.modelInfo?.id === input.model && input.model
@@ -862,6 +881,7 @@ async function bindSession(session) {
   });
   unsubscribe = () => {
     asyncCompaction.dispose();
+    policy.dispose();
     if (activeAsyncCompaction === asyncCompaction) activeAsyncCompaction = null;
     session.sendCustomMessage = originalSendCustomMessage;
     session.agent.beforeToolCall = originalBeforeToolCall;
@@ -890,7 +910,7 @@ async function bindSession(session) {
 }
 
 function contextUsage(session) {
-  return { tokens: null, contextWindow: null, percent: null, ...session.getContextUsage(), model: session.model?.id || "" };
+  return { tokens: null, contextWindow: null, percent: null, ...(policyFor(session)?.usage(session.getContextUsage()) ?? session.getContextUsage()), model: session.model?.id || "" };
 }
 
 function coworkToolNames(input) {
@@ -1070,6 +1090,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
     ...(scoped || await sessionSkillOptions(Pi, {...config,cwd:manager.getCwd()}, native)),
     extensionFactories: [
+      compactionExtension,
       ...(scoped?.extensionFactories || []),
       ...(restoredMcpTools.length ? [{
         name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
@@ -1260,6 +1281,7 @@ async function init(input) {
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions} : {}),
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
+          compactionExtension,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
             name: SPEC_MAIN_CHAT, label: "Inspect main chat", parameters: Type.Object({}),
             description: "Read the latest main chat user questions, tool calls, and visible assistant output.",
@@ -1702,6 +1724,7 @@ function stopRun() {
   if (stopWork) return stopWork;
   const session = runtime?.session;
   activeAsyncCompaction?.cancel("cancelled");
+  policyFor(session)?.cancel();
   session?.abortBash();
   if (session) blockedSessions.add(session);
   if (currentRun) currentRun.cancelled = true;
@@ -1793,6 +1816,12 @@ async function execute(input) {
     return;
   }
   if (input.type === "subagent-admission-reply") { subagentAdmission.reply(input); return; }
+  if (input.type === "compaction_settings") {
+    if (config?.agent) config.agent.compaction=input.settings;
+    policyFor(runtime?.session)?.resetSettings();
+    activeAsyncCompaction?.cancel("cancelled");
+    return;
+  }
   if (input.type === "desktop_settings") {
     if (config && input.webview && typeof input.webview === "object") config.webview = input.webview;
     if (config && input.remoteNetwork && typeof input.remoteNetwork === "object") {
