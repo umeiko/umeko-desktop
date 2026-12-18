@@ -147,6 +147,22 @@ class DatabaseManagerTests(unittest.TestCase):
         self.assertEqual([r["run_id"] for r in rows], ["real", "old"])
         self.assertEqual(rows[0]["timestamp"], 1797569936874)
 
+    def test_background_import_refreshes_its_owner_and_starts_progress_tracking(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            manager = DatabaseManager(b)
+            self.addCleanup(manager.close)
+            manager.daemon.live = Mock(return_value=True)
+            manager.daemon.request = Mock(return_value={'sources':[{'state':'learning', 'source_id':'s'}]})
+            manager._submit = lambda fn, done: done(fn(), None)
+            manager.timer = Mock()
+            record = SessionState(data_qa_id='a' * 16)
+            manager.refresh_session_sources(record)
+            manager.daemon.request.assert_called_once_with('GET', '/admin/sessions/' + 'a' * 16 + '/sources')
+            manager.timer.start.assert_called_once()
+            self.assertTrue(manager.building)
+            self.assertEqual(manager.sessionId, '')
+
     def test_draft_and_scope_isolation(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)

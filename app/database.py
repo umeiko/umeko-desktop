@@ -610,6 +610,13 @@ class DatabaseManager(QObject, SourceOperations):
     def _building(rows):
         return any(r.get('pending_rebuild') or r.get('state') in ('received', 'reading', 'learning', 'rebuilding', 'resuming') for r in rows)
 
+    def refresh_session_sources(self, record):
+        # A completed import changes bridge metadata before the next chat turn.
+        # Read the owning session even if another chat is now selected.
+        key = self._key(record)
+        if key:
+            self._refresh('session', key)
+
     def _refresh(self, scope, key):
         pair = (scope, key)
         if not key or pair in self._pending or not self.daemon.live():

@@ -1055,6 +1055,10 @@ class PiControllerMixin:
                     record.messages[-1]["thinking"] = event["thinking"]
                 transcript = True
         elif kind == "tool":
+            if event.get("state") == "done" and event.get("name") in (
+                    "mcp__umeko_database__add_data_file", "mcp__umeko_database__list_data",
+                    "mcp__umeko_database__data_status"):
+                self.database.refresh_session_sources(record)
             record.pet_activity = 'working'
             cleared_preparing = False
             if record.preparing_tools:

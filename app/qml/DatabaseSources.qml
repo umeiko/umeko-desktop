@@ -14,22 +14,14 @@ Item {
     property string emptyText: I18n.t("暂无数据源，点击「添加表格」导入 .xlsx 或 .csv 文件。")
     property var rows: {
         root.revision
-        if (!manager) return []
-        if (typeof manager.sourcesFor === "function") return manager.sourcesFor(root.scope, root.scopeId) || []
-        if (typeof manager.listSources === "function") return manager.listSources(root.scope, root.scopeId) || []
-        if (manager.sources && manager.sources[root.scope]) return manager.sources[root.scope][root.scopeId] || manager.sources[root.scope] || []
-        return manager.sources || []
-    }
-    signal addRequested()
-    function refresh() {
-        if (manager && typeof manager.refreshSources === "function") manager.refreshSources(root.scope, root.scopeId)
-        else if (manager && typeof manager.readSources === "function") manager.readSources(root.scope, root.scopeId)
+        return manager ? manager.sourcesFor(scope, scopeId) : []
     }
     Connections {
         target: root.manager
-        function onChanged() { root.refresh() }
-        function onSourcesChanged() { root.revision++; root.refresh() }
+        function onChanged() { root.revision++ }
+        function onSourcesChanged() { root.revision++ }
     }
+    Component.onCompleted: if (manager && scopeId) manager.refreshSources(scope, scopeId)
     implicitHeight: content.implicitHeight
     Column {
         id: content
