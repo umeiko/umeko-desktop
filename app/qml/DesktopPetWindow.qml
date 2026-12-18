@@ -803,7 +803,7 @@ Window {
                     id: taskAttach; objectName: "desktopPetTaskAttach"
                     anchors.left: parent.left; anchors.leftMargin: Theme.control(5)
                     anchors.verticalCenter: taskScroll.verticalCenter
-                    glyph: "plus"; text: I18n.t("添加附件")
+                    glyph: "paperclip"; text: I18n.t("添加附件")
                     onClicked: {
                         taskComposer.pickingAttachment = true
                         taskFileDialog.open()

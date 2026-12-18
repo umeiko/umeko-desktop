@@ -242,6 +242,7 @@ try:
     native = open_composer()
     attach_btn = composer.findChild(QObject, 'desktopPetTaskAttach')
     assert attach_btn is not None and attach_btn.isVisible(), 'Companion composer attachment button missing'
+    assert attach_btn.property('glyph') == 'paperclip', 'Expected a paperclip for attachments'
     sample_dir = Path(os.environ['UMEKO_DATA_DIR']).parent / 'pet-attach-folder'
     sample_dir.mkdir(exist_ok=True)
     sample_file = sample_dir / 'notes.txt'
