@@ -767,7 +767,10 @@ class DesktopPlugins(QObject):
                 path=Path(args.get('path','')).resolve()
                 if path.is_relative_to(root) and path.is_file():plugin_file_actions.open_with(path)
             return
-        if kind in ('file.open','file.reveal','explorer.reveal'):
+        if kind=='explorer.reveal':
+            if 'workspace.read' in perms and isinstance(args.get('path'),str):self._reveal_in_file_tree(args['path'])
+            return
+        if kind in ('file.open','file.reveal'):
             if 'workspace.read' not in perms or not self._session.get('workspace'):return
             root=Path(self._session['workspace']).resolve();path=Path(args.get('path','')).resolve()
             if not path.is_relative_to(root):return
@@ -776,8 +779,6 @@ class DesktopPlugins(QObject):
             elif kind=='file.reveal':
                 if path.exists():self.b.openChatboxPath(str(path),True)
                 elif path.parent.is_relative_to(root) and path.parent.is_dir():self.b.openChatboxPath(str(path.parent),False)
-            elif not self.openPage('file-tree'):self.b.toast.emit('请先启用文件树插件')
-            else:self._selection=path.relative_to(root).as_posix();self.pageChanged.emit()
             return
         if kind=='notification':self.b.toast.emit(str(args.get('message',''))[:1000]);return
         if kind in ('session.send','session.attach') and 'session.write' not in perms:return
@@ -815,6 +816,69 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
+    @Slot(str,result='QVariantMap')
+    def remotePreview(self,path):
+        """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        return {key:info[key] for key in ('display','serverPath','truncated','size','shown')} if info else {}
+    @Slot(str)
+    def openPreviewFile(self,path):
+        """Open the full file behind a preview: a remote copy downloads the whole server file first."""
+        from . import remote_previews
+        info=remote_previews.lookup(path)
+        if info:
+            from . import remote_paths
+            item={**remote_paths.source_fields(info['remote'],info['serverPath']),'display':info['display'],'kind':'file'}
+            self.b._remote_chat_files().open(item,'external')
+        else:self.b.openChatboxPath(path,False)
+    @Slot(str,str)
+    def holdPreviewCopy(self,owner,path):
+        """``owner`` (a viewer) shows ``path`` now, ``''`` once it closed: a remote copy it shows is kept out of the cache cleanup."""
+        from . import remote_cache
+        held=self.__dict__.setdefault('_held_copies',{})
+        previous=held.pop(owner,'')
+        if previous:remote_cache.release(previous)
+        if not path:return
+        root=(Path(self.b.store.directory)/'cache'/'remote-previews').resolve()
+        try:local=Path(path).resolve()
+        except (OSError,ValueError):return
+        if local.is_relative_to(root):
+            remote_cache.mark_in_use(local);held[owner]=str(local)
+    @Slot(str,result=bool)
+    def revealServerPath(self,path):
+        """Open the file-tree page and select ``path`` there.
+
+        In a remote session ``path`` may be a server path (absolute or relative
+        to the project), a local mirror path or ``~/...``; it is mapped with
+        ``remote_paths`` and selected relative to ``remotePath``. In a local
+        session it must be inside the project folder, as before.
+        """
+        return self._reveal_in_file_tree(path)
+    def _reveal_in_file_tree(self,raw):
+        if self.closed or not isinstance(raw,str) or not raw.strip():return False
+        self.synchronize()
+        workspace=self._session.get('workspace')
+        if not workspace:return False
+        remote=self._session.get('remoteWorkspace')
+        if remote:
+            from . import remote_paths
+            try:server=remote_paths.server_path_for(remote,raw,mirror_dir=workspace)
+            except ValueError:return False
+            relative=remote_paths.rel_path_under(remote['remotePath'],server)
+            if relative is None:
+                self.b.toast.emit('该文件不在当前远程项目中');return False
+        else:
+            root=Path(workspace).resolve();path=(root/raw).resolve()
+            if not path.is_relative_to(root):return False
+            relative=path.relative_to(root).as_posix()
+            if relative=='.':relative=''
+        if not self.openPage('file-tree'):self.b.toast.emit('请先启用文件树插件');return False
+        if self._selection==relative and relative:
+            # Same item again: clear first so the page sees a change and scrolls to it.
+            self._selection='';self.pageChanged.emit()
+        self._selection=relative;self.pageChanged.emit()
+        return True
     def manage(self,request,done):
         if self._busy or self.closed:return ''
         token=uuid.uuid4().hex

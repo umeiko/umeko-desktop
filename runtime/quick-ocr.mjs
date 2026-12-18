@@ -20,7 +20,7 @@ function taskFor(text) {
   return 'text';
 }
 
-export function createQuickOcr({getConfig, request, prepareCommand, emit, run = execute}) {
+export function createQuickOcr({getConfig, getRemoteFs, request, prepareCommand, emit, run = execute}) {
   const policy = () => getConfig().auxiliaryVision.ocrFallback;
   let current;
   async function assets(id, signal) {
@@ -55,9 +55,19 @@ export function createQuickOcr({getConfig, request, prepareCommand, emit, run = 
     throw new Error('Timed out preparing local OCR');
   }
 
+  async function imagePath(path, cwd, signal) {
+    if (!getConfig()?.remoteWorkspace) return resolve(cwd, path);
+    return getRemoteFs().resolve(path, {mirrorDir:cwd}, signal);
+  }
+
   async function recognize(path, task, cwd, signal) {
     const id = task === 'text' ? 'quick-ocr' : 'complex-ocr';
     if (!policy().engines.includes(id)) throw new Error('Local OCR tool or required Skill disabled: ' + id);
+    if (getConfig()?.remoteWorkspace) {
+      const fs = getRemoteFs(), remote = await fs.stat(path, signal);
+      if (!remote?.isFile || remote.size > 80 * 1024 * 1024) throw new Error('Invalid OCR input');
+      path = await fs.download(path, signal);
+    }
     const info = await stat(path);
     if (!info.isFile() || !info.size || info.size > 80 * 1024 * 1024 ||
         !/^\.(png|jpe?g|bmp|tiff?|webp|gif)$/i.test(extname(path))) throw new Error('Invalid OCR input');
@@ -94,7 +104,7 @@ export function createQuickOcr({getConfig, request, prepareCommand, emit, run = 
 
   async function prepare(input, session, signal, confirm, reload) {
     const manager = session.sessionManager, cwd = manager.getCwd();
-    const files = [...new Set((input.ocrFiles || []).map(path => resolve(cwd,path)))];
+    const files = [...new Set(await Promise.all((input.ocrFiles || []).map(path => imagePath(path, cwd, signal))))];
     const batch = current = {sessionId:manager.getSessionId(), entries:[], grants:new Map()};
     if (!files.length) return;
     const task = taskFor(input.text);
@@ -172,7 +182,7 @@ export function createQuickOcr({getConfig, request, prepareCommand, emit, run = 
       parameters:Type.Object({path:Type.String({minLength:1,maxLength:4096}),
         task:Type.Optional(Type.Union(['text','document','table','formula'].map(x=>Type.Literal(x))))}),
       async execute(_id, {path,task='text'}, signal, _update, ctx) {
-        const file = resolve(ctx.cwd, path);
+        const file = await imagePath(path, ctx.cwd, signal);
         const existing = active(ctx)?.entries.find(({tool})=>tool.arguments.path === file && tool.arguments.task === task);
         if (existing) return {content:[{type:'text',text:existing.tool.result}],isError:existing.tool.state !== 'done'};
         const result = await recognize(file,task,ctx.cwd,signal);

@@ -27,6 +27,7 @@ import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, 
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
+import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
@@ -344,6 +345,7 @@ const generationExtension = createGenerationExtension({
   getConfig: () => config,
   requestVoiceConfig: (options, signal) => umekoControl.request("generation.speechVoice", {config: options}, signal),
   onDelivery: (id, items) => taskDelivery("generated", id, items),
+  getRemoteFs: () => remoteSessionFs(),
 });
 const remoteEnvironments = createRemoteEnvironments({
   request: umekoControl.request, emit, getConfig: () => config,
@@ -351,8 +353,20 @@ const remoteEnvironments = createRemoteEnvironments({
   getSshEnvironment: () => shellSnapshots.environment(
     process.platform === "win32" ? "powershell" : "bash", runtime?.session.sessionManager.getSessionId(), process.env),
 });
-const quickOcr = createQuickOcr({getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
-const auxiliaryVision = createAuxiliaryVision({getConfig:() => config, quickOcr,
+// Server file access for chatbox, generation and image tools in a remote
+// project session (main session and its sub-agents share the same project).
+let remoteSessionFsCache;
+function remoteSessionFs() {
+  const workspace = config?.remoteWorkspace, dataDir = config?.dataDir || permissionPolicy?.dataDir;
+  if (!workspace?.environment || !workspace?.remotePath || config?.globalCoordinator || !dataDir) return null;
+  const key = JSON.stringify([workspace.environment, workspace.host, workspace.platform, workspace.remotePath, dataDir]);
+  if (remoteSessionFsCache?.key !== key) remoteSessionFsCache = {key, fs: createRemoteSessionFs({
+    remoteWorkspace: workspace, getEntry: remoteEnvironments.getEntry, dataDir})};
+  return remoteSessionFsCache.fs;
+}
+globalThis[REMOTE_SESSION_FS] = remoteSessionFs;
+const quickOcr = createQuickOcr({getRemoteFs:remoteSessionFs, getConfig:() => config, request:umekoControl.request, prepareCommand:prepareCoworkCommand, emit});
+const auxiliaryVision = createAuxiliaryVision({getRemoteFs:remoteSessionFs, getConfig:() => config, quickOcr,
   emit:event => {
   if (event.sessionId && event.sessionId !== runtime?.session.sessionManager.getSessionId()) return subagents.automaticTool(event.sessionId,event);
   emit(event);
@@ -1187,6 +1201,14 @@ async function init(input) {
   if (input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) {
     mkdirSync(cwd, { recursive: true });
   }
+  // New sub-agents are built by the community package through subagent-sdk.mjs,
+  // not by this file; hand them the same server tools as the main session.
+  globalThis[Symbol.for("umeko:remote-workspace-factory")] =
+    input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator
+      ? () => createRemoteWorkspaceExtension({
+        remoteWorkspace: input.remoteWorkspace, getEntry: remoteEnvironments.getEntry, emit, localCwd: cwd, toolsApi: remoteToolsApi,
+      })
+      : undefined;
   if (!existsSync(cwd)) throw new Error("工作目录不存在");
   mkdirSync(input.sessionDir, { recursive: true });
   mkdirSync(input.agentDir, { recursive: true });
@@ -1356,7 +1378,9 @@ async function init(input) {
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
-            subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork }) },
+            // A worktree would be a local folder; remote sub-agents work in the server project instead.
+            subagents.extension(pi, { worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork &&
+              !(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },

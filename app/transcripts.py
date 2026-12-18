@@ -8,6 +8,33 @@ import re
 from pathlib import Path
 from uuid import UUID
 from .chatbox import result_media
+from . import remote_paths
+
+# Set by the desktop controller: maps a session cwd (a remote project's local
+# mirror folder) to its remote project ``{environment, host, platform,
+# remotePath[, home]}``, or ``None`` for a local folder. Tool rows of remote
+# sessions then carry the server path and explicit source fields.
+_remote_lookup = None
+
+
+def set_remote_lookup(lookup):
+    global _remote_lookup
+    _remote_lookup = lookup
+
+
+def _remote_for(cwd):
+    if _remote_lookup is None or not cwd:
+        return None
+    try:
+        return _remote_lookup(str(cwd))
+    except Exception:  # A lookup failure must never break transcript display.
+        return None
+
+
+def remote_tool_path(remote, raw, cwd):
+    """Server path, display text and source fields of a tool path in a remote session."""
+    server = remote_paths.server_path_for(remote, raw, mirror_dir=str(cwd or ''), home_dir=remote.get('home') or '')
+    return {'path': server, 'display': remote_paths.display(remote, server), **remote_paths.source_fields(remote, server)}
 
 
 def patch_files(value):
@@ -25,13 +52,22 @@ def tool_view(tool_id, name, arguments, cwd, result=None):
     path = arguments.get("path") or arguments.get("file_path") or arguments.get("filePath") or ""
     if not isinstance(path, str) or "://" in path or "\0" in path:
         path = ""
-    if path:
+    remote = _remote_for(cwd) if path else None
+    location = {}
+    if remote:
+        # The tool ran on the server: never resolve its path on this PC.
+        try:
+            location = remote_tool_path(remote, path, cwd)
+            path = location.pop('path')
+        except (ValueError, KeyError):
+            path, location = "", {}
+    elif path:
         try:
             value = Path(path).expanduser()
             path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
         except (OSError, ValueError, RuntimeError):
             path = ""
-    row = {"id": tool_id, "name": name, "arguments": arguments, "path": path,
+    row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
     media = result_media(name, result)

@@ -13,6 +13,7 @@ import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools 
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
+const remoteWorkspaceFactory = () => globalThis[Symbol.for("umeko:remote-workspace-factory")];
 
 export class DefaultResourceLoader extends NativeResourceLoader {
   constructor(options = {}) {
@@ -36,6 +37,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
         [{ name: "background-jobs", builtin: true, replaceable: false, factory: globalThis[Symbol.for("umeko:background-jobs-factory")] || backgroundJobsExtension }]),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({ getPolicy: () => childPermissionPolicy(permissionHost()?.getPolicy()) }) },
+      // In a remote project session the bridge publishes its server tool factory:
+      // read/write/edit/bash/ls/find/grep then run on the server, not on the local mirror.
+      ...(!profile && remoteWorkspaceFactory() && !factories.some(item => item.name === "remote-workspace") ?
+        [{ name: "remote-workspace", hidden: true, replaceable: false, factory: remoteWorkspaceFactory()() }] : []),
     ], ...(globalThis[Symbol.for("umeko:skill-policy-host")]?.enabled() === false ? {
       noSkills: true, skillsOverride: result => ({ ...result, skills: [] }),
     } : {}) });

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createQuickOcr} from '../runtime/quick-ocr.mjs';
 
-function fixture(t) {
+function fixture(t, remote) {
   const cwd = mkdtempSync(join(tmpdir(),'umeko-quick-ocr-'));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   const files = ['normal image.png','failed.png'].map(name=>join(cwd,name));
@@ -14,12 +14,12 @@ function fixture(t) {
   const ctx = {sessionManager,cwd};
   const calls = [], approvals = [], events = [], entries = [];
   const policy = {engines:['quick-ocr','complex-ocr'],allowed:true};
-  const config = {auxiliaryVision:{ocrFallback:policy}};
+  const config = {remoteWorkspace:remote, auxiliaryVision:{ocrFallback:policy}};
   const installed = {ok:true,assets:[{state:'installed',paths:{engine:'native',models:'weights',model:'gguf',projector:'mmproj'}}]};
   const f = {ctx,files,policy,approvals,calls,events,entries,installed,controller:new AbortController(),
     request:async()=>installed, recognize:path=>({ok:true,text:path===files[0]?'Read me':''}),
     reload:async()=>{calls.push('reload');}};
-  const host = createQuickOcr({getConfig:()=>config, emit:e=>events.push(e),
+  const host = createQuickOcr({getRemoteFs:()=>remote, getConfig:()=>config, emit:e=>events.push(e),
     request:async(...args)=>f.request(...args), prepareCommand:async cmd=>({...cmd,file:'sandbox'}),
     run:async(file,args)=>{assert.equal(file,'sandbox');calls.push(args);return {stdout:JSON.stringify(f.recognize(args.at(-1)))};}});
   f.prepare = (paths=files,text='OCR')=>host.prepare({ocrFiles:paths,text},ctx,f.controller.signal,
@@ -99,4 +99,19 @@ test('a failed session reload revokes the temporary permission',async t=>{
   assert.deepEqual(f.approvals,[[f.files[1]]]);
   assert.equal(f.host.authorized,false);
   assert.match(f.project([{role:'user',content:''}]).messages[0].content,/reload failed/);
+});
+
+test('remote OCR reads downloaded bytes and grants only the server path', async t=>{
+  const server = '/project/attachments/failed.png';
+  const f = fixture(t, {
+    resolve:async path=>{assert.equal(path,'attachments/failed.png');return server;},
+    stat:async()=>({isFile:true,size:100}),
+    download:async path=>{assert.equal(path,server);return f.files[1];}
+  });
+  await f.prepare(['attachments/failed.png']);
+  assert.deepEqual(f.approvals,[[server]]);
+  const bytes = Buffer.from(f.files[1]);
+  assert.equal(f.host.verify(f.ctx,server,bytes).model,'vision');
+  assert.throws(()=>f.host.verify(f.ctx,f.files[1],bytes));
+  assert.throws(()=>f.host.verify(f.ctx,server,Buffer.from('changed')));
 });

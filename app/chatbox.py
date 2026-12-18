@@ -6,6 +6,7 @@ from PySide6.QtGui import QImageReader
 from .document_preview import document_kind
 
 AUDIO_SUFFIXES = frozenset(('.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac'))
+REMOTE_FIELDS = ("source", "environment", "host", "platform", "serverPath", "display")
 
 
 def result_media(name, result):
@@ -41,7 +42,22 @@ def media_view(items):
             stamp = (info.st_mtime_ns, info.st_size)
         except OSError:
             stamp = None
-        out.append(dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")), stamp)))
+        row = dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")), stamp))
+        if item.get("source") == "remote" and isinstance(item.get("serverPath"), str) and item["serverPath"]:
+            # A copy of a server file: keep where it really lives so menus and
+            # previews use the server path, never the cache path.
+            row.update({key: str(item.get(key) or "") for key in REMOTE_FIELDS})
+            if not row["display"]:
+                row["display"] = (row["host"] or row["environment"]) + ":" + row["serverPath"]
+            if item.get("previewNote") and not row["previewNote"]:
+                row["previewNote"] = str(item["previewNote"])[:300]
+            # serverBytes: size of the server file; set when the runtime holds a whole copy here.
+            if isinstance(item.get("serverBytes"), (int, float)):
+                row["serverBytes"] = int(item["serverBytes"])
+            known = item.get("serverBytes", item.get("bytes"))
+            if isinstance(known, (int, float)) and not row["bytes"]:
+                row["bytes"] = int(known)
+        out.append(row)
     return out
 
 

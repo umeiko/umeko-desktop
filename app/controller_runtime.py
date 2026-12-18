@@ -677,6 +677,11 @@ class PiControllerMixin:
         from .document_preview import document_kind
         for item in event.get('media') or []:
             path, title = item.get('path', ''), item.get('title', '')
+            if item.get('source') == 'remote':
+                # A server file the runtime copied here: the preview pane shows
+                # host:server path and opens the server file, not the cache copy.
+                if not self._remote_chat_files().remember_copy(item):
+                    continue  # no copy here (over the download limit): it opens from its card
             if item.get('kind') == 'web':
                 url = item.get('url', path)
                 if settings['webDisplay'] == 'external':

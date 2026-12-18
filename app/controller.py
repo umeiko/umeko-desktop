@@ -618,6 +618,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._composer_assist
 
     @Property(QObject, constant=True)
+    def remoteFiles(self):
+        return self._remote_chat_files()
+
+    def _remote_chat_files(self):
+        # Created on first use (QML reads it when a chat with file rows loads).
+        files = getattr(self, '_remote_files', None)
+        if files is None:
+            from .remote_chat_files import RemoteChatFiles
+            files = self._remote_files = RemoteChatFiles(self)
+        return files
+
+    @Property(QObject, constant=True)
     def loginStartup(self):
         return self._login_startup
 

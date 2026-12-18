@@ -499,8 +499,16 @@ ApplicationWindow {
         if (subagentMatrix.desiredOpen && subagentMatrix.parent === anchor) { subagentMatrix.close(); return }
         subagentMatrix.agents = agents; subagentMatrix.parent = anchor; subagentMatrix.open()
     }
+    // Request id of the server file being fetched for a remote chat item.
+    property string remoteOpenRequest: ""
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
+        // Remote items never fall back to a local file check: a Windows server
+        // path can name a different file on this PC. A whole copy already here
+        // (serverBytes set by the runtime on delivered items, by remote_chat_files
+        // on fetched rows) is shown as is, with its siblings; otherwise the
+        // server file is fetched.
+        if (backend.remoteFiles && backend.remoteFiles.describe(item).serverPath && !backend.remoteFiles.useCopy(item)) { remoteOpenRequest = backend.remoteFiles.open(item, "preview"); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
@@ -544,6 +552,21 @@ ApplicationWindow {
             else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
         }
     }
+    Connections {
+        target: backend.remoteFiles
+        // The "reading" toast belongs to the request: hide it once the request ends
+        // instead of leaving it for the full toast interval over the opened preview.
+        function onLoadingChanged() {
+            if (!backend.remoteFiles.loading && window.notification === "正在读取服务器文件…") { window.notification = ""; toastTimer.stop() }
+        }
+        function onOpened(requestId, info) {
+            if (requestId !== window.remoteOpenRequest) return
+            window.remoteOpenRequest = ""
+            if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
+            else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
+            else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
+        }
+    }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
             window.avatarChatKey = String(Math.random())
@@ -569,7 +592,15 @@ ApplicationWindow {
         }
     }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
-    Timer { id: toastTimer; interval: 4200; onTriggered: window.notification = "" }
+    Timer {
+        id: toastTimer; interval: 4200
+        // A server read can outlast the toast interval (the first read after a
+        // restart waits for the connection); keep its notice until it ends.
+        onTriggered: {
+            if (window.notification === "正在读取服务器文件…" && backend.remoteFiles && backend.remoteFiles.loading) restart()
+            else window.notification = ""
+        }
+    }
     Connections { target: backend; function onToastWithdrawn(message) { if (window.notification === message) { toastTimer.stop(); window.notification = "" } } }
     RequestDetails { id: requestInspector }
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
