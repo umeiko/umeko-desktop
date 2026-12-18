@@ -37,7 +37,7 @@
 | `localCapabilities.download` | `id` 可用资产或能力 ID。按能力准备当前平台所需的资产 |
 | `localCapabilities.import` | 传入资产 `id` 和官方原始文件在桌面设备上的绝对 `path` |
 | `localCapabilities.verify` | 传入已安装资产的 `id`，重新计算文件校验值 |
-| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
+| `localCapabilities.installProvider` | 传入供应商能力 `id`（`speech-input`、`speech-output`、`speech-qwen3`、`image-q8` 或 `image-bf16`），准备资产并启用模型 |
 | `localCapabilities.uninstallProvider` | 传入供应商能力 `id`，卸载管理器配置的账号 |
 | `localCapabilities.deploy` | 传入权重资产 `id`，例如 `tts-narrator-male`，部署并登记到对应供应商 |
 | `localCapabilities.setRoot` | `path` 为用户指定的本机绝对目录，空字符串恢复默认目录 |
@@ -53,7 +53,8 @@
 | `html-preview` | Linux x64 的可选 Qt WebEngine，安装后重启 Umeko |
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
-| `speech-output` | 安装 Umeko Local TTS 引擎和共享权重，再按用户选择准备音色。用 `get` 查看每个音色的资产 ID |
+| `speech-output` | 安装 Umeko Local TTS（GPT-SoVITS）和共享权重，再按用户选择准备音色。`sovits-clone` 是可选的克隆编码器 |
+| `speech-qwen3` | 安装 Haidass Qwen3-TTS，含 0.6B CustomVoice 九种预设音色和 12Hz 编解码器。克隆时另下载 `qwen3-tts-base`。保留语音转写的 `speech-input` 配置 |
 | `image-q8` | 安装 Haidass 生图 0.2.0 轻量版 |
 | `image-bf16` | 安装 Haidass 生图 0.2.0 BF16 版，管理器会自动合并两卷主模型 |
 

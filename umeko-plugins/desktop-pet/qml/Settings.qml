@@ -12,6 +12,8 @@ ColumnLayout {
     property string personaId:""
     property bool personaDirty:false
     property var pending: ({})
+    readonly property var engines:snapshot.speechEngines || []
+    readonly property bool chirps:!cfg.speechEngine || cfg.speechEngine==="bibibobo"
     readonly property var cfg:snapshot.config || ({})
     readonly property var packs:snapshot.appearances || []
     readonly property var soulPresets:snapshot.soulPresets || [
@@ -85,9 +87,52 @@ ColumnLayout {
             onToggled:root.call("configure",{speechSoundEnabled:checked})
         }
     }
+    FileDialog {
+        id:speechFile
+        title:root.sdk.t("导入语音插件")
+        nameFilters:["ZIP (*.zip)"]
+        onAccepted:trust.open()
+    }
+    Dialog {
+        id:trust
+        parent:Overlay.overlay;anchors.centerIn:parent;modal:true
+        width:Math.min(420,parent.width-32);implicitHeight:Math.max(240,confirmText.implicitHeight+130)
+        title:root.sdk.t("信任并启用此语音插件？")
+        standardButtons:Dialog.Ok | Dialog.Cancel
+        Label {
+            id:confirmText; width:trust.width-40;wrapMode:Text.Wrap;textFormat:Text.PlainText
+            text:root.sdk.t("第三方插件会收到小宠物的回复文本，并以当前用户权限执行 Python 代码，可能访问文件和网络。请只导入可信来源。") +
+                 "\n\n" + decodeURIComponent(String(speechFile.selectedFile).split("/").pop())
+        }
+        onAccepted:root.call("installSpeechPlugin",{path:String(speechFile.selectedFile),trusted:true})
+    }
     RowLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("语音引擎");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        ComboBox {
+            id:engine
+            objectName:"desktopPetSpeechEngine"
+            Layout.fillWidth:true
+            model:root.engines.map(row=>({name:row.builtin?root.sdk.t(row.name):row.name,id:row.id}))
+            textRole:"name";valueRole:"id"
+            currentIndex:Math.max(0,root.engines.findIndex(row=>row.id===root.cfg.speechEngine))
+            enabled:root.sdk.active
+            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
+            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:engine.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+            onActivated:root.call("configure",{speechEngine:currentValue})
+        }
+        PetButton {text:root.sdk.t("导入 ZIP…");onClicked:speechFile.open()}
+        PetButton {text:root.sdk.t("移除");visible:root.engines[engine.currentIndex]?.builtin===false;onClicked:root.call("removeSpeechPlugin",{})}
+    }
+    Label {
+        visible:!!root.cfg.speechSoundEnabled && root.cfg.speechEngine==="umeko"
+        Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+        text:root.sdk.t("使用多模态设置中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。")
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         ComboBox {
             id:voice
@@ -109,7 +154,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled
+        visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         Slider {
             id:speechPitch

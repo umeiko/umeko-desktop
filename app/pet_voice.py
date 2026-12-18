@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject
+from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl
 
 from . import native_diagnostics
 
@@ -223,6 +223,7 @@ def _build_envelope(audio: bytes, rate: int, channels: int, encoding: int, sampl
 class PetVoice(QObject):
     def __init__(self, parent):
         super().__init__(parent)
+        self._player = self._wav = None
         self._sink = None
         self._buffer = None
         self._format = None
@@ -251,6 +252,24 @@ class PetVoice(QObject):
         self._format = fmt.sampleRate(), fmt.channelCount(), encoding
         self._sink = QAudioSink(output, fmt, self)
         self._sink.setBufferSize(fmt.bytesForDuration(75_000))
+
+    def gen_voice(self, content, options, boundaries):
+        return self.play(content, boundaries, options['voice'], options['pitch'], options['intervalMs'])
+
+    def play_wav(self, text, result):
+        from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+        self.stop()
+        if self._player is None:
+            self._player = QMediaPlayer(self)
+            self._output = QAudioOutput(self)
+            self._player.setAudioOutput(self._output)
+        # A Python-owned QIODevice can deadlock FFmpeg on setSourceDevice(None)
+        # while a read is in flight. The worker prepares a private local file.
+        self._wav, self._reading_ms, self._envelope = result
+        self._player.setSource(QUrl.fromLocalFile(str(Path(self._wav.name) / 'reply.wav')))
+        self._text = text
+        self._clock.start()
+        self._player.play()
 
     def play(self, text, boundaries, voice, pitch, interval_ms):
         self.stop()
@@ -294,6 +313,11 @@ class PetVoice(QObject):
         return self._reading_ms if self._text == text else 0
 
     def stop(self):
+        if self._wav is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
+            self._wav.cleanup()
+            self._wav = None
         self._text = ''
         self._reading_ms = 0
         self._envelope = []

@@ -42,6 +42,7 @@
 用 `status` 读取 `config`，用 `configure` 局部修改。保存后跨重启生效。
 
 - `speechSoundEnabled`，默认 `true`。开启后，桌宠回复和模型不可用提示逐字出现并伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。
+- `speechEngine` 从 `status.speechEngines` 中选择。默认 `bibibobo` 为叽叽喳喳，`umeko` 使用多模态设置中已启用的本地 GPT-SoVITS 或 Qwen3-TTS 及当前音色。第三方 ZIP 只允许用户在界面中确认信任后导入，调用前要告知用户插件可读取回复文本。
 - `speechVoice`，`fish` 为轻快（默认），`lumo` 为正常。
 - `speechPitch`，−12 到 +12 的整数半音，默认 0。
 - `speechIntervalMs`，50 到 140 的整数毫秒，默认 95。值越大越慢。

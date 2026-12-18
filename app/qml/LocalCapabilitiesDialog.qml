@@ -21,7 +21,8 @@ PidPopup {
         "html-slides": I18n.t("HTML 演示文稿"),
         "html-preview": I18n.t("内嵌网页预览"),
         "speech-input": "Haidass ASR",
-        "speech-output": "Umeko Local TTS",
+        "speech-output": "Umeko Local TTS · GPT-SoVITS",
+        "speech-qwen3": "Haidass Qwen3-TTS",
         "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
         "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16")
     })

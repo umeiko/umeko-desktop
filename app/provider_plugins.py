@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
+from .multimodal_settings import QWEN_TTS
+from .voice_models import qwen_engine
 
 import copy
 import hashlib
@@ -528,7 +530,9 @@ class ProviderPlugins(QObject):
                 implementation = importlib.import_module(namespace + "." + entry[:-3].replace("/", "."))
                 downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
                 secrets = self._secrets(provider_id)
-                if manifest['id'] in (ASR, TTS) and self._managed_generation is not None:
+                if manifest['id'] in (ASR, TTS, QWEN_TTS) and self._managed_generation is not None:
+                    if manifest['id'] == QWEN_TTS and record.get('localCapability') == 'speech-qwen3':
+                        qwen_engine(path, self._managed_generation.assets.platform)
                     secrets = ManagedProviderSecrets(secrets, self._managed_generation.assets, manifest['id'])
                 client = getattr(implementation, factory)(ProviderContext(
                     config, state_dir, secrets, profile_dir=self.c.store.directory.resolve(),
@@ -599,13 +603,13 @@ class ProviderPlugins(QObject):
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
             plugin = manifest['id']
-            capability = IMAGE_CAPABILITIES.get(plugin)
-            if self._managed_generation is None or (not capability and plugin != TTS):
+            capability = {TTS:'speech-output', QWEN_TTS:'speech-qwen3'}.get(plugin, IMAGE_CAPABILITIES.get(plugin))
+            if self._managed_generation is None or not capability:
                 return method(model, text, parameters)
             credentials = self._secrets(provider_id).get('credentials', {})
             try:
                 with self._managed_generation.use(plugin, manifest['version'], client, credentials, parameters,
-                                                  managed=bool(capability and record.get('localCapability') == capability)):
+                                                  managed=record.get('localCapability') == capability, account_id=provider_id):
                     return method(model, text, parameters)
             except ProviderError as error:
                 voice = parameters.get('voice', '') if plugin == TTS else ''
@@ -898,6 +902,13 @@ class ProviderPlugins(QObject):
             row["cardFields"] = self._card_fields(identifier)
             row["cardActions"] = self._card_actions(identifier)
             client = self.clients.get(identifier)
+            if record.get("localCapability") == "speech-qwen3" and self._managed_generation:
+                assets = self._managed_generation.assets
+                if assets.paths("qwen3-tts-tokenizer") and assets.paths("qwen3-tts-custom"):
+                    row["cardStatus"] = "Qwen3-TTS · CustomVoice" + (" + Base" if assets.paths("qwen3-tts-base") else "")
+                else:
+                    row["cardStatus"] = "请在本地能力管理中准备 Qwen3-TTS 权重"
+                return row
             if client:
                 row["cardStatus"] = self._public_message(identifier, client.card_status())
             values = self._secrets(identifier).get("credentials", {})

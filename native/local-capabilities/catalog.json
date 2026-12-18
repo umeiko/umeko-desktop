@@ -511,6 +511,129 @@
       }
     },
     {
+      "id": "sovits-clone",
+      "capability": "speech-output",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "声音克隆 · 参考音频编码器",
+        "Voice cloning · Reference encoder"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/base-v2proplus.clonepack",
+          "sha256": "1d0899a7d917a206cab8f85b589e102023254f1a510328a61a22f7ec5e565218",
+          "bytes": 396862330,
+          "format": "file",
+          "paths": {
+            "encoder": "base-v2proplus.clonepack"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-engine",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "engines",
+      "names": [
+        "Qwen3-TTS 引擎与供应商",
+        "Qwen3-TTS engine & provider"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-windows-x86_64.zip",
+          "sha256": "253a9a50281539859d37dd94cda4efbcd1b4d515af6311ce9f7f2c8e2cb77033",
+          "bytes": 647398,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-windows-x86_64.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-linux-x86_64.zip",
+          "sha256": "ee3fa89253a383df85ac70e09df131afbfcb18392794b186b668dbd585866034",
+          "bytes": 1357066,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-linux-x86_64.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-macos-arm64.zip",
+          "sha256": "9e3e7a35f92d3735fd48f4db4c4b688e0e5ca3e01c50ad9611dbb9c2317578d6",
+          "bytes": 703957,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-macos-arm64.zip"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-tokenizer",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "12Hz 音频编解码器 · Q8",
+        "12Hz audio codec · Q8"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-tokenizer-12hz-Q8_0.gguf",
+          "sha256": "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
+          "bytes": 291150624,
+          "format": "file",
+          "paths": {
+            "tokenizer": "qwen-tokenizer-12hz-Q8_0.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-custom",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "预设音色 · CustomVoice 0.6B",
+        "Preset voices · CustomVoice 0.6B"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-talker-0.6b-customvoice-Q4_K_M.gguf",
+          "sha256": "b3a7e6613d80f8a703c06267fc1e94d48ce91932ab82ab6e31c50f4ca4868e1e",
+          "bytes": 604878080,
+          "format": "file",
+          "paths": {
+            "talker": "qwen-talker-0.6b-customvoice-Q4_K_M.gguf"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-base",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "声音克隆 · Base 0.6B",
+        "Voice cloning · Base 0.6B"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/qwen-talker-0.6b-base-Q4_K_M.gguf",
+          "sha256": "4b468ec7b1f62b90ef4ca316c0aa57deadfd54b2cf9651703ea753cedaf04226",
+          "bytes": 628905056,
+          "format": "file",
+          "paths": {
+            "talker": "qwen-talker-0.6b-base-Q4_K_M.gguf"
+          }
+        }
+      }
+    },
+    {
       "id": "tts-engine",
       "capability": "speech-output",
       "version": "0.2.0",

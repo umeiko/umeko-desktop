@@ -10,6 +10,8 @@ import json
 import random
 import re
 import time
+import threading
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,12 +24,13 @@ from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, rela
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
+from .pet_speech_plugins import SpeechPlugins, BUILTINS
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
-            'speechIntervalMs': 95, 'speechVoice': 'fish',
+            'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechEngine': 'bibibobo',
             'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
             'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
             'personas': {}}
@@ -74,6 +77,8 @@ class DesktopPet(QObject):
     soulChanged = Signal()
     resetPositionRequested = Signal()
     imported = Signal(str, object)
+    _speechDone = Signal(object, str, object, str)
+    speechReady = Signal(int)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
     taskAttachmentsChanged = Signal()
@@ -101,6 +106,10 @@ class DesktopPet(QObject):
         self._input_mask = PetInputMask(self)
         self._future = None
         self.directory = manager.root / 'state' / ID
+        self._engines = SpeechPlugins(self.directory / 'voices', self.b)
+        self._speechDone.connect(self._finish_speech, Qt.QueuedConnection)
+        self._speech_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-voice')
+        self._speech_token = self._speech_future = None
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
         self._task_attachments = []
@@ -116,6 +125,8 @@ class DesktopPet(QObject):
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
             stored = dict(stored)
+            if stored.get('speechEngine') not in self._engines.names:
+                stored.pop('speechEngine', None)
             stored.pop('taskCompletionSoundEnabled', None)
             stored.pop('taskCompletionSoundPath', None)
         else:
@@ -345,9 +356,53 @@ class DesktopPet(QObject):
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
         if self.visible and self._config['speechSoundEnabled']:
-            return self._voice.play(text, boundaries, self._config['speechVoice'],
-                                    self._config['speechPitch'], self._config['speechIntervalMs'])
+            self.stopSpeechSound()
+            cfg = self._config
+            options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
+                           intervalMs=cfg['speechIntervalMs'])
+            if options['engine'] == 'bibibobo':
+                return self._voice.gen_voice(text, options, boundaries)
+            token = self._speech_token = threading.Event()
+
+            def render():
+                if token.is_set():
+                    return
+                try:
+                    wav, length, envelope = self._engines.gen_voice(text, options, token)
+                    folder = tempfile.TemporaryDirectory(prefix='umeko-pet-play-', ignore_cleanup_errors=True)
+                    (Path(folder.name) / 'reply.wav').write_bytes(wav)
+                    audio = (folder, length, envelope)
+                    error = ''
+                except Exception as exc:
+                    error, audio = str(exc)[:240], None
+                if not token.is_set():
+                    self._speechDone.emit(token, text, audio, error)
+                elif audio:
+                    audio[0].cleanup()
+            self._speech_future = self._speech_pool.submit(render)
         return []
+
+    @Slot(object, str, object, str)
+    def _finish_speech(self, token, text, audio, error):
+        if self._speech_token is not token:
+            if audio:
+                audio[0].cleanup()
+            return
+        self._speech_future = self._speech_token = None
+        if audio:
+            try:
+                self._voice.play_wav(text, audio)
+            except Exception as exc:
+                error = str(exc)
+        if error:
+            self.last_error = error
+            self.changed.emit()
+            self.b.toast.emit(error)
+        self.speechReady.emit(self._voice.reading_ms(text))
+
+    @Slot(result=bool)
+    def awaitingSpeech(self):
+        return self._speech_token is not None
 
     @Slot(result=int)
     def speechElapsedMs(self):
@@ -359,6 +414,10 @@ class DesktopPet(QObject):
 
     @Slot()
     def stopSpeechSound(self):
+        if self._speech_token:
+            self._speech_token.set()
+            self._speech_future.cancel()
+            self._speech_future = self._speech_token = None
         self._voice.stop()
 
     @Property('QVariantList', notify=changed)
@@ -403,7 +462,7 @@ class DesktopPet(QObject):
 
     def stop(self):
         self.running = False
-        self._voice.stop()
+        self.stopSpeechSound()
         self._rare_idle = False
         self.reaction.emit('')
         self.dismissReminders()
@@ -417,6 +476,7 @@ class DesktopPet(QObject):
         if self.assistant: self.assistant.close()
         self._input_mask.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._speech_pool.shutdown(wait=False, cancel_futures=True)
 
     def configure(self, patch, persist=True):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
@@ -431,6 +491,8 @@ class DesktopPet(QObject):
                                 ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
+        if not isinstance(value['speechEngine'], str) or value['speechEngine'] not in self._engines.names:
+            raise ValueError('所选语音引擎不可用')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
         if value['soulPersona'] not in persona_preset_ids():
@@ -451,8 +513,8 @@ class DesktopPet(QObject):
             if self._rare_idle:
                 self.reaction.emit('')
             self._rare_idle = False
-        if not value['visible'] or not value['speechSoundEnabled']:
-            self._voice.stop()
+        if not value['visible'] or not value['speechSoundEnabled'] or value['speechEngine'] != self._config['speechEngine']:
+            self.stopSpeechSound()
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
         if (self.assistant and 'soulPersona' in patch
@@ -513,7 +575,8 @@ class DesktopPet(QObject):
             self.changed.emit()
 
     def status(self):
-        return {'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
+        return {'speechEngines': [{'id': k, 'name': v, 'builtin': k in BUILTINS} for k, v in self._engines.names.items()],
+                'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
                 'soulPresets': persona_presets_meta(),
                 'assistant': self.assistant.status() if self.assistant else {},
@@ -669,6 +732,18 @@ class DesktopPet(QObject):
     def handle(self, method, args):
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
+        if method == 'installSpeechPlugin':
+            url = QUrl(args.get('path', ''))
+            if not url.isLocalFile() or args.get('trusted') is not True:
+                raise ValueError('请确认信任此本地语音插件')
+            key = self._engines.install(Path(url.toLocalFile()))
+            return self.configure({'speechEngine': key})
+        if method == 'removeSpeechPlugin':
+            key = self._config['speechEngine']
+            if key not in BUILTINS:
+                self.configure({'speechEngine': 'bibibobo'})
+                self._engines.remove(key)
+            return self.status()
         if method == 'previewSpeech':
             if self.visible and self._config['speechSoundEnabled']:
                 self.assistantSpeech.emit('你好，我是桌面伴侣。')
