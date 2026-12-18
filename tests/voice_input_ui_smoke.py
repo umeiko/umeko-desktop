@@ -26,14 +26,21 @@ ART_DIR = Path(os.environ.get("UMEKO_VOICE_ARTIFACT_DIR", ROOT / "build" / "voic
 ART_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def find(window, name):
+def find(window, name, *, required=True):
     stack = [window.contentItem()]
     while stack:
         item = stack.pop()
         if item.objectName() == name:
             return item
         stack.extend(item.childItems())
-    raise AssertionError("Missing QML item: " + name)
+    if required:
+        raise AssertionError("Missing QML item: " + name)
+
+
+def transcription_visible(window):
+    # The settings shortcut first navigates, then loads the transcription controls.
+    toggle = find(window, "transcriptionVoiceInputToggle", required=False)
+    return toggle is not None and toggle.isVisible()
 
 
 def until(predicate, timeout_ms=10000):
@@ -166,8 +173,7 @@ def main():
             until(side_setup.isVisible)
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              side_setup.mapToScene(side_setup.boundingRect().center()).toPoint())
-            until(lambda: window.property("page") == "settings" and
-                  find(window, "transcriptionVoiceInputToggle").isVisible())
+            until(lambda: window.property("page") == "settings" and transcription_visible(window))
             window.setProperty("page", "chat")
             if side_pane.property("opened"):
                 assert QMetaObject.invokeMethod(find(window, "closeSidePaneButton"), "clicked")
@@ -194,7 +200,7 @@ def main():
             assert QMetaObject.invokeMethod(find(window, "multimodalSettingsEntry"), "clicked")
             until(lambda: find(window, "multimodalCategory_transcription").isVisible())
             assert QMetaObject.invokeMethod(find(window, "multimodalCategory_transcription"), "clicked")
-            until(lambda: find(window, "transcriptionVoiceInputToggle").isVisible())
+            until(lambda: transcription_visible(window))
 
             assert backend.saveMultimodalSettings(json.dumps({
                 "transcription": {
