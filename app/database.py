@@ -170,68 +170,18 @@ class SharedDataDaemon:
         self.proc = self.job = self.port = self.admin = None
         self.config = None
         self.closed = threading.Event()
-        # Callbacks are intentionally plain Python callables.  The controller
-        # may bridge them to Qt signals without making the daemon depend on a
-        # GUI thread.
         self.on_restart = None
-        self.on_event = None
-
-    def set_notification_callback(self, callback):
-        self.on_event = callback
-
-    def _notify(self, event, **fields):
-        callback = self.on_event
-        if callback is None:
-            return
-        payload = {'type': 'database_daemon', 'event': event, **fields}
-        try:
-            callback(payload)
-        except TypeError:
-            # A few controller adapters use a simple event-name callback.
-            try:
-                callback(event, payload)
-            except Exception:
-                pass
-        except Exception:
-            pass
 
     @staticmethod
     def _scopes(scopes):
-        if not scopes:
-            return []
-        if isinstance(scopes, (str, dict)):
-            scopes = [scopes]
         result = []
-        seen = set()
-        for item in scopes:
-            if isinstance(item, str):
-                item = {'id': item, 'kind': 'global' if item == 'global' else 'project'}
-            if not isinstance(item, dict):
-                continue
-            scope_id = item.get('id') or item.get('scope_id')
-            if not isinstance(scope_id, str) or not scope_id:
-                continue
-            kind = item.get('kind') or ('global' if scope_id == 'global' else 'project')
-            kind = 'global' if scope_id == 'global' else 'project' if kind != 'global' else kind
-            key = (scope_id, kind)
-            if key not in seen:
-                seen.add(key)
-                result.append({'id': scope_id, 'kind': kind})
+        for row in scopes:
+            key, kind = row['id'], row['kind']
+            if (not re.fullmatch('global|[0-9a-f]{12,32}', key)
+                    or kind not in ('global', 'project') or (kind == 'global') != (key == 'global')):
+                raise ValueError('Database 服务请求失败')
+            result.append(dict(id=key, kind=kind))
         return result
-
-    @classmethod
-    def _grant_parts(cls, grant, scopes=None):
-        """Normalize legacy 3-tuples and the v0.3 four-field grant tuple."""
-        if isinstance(grant, dict):
-            generation = grant.get('generation', grant.get('gen'))
-            token = grant.get('token')
-            exports = grant.get('export_dir', grant.get('exports'))
-            grant_scopes = grant.get('read_scopes', grant.get('scopes'))
-        else:
-            values = tuple(grant or ())
-            generation, token, exports = (values + (None, None, None))[:3]
-            grant_scopes = values[3] if len(values) > 3 else None
-        return generation, token, exports, cls._scopes(scopes if scopes is not None else grant_scopes)
 
     def request(self, method, path, body=None, timeout=5, headers=None):
         client = HTTPConnection('127.0.0.1', self.port, timeout=timeout)
@@ -277,7 +227,6 @@ class SharedDataDaemon:
         finally:
             close_handle(self.job)
             self.proc = self.job = self.port = self.admin = None
-            self._notify('stopped')
 
     def retire(self):
         self.active_tokens.clear()
@@ -298,18 +247,8 @@ class SharedDataDaemon:
             if not config:
                 return
             self.ensure(*config)
-            callback = self.on_restart
-            if callback is not None:
-                try:
-                    callback(self)
-                except TypeError:
-                    try:
-                        callback()
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-            self._notify('restarted')
+            if self.on_restart:
+                self.on_restart()
 
     def ensure(self, engine, weights):
         if self.live():
@@ -354,34 +293,19 @@ class SharedDataDaemon:
             for key, grant in self.active_tokens.items():
                 self.register(key, grant)
             threading.Thread(target=self.monitor, args=(self.proc,), daemon=True).start()
-            self._notify('running', admin_only=True)
         except Exception:
             self.stop()
             raise
 
-    def register(self, key, grant, scopes=None, headers=None):
-        gen, token, exports, read_scopes = self._grant_parts(grant, scopes)
-        body = {'session_id': key}
-        if token:
-            body['token'] = token
-        if exports:
-            body['export_dir'] = str(exports)
-        if read_scopes:
-            body['read_scopes'] = read_scopes
+    def register(self, key, grant, headers=None):
+        generation, token, exports, scopes = grant
+        body = dict(session_id=key, token=token, export_dir=str(exports), read_scopes=self._scopes(scopes))
         self.request('POST', '/admin/sessions', body, 30, headers)
-        # Preserve scopes for daemon recovery, while keeping transient model
-        # headers out of the long-lived token table.
-        if isinstance(grant, dict):
-            stored = dict(grant)
-            stored['read_scopes'] = read_scopes
-        else:
-            stored = (gen, token, exports, read_scopes)
-        self.active_tokens[key] = stored
-        self._notify('session_registered', session_id=key, read_scopes=read_scopes)
+        self.active_tokens[key] = grant
 
-    def activate(self, engine, weights, key, grant, scopes=None, headers=None):
+    def activate(self, engine, weights, key, grant):
         self.ensure(engine, weights)
-        self.register(key, grant, scopes, headers)
+        self.register(key, grant)
 
     def _queue_pending_delete(self, key):
         self.home.mkdir(parents=True, exist_ok=True)
@@ -408,7 +332,11 @@ class SharedDataDaemon:
         except (OSError, UnicodeError, ValueError):
             queue = []
         remaining = []
+        deadline = time.monotonic() + self.PURGE_TIMEOUT
         for key in queue:
+            if not re.fullmatch('[0-9a-f]{12,32}', key) or time.monotonic() >= deadline:
+                remaining.append(key)
+                continue
             try:
                 self.request('DELETE', f'/admin/sessions/{key}', timeout=self.PURGE_TIMEOUT)
             except (OSError, RuntimeError, HTTPException):
@@ -441,20 +369,17 @@ class SharedDataDaemon:
             except (OSError, RuntimeError, HTTPException):
                 self.stop()
         self._queue_pending_delete(key)
-        self._notify('purge_deferred', session_id=key)
         self.recover()
 
     def close(self):
         self.closed.set()
         try:
-            try:
-                self.worker.submit(self.retire).result(timeout=self.PURGE_TIMEOUT + 1)
-            except FutureTimeout:
-                self.worker.shutdown(wait=False, cancel_futures=True)
-                return
+            self.worker.submit(self.retire).result(timeout=self.PURGE_TIMEOUT + 1)
+        except FutureTimeout:
+            # Keep the queued retirement alive while the last bounded request exits.
+            pass
         finally:
-            if not getattr(self.worker, '_shutdown', False):
-                self.worker.shutdown(wait=False, cancel_futures=True)
+            self.worker.shutdown(wait=False)
 
 
 class DatabaseManager(QObject, SourceOperations):
@@ -474,11 +399,12 @@ class DatabaseManager(QObject, SourceOperations):
         self.daemon = SharedDataDaemon(self.private_root / 'shared')
         self._completed.connect(self._finish)
         self._restarted.connect(self._restart)
-        self.daemon.on_restart = lambda *_: self._restarted.emit()
+        self.daemon.on_restart = self._restarted.emit
         self._rows = {}
         self._pending = set()
         self._build_grants = {}
         self._asks = {}
+        self._writes = 0
         self._closed = False
         self._installed = self.installed
         if hasattr(self.manager, 'assetsChanged'):
@@ -586,7 +512,7 @@ class DatabaseManager(QObject, SourceOperations):
 
     @property
     def building(self):
-        return bool(self._build_grants) or any(self._building(rows) for rows in self._rows.values())
+        return self._writes > 0 or bool(self._build_grants) or any(self._building(rows) for rows in self._rows.values())
 
     @Property(str, notify=changed)
     def status(self):
@@ -652,15 +578,18 @@ class DatabaseManager(QObject, SourceOperations):
             return []
         bucket = doc.get('sessions' if scope == 'session' else 'scopes', {})
         rows = bucket.get(key, {}) if isinstance(bucket, dict) else {}
-        rows = rows.get('sources', rows) if isinstance(rows, dict) else rows
+        rows = rows.get('sources', rows.get('files', rows)) if isinstance(rows, dict) else rows
         flat = False
         if not rows:
             rows = doc.get('sources', {})
             flat = isinstance(rows, list)
             if isinstance(rows, dict):
+                flat = key not in rows
                 rows = rows.get(key, rows)
         if isinstance(rows, dict):
-            rows = [dict(v, source_id=v.get('source_id', k)) for k, v in rows.items()
+            rows = [dict(v, source_id=v.get('source_id') or v.get('source') or k,
+                         progress=v.get('progress', v.get('progress_pct', 0)),
+                         state=v.get('state') or ('ready' if v.get('ready') else 'failed' if v.get('error') else 'paused')) for k, v in rows.items()
                     if isinstance(v, dict) and ('scope_id' in v or 'name' in v)]
         return [r for r in rows if isinstance(r, dict)
                 and r.get('scope_id', r.get('session_id', 'global' if flat else key)) == key

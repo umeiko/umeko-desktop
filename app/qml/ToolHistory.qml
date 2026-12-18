@@ -115,7 +115,7 @@ Column {
         return ({"general-purpose":I18n.t("通用"), Explore:I18n.t("探索"), Plan:I18n.t("规划")})[value] || value || I18n.t("子代理")
     }
     function agentState(value) {
-        return ({queued:I18n.t("排队中"), running:I18n.t("运行中"), done:I18n.t("已完成"), completed:I18n.t("已完成"), error:I18n.t("出错"), interrupted:I18n.t("已中断"), aborted:I18n.t("已取消"), stopped:I18n.t("已停止")})[value] || value || ""
+        return ({queued:I18n.t("排队中"), running:I18n.t("运行中"), done:I18n.t("已完成"), completed:I18n.t("已完成"), error:I18n.t("出错"), interrupted:I18n.t("已中断"), aborted:I18n.language === "en" ? "Aborted" : I18n.t("已取消"), stopped:I18n.t("已停止")})[value] || value || ""
     }
     function agentMode(agent) { return agent.isBackground ? I18n.t("后台") : I18n.t("前台") }
     function videoProgress(job) {

@@ -345,10 +345,10 @@ class PiControllerMixin:
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
             loopReview=True)
-        payload.update(databaseEnabled=bool(self.database.enabled_for(record)),
-                      databaseInstalled=self.database.installed,
-                      databasePrivateRoot=str(self.database.private_root),
-                      databaseId=getattr(record, "data_qa_id", ""))
+        if database := getattr(self, '_database', None):
+            payload.update(databaseEnabled=database.enabled_for(record),
+                           databaseInstalled=database.installed,
+                           databasePrivateRoot=str(database.private_root))
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {

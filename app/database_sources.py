@@ -63,6 +63,9 @@ class SourceOperations:
             self.b.toast.emit(str(exc))
             return
 
+        self._writes += 1
+        self.changed.emit()
+
         def work():
             self.daemon.ensure(engine, weights)
             if scope == 'session':
@@ -71,8 +74,10 @@ class SourceOperations:
             return self.daemon.request(method, path, body, timeout=30, headers=headers)
 
         def done(result, error):
+            self._writes -= 1
             if error:
                 self._release_build(grant)
+                self.changed.emit()
                 code = getattr(error, 'payload', {}).get('error')
                 self.b.toast.emit('数据源正在被查询，请等待当前查询结束或停止后再删除。'
                                   if code == 'source_in_use' else 'Database 服务请求失败')

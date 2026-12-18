@@ -271,6 +271,10 @@ function loadSessionMcpConfig(input, ctx, child = false) {
 
 const sandboxMcp = createBridgeSandboxMcp(ctx => {
   const loaded = loadSessionMcpConfig(config, ctx);
+  if (loaded.servers.some(entry => entry.name === DATABASE_SERVER_NAME)) {
+    emit({ type: "notice", message: "umeko_database is reserved for Database. Rename that entry in mcp.json." });
+    loaded.servers = loaded.servers.filter(entry => entry.name !== DATABASE_SERVER_NAME);
+  }
   mcpEntries = loaded.servers;
   setMcpNetwork(mcpEntries);
   return loaded;
@@ -1379,7 +1383,7 @@ async function init(input) {
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
-          ...((input.databaseInstalled === true || input.databaseEnabled === true || input.databaseDefaultEnabled === true) && !input.agent?.safeMode && !input.pluginSessionPolicy ? [{
+          ...(!input.agent?.safeMode && !input.pluginSessionPolicy && !input.terminalOwned && !sideWorker && !input.globalCoordinator ? [{
             name: "database-mcp", hidden: true, replaceable: false, factory: pi => {
               const sessionId = sessionManager.getSessionId();
               const install = () => {
@@ -1388,7 +1392,7 @@ async function init(input) {
                 pi.registerMcpServer(DATABASE_SERVER_NAME, { command: "", args: [sessionId], exposure: "direct", timeout: 300 });
                 return transport;
               };
-              const transport = input.databaseEnabled === true ? install() : null;
+              if (input.databaseEnabled) install();
               databaseControls.set(sessionId, {
                 enable() { if (!databaseTransports.has(sessionId)) install(); },
                 disable() { const current = databaseTransports.get(sessionId); databaseTransports.delete(sessionId); void current?.close(); try { pi.unregisterMcpServer(DATABASE_SERVER_NAME); } catch {} },

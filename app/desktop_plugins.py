@@ -51,22 +51,9 @@ class DesktopPlugins(QObject):
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
         backend.chatChanged.connect(lambda: self.refresh.start() if not self.refresh.isActive() else None)
-        # Database is installed and removed by Local Capabilities outside the
-        # normal Widget settings registry.  Reflect that change immediately so
-        # the chat launcher can expose its native row without a chat switch.
         database = getattr(backend, 'database', None)
         if database is not None:
-            installed_changed = getattr(database, 'installedChanged', None)
-            if installed_changed is not None:
-                installed_changed.connect(self.changed.emit)
-            # Database keeps its row visible regardless of the per-session
-            # toggle.  Do not rebuild the popup delegate tree for each click.
-            # The dedicated installedChanged signal still refreshes the row
-            # when the component is installed or removed.
-            for name in ('sessionEnabledChanged', 'globalEnabledChanged'):
-                signal = getattr(database, name, None)
-                if signal is not None:
-                    signal.connect(self.changed.emit)
+            database.installedChanged.connect(self.changed.emit)
         from .widget_channel import WidgetChannel
         self.bridge=WidgetChannel(self)
         from .widget_host import WidgetHost
@@ -340,11 +327,9 @@ class DesktopPlugins(QObject):
         return self.entries[identifier].get('builtin', False)
     @Property('QVariantList',notify=changed)
     def rows(self):
-        # Older embedders and isolated plugin tests may not expose the
-        # controller-owned Database object yet.  Keep the native entry out of
-        # their registry view until the host binding exists.
+        # The native page becomes available when both assets are installed.
         entries = ((k, e) for k, e in self.entries.items()
-                   if k != 'database' or getattr(self.b, 'database', None) is not None)
+                   if k != 'database' or self._database_installed())
         return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready']} for k,e in entries],key=lambda e:e['name'])
     @Property('QVariantList',constant=True)
     def iconCatalog(self):return self._icons

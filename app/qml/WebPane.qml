@@ -43,7 +43,7 @@ Rectangle {
     function openBrowser() {
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        if (mode === "database") backend.desktopPlugins.closePage()
+        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePage()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "web"; opened = true

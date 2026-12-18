@@ -83,6 +83,9 @@ Item {
                         id: entry
                         required property var modelData
                         objectName: "openDesktopPlugin_" + modelData.id
+                        readonly property string text: I18n.widgetText(modelData, modelData.name)
+                        Accessible.name: text
+                        Accessible.role: Accessible.MenuItem
                         readonly property bool databaseEntry: modelData.id === "database"
                         readonly property bool pageOpen: modelData.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === modelData.id
                         width: pluginList.width; height: Theme.control(34)
@@ -96,7 +99,7 @@ Item {
                             anchors.rightMargin: entry.databaseEntry ? 48 : 8
                             spacing: 9
                             WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
-                            Text { font.family: Theme.fontFamily; text: I18n.widgetText(entry.modelData, entry.modelData.name); textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
                             Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
                         }
                         MouseArea {
@@ -124,7 +127,7 @@ Item {
                             checked: !!backend.database.sessionEnabled
                             enabled: !backend.config.agent.safeMode
                             onClicked: backend.database.setSessionEnabled(checked)
-                            HoverTip { active: databaseSwitch.hovered && backend.config.agent.safeMode; text: I18n.t("安全模式下不可用") }
+                            HoverTip { active: databaseSwitch.hovered && backend.config.agent.safeMode; text: I18n.t("安全模式下 Database 暂停使用。关闭安全模式后即可继续。") }
                         }
                     }
                     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: pluginList.count === 0; text: I18n.t("暂无已启用的插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }

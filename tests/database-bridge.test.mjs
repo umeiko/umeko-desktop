@@ -19,6 +19,7 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
   mkdirSync(agentDir, { recursive: true });
   const pidFile = join(work, 'dummy.pid');
   writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+    database: { command: process.execPath, args: [dummy], env: { DATABASE_DUMMY_PID_FILE: join(work, 'user.pid') }, exposure: 'direct' },
     dummy: { command: process.execPath, args: [dummy], env: { DATABASE_DUMMY_PID_FILE: pidFile }, exposure: 'direct' },
   } }));
   const child = spawn(process.execPath, [bridge], { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -32,7 +33,7 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
     for (;;) {
       const next = await Promise.race([
         lines.next(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`bridge timeout ${stderr}`)), 20000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`bridge timeout ${stderr}`)), 20000).unref()),
       ]);
       assert.equal(next.done, false, stderr);
       const event = JSON.parse(next.value);
@@ -42,7 +43,7 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/') {
     }
   };
   t.after(async () => {
-    if (!child.killed) { send({ type: 'shutdown' }); await new Promise(resolve => child.once('exit', resolve)); }
+    if (child.exitCode === null && !child.killed) { const exit = once(child, 'exit'); send({ type: 'shutdown' }); await exit; }
     rmSync(work, { recursive: true, force: true });
   });
   const init = { type: 'inspect', gateway, token: 'fixture',
@@ -62,6 +63,7 @@ function databaseTools(state) { return state.resources.tools.filter(name => name
 test('real bridge registers Database and injects its skill with skill-manager disabled', async t => {
   const fixture = await launch(t, true);
   assert.equal(databaseTools(fixture.state).length, 4);
+  assert.ok(fixture.state.resources.tools.some(name => name.startsWith('mcp__database__')));
   assert.equal(fixture.state.resources.skills.filter(skill => skill.name === 'database').length, 1);
 });
 
@@ -103,6 +105,7 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const gateway = `http://127.0.0.1:${server.address().port}/`;
+  t.after(() => server.close());
   const fixture = await launch(t, true, gateway);
   const traces = [];
   const events = await fixture.command({ type: 'prompt', model: 'fake', text: 'query data' }, async event => {
@@ -112,7 +115,6 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
     }
     if (event.type === 'database_trace') traces.push(event);
   });
-  t.after(() => server.close());
   const end = traces.find(event => event.phase === 'end');
   assert.ok(end, JSON.stringify(events));
   assert.equal(end.result.answer, '42');

@@ -67,13 +67,18 @@ class SharedDaemonTests(unittest.TestCase):
             thread = threading.Thread(target=server.handle_request, daemon=True)
             thread.start()
             daemon.register('session', ('generation', 'token', Path(td) / 'exports',
-                                        [{'id': 'global', 'kind': 'global'}, {'id': 'abc123', 'kind': 'project'}]),
+                                        [{'id': 'global', 'kind': 'global'}, {'id': 'abc123abc123', 'kind': 'project'}]),
                             headers={'X-Rubik-URL': 'encoded-url'})
             thread.join(2)
             self.assertEqual(seen['body']['read_scopes'], [
-                {'id': 'global', 'kind': 'global'}, {'id': 'abc123', 'kind': 'project'}])
+                {'id': 'global', 'kind': 'global'}, {'id': 'abc123abc123', 'kind': 'project'}])
             self.assertEqual(seen['headers']['x-rubik-url'], 'encoded-url')
             self.assertNotIn('headers', daemon.active_tokens['session'])
+
+    def test_invalid_scope_pair_is_rejected_before_registration(self):
+        for key, kind in [('abc', 'project'), ('global', 'project'), ('a' * 16, 'global')]:
+            with self.assertRaises(ValueError):
+                SharedDataDaemon._scopes([dict(id=key, kind=kind)])
 
     def test_request_preserves_structured_409(self):
         class Handler(BaseHTTPRequestHandler):

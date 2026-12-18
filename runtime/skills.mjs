@@ -349,7 +349,11 @@ export async function sessionSkillOptions(Pi, input, nativeSettings) {
           skill: row.sourceInfo ? { ...skill, sourceInfo: row.sourceInfo } : skill });
       }
       const forced = selected.map(row => candidates.find(candidate => key(candidate.path) === key(row.path))).filter(Boolean);
-      return withDatabaseSkill({ ...result, diagnostics, skills: effectiveSkills([...forced, ...candidates], input).map(row => row.skill) });
+      const selectedSkills = effectiveSkills([...forced, ...candidates], input).map(row => row.skill);
+      // Preserve the established per-chat selection exactly when Database is
+      // disabled. The built-in skill is appended only for the enabled case.
+      if (!databaseEnabled()) return { ...result, diagnostics, skills: selectedSkills };
+      return withDatabaseSkill({ ...result, diagnostics, skills: selectedSkills });
     },
   };
 }

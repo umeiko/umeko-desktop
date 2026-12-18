@@ -136,6 +136,7 @@ jobs:
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
             tests/database-bridge.test.mjs \
+            tests/database-transport.test.mjs \
             tests/database.test.mjs \
             tests/windows-sandbox-mcp.test.mjs \
             tests/mcp-connection-pool.test.mjs \
@@ -509,6 +510,7 @@ jobs:
             if [ "$RUNNER_OS" = Windows ]; then python_bin=.venv/Scripts/python.exe; fi
             # Linux discovery already exercised this host's native unit tests.
             if [ "$RUNNER_OS" != Linux ]; then "$python_bin" scripts/ci-native-tests.py; fi
+            if [ "$RUNNER_OS" = Windows ]; then "$python_bin" tests/database_ui_offscreen.py; fi
             "$python_bin" tests/input_method_ui_smoke.py
           }
           export -f verify_desktop

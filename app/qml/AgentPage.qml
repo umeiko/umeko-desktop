@@ -123,7 +123,7 @@ Column {
         contentItem: RowLayout {
             spacing: 16
             Item { Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
-                WidgetIcon { anchors.centerIn: parent; plugin: ({builtin:true,id:"database",name:"Database",iconSource:"../icons/file-database.svg"}); color: Theme.accent; width: Theme.icon(30); height: width }
+                WidgetIcon { anchors.centerIn: parent; plugin: ({builtin:true,id:"database",name:"Database"}); color: Theme.accent; width: Theme.icon(30); height: width }
             }
             ColumnLayout { Layout.fillWidth: true; spacing: 4
                 Text { text: I18n.t("Database"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16); font.weight: Font.DemiBold }
@@ -156,7 +156,7 @@ Column {
             Text { text: I18n.t("Database"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.Medium }
             Item { Layout.fillWidth: true }
         }
-        DatabaseSettings { width: parent.width }
+        Loader { width: parent.width; active: root.databaseOpen; source: active ? "DatabaseSettings.qml" : "" }
     }
     Column {
         objectName: "customRequestsPage"
