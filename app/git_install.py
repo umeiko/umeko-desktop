@@ -7,6 +7,7 @@ callback to update their UI.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,14 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 MAX_SOURCE_LENGTH = 4096
 MAX_WORKTREE_BYTES = 128 * 1024 * 1024
 MAX_WORKTREE_FILES = 2048
+
+
+try:
+    from .windows_job import assign_subprocess
+except (ImportError, RuntimeError):
+    def assign_subprocess(_process):
+        """Best-effort process containment for standalone/non-Windows imports."""
+        return False
 
 
 class GitInstallError(RuntimeError):
@@ -65,9 +74,9 @@ def _bad_text(value: str) -> bool:
 def _validate_ref(ref: str) -> str:
     if not ref:
         return ""
-    if ref.startswith("-") or _bad_text(ref) or any(ch.isspace() for ch in ref):
+    if ref.startswith(("-", "+")) or _bad_text(ref) or any(ch.isspace() for ch in ref):
         raise ValueError("Git 分支或标签名包含不安全字符。")
-    if ".." in ref or "@{" in ref or any(ch in ref for ch in (":", "~", "^", "?", "*", "[")):
+    if ".." in ref or "@{" in ref or any(ch in ref for ch in (":", "~", "^", "?", "*", "[", "\\")):
         raise ValueError("Git 分支或标签名包含不安全字符。")
     return ref
 
@@ -99,6 +108,8 @@ def sanitize_git_url(url: str) -> str:
         return url
     # urlunsplit cannot retain a username without also exposing the password.
     host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     if port is not None:
         host += f":{port}"
     netloc = f"***@{host}"
@@ -112,7 +123,8 @@ def _source_url(parsed) -> str:
     if not path or path == "/":
         raise ValueError("Git URL 缺少仓库路径。")
     path_parts = [unquote(part) for part in path.split("/") if part]
-    if any(part in (".", "..") or _bad_text(part) for part in path_parts):
+    if any(part in (".", "..") or "/" in part or "\\" in part or _bad_text(part)
+           for part in path_parts):
         raise ValueError("Git 仓库路径包含不安全路径段。")
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
@@ -135,7 +147,10 @@ def _parse_tree_path(parsed) -> tuple[str, str, str] | None:
     """Return normalized URL/ref/subdir for GitHub/GitLab tree URLs."""
     if parsed.scheme != "https":
         return None
-    segments = [unquote(part) for part in parsed.path.lstrip("/").split("/")]
+    raw_segments = parsed.path.rstrip("/").lstrip("/").split("/")
+    segments = [unquote(part) for part in raw_segments]
+    if any("/" in part or "\\" in part for part in segments):
+        raise ValueError("Git tree URL 的路径段包含不安全编码分隔符。")
     marker = next((i for i in range(2, len(segments)) if segments[i] == "tree"
                    and (i == 2 or segments[i-1] == "-")), None)
     if marker is None:
@@ -166,18 +181,39 @@ def parse_git_source(value: str | GitSource) -> GitSource:
             raise ValueError("Git 地址对象不应包含片段。")
         suffix = "#" + value.ref + (":" + value.subdir if value.subdir else "")
         return parse_git_source(value.url + suffix if value.ref or value.subdir else value.url)
-    if not isinstance(value, str) or not value or len(value) > MAX_SOURCE_LENGTH:
+    if not isinstance(value, str):
         raise ValueError("Git 地址为空或超过 4096 个字符。")
-    if value.startswith("-") or _bad_text(value):
+    if _bad_text(value):
+        raise ValueError("Git 地址包含不安全字符。")
+    value = value.strip()
+    if not value or len(value) > MAX_SOURCE_LENGTH:
+        raise ValueError("Git 地址为空或超过 4096 个字符。")
+    if value.startswith("-") or _bad_text(value) or any(ch.isspace() for ch in value):
         raise ValueError("Git 地址包含不安全字符。")
 
     # SCP-like syntax is accepted only for the conventional Git user.  A colon
     # in an ordinary local path therefore cannot accidentally become a source.
     if value.startswith("git@") and ":" in value and not value.startswith("git://"):
         before, fragment = (value.split("#", 1) + [""])[:2] if "#" in value else (value, "")
-        match = re.fullmatch(r"git@([^/:\s]+):(.+)", before)
+        match = re.fullmatch(r"git@(\[[^\]]+\]|[^:]+):(.+)", before)
         if not match:
             raise ValueError("Git SCP 地址无效。")
+        host = match.group(1)
+        shell_meta = set(";|&$`()<>\\'\"")
+        if (host.startswith("-") or "@" in host or "/" in host or _bad_text(host)
+                or any(ch.isspace() for ch in host)
+                or any(ch in host for ch in shell_meta)):
+            raise ValueError("Git SCP 地址主机名无效。")
+        if host.startswith("[") or host.endswith("]"):
+            if not (host.startswith("[") and host.endswith("]") and host.count("[") == 1
+                    and host.count("]") == 1 and ":" in host[1:-1]):
+                raise ValueError("Git SCP 地址主机名无效。")
+            try:
+                ipaddress.IPv6Address(host[1:-1])
+            except ValueError as exc:
+                raise ValueError("Git SCP 地址主机名无效。") from exc
+        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", host):
+            raise ValueError("Git SCP 地址主机名无效。")
         path = match.group(2)
         path_parts = path.split("/")
         if (_bad_text(path) or path.startswith("/") or any(
@@ -196,7 +232,14 @@ def parse_git_source(value: str | GitSource) -> GitSource:
         raise ValueError("Git 地址格式无效。") from exc
     if parsed.scheme.lower() not in {"https", "ssh"}:
         raise ValueError("仅支持 https://、ssh:// 或 git@host:owner/repo 地址。")
-    if not parsed.hostname or parsed.hostname.startswith("-") or any(c.isspace() for c in parsed.netloc) or _bad_text(unquote(parsed.netloc)):
+    username = unquote(parsed.username or "")
+    password = unquote(parsed.password or "")
+    if (not parsed.hostname or parsed.hostname.startswith("-")
+            or username.startswith("-")
+            or any(c.isspace() for c in username + password)
+            or _bad_text(username + password)
+            or any(c.isspace() for c in parsed.netloc)
+            or _bad_text(unquote(parsed.netloc))):
         raise ValueError("Git 地址缺少有效主机名。")
     if parsed.query:
         raise ValueError("Git 地址不支持查询参数。")
@@ -221,16 +264,24 @@ def find_git() -> str:
 
             location = resolve_data_location()
             configured = startup_settings(location).get("gitBashPath")
-            bash = find_git_bash(configured) if configured else None
-            if not bash:
-                bundled = sandbox_git(location.directory / "windows-sandbox" / "git" / VERSION)
-                if bundled and (bundled / "cmd/git.exe").is_file():
-                    return str(bundled / "cmd/git.exe")
-                bash = find_git_bash()
-            if bash:
-                candidate = Path(bash).resolve().parent.parent / "cmd" / "git.exe"
-                if candidate.is_file():
-                    return str(candidate)
+            def adjacent_git(bash):
+                if not bash:
+                    return None
+                resolved = Path(bash).resolve()
+                roots = (resolved.parent.parent, resolved.parent.parent.parent)
+                for root in roots:
+                    candidate = root / "cmd" / "git.exe"
+                    if candidate.is_file():
+                        return str(candidate)
+            selected = adjacent_git(find_git_bash(configured)) if configured else None
+            if selected:
+                return selected
+            bundled = sandbox_git(location.directory / "windows-sandbox" / "git" / VERSION)
+            if bundled and (bundled / "cmd/git.exe").is_file():
+                return str(bundled / "cmd/git.exe")
+            selected = adjacent_git(find_git_bash())
+            if selected:
+                return selected
         except (ImportError, OSError, ValueError):
             pass
     for name in ("git.exe", "git") if os.name == "nt" else ("git",):
@@ -289,12 +340,14 @@ def _environment(source_url: str, global_config: Path, template_dir: Path) -> di
     # custom filters, or alternate object stores from the host process.  This
     # runs after update_environment because that helper intentionally starts
     # from the system environment.
-    ca_values = {key: env.get(key) for key in ("GIT_SSL_CAINFO", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")}
+    ca_names = ("GIT_SSL_CAINFO", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+    ca_values = {key.upper(): val for key, val in env.items() if key.upper() in ca_names}
     for key in list(env):
-        if key.startswith("GIT_"):
+        upper = key.upper()
+        if upper.startswith("GIT_"):
             env.pop(key, None)
-    for key in ("SSH_ASKPASS",):
-        env.pop(key, None)
+        elif upper in ca_names or upper in {"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GCM_INTERACTIVE"}:
+            env.pop(key, None)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = str(global_config)
     env["GIT_TEMPLATE_DIR"] = str(template_dir)
@@ -323,6 +376,7 @@ def _environment(source_url: str, global_config: Path, template_dir: Path) -> di
         env[f"GIT_CONFIG_VALUE_{index}"] = val
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "Never"
+    env["SSH_ASKPASS_REQUIRE"] = "never"
     return env
 
 
@@ -331,8 +385,15 @@ def _command(git: str, hooks: Path, args: list[str]) -> list[str]:
         ("core.hooksPath", str(hooks)),
         ("core.fsmonitor", "false"),
         ("core.symlinks", "false"),
+        ("protocol.allow", "never"),
+        ("http.followRedirects", "false"),
+        ("protocol.https.allow", "always"),
+        ("protocol.ssh.allow", "always"),
         ("protocol.file.allow", "never"),
         ("protocol.ext.allow", "never"),
+        ("core.askPass", ""),
+        ("core.pager", "cat"),
+        ("diff.external", ""),
         ("submodule.recurse", "false"),
         ("filter.lfs.smudge", ""),
         ("filter.lfs.process", ""),
@@ -346,31 +407,75 @@ def _command(git: str, hooks: Path, args: list[str]) -> list[str]:
     return result
 
 
+def _staging_root(cwd: Path) -> Path | None:
+    """Return the disposable staging root for a Git working directory."""
+    cwd = Path(cwd)
+    if cwd.name == "repo" and cwd.parent.name.startswith(".umeko-git-"):
+        return cwd.parent
+    if cwd.name.startswith(".umeko-git-"):
+        return cwd
+    return None
+
+
+def _staging_size(root: Path) -> int:
+    total = 0
+    for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        dirs[:] = [name for name in dirs if not _is_link_or_junction(Path(directory) / name)]
+        for name in files:
+            path = Path(directory) / name
+            try:
+                if not _is_link_or_junction(path):
+                    total += path.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
 def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: Path,
              cancel, timeout: float, progress: Callable[[str], None]) -> str:
     if _cancelled(cancel):
         raise GitInstallCancelled("Git 安装已取消。")
+    command = _command(git, hooks, args)
+    # _environment strips inherited Git variables. Only the test transport
+    # injects an SSH adapter after isolation.
+    if env.get("GIT_SSH_COMMAND"):
+        command[1:1] = ["-c", "core.sshCommand=" + env["GIT_SSH_COMMAND"]]
     process = subprocess.Popen(
-        _command(git, hooks, args), cwd=str(cwd), env=env,
+        command, cwd=str(cwd), env=env,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         start_new_session=(os.name != "nt"),
     )
+    assign_subprocess(process)
+    def abort(error):
+        _kill_process(process)
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise error
+
+    staging = _staging_root(cwd)
     stdout = stderr = b""
+    next_scan = 0.0
     while True:
         if _cancelled(cancel):
-            _kill_process(process)
-            process.communicate(timeout=5)
-            raise GitInstallCancelled("Git 安装已取消。")
-        if time.monotonic() > timeout:
-            _kill_process(process)
-            process.communicate(timeout=5)
-            raise GitInstallTimeout("Git 操作超时，请检查网络后重试。")
+            abort(GitInstallCancelled("Git 安装已取消。"))
+        now = time.monotonic()
+        if now > timeout:
+            abort(GitInstallTimeout("Git 操作超时，请检查网络后重试。"))
+        if staging is not None and now >= next_scan:
+            if _staging_size(staging) > 2 * MAX_WORKTREE_BYTES:
+                abort(GitInstallError("Git 临时目录超过磁盘空间上限，已终止操作。"))
+            next_scan = now + 0.5
         try:
             stdout, stderr = process.communicate(timeout=0.1)
             break
         except subprocess.TimeoutExpired:
             continue
+    if staging is not None and _staging_size(staging) > 2 * MAX_WORKTREE_BYTES:
+        raise GitInstallError("Git 临时目录超过磁盘空间上限，已终止操作。")
     if process.returncode:
         # Git may echo a URL containing credentials.  Keep the UI error stable
         # and credential-free instead of forwarding raw stderr.
@@ -379,14 +484,16 @@ def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: P
 
 
 def _remove_readonly(function, path: str, _exc_info) -> None:
-    try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-        if function is os.rmdir and os.path.isdir(path) and not os.path.islink(path):
-            os.rmdir(path)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
+    """Retry the original rmtree operation after clearing a read-only bit."""
+    for attempt in range(4):
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            function(path)
+            return
+        except OSError:
+            if attempt == 3:
+                return
+            time.sleep(0.05 * (attempt + 1))
 
 
 def cleanup(path: str | os.PathLike | None) -> None:
@@ -395,6 +502,8 @@ def cleanup(path: str | os.PathLike | None) -> None:
         return
     target = Path(path)
     try:
+        if _is_link_or_junction(target):
+            return
         if target.exists() or target.is_symlink():
             shutil.rmtree(target, onerror=_remove_readonly)
     except OSError:
@@ -410,14 +519,35 @@ def cleanup(path: str | os.PathLike | None) -> None:
             pass
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """Detect symlinks and Windows reparse points, including directory junctions."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if is_junction is not None and is_junction():
+            return True
+        if os.name == "nt":
+            attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+            if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _check_tree(root: Path) -> None:
+    if _is_link_or_junction(root):
+        raise GitInstallError("Git 仓库包含不允许的链接或目录联接。")
     total = count = 0
     for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
-        dirs[:] = [name for name in dirs if name != ".git"]
         for name in dirs + files:
             path = Path(directory) / name
-            if path.is_symlink():
-                raise GitInstallError("Git 仓库包含不允许的符号链接。")
+            if _is_link_or_junction(path):
+                raise GitInstallError("Git 仓库包含不允许的链接或目录联接。")
+        dirs[:] = [name for name in dirs if name != ".git"]
         for name in files:
             path = Path(directory) / name
             try:
@@ -435,9 +565,30 @@ def _check_tree(root: Path) -> None:
 
 
 def _check_index_for_symlinks(output: str) -> None:
-    for line in output.splitlines():
-        if line and line.split(None, 1)[0] == "120000":
-            raise GitInstallError("Git 仓库包含不允许的符号链接。")
+    count = total = 0
+    for record in output.split("\0"):
+        if not record:
+            continue
+        try:
+            header, path = record.split("\t", 1)
+            fields = header.split()
+            mode, object_type = fields[0], fields[1]
+        except (IndexError, ValueError):
+            raise GitInstallError("Git 仓库索引格式无效。")
+        if mode in {"120000", "160000"} or object_type != "blob" or mode not in {"100644", "100755"}:
+            raise GitInstallError("Git 仓库包含不允许的符号链接、子模块或特殊文件。")
+        try:
+            size = int(fields[3])
+        except (IndexError, ValueError):
+            raise GitInstallError("Git 仓库索引包含无效文件大小。")
+        if size < 0:
+            raise GitInstallError("Git 仓库索引包含无效文件大小。")
+        count += 1
+        total += size
+        if count > MAX_WORKTREE_FILES:
+            raise GitInstallError("Git 仓库文件数量超过 2048 个上限。")
+        if total > MAX_WORKTREE_BYTES:
+            raise GitInstallError("Git 仓库工作区超过 128 MiB 上限。")
 
 
 def clone_git_source(source: str | GitSource, *, cancel=None,
@@ -471,7 +622,7 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
         _run_git(git, hooks, ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
                  env, repo, cancel, timeout, progress)
         progress("正在检出 Git 内容")
-        index = _run_git(git, hooks, ["ls-tree", "-r", "--full-tree", "FETCH_HEAD"], env,
+        index = _run_git(git, hooks, ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD"], env,
                          repo, cancel, timeout, progress)
         _check_index_for_symlinks(index)
         _run_git(git, hooks, ["checkout", "--detach", "--force", "FETCH_HEAD"], env, repo,
@@ -482,7 +633,12 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
             raise GitInstallError("Git 未返回有效提交。")
         _check_tree(repo)
         target = repo / Path(parsed.subdir) if parsed.subdir else repo
-        if not target.is_dir() or target.is_symlink():
+        current = repo
+        for part in Path(parsed.subdir).parts if parsed.subdir else ():
+            current = current / part
+            if _is_link_or_junction(current):
+                raise GitInstallError("指定的 Git 子目录包含不允许的链接或目录联接。")
+        if not target.is_dir() or _is_link_or_junction(target):
             raise GitInstallError("指定的 Git 子目录不存在。")
         # Never expose the repository metadata to an importer.
         cleanup(repo / ".git")
@@ -500,4 +656,5 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
 __all__ = [
     "GitSource", "GitInstallError", "GitInstallCancelled", "GitInstallTimeout",
     "parse_git_source", "sanitize_git_url", "find_git", "clone_git_source", "cleanup",
+    "_is_link_or_junction",
 ]

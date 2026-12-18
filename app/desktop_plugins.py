@@ -2,7 +2,8 @@
 from __future__ import annotations
 import copy, hashlib, json, os, re, shutil, sys, threading, uuid
 from pathlib import Path
-from .git_install import cleanup as cleanup_git_tree
+from shiboken6 import isValid
+from .git_install import cleanup as cleanup_git_tree, _is_link_or_junction
 from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 
@@ -52,6 +53,7 @@ class DesktopPlugins(QObject):
         self._cards_refresh.timeout.connect(self._load_review_cards)
         self.response.connect(self.review_response)
         self._retiring_workers = set()
+        self._management = {}
         self.workers={};self._failed_services=set();self.application_token='application:'+uuid.uuid4().hex;self._page='';self._selection='';self._error='';self._session={};self.storage_key='';self._busy=False;self._status='';self.closed=False
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
@@ -568,13 +570,17 @@ class DesktopPlugins(QObject):
         p=w['process']
         if p.state() != QProcess.NotRunning:
             self._retiring_workers.add(p)
-            p.finished.connect(lambda *_: self._retiring_workers.discard(p))
+            def retired(*_):
+                self._retiring_workers.discard(p)
+            p.finished.connect(retired)
+            p.errorOccurred.connect(retired)
+            p.destroyed.connect(retired)
         if p.state()==QProcess.Starting:p.kill()
         else:
             p.closeWriteChannel()
             if os.name=='nt':
                 def terminate_tree():
-                    if p.state()==QProcess.NotRunning:return
+                    if not isValid(p) or p.state()==QProcess.NotRunning:return
                     import subprocess
                     subprocess.Popen([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),'/PID',str(p.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 QTimer.singleShot(100,p,terminate_tree)
@@ -788,18 +794,18 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
-    def manage(self,request,done):
+    def manage(self,request,done,*,git_token=None):
         if self._busy or self.closed:return ''
         token=uuid.uuid4().hex
-        self._busy=True;self._status='正在处理插件…';self.changed.emit();p=self.process();output=bytearray()
+        p=self.process();output=bytearray()
+        self._management[p] = git_token
+        self._busy=True;self._status='正在处理插件…'
         p.readyReadStandardOutput.connect(lambda:output.extend(bytes(p.readAllStandardOutput())) if len(output)<=LIMIT else p.kill())
         p.readyReadStandardError.connect(lambda:p.readAllStandardError())
         p.started.connect(lambda:(p.write(self.frame(request)),p.closeWriteChannel()))
-        settled=False
         def finish(*_):
-            nonlocal settled
-            if settled:return
-            settled=True
+            if p not in self._management:return
+            del self._management[p]
             try:result=json.loads(output)
             except ValueError:result={'ok':False,'error':'插件管理进程失败，请检查 Python 运行环境'}
             self._busy=False;self._status='操作已完成' if result.get('ok') else result.get('error','插件操作失败')
@@ -812,10 +818,39 @@ class DesktopPlugins(QObject):
             self.managed.emit(token,result)
             p.deleteLater()
         p.finished.connect(finish);p.errorOccurred.connect(finish)
-        program,args=self.command();p.start(program,args);QTimer.singleShot(30000,p,p.kill);return token
+        program,args=self.command();p.start(program,args);QTimer.singleShot(30000,p,p.kill)
+        self.changed.emit()
+        return token
+
+    @staticmethod
+    def _reap_worker(process, grace=0):
+        if not isValid(process) or process.state()==QProcess.NotRunning:return
+        if grace and process.waitForFinished(grace):return
+        if os.name == 'nt' and process.processId():
+            # A virtualenv launcher can have a child holding the staging files.
+            import subprocess
+            try:
+                subprocess.run([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),
+                    '/PID',str(process.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    timeout=3,creationflags=subprocess.CREATE_NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):pass
+        process.kill()
+        process.waitForFinished(1000)
+
+    def _cancel_management(self, token):
+        for process, owner in list(self._management.items()):
+            if owner == token:
+                # kill/wait can synchronously emit both errorOccurred and finished.
+                del self._management[process]
+                self._reap_worker(process)
+                process.deleteLater()
+                return True
+        return False
 
     def _cleanup_git_staging(self):
         root = self._git_staging_root
+        if _is_link_or_junction(root):
+            return
         try:
             root.mkdir(parents=True, exist_ok=True)
             for child in root.iterdir():
@@ -888,6 +923,7 @@ class DesktopPlugins(QObject):
                         raise ValueError('不能覆盖内置官方插件')
                     source = job['source']
                     preview = {'ok': True, 'token': token, 'id': identifier,
+                               'digest': manifest['digest'],
                                'name': manifest.get('name',''), 'version': manifest.get('version',''),
                                'description': manifest.get('description',''),
                                'permissions': list(manifest.get('permissions', [])),
@@ -905,8 +941,9 @@ class DesktopPlugins(QObject):
                     self._status = str(validation_error)[:1000]
                     self.gitPluginFinished.emit(token, False, self._status)
                     self.changed.emit()
-            self._status = '正在检查插件清单…';self.changed.emit()
-            self.manage({'id':'inspect_directory','operation':'inspect_directory','arguments':{'path':str(target)}}, inspected)
+            if not self.manage({'id':'inspect_directory','operation':'inspect_directory','arguments':{'path':str(target)}},
+                               inspected, git_token=token):
+                raise ValueError('插件检查失败')
         except Exception as error:
             self._cleanup_git_token(token)
             self._busy = False
@@ -926,6 +963,8 @@ class DesktopPlugins(QObject):
         token = uuid.uuid4().hex
         root = self._git_staging_root/token
         try:
+            if _is_link_or_junction(root.parent):
+                raise OSError
             root.mkdir(parents=True)
         except OSError:
             self._status = 'Git 临时目录位置无效'
@@ -936,17 +975,22 @@ class DesktopPlugins(QObject):
         self._git_jobs[token] = {'cancel': cancel, 'root': str(root), 'source': source,
                                  'display_url': display_url}
         self._busy = True;self._status = '正在从 Git 获取插件…';self.changed.emit()
+        def post(callback):
+            try:
+                QTimer.singleShot(0, self, callback)
+            except RuntimeError:
+                cancel.set()
         def run():
             try:
                 result = clone_git_source(source, parent=root, cancel=cancel,
-                                         progress=lambda text: QTimer.singleShot(0, self, lambda t=text:self._set_git_progress(token,t)))
+                                         progress=lambda text: post(lambda:self._set_git_progress(token,text)))
                 error = None
             except Exception as caught:
                 result = None;error = caught
+            if not cancel.is_set():
+                post(lambda:self._git_clone_finished(token,result,error))
             if cancel.is_set():
                 cleanup_git_tree(root)
-                return
-            QTimer.singleShot(0, self, lambda:self._git_clone_finished(token,result,error))
         thread = threading.Thread(target=run, name='umeko-git-plugin', daemon=True)
         self._git_jobs[token]['thread'] = thread
         thread.start()
@@ -957,14 +1001,21 @@ class DesktopPlugins(QObject):
         token = str(token)
         known = token in self._git_jobs or token in self._git_previews
         if not known:return False
+        active = self._cancel_management(token) or token in self._git_jobs
         self._cleanup_git_token(token)
-        self._busy = False;self._status = 'Git 安装已取消';self.changed.emit()
+        if active or not self._busy:
+            self._busy = False;self._status = 'Git 安装已取消';self.changed.emit()
         return True
 
     @Slot(str, result=bool)
     def confirmGitPlugin(self, token):
         token = str(token);preview = self._git_previews.get(token)
-        if not preview or self._busy:return False
+        if not preview or self._busy or self.closed:return False
+        if preview['replacing']:
+            worker = self.workers.get(preview['id'], {}).get('process')
+            self.stop(preview['id'])
+            if worker is not None:
+                self._reap_worker(worker, 1000)
         def done(result):
             success = False
             try:
@@ -981,9 +1032,9 @@ class DesktopPlugins(QObject):
                    {'path':preview['target'],'destination':str(self.root/'packages'),
                     'reserved':[k for k,e in self.entries.items() if e.get('builtin')],
                     'configs':self.settings.get('config',{}),
-                    'expected':{k:preview.get(k) for k in ('id','version','name','description','permissions')},
+                    'expected':{k:preview[k] for k in ('id','version','name','description','permissions','digest')},
                     'replace':preview['replacing']}}
-        if not self.manage(request, done):
+        if not self.manage(request, done, git_token=token):
             self._cleanup_git_token(token)
             return False
         return True
@@ -1061,6 +1112,12 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        for process, owner in list(self._management.items()):
+            if owner is not None:
+                self._cancel_management(owner)
+            else:
+                self._reap_worker(process, 1500)
+        self._busy = False
         for token in list(self._git_jobs) + list(self._git_previews):
             self._cleanup_git_token(token)
         self._cleanup_git_staging()
@@ -1070,15 +1127,4 @@ class DesktopPlugins(QObject):
         processes=list(self._retiring_workers)+[w["process"] for w in self.workers.values() if 'process' in w]
         for identifier in list(self.workers):self.stop(identifier)
         for process in processes:
-            if process.state()==QProcess.NotRunning or process.waitForFinished(1500):continue
-            if os.name == 'nt':
-                # Killing only the venv launcher leaves the actual worker and
-                # its scheduler lock alive. Timers are unavailable after Qt's
-                # event loop stops, so reap the owned tree here before exit.
-                import subprocess
-                try:
-                    subprocess.run([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),
-                        '/PID',str(process.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                        timeout=3,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                except (OSError, subprocess.TimeoutExpired):pass
-            process.kill();process.waitForFinished(1000)
+            self._reap_worker(process, 1500)

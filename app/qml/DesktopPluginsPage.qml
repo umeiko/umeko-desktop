@@ -126,7 +126,7 @@ Item {
                                 Item {Layout.fillWidth:true}
                                 ActionButton {objectName:"uninstallDesktopPluginButton";text:I18n.t("卸载插件");visible:!!root.selected && !root.selected.builtin;enabled:!root.manager.busy;destructive:true;onClicked:uninstall.open()}
                             }
-                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
+                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP 或 Git 仓库。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                         }
                         Item {height:20}
                     }

@@ -16,6 +16,131 @@ sys.path.insert(0, str(ROOT))
 from app import git_install
 
 
+class GitGuardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix=".umeko-git-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_transport_policy(self):
+        args = git_install._command("git", self.root, ["fetch"])
+        for item in ("protocol.allow=never", "protocol.ssh.allow=always",
+                     "protocol.https.allow=always", "protocol.file.allow=never",
+                     "protocol.ext.allow=never", "core.askPass=", "core.pager=cat",
+                     "diff.external=", "http.followRedirects=false"):
+            with self.subTest(item=item):
+                self.assertIn(item, args)
+
+    def test_environment_case_isolation(self):
+        ca = self.root / "ca.pem"
+        ca.touch()
+        with patch("app.update.update_environment") as update:
+            update.return_value.toStringList.return_value = [
+                "git_ssh_command=bad", "Git_Config_Count=50", "ssh_AskPass=bad",
+                "SSH_AskPass_REQUIRE=force", "gcm_interactive=always",
+                f"Ssl_Cert_File={ca}", f"Requests_Ca_Bundle={ca}", f"git_ssl_cainfo={ca}"]
+            env = git_install._environment("ssh://host/a", self.root, self.root)
+        self.assertEqual(len(env), len({key.upper() for key in env}))
+        self.assertFalse({"GIT_SSH_COMMAND", "SSH_ASKPASS"} & {key.upper() for key in env})
+        for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"):
+            self.assertEqual(env[key], str(ca))
+        self.assertEqual(env["SSH_ASKPASS_REQUIRE"], "never")
+
+    def test_preflight_blocks_checkout_of_oversized_sibling(self):
+        commands = []
+        def run(git, hooks, args, *rest):
+            commands.append(args)
+            return "100644 blob abc 999\tsibling\tfile\0"
+        with patch.object(git_install, "_run_git", run), patch.object(git_install, "MAX_WORKTREE_BYTES", 50):
+            with self.assertRaises(git_install.GitInstallError):
+                git_install.clone_git_source("ssh://host/a#main:small", parent=self.root)
+        self.assertEqual(commands[-1], ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD"])
+
+    def test_tree_modes_and_aggregate_limits(self):
+        for record in ("160000 commit abc -\tsub\0", "120000 blob abc 2\tlink\0",
+                       "100644 blob abc 6\ta\0" * 2, "100644 blob abc 1\ta\0" * 3):
+            with self.subTest(record=record), patch.object(git_install, "MAX_WORKTREE_BYTES", 10), \
+                    patch.object(git_install, "MAX_WORKTREE_FILES", 2), self.assertRaises(git_install.GitInstallError):
+                git_install._check_index_for_symlinks(record)
+
+    def run_fake(self, timeout):
+        git_install._run_git("git", self.root, ["fetch"], {}, self.root, None, timeout, lambda _: None)
+
+    def test_live_cap_kills_fetch(self):
+        pack = self.root / "repo/.git/objects/pack/temp"
+        pack.parent.mkdir(parents=True)
+        pack.write_bytes(b"x" * 21)
+        with patch.object(git_install, "MAX_WORKTREE_BYTES", 10), patch.object(subprocess, "Popen") as spawn, \
+                patch.object(git_install, "_kill_process") as kill:
+            spawn.return_value.communicate.return_value = (b"", b"")
+            with self.assertRaisesRegex(git_install.GitInstallError, "磁盘空间"):
+                self.run_fake(time.monotonic() + 2)
+            kill.assert_called_once_with(spawn.return_value)
+
+    def test_job_and_kill_timeout(self):
+        with patch.object(subprocess, "Popen") as spawn, patch.object(git_install, "_kill_process"), \
+                patch.object(git_install, "assign_subprocess", create=True) as assign:
+            spawn.return_value.communicate.side_effect = subprocess.TimeoutExpired("git", 5)
+            with self.assertRaises(git_install.GitInstallTimeout):
+                self.run_fake(0)
+            assign.assert_called_once_with(spawn.return_value)
+            self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_readonly_retries_original_operation(self):
+        path = self.root / "pack"
+        path.touch()
+        calls = []
+        def retry(name):
+            calls.append(name)
+            if len(calls) == 1:
+                raise PermissionError()
+        git_install._remove_readonly(retry, str(path), None)
+        self.assertEqual(calls, [str(path)] * 2)
+
+    def test_git_junction_rejected(self):
+        with patch.object(Path, "is_junction", lambda p: p == self.root, create=True):
+            with self.assertRaises(git_install.GitInstallError):
+                git_install._check_tree(self.root)
+
+    def test_windows_git_discovery_and_fallback(self):
+        git = self.root / "cmd/git.exe"
+        git.parent.mkdir()
+        git.touch()
+        with patch("app.git_for_windows.find_git_bash") as bash, \
+                patch("app.desktop_preferences.startup_settings", return_value={"gitBashPath":"custom"}), \
+                patch("app.data_location.resolve_data_location") as location, \
+                patch("app.sandbox_git_bash.find_git_bash", return_value=self.root) as sandbox, \
+                patch.object(git_install, "os", wraps=os) as platform:
+            platform.name = "nt"
+            location.return_value.directory = self.root
+            for suffix in ("usr/bin/bash.exe", "bin/bash.exe"):
+                bash.return_value = self.root / suffix
+                self.assertEqual(Path(git_install.find_git()), git)
+            sandbox.assert_not_called()
+            bash.return_value = self.root / "other/path/usr/bin/bash.exe"
+            self.assertEqual(Path(git_install.find_git()), git)
+            sandbox.assert_called_once()
+
+    def test_trim_and_tree_slash(self):
+        self.assertEqual(git_install.parse_git_source("  https://host/a.git  ").url, "https://host/a.git")
+        self.assertEqual(git_install.parse_git_source("https://host/o/r/tree/main/").ref, "main")
+
+    def test_invalid_segments_hosts_users_and_refs(self):
+        for value in ("https://host/a b", "git@-oProxyCommand=calc:a", "git@a@b:a",
+                      "git@[bad:1]:a", "git@a;b:a", "ssh://-oProxyCommand=calc@host/a",
+                      "https://%2Du@host/a", "ssh://a%20b@host/a",
+                      "https://host/org%2F..%2Fevil/repo/tree/main/sub",
+                      "https://host/org/a%2F..%2F..%2Frepo.git", "ssh://host/a%5Cb",
+                      "https://host/a#+ref", "https://host/a#ref\\name"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                git_install.parse_git_source(value)
+
+    def test_ipv6_credentials(self):
+        self.assertEqual(git_install.sanitize_git_url("https://user:secret@[2001:db8::1]:8443/o/r.git"),
+                         "https://***@[2001:db8::1]:8443/o/r.git")
+        git_install.parse_git_source("git@[2001:db8::1]:o/r.git")
+
+
 class GitSourceParserTests(unittest.TestCase):
     def test_fragment_and_tree_forms(self):
         cases = {

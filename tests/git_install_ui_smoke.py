@@ -52,6 +52,8 @@ def activate(name):
 
 
 def fixture(source, *, parent=None, **kwargs):
+    if parent:
+        Path(parent).mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=parent))
     target = stage / 'demo'
     if source.subdir == 'pet':
@@ -79,6 +81,12 @@ try:
             activate('desktopPetImportGitButton')
             assert find('desktopPetGitUrlField').isVisible()
             if theme == 'white':
+                pet_url = find('desktopPetGitUrlField')
+                pet_url.setProperty('text', 'http://example.org/demo.git')
+                pet_url.accepted.emit()
+                QTest.qWait(200)
+                assert pet_url.property('text') == 'http://example.org/demo.git'
+                assert pet_url.isEnabled()
                 activate('desktopPetGitCancelButton')
             else:
                 find('desktopPetGitUrlField').setProperty('text', 'https://example.org/demo.git#main:pet')
@@ -90,9 +98,20 @@ try:
             activate('importDesktopPluginGitButton')
             field = find('gitPluginUrlField')
             field.setProperty('text', 'http://example.org/demo.git')
-            activate('inspectGitPluginButton')
+            field.accepted.emit()
             dialog = find('desktopPluginGitInstallDialog')
             wait(lambda: dialog.property('errorText'), 'Missing URL validation message')
+            assert field.property('text') == 'http://example.org/demo.git'
+            if theme == 'white':
+                dialog.setProperty('token', 'in-flight')
+                dialog.setProperty('confirming', True)
+                dialog.cancelImport()
+                assert dialog.property('token') == 'in-flight'
+                dialog.close()
+                wait(lambda: not dialog.property('visible'), 'Dialog did not close')
+                activate('importDesktopPluginGitButton')
+                assert not dialog.property('confirming') and not dialog.property('token')
+                assert not dialog.property('inspecting') and field.isEnabled()
             field.setProperty('text', 'https://example.org/demo.git#main:demo')
             activate('inspectGitPluginButton')
             wait(lambda: find('confirmGitPluginButton').isVisible(), 'Missing confirmation')

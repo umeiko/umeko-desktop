@@ -12,7 +12,7 @@ import re
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
@@ -24,7 +24,7 @@ from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
 
-from .git_install import cleanup as cleanup_git_staging, clone_git_source, parse_git_source
+from .git_install import cleanup as cleanup_git_staging, clone_git_source, parse_git_source, _is_link_or_junction
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
@@ -109,6 +109,8 @@ class DesktopPet(QObject):
         self._future = None
         self._git_cancel = None
         self.directory = manager.root / 'state' / ID
+        self._git_staging_parent = self.directory / 'git-staging'
+        self._sweep_git_staging()
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
         self._task_attachments = []
@@ -396,6 +398,7 @@ class DesktopPet(QObject):
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing,
                 'importId': self.import_id, 'importStatus': self.import_progress,
+                'gitImporting': self.importing and self._git_cancel is not None,
                 'importResult': copy.deepcopy(self.import_result),
                 'error': self.last_error}
 
@@ -423,10 +426,37 @@ class DesktopPet(QObject):
         self.closed = True
         if self._git_cancel is not None:
             self._git_cancel.set()
+        future = self._future
+        if future is not None and not future.done():
+            try:
+                future.result(timeout=5)
+            except TimeoutError:
+                pass
+            except Exception:
+                # Cancellation is cooperative.  The worker's finally block
+                # still owns staging cleanup if a child takes longer to exit.
+                pass
+        self._sweep_git_staging()
         self.stop()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _sweep_git_staging(self):
+        """Remove abandoned Git import directories from an earlier run."""
+        parent = self._git_staging_parent
+        if not parent.exists() or _is_link_or_junction(parent):
+            return
+        try:
+            children = list(parent.iterdir())
+        except OSError:
+            return
+        for child in children:
+            cleanup_git_staging(child)
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
 
     def configure(self, patch, persist=True):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
@@ -784,10 +814,10 @@ class DesktopPet(QObject):
             raise ValueError('path 必须是本机绝对路径')
         return self._submit_import(lambda: {'appearance': import_pack(path, self.pack_directory)})
 
-    def _submit_import(self, worker, cancel=None):
+    def _submit_import(self, worker, cancel=None, *, token=None):
         self.importing = True
         self.last_error = ''
-        token = self.import_id = uuid.uuid4().hex
+        token = self.import_id = token or uuid.uuid4().hex
         self._git_cancel = cancel
         self.import_progress = '准备从 Git 获取形象…' if cancel else ''
         self.import_result = {}
@@ -798,6 +828,8 @@ class DesktopPet(QObject):
                 result = {'ok': True, **future.result()}
             except Exception as error:
                 result = {'ok': False, 'error': str(error)}
+            if self.closed:
+                return
             try:self.imported.emit(token, result)
             except RuntimeError:pass  # The application may have exited during validation.
         self._future.add_done_callback(finish)
@@ -826,13 +858,21 @@ class DesktopPet(QObject):
         if self.importing or self.closed:
             raise ValueError('正在导入形象，请稍候')
         parsed = parse_git_source(source)
+        if _is_link_or_junction(self._git_staging_parent):
+            raise ValueError('Git 临时目录位置无效')
         cancel = threading.Event()
+        token = uuid.uuid4().hex
 
         def worker():
-            token = self.import_id
             def progress(stage):
-                self.gitProgress.emit(token, stage)
-            staging, target, commit, display_url = clone_git_source(parsed, cancel=cancel, progress=progress)
+                if self.closed:
+                    return
+                try:
+                    self.gitProgress.emit(token, stage)
+                except RuntimeError:
+                    pass
+            staging, target, commit, display_url = clone_git_source(
+                parsed, cancel=cancel, progress=progress, parent=self._git_staging_parent)
             try:
                 if cancel.is_set():
                     raise ValueError('已取消 Git 导入')
@@ -842,7 +882,7 @@ class DesktopPet(QObject):
             finally:
                 cleanup_git_staging(staging)
 
-        return self._submit_import(worker, cancel)
+        return self._submit_import(worker, cancel, token=token)
 
     def cancel_git_import(self, token=''):
         if self._git_cancel is None or (token and token != self.import_id):

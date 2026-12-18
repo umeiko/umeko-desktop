@@ -11,11 +11,14 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
 
 from PySide6.QtGui import QImageReader
+
+from .git_install import _is_link_or_junction
 
 STATES = ('idle', 'thinking', 'working', 'waiting', 'done', 'error')
 BUILTIN_APPEARANCES = ('yanami', 'komari', 'tiara', 'whale-girl', 'doubao')
@@ -57,7 +60,8 @@ def relative(name):
 def _safe_pack_path(folder: Path, name: str) -> Path:
     path = folder / relative(name)
     if not path.resolve().is_relative_to(folder) or any(
-        p.is_symlink() for p in (path, *path.parents) if p != folder and p.is_relative_to(folder)
+        _is_link_or_junction(p) for p in (path, *path.parents)
+        if p != folder and p.is_relative_to(folder)
     ):
         raise ValueError('形象不能使用链接或指向包外：' + name)
     return path
@@ -311,21 +315,56 @@ def read_pack(folder, check=False):
 
 def _reject_directory_links(source: Path) -> None:
     """Reject links in an extracted pack while ignoring its VCS metadata."""
+    if _is_link_or_junction(source):
+        raise ValueError('形象目录不能是链接')
     count = total = 0
     for root, dirs, files in os.walk(source, topdown=True, followlinks=False):
         root_path = Path(root)
-        # A checkout may retain .git metadata. It is never part of a pet pack.
+        # Check .git itself before skipping checkout metadata. A symlink or
+        # junction named .git must never be allowed to redirect the scan.
+        entries = list(dirs) + list(files)
+        for name in entries:
+            path = root_path / name
+            if _is_link_or_junction(path):
+                raise ValueError('形象目录不能包含链接：' + path.relative_to(source).as_posix())
+            try:
+                info = path.lstat()
+            except OSError as exc:
+                raise ValueError('无法读取形象文件：' + path.relative_to(source).as_posix()) from exc
+            if name in dirs and not stat.S_ISDIR(info.st_mode):
+                raise ValueError('形象目录包含非目录特殊文件：' + path.relative_to(source).as_posix())
+            if name in files and not stat.S_ISREG(info.st_mode):
+                raise ValueError('形象目录包含非普通文件：' + path.relative_to(source).as_posix())
+        # A checkout may retain ordinary .git metadata. It is never part of a
+        # pet pack, but it still counts as a regular tree while being scanned.
         dirs[:] = [name for name in dirs if name != '.git']
         files = [name for name in files if name != '.git']
-        for name in (*dirs, *files):
-            path = root_path / name
-            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
-                raise ValueError('形象目录不能包含链接：' + path.relative_to(source).as_posix())
 
         count += len(files)
-        total += sum((root_path / name).stat().st_size for name in files)
+        for name in files:
+            path = root_path / name
+            info = path.lstat()
+            total += info.st_size
         if count > 96 or total > MAX_BYTES:
             raise ValueError('形象最多包含 96 个文件、解压后不超过 128 MiB')
+
+
+def _is_transient_rename_error(error: OSError) -> bool:
+    return (getattr(error, 'winerror', None) in (5, 32)
+            or (os.name == 'nt' and isinstance(error, PermissionError))
+            or getattr(error, 'errno', None) in (13, 16))
+
+
+def _rename_with_retry(source: Path, destination: Path) -> None:
+    """Retry atomic swaps across short Windows AV/Indexer locks."""
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except OSError as error:
+            if not _is_transient_rename_error(error) or attempt == 4:
+                raise
+            time.sleep(0.05)
 
 
 def _copy_declared_file(source: Path, stage: Path, name: str) -> None:
@@ -343,8 +382,10 @@ def import_pack(source, destination, *, overwrite=False):
     source, destination = Path(source).expanduser(), Path(destination)
     if not source.is_file() and not source.is_dir():
         raise ValueError('请选择本机形象目录、ZIP、pet.json 或动画文件')
-    if source.is_dir() and source.is_symlink():
+    if _is_link_or_junction(source):
         raise ValueError('形象目录不能是链接')
+    if any(_is_link_or_junction(path) for path in (destination, *destination.parents)):
+        raise ValueError('形象安装目录不能是链接或目录联接')
     source = source.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.import-', dir=destination) as temporary:
@@ -432,17 +473,24 @@ def import_pack(source, destination, *, overwrite=False):
         (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
         target = destination / value['id']
         backup = None
-        if target.exists() or target.is_symlink():
-            if not overwrite or target.is_symlink() or not target.is_dir():
+        if _is_link_or_junction(target):
+            raise ValueError('该形象目标不能是链接或目录联接')
+        if target.exists():
+            if not overwrite or not target.is_dir():
                 raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
             backup = destination / ('.replace-' + uuid.uuid4().hex)
-            target.rename(backup)
+            _rename_with_retry(target, backup)
         try:
-            stage.rename(target)
+            _rename_with_retry(stage, target)
         except Exception:
             if backup is not None and not target.exists():
-                backup.rename(target)
+                _rename_with_retry(backup, target)
             raise
         if backup is not None:
-            shutil.rmtree(backup, onerror=lambda fn, p, exc: (os.chmod(p, stat.S_IWRITE), fn(p)))
+            try:
+                shutil.rmtree(backup, onerror=lambda fn, p, exc: (os.chmod(p, stat.S_IWRITE), fn(p)))
+            except OSError:
+                # The replacement is already committed. A stale backup locked
+                # by Defender or the indexer must not report a false failure.
+                pass
         return value

@@ -23,19 +23,27 @@ Popup {
     background: Rectangle { color: Theme.surface; radius: 14; border.color: Theme.line }
 
     onAboutToShow: {
+        if (!manager || !manager.busy) {
+            confirming = false
+            inspecting = false
+            preview = ({})
+            token = ""
+        }
         urlField.clear()
         errorText = ""
         urlField.forceActiveFocus()
     }
     function begin() {
         const url = urlField.text
-        urlField.clear()
-        token = manager.inspectGitPlugin(url)
+        const nextToken = manager.inspectGitPlugin(url)
+        if (nextToken) urlField.clear()
+        token = nextToken
         inspecting = !!token
         errorText = token ? "" : manager.status
     }
     function cancelImport() {
-        if (token && !confirming) manager.cancelGitPlugin(token)
+        if (confirming) return
+        if (token) manager.cancelGitPlugin(token)
         token = ""
         inspecting = false
         preview = ({})
@@ -67,9 +75,9 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 13
         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.preview.id ? I18n.t("确认安装 Git 插件") : I18n.t("从 Git 安装插件"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold }
-        TextField { id: urlField; objectName: "gitPluginUrlField"; Layout.fillWidth: true; placeholderText: "https://example.org/team/repo.git#main:plugins/demo"; visible: !root.preview.id; enabled: !root.inspecting && !root.preview.id; color: Theme.ink; selectByMouse: true; background: Rectangle { radius: 8; color: Theme.bg; border.color: urlField.activeFocus ? Theme.accent : Theme.line } }
+        TextField { id: urlField; objectName: "gitPluginUrlField"; Layout.fillWidth: true; placeholderText: "https://example.org/team/repo.git#main:plugins/demo"; placeholderTextColor: Theme.muted; visible: !root.preview.id; enabled: !root.inspecting && !root.preview.id; color: Theme.ink; selectByMouse: true; onAccepted: root.begin(); background: Rectangle { radius: 8; color: Theme.bg; border.color: urlField.activeFocus ? Theme.accent : Theme.line } }
         Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !root.preview.id; text: I18n.t("支持 https://、ssh://、git@，可追加 #分支 与子目录"); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-        BusyIndicator { Layout.alignment: Qt.AlignHCenter; visible: root.inspecting; running: visible }
+        BusyIndicator { Layout.alignment: Qt.AlignHCenter; visible: root.inspecting || root.confirming; running: visible }
         Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.inspecting || root.confirming; text: root.manager && root.manager.status ? I18n.t(root.manager.status) : (root.confirming ? I18n.t("正在安装 Git 插件…") : I18n.t("正在检查 Git 插件…")); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
         ScrollView {
             id: details
