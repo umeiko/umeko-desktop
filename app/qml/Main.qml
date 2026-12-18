@@ -126,8 +126,7 @@ ApplicationWindow {
         }
         function onSettingsRequested() {
             window.showNormal();window.raise();window.requestActivate()
-            window.settingsTab=3;window.page="settings"
-            settingsPage.openPluginManagement("desktop-pet")
+            window.settingsTab=8;window.page="settings"
         }
     }
     readonly property bool mediaOverlayActive: imageViewer.visible || chatDrop.containsDrag
@@ -335,9 +334,8 @@ ApplicationWindow {
         sidebarCollapsed = !sidebarCollapsed; saveSidebarLayout()
     }
     function settings(tab) {
-        settingsTab = tab === 2 ? 1 : tab === 4 || tab === 7 ? 3 : tab
+        settingsTab = tab === 2 ? 1 : tab
         page = "settings"
-        if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
     function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
@@ -726,7 +724,20 @@ ApplicationWindow {
                         return (backend.language === "en" ? "Group chat" : "群聊")
                             + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
                     if (window.page !== "chat")
-                        return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
+                        return [
+                            I18n.t("模型与供应商"),
+                            I18n.t("API 代理服务"),
+                            I18n.t("API 代理服务"),
+                            I18n.t("权限与工具"),
+                            I18n.t("内核与高级"),
+                            I18n.t("外观"),
+                            I18n.t("关于与更新"),
+                            I18n.t("插件 (Widgets)"),
+                            I18n.t("桌宠与陪伴"),
+                            I18n.t("消息接入"),
+                            I18n.t("常规"),
+                            I18n.t("本地能力与环境")
+                        ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
                 }
@@ -767,9 +778,12 @@ ApplicationWindow {
     }
     Connections {
         target: backend.desktopPlugins
-        function onRequested() { window.page = "chat"; webPane.showPlugin() }
+        function onRequested() {
+            if (window.page === "settings" && window.settingsTab === 9 && backend.desktopPlugins.page.id === "im-bot") return
+            window.page = "chat"; webPane.showPlugin()
+        }
         function onInputRequested() { window.focusChatInput() }
-        function onImportRequested() { window.settingsTab=3;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
+        function onImportRequested() { window.settingsTab=7;window.page="settings";Qt.callLater(()=>settingsPage.openPluginImport()) }
     }
     Connections { target: backend.subagents; function onRequested() { window.page = "chat"; webPane.showSubagent() } }
     Connections { target: backend.sideChat; function onRequested() { window.page = "chat"; webPane.showSide() } }

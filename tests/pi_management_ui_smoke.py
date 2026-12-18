@@ -83,21 +83,16 @@ def capture(name):
 
 try:
     window.setProperty("page", "settings")
-    window.setProperty("settingsTab", 3)
-    assert find("settingsTab_4") is None, "Pi remains a top-level settings tab"
-    assert find("openPiSettingsButton").isVisible()
-    assert not find("checkKernelButton").isVisible()
-    click("openPiSettingsButton")
+    window.setProperty("settingsTab", 4)
+    QTest.qWait(150)
+    assert find("settingsTab_4").isVisible()
+    assert find("openPiSettingsButton") is None
+    assert find("checkKernelButton").isVisible()
     wait_for(lambda: not manager.busy and len(manager.extensions) >= 5)
     assert not executed.exists(), "scanning executed extension code"
     # Pi extension UI is now exclusively a closeable Widget; recovery stays here.
     assert find("piFold_packages") is None
     capture("53-pi-agent-configuration")
-    click("backToAgentButton")
-    assert find("openPiSettingsButton").isVisible() and not find("checkKernelButton").isVisible()
-    capture("50-agent-pi-overview")
-    click("openPiSettingsButton")
-    wait_for(lambda: not manager.busy)
     find("piFold_kernel").setProperty("expanded",False)
     find("piFold_management").setProperty("expanded",True)
     find("piFold_recovery").setProperty("expanded",True)

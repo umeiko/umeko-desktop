@@ -224,9 +224,19 @@ class ProviderPluginTests(unittest.TestCase):
     def test_discovery_overrides_empty_models_and_multimodal_gateway(self):
         provider_id = self.install()
         self.login(provider_id)
+        # Login can finish before the background reasoning probe releases its
+        # lease. Editing models while it is running is intentionally rejected.
+        def probing():
+            return any(key[1] == provider_id for key in self.controller._reasoning_discovery.jobs)
+
+        deadline = time.monotonic() + 10
+        while probing() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertFalse(probing(), "Fixture model discovery did not finish")
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0].update(alias="custom-alias", contextWindow=65536, contextWindowAuto=False, vision=True, visionAuto=False)
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.manager.refreshModels(provider_id)
         self.wait(provider_id)
         row = self.manager.rows[0]["models"][0]

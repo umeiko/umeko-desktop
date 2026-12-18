@@ -26,7 +26,7 @@ SectionCard {
             Layout.fillWidth: true
             Text { font.family: Theme.fontFamily; text: I18n.t("主题"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
             Item { Layout.fillWidth: true }
-            ActionButton { objectName: "chooseCharacterButton"; glyph: "user"; text: I18n.t("主角色"); quiet: true; hint: I18n.t("当前角色") + " · " + I18n.t(backend.characterStyle.name); onClicked: characterDialog.open() }
+            ActionButton { objectName: "chooseCharacterButton"; glyph: "user"; text: I18n.t("主角色") + " · " + I18n.t(backend.characterStyle.name); hint: I18n.t("切换主界面与默认角色立绘"); onClicked: characterDialog.open() }
             ActionButton { objectName: "copyThemePrompt"; glyph: "copy"; text: I18n.t("制作提示词"); quiet: true; hint: I18n.t("复制完整格式、示例与制作提示词"); onClicked: backend.copyThemePrompt() }
             ActionButton {
                 objectName: "importThemeButton"; glyph: "plus"; text: I18n.t("导入主题")

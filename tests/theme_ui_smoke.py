@@ -28,8 +28,7 @@ def click(item):
     if isinstance(item,str):item=find(item)
     QTest.qWait(80);QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint());QTest.qWait(80)
 try:
-    backend.setTheme('yanami');window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(150)
-    click('openPiSettingsButton')
+    backend.setTheme('yanami');window.setProperty('page','settings');window.setProperty('settingsTab',4);QTest.qWait(150)
     for _ in range(400):
         QTest.qWait(20)
         if not backend.piManagement.busy:break

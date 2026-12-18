@@ -255,7 +255,7 @@ try:
     click("mappingHelp")
     assert not tooltip.property("visible"), "click did not close help"
     window.setProperty("settingsTab", 3)
-    click("openPiSettingsButton")
+    QTest.qWait(150)
     wait_for(lambda: not backend.piManagement.busy, "Initial extension scan did not finish")
     click("reloadPiButton")
     wait_idle()

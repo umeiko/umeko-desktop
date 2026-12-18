@@ -50,12 +50,9 @@ def check_launcher_boundary():
 out=ROOT/'build/desktop-plugins-ui';out.mkdir(parents=True,exist_ok=True)
 try:
     window.resize(1560,1000);backend.setWorkspace(QUrl.fromLocalFile(str(workspace)).toString());QTest.qWait(250)
-    window.setProperty('settingsTab',3);window.setProperty('page','settings');QTest.qWait(250)
-    assert find('settingsTab_7') is None
-    assert find('openDesktopPluginsButton').isVisible();assert not find('desktopPluginsPage').isVisible()
-    wait(lambda:find('pluginManagerArtwork').property('progress')==1 and find('pluginManagerArtwork').property('implicitWidth')>0,'Plugin illustration did not load')
-    window.grabWindow().save(str(out/'agent-plugin-entry.png'))
-    click('openDesktopPluginsButton')
+    window.setProperty('settingsTab',7);window.setProperty('page','settings');QTest.qWait(250)
+    assert find('settingsTab_7').isVisible()
+    assert find('openDesktopPluginsButton') is None
     assert find('desktopPluginsPage').isVisible()
     assert {row['id'] for row in backend.desktopPlugins.rows} == {
         'file-tree', 'git-viewer', 'desktop-pet', 'terminal', 'global-agents', 'pi-manager',
@@ -94,12 +91,12 @@ try:
     window.resize(1060, 700)
     backend.setFontScale(2)
     outer = find('settingsScroll').property('contentItem')
-    back = find('backFromDesktopPluginsButton')
+    toolbar = find('desktopPluginSearch')
     wait(lambda: 0 < listing.height() < tall_list_height and listing.property('contentHeight') > listing.height(),
          'Widget list did not overflow the resized viewport')
     page = find('desktopPluginsPage')
     assert page.mapToItem(outer, QPointF(0, page.height())).y() <= outer.height() + 1
-    back_y = back.mapToScene(QPointF()).y()
+    toolbar_y = toolbar.mapToScene(QPointF()).y()
     list_y = listing.property('contentY')
 
     def wheel(item, delta):
@@ -120,10 +117,10 @@ try:
     bottom_y = listing.property('contentY')
     wheel(listing, -1200)
     wait(lambda: listing.property('atYEnd') and not listing.property('moving'), 'Widget list did not settle at the end')
-    assert abs(outer.property('contentY')) < 1 and back.mapToScene(QPointF()).y() == back_y
+    assert abs(outer.property('contentY')) < 1 and toolbar.mapToScene(QPointF()).y() == toolbar_y
     wheel(listing, 1200)
     wait(lambda: listing.property('contentY') < bottom_y - 1, 'Widget list did not scroll back')
-    click('backFromDesktopPluginsButton')
+    window.setProperty('settingsTab', 3); QTest.qWait(100)
     assert outer.property('interactive'), 'Regular settings must be scrollable again'
     window.resize(1560, 1000)
     backend.setFontScale(1)
@@ -150,8 +147,7 @@ try:
     click('desktopPluginRecentButton',Qt.RightButton)
     wait(lambda:find('desktopPluginSessionMenu').property('desiredOpen') and not find('desktopPluginSessionMenu').property('animating'),'Right click did not open menu')
     click('desktopPluginSettingsButton')
-    wait(lambda:window.property('settingsTab')==3 and find('desktopPluginsPage').isVisible(),'Menu settings did not open Agent plugin management')
-    click('backFromDesktopPluginsButton');assert find('openDesktopPluginsButton').isVisible()
+    wait(lambda:window.property('settingsTab')==7 and find('desktopPluginsPage') is not None and find('desktopPluginsPage').isVisible(),'Menu settings did not open Widgets plugin management')
     window.setProperty('page','chat');QTest.qWait(100)
     manager.setSessionEnabled('git-viewer',False)
     click('desktopPluginMenuButton')

@@ -2,6 +2,7 @@
 import os
 from contextlib import ExitStack
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -303,9 +304,13 @@ with ExitStack() as mocks:
         terminal.setVisible(False)
         terminal_metrics = (terminal._ch, terminal._cw, terminal.fontFamily)
 
-        # Changing size in Appearance must not reformat unopened pages or chat.
+        # Open the lazy Widgets page once so we can observe its hidden text.
         show_message(1)
         window.setProperty("page", "settings")
+        assert find("desktopPluginReadme", required=False) is None
+        window.setProperty("settingsTab", 7)
+        wait(lambda: find("desktopPluginReadme", required=False) is not None, "Widgets page not loaded")
+        window.setProperty("settingsTab", 5)
         settle()
         # The virtualized conversation may recycle delegates when it is hidden;
         # observe stable text controls, then reacquire prose on its next show.
@@ -402,7 +407,6 @@ with ExitStack() as mocks:
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         ) if font.is_file()), None)
         if source:
-            from app.interface_fonts import restore_fonts
             imported = Path(sandbox.name) / "本地字体.TTF"
             imported.write_bytes(source.read_bytes())
             for _ in range(2):
@@ -412,7 +416,16 @@ with ExitStack() as mocks:
             selected = backend.config["fontFamily"]
             assert selected and selected == app.font().family() == picker.property("currentText")
             assert len(list((backend.store.directory / "fonts").iterdir())) == 1
-            assert selected in restore_fonts(backend.store.directory)
+            # Check restore on a fresh Qt font database, as on restart. Windows
+            # holds file-backed fonts open for the lifetime of the process.
+            subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from PySide6.QtGui import QGuiApplication
+from app.interface_fonts import restore_fonts
+app = QGuiApplication([])
+assert sys.argv[2] in restore_fonts(Path(sys.argv[1]))
+""", str(backend.store.directory), selected], cwd=ROOT, check=True, timeout=30)
             assert Store().data["fontFamily"] == selected
         family = "serif"
         picker.setProperty("currentIndex", backend.availableFonts.index(family))

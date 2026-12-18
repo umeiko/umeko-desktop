@@ -170,9 +170,8 @@ try:
     assert find('changeReviewPageCheckpoints') is None
     manager.closePage()
     assert 'change-review' in manager.workers,'Closing the page stopped the application service'
-    window.setProperty('settingsTab',3);window.setProperty('page','settings');QTest.qWait(100)
+    window.setProperty('settingsTab',7);window.setProperty('page','settings');QTest.qWait(150)
     page=find('desktopPluginsPage');page.setProperty('selectedId','change-review')
-    page.parentItem().parentItem().setProperty('pluginsOpen',True)
     wait(lambda:find('changeReviewSettings') is not None,'Review details did not load')
     assert not find('changeReviewSettings').property('temporary')
     assert find('changeReviewAutoOpenSwitch') is None and find('changeReviewCheckpointsSwitch') is None
