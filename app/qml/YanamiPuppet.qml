@@ -1010,13 +1010,13 @@ Item {
     property double lastStepMs: 0
     function stepRig(dtSeconds) {
         const dt = Math.min(0.08, Math.max(0.004, dtSeconds))
-        const amp = (puppet.amplitudeSampler && puppet.reply) ? puppet.amplitudeSampler() : 0
+        const amp = puppet.amplitudeSampler ? puppet.amplitudeSampler() : 0
         puppet.pose = Live.step(puppet.rigState, dt, {
             face: puppet.face,
             action: puppet.action,
             dragging: puppet.dragging,
             reply: puppet.reply,
-            speaking: !!puppet.reply && (amp > 0.01 || !!puppet.spokenText),
+            speaking: amp > 0.01 || (!!puppet.reply && !!puppet.spokenText),
             speechAmp: amp,
             energyScale: Live.soulEnergyScale(puppet.soulState)
         })

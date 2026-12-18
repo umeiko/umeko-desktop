@@ -14,6 +14,7 @@ Window {
     readonly property var assistant: pet.assistantStatus
     property string caption: ""
     property bool assistantCaption: false
+    onAssistantCaptionChanged: if (pet) pet.setAssistantCaptionActive(assistantCaption)
     property bool modelFailureCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []
@@ -43,7 +44,7 @@ Window {
     readonly property rect artRect: Qt.rect(art.x, art.y, art.width, art.height)
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
-    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled
+    readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled && config.speechVoiceMode !== "off"
     readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused
     property rect menuScreen: Qt.rect(0, 0, 0, 0)
     function updateInputMask() {
@@ -73,8 +74,9 @@ Window {
         if(keys && keys!==reminderKeys)clearCaption()
         reminderKeys=keys
     }
-    function clearCaption() {
+    function clearCaption(stopAudio = true) {
         typing.stop()
+        speech.clipDuration = 0
         speech.stop()
         speech.waitedForTyping = false
         speech.audioMs = 0
@@ -85,7 +87,7 @@ Window {
         caption = ""
         assistantCaption = false
         modelFailureCaption = false
-        pet.stopSpeechSound()
+        if (stopAudio) pet.stopSpeechSound()
     }
     function stopSpeechBounce() {
         bounce.stop()
@@ -212,6 +214,18 @@ Window {
     onClosing: close => { close.accepted = false; pet.ui("hide",{}) }
     Connections {
         target: root.pet
+        function onSpeechPlaybackAborted() {
+            if (root.speechTimeline.length) {
+                root.speechTimeline = []
+                typing.interval = root.config.speechIntervalMs
+            }
+        }
+        function onSpeechClipStarted(text, duration) {
+            if (text === root.caption) {
+                speech.clipDuration = duration + 500
+                speech.restart()
+            }
+        }
         function onReaction(text) {
             if(!text){root.clearCaption();return}
             if(root.reminderCard.length || root.assistantCaption && speech.running)return
@@ -257,6 +271,7 @@ Window {
     }
     Timer {
         id:speech; objectName:"desktopPetSpeechTimer"
+        property int clipDuration: 0
         property bool waitedForTyping: false
         property int audioMs: 0
         interval: {
@@ -265,12 +280,13 @@ Window {
             if (audioMs) return audioMs + extra
             if (waitedForTyping) return 900 + extra
             if (root.assistantCaption) return root.pet.speechDuration(root.caption) + extra
-            return Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
+            return Math.max(clipDuration, root.pet.speechDuration(root.caption), root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         }
         onTriggered: {
             if (root.pet.awaitingSpeech()) { restart(); return }
             if (typing.running) waitedForTyping = true
-            else root.clearCaption()
+            // A recorded reaction may outlast its short caption.
+            else root.clearCaption(false)
         }
     }
     Timer {
@@ -463,7 +479,10 @@ Window {
                                 idleCycleCompletion.restart()
                             previousFrame = currentFrame
                         }
-                        readonly property bool ready:status===Image.Ready;source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
+                        readonly property bool ready:status===Image.Ready
+                        source: !root.usePuppet && root.state.animated ? root.state.source : ""
+                        Component.onDestruction: { playing = false; source = "" }
+                        fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;cache:false;asynchronous:true;playing:!root.usePuppet && root.state.animated && root.visible && !root.config.paused;mipmap:false;onStatusChanged:if(status===Image.Error)root.showCaption(I18n.t("形象加载失败，请在伴侣设置中更换形象"),false)}
                 }
                 Component {id:still;Image {source:root.state.source;fillMode:Image.PreserveAspectFit;verticalAlignment:Image.AlignBottom;asynchronous:true;cache:false;mipmap:true}}
             }
@@ -494,7 +513,7 @@ Window {
         }
         onReleased:mouse => {
             if(mouse.button!==Qt.LeftButton)return
-            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+            if(root.dragged){root.pet.notifyDragReturn();root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
             else {
                 if (art.item) art.item.tap(mouse.x, mouse.y)
                 root.pet.interact("tap")

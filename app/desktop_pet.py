@@ -13,10 +13,11 @@ import time
 import threading
 import tempfile
 import uuid
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
 from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
@@ -25,12 +26,14 @@ from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
 from .pet_speech_plugins import SpeechPlugins, BUILTINS
+from .pet_voice_events import PetVoiceEventBridge
+from .pet_voice_pack import VoicePack
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
             'paused': False, 'performanceMode': 'balanced', 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
-            'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechEngine': 'bibibobo',
+            'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechEngine': 'bibibobo', 'speechVoiceMode': 'follow_pack',
             'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
             'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
             'personas': {}}
@@ -68,6 +71,8 @@ class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
     assistantSpeech = Signal(str)
+    speechPlaybackAborted = Signal()
+    speechClipStarted = Signal(str, int)
     assistantModelUnavailable = Signal(bool)
     restoreRequested = Signal()
     settingsRequested = Signal()
@@ -90,14 +95,22 @@ class DesktopPet(QObject):
         self.b = manager.b
         self.motion = PetMotion()
         self.running = False
+        self._assistant_caption_active = False
         self._rare_idle = False
         self.closed = False
+        self._removing = False
+        self._cleanup = QTimer(self, singleShot=True, interval=250)
+        self._cleanup.timeout.connect(self._clean_removed)
         self.importing = False
+        self.last_import_id = self.last_imported_id = ''
+        self._voice_packs = {}
         self.last_error = ''
         self._packs = {}
         self._config = dict(DEFAULTS)
         self._voice = PetVoice(self)
         self._sync_voice_volume()
+        self._voice.aborted.connect(self.speechPlaybackAborted)
+        self._voice.started.connect(self.speechClipStarted)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
@@ -153,6 +166,45 @@ class DesktopPet(QObject):
             self.last_error = '桌宠配置或形象不可用，已恢复默认设置'
             self.configure(DEFAULTS, persist=False)
 
+        self.voice_bridge = PetVoiceEventBridge(self)
+
+    def register_pet_voice_pack(self, appearance_id, folder, spec):
+        self._voice_packs[appearance_id] = VoicePack(folder, spec)
+
+    def unregister_pet_voice_pack(self, appearance_id):
+        if self._voice_packs.pop(appearance_id, None) and appearance_id == self._config['appearance']:
+            self._voice.stop()
+
+    def list_pet_voice_packs(self):
+        return {key: str(pack.manifest) for key, pack in self._voice_packs.items()}
+
+    def active_voice_pack(self):
+        if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] == 'follow_pack':
+            return self._voice_packs.get(self._config['appearance'])
+
+    @Slot(bool)
+    def setAssistantCaptionActive(self, active):
+        self._assistant_caption_active = active
+
+    def play_event(self, name, caption=False):
+        # QML owns the bubble lifetime, including decoding and the reading pause.
+        if not caption and self._assistant_caption_active:
+            return
+        pack = self.active_voice_pack()
+        if not pack:
+            return
+        item = pack.select(category=name)
+        if not item and name == 'boot':
+            item = next(iter(pack.items.values()))
+        if item:
+            if caption or name in (*STATES, 'rareIdle', 'tap', 'hover', 'drag',
+                                    'waiting_approval', 'waiting_network_retry', 'subagent_working'):
+                if caption:
+                    self.reaction.emit('')
+                self.reaction.emit(item['cn'])
+            self._sync_voice_volume()
+            self._voice.play_clip(item, item['cn'], [])
+
     def _resolve_live_bundle(self, pack_dir: Path, pack_data: dict, builtin_yanami: bool = False):
         """Load data-only 2.0 Live2D/2.5D rig metadata for either built-in Yanami or an imported 2.0 pack."""
         live = pack_data.get('live') if isinstance(pack_data.get('live'), dict) else None
@@ -195,7 +247,39 @@ class DesktopPet(QObject):
     def _current_live(self):
         return self._current_pack().get('_live') or {}
 
+    def _clean_removed(self, retries=0):
+        pending = False
+        for path in self.pack_directory.glob('.removing-*'):
+            if not re.fullmatch(r'\.removing-.+-[0-9a-f]{32}', path.name):
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                pending = True
+        if retries:
+            self._cleanup_retries = retries
+        if pending and not self.closed and getattr(self, '_cleanup_retries', 0):
+            self._cleanup_retries -= 1
+            self._cleanup.start()
+
+    def _detach_pack(self, folder):
+        # Keep the original pack intact until its name can be released atomically.
+        target = folder.with_name(f'.removing-{folder.name}-{uuid.uuid4().hex}')
+        for attempt in range(5):
+            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            try:
+                folder.rename(target)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                loop = QEventLoop()
+                QTimer.singleShot(25, loop.quit)
+                loop.exec(QEventLoop.ExcludeUserInputEvents)
+
     def load_packs(self):
+        self._clean_removed(8)
         self._input_mask.clear()
         assets = self.b.root / 'umeko-plugins' / ID / 'assets'
         # Shaders are ALWAYS loaded from the host's trusted built-in bundle, never from imported ZIPs.
@@ -205,16 +289,25 @@ class DesktopPet(QObject):
         self._packs = {}
         for path, builtin_flag in [*((assets / name, True) for name in BUILTIN_APPEARANCES), *((p, False) for p in self.pack_directory.glob('*') if p.is_dir() and not p.name.startswith('.'))]:
             try:
-                pack = read_pack(path)
+                pack = read_pack(path, include_voice=False)
                 if not builtin_flag and pack['id'] in BUILTIN_APPEARANCES:
                     continue
                 live_bundle = self._resolve_live_bundle(path, pack, builtin_yanami=(builtin_flag and pack['id'] == 'yanami'))
                 if builtin_flag and pack['id'] == 'yanami' and live_bundle:
                     self._skeleton = live_bundle['rig_text']
                     self._spine_directory = live_bundle['dir_url']
+                if 'voice' in pack:
+                    try:
+                        self.register_pet_voice_pack(pack['id'], path, pack['voice'])
+                    except (OSError, ValueError, TypeError):
+                        self.unregister_pet_voice_pack(pack['id'])
                 self._packs[pack['id']] = {**pack, 'directory': path, 'builtin': builtin_flag, '_live': live_bundle}
             except (OSError, ValueError, TypeError):
                 continue
+
+        for identifier in list(self._voice_packs):
+            if 'voice' not in self._packs.get(identifier, {}):
+                self.unregister_pet_voice_pack(identifier)
 
     @Property('QVariantMap', notify=changed)
     def config(self):
@@ -289,6 +382,7 @@ class DesktopPet(QObject):
             accepted = True
         if accepted:
             self.taskAttachmentsChanged.emit()
+            self.voice_bridge.notify_file_drop()
         return accepted
 
     @Slot(result=bool)
@@ -344,7 +438,7 @@ class DesktopPet(QObject):
         other=max(0,graphemes-latin-spaces-minor-major)
         duration = 1000 + latin*18 + words*160 + other*140 + minor*180 + major*300
         nominal = min(14000, max(1800, duration, 900 + graphemes*(self._config['speechIntervalMs'] + 16)))
-        return min(16000, max(nominal, self._voice.reading_ms(text)))
+        return max(nominal, self._voice.reading_ms(text))
 
     @Slot(str, result='QVariantList')
     def speechBoundaries(self, text):
@@ -356,8 +450,13 @@ class DesktopPet(QObject):
 
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
-        if self.visible and self._config['speechSoundEnabled']:
+        if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
             self.stopSpeechSound()
+            pack = self.active_voice_pack()
+            if pack:
+                self._sync_voice_volume()
+                item = pack.select(text) or pack.select(category='done') or next(iter(pack.items.values()))
+                return self._voice.play_clip(item, text, boundaries)
             cfg = self._config
             options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                            intervalMs=cfg['speechIntervalMs'])
@@ -456,7 +555,8 @@ class DesktopPet(QObject):
                 'liveFaces': live['faces_url'] if use_live else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
-                'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
+                'activity': copy.deepcopy(self._activity), 'importing': self.importing,
+                'lastImportId': self.last_import_id, 'lastImportedId': self.last_imported_id, 'error': self.last_error}
 
     def start(self):
         if self.running or self.closed:
@@ -483,6 +583,9 @@ class DesktopPet(QObject):
         self.stop()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
+        self._voice.close()
+        self._cleanup.stop()
+        self._clean_removed()
         self._executor.shutdown(wait=False, cancel_futures=True)
         self._speech_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -503,6 +606,8 @@ class DesktopPet(QObject):
             raise ValueError('所选性能模式不可用。')
         if not isinstance(value['speechEngine'], str) or value['speechEngine'] not in self._engines.names:
             raise ValueError('所选语音引擎不可用')
+        if value['speechVoiceMode'] not in ('follow_pack', 'default_beep', 'off'):
+            raise ValueError('所选语音模式不可用。')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
         if value['soulPersona'] not in persona_preset_ids():
@@ -523,7 +628,10 @@ class DesktopPet(QObject):
             if self._rare_idle:
                 self.reaction.emit('')
             self._rare_idle = False
-        if not value['visible'] or not value['speechSoundEnabled'] or value['speechEngine'] != self._config['speechEngine']:
+        switched = value['appearance'] != self._config['appearance']
+        if (switched or value['speechVoiceMode'] != self._config['speechVoiceMode']
+                or value['speechEngine'] != self._config['speechEngine']
+                or not value['visible'] or not value['speechSoundEnabled']):
             self.stopSpeechSound()
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
@@ -538,6 +646,8 @@ class DesktopPet(QObject):
         self.soulChanged.emit()
         self.manager.changed.emit()
         if self.assistant: self.assistant.reconcile()
+        if switched:
+            self.play_event('boot', caption=True)
         return self.status()
 
     def sample(self):
@@ -576,10 +686,11 @@ class DesktopPet(QObject):
         self.motion.request(target)
         if target != 'idle' and self._rare_idle:
             self._rare_idle = False
-            self.reaction.emit('')
+            if not self._assistant_caption_active:
+                self.reaction.emit('')
             changed = True
         changed = self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']) or changed
-        if announce:
+        if announce and not self.active_voice_pack():
             self._speak(target)
         if changed:
             self.changed.emit()
@@ -695,12 +806,18 @@ class DesktopPet(QObject):
         if self._rare_idle:
             self._rare_idle = False
             self.changed.emit()
-        self._speak(kind)
+        if not self.active_voice_pack():
+            self._speak(kind)
         if kind in ('tap', 'hover', 'drag'):
+            self.voice_bridge.event(kind)
             if kind != 'hover' or self.motion.target == 'idle':
                 self.motion.interact('done' if kind == 'tap' else 'waiting', self._config['minimumStateMs'] / 1000)
                 if self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']):
                     self.changed.emit()
+
+    @Slot()
+    def notifyDragReturn(self):
+        self.voice_bridge.notify_drag_return()
 
     @Slot()
     def idleCycle(self):
@@ -713,7 +830,8 @@ class DesktopPet(QObject):
         previous = self._rare_idle
         self._rare_idle = random.random() < .005
         if previous or self._rare_idle:
-            self.reaction.emit(rare['line'] if self._rare_idle else '')
+            if not self.active_voice_pack():
+                self.reaction.emit(rare['line'] if self._rare_idle else '')
             self.changed.emit()
 
     def _speak(self, kind):
@@ -755,7 +873,9 @@ class DesktopPet(QObject):
                 self._engines.remove(key)
             return self.status()
         if method == 'previewSpeech':
-            if self.visible and self._config['speechSoundEnabled']:
+            if self.active_voice_pack():
+                self.play_event('boot', caption=True)
+            elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
                 self.assistantSpeech.emit('你好，我是桌面伴侣。')
             return self.status()
         if method == 'exportPetSkill':
@@ -797,16 +917,21 @@ class DesktopPet(QObject):
             return self.configure({'appearance': args.get('id')})
         if method == 'removeAppearance':
             identifier = args.get('id')
-            if self.importing or identifier not in self._packs or self._packs[identifier]['builtin']:
+            if self._removing or self.importing or identifier not in self._packs or self._packs[identifier]['builtin']:
                 raise ValueError('不能删除内置形象，或形象正在导入')
             patch = {}
             if identifier in self._config['personas']:
                 patch['personas'] = {k:v for k,v in self._config['personas'].items() if k != identifier}
             if self._config['appearance'] == identifier: patch['appearance'] = 'yanami'
-            if patch: self.configure(patch)
-            import shutil
-            shutil.rmtree(self._packs[identifier]['directory'])
-            self.load_packs()
+            folder = self._packs[identifier]['directory']
+            self._removing = True
+            try:
+                if patch:
+                    self.configure(patch)
+                self._detach_pack(folder)
+                self.load_packs()
+            finally:
+                self._removing = False
             self.changed.emit()
             return self.status()
         if method == 'resetPosition':
@@ -847,7 +972,7 @@ class DesktopPet(QObject):
         return {'ok': True, 'path': target}
 
     def begin_import(self, source):
-        if self.importing or self.closed:
+        if self._removing or self.importing or self.closed:
             raise ValueError('正在导入形象，请稍候')
         url = QUrl(source)
         path = url.toLocalFile() if url.isLocalFile() else source
@@ -871,6 +996,8 @@ class DesktopPet(QObject):
     def finish_import(self, token, result):
         self.importing = False
         if not self.closed:
+            self.last_import_id = token
+            self.last_imported_id = result['appearance']['id'] if result['ok'] else ''
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()

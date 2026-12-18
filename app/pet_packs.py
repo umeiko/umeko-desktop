@@ -218,7 +218,7 @@ def _generate_live_hit_mask(folder: Path, rig: dict, atlas_rel: str, hit_rel: st
     mask.save(out_path, optimize=True)
 
 
-def read_pack(folder, check=False):
+def read_pack(folder, check=False, *, include_voice=True):
     folder = Path(folder).resolve()
     manifest = folder / 'pet.json'
     if manifest.stat().st_size > 65536:
@@ -262,7 +262,9 @@ def read_pack(folder, check=False):
             raise ValueError('rareIdle 需要包内 image 和最多 120 字的 line')
 
     info = {}
-    total = 0
+    total = manifest.stat().st_size
+    if include_voice:
+        total += sum((folder / name).stat().st_size for name in voice_files(folder, value))
     pixels = 0
     for name in image_files({**value, 'states': states}):
         path = _safe_pack_path(folder, name)
@@ -308,7 +310,16 @@ def read_pack(folder, check=False):
     return result
 
 
+def voice_files(folder, value):
+    if 'voice' not in value:
+        return set()
+    from .pet_voice_pack import VoicePack
+    return VoicePack(folder, value['voice']).files
+
+
 def import_pack(source, destination):
+    if Path(source).expanduser().is_symlink():
+        raise ValueError('形象不能使用链接')
     source, destination = Path(source).expanduser().resolve(), Path(destination)
     if not source.is_file():
         raise ValueError('请选择本机形象 ZIP、pet.json 或动画文件')
@@ -321,8 +332,8 @@ def import_pack(source, destination):
                 raise ValueError('形象 ZIP 不能超过 128 MiB')
             with zipfile.ZipFile(source) as archive:
                 entries = archive.infolist()
-                if len(entries) > 96 or sum(e.file_size for e in entries) > MAX_BYTES:
-                    raise ValueError('形象最多包含 96 个文件、解压后不超过 128 MiB')
+                if len(entries) > 256 or sum(e.file_size for e in entries) > MAX_BYTES:
+                    raise ValueError('形象最多包含 256 个文件、解压后不超过 128 MiB')
                 seen = set()
                 names = []
                 for entry in entries:
@@ -337,22 +348,40 @@ def import_pack(source, destination):
                 prefix = '' if 'pet.json' in roots else roots[0].rsplit('/', 1)[0] + '/' if len(roots) == 1 and roots[0].count('/') == 1 else None
                 if prefix is None:
                     raise ValueError('ZIP 根目录或单层目录中需要 pet.json')
+                if archive.getinfo(prefix + 'pet.json').file_size > 65536:
+                    raise ValueError('pet.json 不能超过 64 KiB')
+                meta = json.loads(archive.read(prefix + 'pet.json').decode('utf-8-sig'))
+                voiced = isinstance(meta, dict) and 'voice' in meta
+                if len(entries) > 96 and not voiced:
+                    raise ValueError('普通形象最多包含 96 个文件')
+                extracted = 0
                 for entry, name in names:
                     if entry.is_dir():
                         continue
                     if not name.startswith(prefix):
                         raise ValueError('形象 ZIP 包含目录外文件：' + name)
+                    if voiced and Path(name).suffix.lower() not in (
+                            '.json', '.webp', '.png', '.gif', '.ogg', '.wav', '.md', '.txt'
+                    ) and Path(name).name != '.DS_Store':
+                        raise ValueError('语音形象包只能包含数据文件')
                     target = stage / relative(name[len(prefix):])
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(entry) as src, target.open('xb') as out:
-                        shutil.copyfileobj(src, out, 65536)
+                        while chunk := src.read(65536):
+                            extracted += len(chunk)
+                            if extracted > MAX_BYTES:
+                                raise ValueError('形象解压后不能超过 128 MiB')
+                            out.write(chunk)
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
+            names = set(image_files(value)) | set(live_files(value)) | voice_files(source.parent, value)
+            if len(names) + 1 > (256 if 'voice' in value else 96):
+                raise ValueError('形象文件过多')
             (stage / 'pet.json').write_bytes(source.read_bytes())
-            for name in dict.fromkeys([*image_files(value), *live_files(value)]):
+            for name in names:
                 target = stage / relative(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source.parent / name, target)
+                shutil.copyfile(_safe_pack_path(source.parent, name), target)
         else:
             inspect_image(source)
             name = 'animation' + source.suffix.lower()
@@ -378,6 +407,13 @@ def import_pack(source, destination):
 
         # Retain ONLY declared data files, never shaders/Python/QML/HTML/JS from the ZIP.
         keep = {'pet.json', *(relative(n) for n in image_files(value)), *(relative(n) for n in live_files(value))}
+        if 'voice' in value:
+            from .pet_voice_pack import VoicePack
+            voice = VoicePack(stage, value['voice'])
+            keep.update(voice.files)
+            voice.verify_opus()
+        if any(Path(n).suffix.lower() not in ('.json', '.webp', '.png', '.gif', '.ogg', '.wav') for n in keep):
+            raise ValueError('不支持的形象资源')
         for path in list(stage.rglob('*')):
             if path.is_file() and path.relative_to(stage).as_posix() not in keep:
                 path.unlink()

@@ -4,6 +4,7 @@
     "reminderNotificationsEnabled": {
       "type": "boolean"
     },
+    "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"], "default": "follow_pack"},
     "visible": {
       "type": "boolean"
     },

@@ -154,14 +154,24 @@ ColumnLayout {
         function onResponse(id,value) {
             if(!root.pending[id])return
             const method=root.pending[id];delete root.pending[id]
-            if(!value.ok){root.error=value.error || "";return}
+            if(!value.ok){
+                root.error=value.error || ""
+                if(method==="importAppearance")root.refresh()
+                return
+            }
             const result=value.result || {}
+            if(method==="importAppearance"){
+                if(result.appearance)root.call("selectAppearance",{id:result.appearance})
+                else root.refresh()
+                return
+            }
             if(method==="status" || result.config){
                 if(method==="setPersona")root.personaDirty=false
                 if(!root.personaDirty || root.personaId!==(result.config || {}).appearance){
                     personaField.text=result.persona || "";root.personaId=(result.config || {}).appearance || "";root.personaDirty=false
                 }
                 root.snapshot=result;root.error=""
+
             }
         }
     }
@@ -257,7 +267,28 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled && root.chirps
+        visible:!!root.cfg.speechSoundEnabled
+        Label {text:root.sdk.t("语音模式");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        PetComboBox {
+            id:voiceMode
+            objectName:"desktopPetSpeechVoiceMode"
+            Layout.fillWidth:true
+            model:[
+                {label:root.sdk.t("跟随角色语音包"),value:"follow_pack"},
+                {label:root.sdk.t("仅默认拟声"),value:"default_beep"},
+                {label:root.sdk.t("关闭语音"),value:"off"}
+            ]
+            textRole:"label"
+            valueRole:"value"
+            currentIndex:root.cfg.speechVoiceMode==="off"?2:root.cfg.speechVoiceMode==="default_beep"?1:0
+            enabled:root.sdk.active
+            Accessible.name:root.sdk.t("语音模式")
+            onActivated:root.call("configure",{speechVoiceMode:currentValue})
+        }
+    }
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
         Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetComboBox {
             id:voice
@@ -277,7 +308,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled && root.chirps
+        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
         Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetSlider {
             id:speechPitch
@@ -304,7 +335,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled
+        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
         Label {text:root.sdk.t("语速");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetSlider {
             id:speechInterval

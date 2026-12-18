@@ -1,5 +1,6 @@
 """Load the bundled Bibibobo synthesizer and play one PCM buffer per reply."""
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import math
 import os
@@ -10,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl
+from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl, Signal
 
 from . import native_diagnostics
 
@@ -103,6 +104,11 @@ def _library():
             ctypes.POINTER(_SpeechView),
         ]
         library.umeko_pet_speech_render.restype = ctypes.c_bool
+        decode = getattr(library, 'umeko_pet_speech_decode_audio', None)
+        if decode is not None:
+            decode.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+                               ctypes.c_uint32, ctypes.POINTER(_SpeechView)]
+            decode.restype = ctypes.c_bool
         library.umeko_pet_speech_free.argtypes = [ctypes.c_void_p]
         library.umeko_pet_speech_free.restype = None
     except AttributeError as exc:
@@ -220,10 +226,45 @@ def _build_envelope(audio: bytes, rate: int, channels: int, encoding: int, sampl
     return [min(1.0, (v * inv) ** 0.65) for v in raw]
 
 
+def decoder_available():
+    return hasattr(_library(), 'umeko_pet_speech_decode_audio')
+
+
+def decode_audio(data, rate=48000, channels=1, encoding=0):
+    library = _library()
+    decode = getattr(library, 'umeko_pet_speech_decode_audio', None)
+    if decode is None:
+        return b''
+    view = _SpeechView()
+    try:
+        if not decode(data, len(data), rate, channels, encoding, ctypes.byref(view)):
+            return b''
+        if not view.audio or not view.audio_len:
+            return b''
+        return ctypes.string_at(view.audio, view.audio_len)
+    except Exception as exc:
+        _trip_runtime_fallback(f'decode: {type(exc).__name__}: {exc}', f'bytes={len(data)}')
+        return b''
+    finally:
+        if view.handle:
+            try:
+                library.umeko_pet_speech_free(view.handle)
+            except Exception as exc:
+                _trip_runtime_fallback(f'free: {type(exc).__name__}: {exc}')
+
+
 class PetVoice(QObject):
+    aborted = Signal()
+    started = Signal(str, int)
+    decoded = Signal(int, object)
+
     def __init__(self, parent):
         super().__init__(parent)
         self._player = self._wav = self._output = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-voice-decode')
+        self._generation = 0
+        self._pending = None
+        self.decoded.connect(self._start_clip)
         self._sink = None
         self._volume = 0.7
         self._buffer = None
@@ -281,6 +322,55 @@ class PetVoice(QObject):
         self._clock.start()
         self._player.play()
 
+    def play_clip(self, item, text, boundaries):
+        self.stop()
+        if not decoder_available():
+            return []
+        if self._sink is None:
+            self._open()
+        if self._sink is None:
+            return []
+        generation = self._generation
+        rate, channels, (encoding, _) = self._format
+        duration = round(item['duration_sec'] * 1000)
+        self._text, self._reading_ms = text, duration
+        self._envelope = [frame['open'] for frame in item['envelope']]
+        self._envelope_hop_ms = 1000 / 60
+
+        def load():
+            if generation != self._generation:
+                return
+            try:
+                audio = decode_audio(item['path'].read_bytes(), rate, channels, encoding)
+            except Exception:
+                audio = b''
+            try:
+                self.decoded.emit(generation, audio)
+            except RuntimeError:
+                pass  # Pet closed while decoding.
+
+        self._pending = self._executor.submit(load)
+        return [round(i * duration / len(boundaries)) for i in range(len(boundaries))]
+
+    def _start_clip(self, generation, audio):
+        if generation != self._generation:
+            return
+        self._pending = None
+        if not audio:
+            self.stop()
+            return
+        self._buffer = QBuffer(self)
+        self._buffer.setData(audio)
+        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        self._sink.setVolume(self._volume)
+        self._sink.start(self._buffer)
+        self._clock.start()
+        self.started.emit(self._text, self._reading_ms)
+
+    def close(self):
+        self.stop()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
     def play(self, text, boundaries, voice, pitch, interval_ms):
         self.stop()
         if _library() is None:
@@ -297,6 +387,7 @@ class PetVoice(QObject):
         self._buffer = QBuffer(self)
         self._buffer.setData(audio)
         self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        self._envelope_hop_ms = 33
         self._text = text
         self._envelope = _build_envelope(audio, rate, channels, encoding, sample_bytes, self._envelope_hop_ms)
         self._reading_ms = max(timeline[-1] + 900, round(len(audio) * 1000 / (rate * channels * sample_bytes)))
@@ -324,11 +415,18 @@ class PetVoice(QObject):
         return self._reading_ms if self._text == text else 0
 
     def stop(self):
+        if self._text or self._pending is not None:
+            self.aborted.emit()
+        self._generation += 1
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
         if self._wav is not None:
             self._player.stop()
             self._player.setSource(QUrl())
             self._wav.cleanup()
             self._wav = None
+        self._clock.invalidate()
         self._text = ''
         self._reading_ms = 0
         self._envelope = []
