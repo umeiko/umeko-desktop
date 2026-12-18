@@ -677,7 +677,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             reasoning_effort=reconcile_effort(self.store.data["ui"].get("reasoningEffort", "off"), self._reasoning_levels()),
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop())
 
-    def _activate(self, record):
+    def _activate(self, record, *, read_only=False):
         self._session_preview.cancel()
         previous = self._view
         if previous is not record and previous.speculative and not self._pool.protected(previous):
@@ -759,7 +759,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._recent_history.complete(record)
 
         # Reopening a crashed cached kernel uses the existing recovery command.
-        if record.crashed and not self._pool.protected(record):
+        if read_only:
+            self._cancel_pi_warmup()
+        elif record.crashed and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
         elif record.file and not record.process:
             self._pi_warmup.start()

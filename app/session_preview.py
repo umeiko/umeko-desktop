@@ -241,7 +241,9 @@ class SessionPreview(QObject):
             self.controller._pool.records[record.key] = record
             record.history_pending, record.history_wanted = None, False
         self.cancel()
-        if read_only or record.history_only:
+        if read_only:
+            self.controller._activate(record, read_only=True)
+        elif record.history_only:
             self.controller._activate(record)
         else:
             self.controller.openSession(saved['id'])

@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 os.environ['UMEKO_DATA_DIR']=tempfile.mkdtemp(prefix='umeko-conversation-search-')
+os.environ['PI_CODING_AGENT_DIR']=str(Path(os.environ['UMEKO_DATA_DIR'])/'pi')
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND','software')
 os.environ.setdefault('UMEKO_LANGUAGE','zh')
@@ -121,6 +122,8 @@ try:
     wait(lambda:backend._chat_model.isReady(row),'target page loaded')
     assert 'marker original question' in backend._chat_model.message(row)['text']
     assert running.phase=='working' and running.draft=='keep my draft' and len(running.attachments)==1
+    QTest.qWait(500)
+    assert not backend._pi_warmup.isActive(), 'read-only jump must not schedule a kernel warm-up'
     assert backend._view.process is None,'search does not inspect/start Pi'
     assert backend.chatSearch.query=='marker'
     click('searchChatsButton')

@@ -271,7 +271,7 @@ class ConversationSearch(QAbstractListModel):
             self.controller.toast.emit('原消息已不可用，请刷新搜索'); self.jumpReady.emit(-1, ''); return
         # A cold read-only preview already activated the destination.
         if self.controller._view is not record:
-            self.controller._activate(record)
+            self.controller._activate(record, read_only=True)
         target = self.controller._chat_model.row_for_entry(hit['entryId'])
         if target < 0: self.controller.toast.emit('原消息已不可用，请刷新搜索')
         else: self.controller._chat_model.requestRange(target, target)
