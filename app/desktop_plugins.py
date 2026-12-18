@@ -1,7 +1,8 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
-import copy, hashlib, json, os, re, sys, uuid
+import copy, hashlib, json, os, re, shutil, sys, threading, uuid
 from pathlib import Path
+from .git_install import cleanup as cleanup_git_tree
 from PySide6.QtCore import QObject, Property, Signal, Slot, QProcess, QProcessEnvironment, QTimer, QUrl, Qt
 from .builtin_widgets import WITHHELD_BUILTIN_WIDGETS
 
@@ -25,6 +26,9 @@ class DesktopPlugins(QObject):
     inputRequested=Signal()
     response=Signal(str,"QVariantMap")
     managed=Signal(str,"QVariantMap")
+    gitPluginPreview=Signal("QVariantMap")
+    gitPreviewChanged=Signal()
+    gitPluginFinished=Signal(str,bool,str)
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
     def __init__(self, backend):
@@ -47,6 +51,7 @@ class DesktopPlugins(QObject):
         self._cards_refresh.setSingleShot(True)
         self._cards_refresh.timeout.connect(self._load_review_cards)
         self.response.connect(self.review_response)
+        self._retiring_workers = set()
         self.workers={};self._failed_services=set();self.application_token='application:'+uuid.uuid4().hex;self._page='';self._selection='';self._error='';self._session={};self.storage_key='';self._busy=False;self._status='';self.closed=False
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
@@ -63,6 +68,11 @@ class DesktopPlugins(QObject):
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
+        self._git_staging_root=self.root/'git-staging'
+        self._git_jobs={}
+        self._git_previews={}
+        self._git_preview={}
+        self._cleanup_git_staging()
         # A tiny import may complete before begin_import returns its token.
         # Deliver after call_for has registered that token's pending request.
         self._pet.imported.connect(self.pet_imported, Qt.QueuedConnection)
@@ -334,6 +344,8 @@ class DesktopPlugins(QObject):
     def busy(self):return self._busy
     @Property(str,notify=changed)
     def status(self):return self._status
+    @Property('QVariantMap',notify=gitPreviewChanged)
+    def gitPreview(self):return dict(self._git_preview)
     @Slot(str,result='QVariantMap')
     def details(self,identifier):
         if identifier not in self.entries:return {}
@@ -554,6 +566,9 @@ class DesktopPlugins(QObject):
         if 'service' in w:
             w['service'].stop();self.changed.emit();return
         p=w['process']
+        if p.state() != QProcess.NotRunning:
+            self._retiring_workers.add(p)
+            p.finished.connect(lambda *_: self._retiring_workers.discard(p))
         if p.state()==QProcess.Starting:p.kill()
         else:
             p.closeWriteChannel()
@@ -798,26 +813,199 @@ class DesktopPlugins(QObject):
             p.deleteLater()
         p.finished.connect(finish);p.errorOccurred.connect(finish)
         program,args=self.command();p.start(program,args);QTimer.singleShot(30000,p,p.kill);return token
+
+    def _cleanup_git_staging(self):
+        root = self._git_staging_root
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            for child in root.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    cleanup_git_tree(child)
+                elif child.exists():
+                    child.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _cleanup_git_token(self, token):
+        job = self._git_jobs.pop(token, None)
+        if job:
+            job['cancel'].set()
+            if self.closed and job.get('thread'):
+                job['thread'].join(timeout=6)
+        preview = self._git_previews.pop(token, None)
+        paths = []
+        if preview:
+            paths.extend((preview.get('staging'), preview.get('root')))
+        if job:
+            paths.append(job.get('root'))
+        for value in paths:
+            if value:
+                path = Path(value)
+                if path.name == token and path.parent == self._git_staging_root:
+                    cleanup_git_tree(path)
+        if self._git_preview.get('token') == token:
+            self._git_preview = {}
+            self.gitPreviewChanged.emit()
+
+    def _set_git_progress(self, token, text):
+        if token in self._git_jobs:
+            self._status = str(text)[:1000]
+            self.changed.emit()
+
+    def _git_clone_finished(self, token, result, error):
+        job = self._git_jobs.get(token)
+        if not job:
+            return
+        if error or job['cancel'].is_set():
+            was_cancelled = job['cancel'].is_set()
+            self._cleanup_git_token(token)
+            self._busy = False
+            self._status = 'Git 安装已取消' if was_cancelled else str(error)[:1000]
+            self.gitPluginFinished.emit(token, False, self._status)
+            self.changed.emit()
+            return
+        try:
+            staging, target, commit, display_url = result
+            staging = Path(staging).resolve()
+            target = Path(target).resolve()
+            token_root = Path(job['root']).resolve()
+            if not staging.is_relative_to(token_root) or not target.is_relative_to(staging):
+                raise ValueError('Git 临时目录位置无效')
+            job.update({'staging': str(staging), 'target': str(target), 'commit': str(commit or ''),
+                        'display_url': str(display_url or job.get('display_url',''))})
+            # Keep validation in the inert worker process. It is bounded by the
+            # same file and symlink caps as ZIP import and never runs plugin code.
+            self._busy = False
+            def inspected(value):
+                if token not in self._git_jobs:
+                    return
+                try:
+                    if not value.get('ok'):
+                        raise ValueError(value.get('error','插件检查失败'))
+                    manifest = value['result']['manifest']
+                    identifier = manifest['id']
+                    if identifier in self.entries and self.entries[identifier].get('builtin'):
+                        raise ValueError('不能覆盖内置官方插件')
+                    source = job['source']
+                    preview = {'ok': True, 'token': token, 'id': identifier,
+                               'name': manifest.get('name',''), 'version': manifest.get('version',''),
+                               'description': manifest.get('description',''),
+                               'permissions': list(manifest.get('permissions', [])),
+                               'sourceUrl': job['display_url'], 'commit': job['commit'],
+                               'subdir': getattr(source, 'subdir', '') or '',
+                               'replacing': bool(identifier in self.entries and not self.entries[identifier].get('builtin')),
+                               'staging': job['staging'], 'target': job['target'], 'root': job['root']}
+                    self._git_previews[token] = preview
+                    self._git_preview = {k:v for k,v in preview.items() if k not in ('staging','target','root')}
+                    self._git_jobs.pop(token, None)
+                    self._status = '已完成检查，请确认安装'
+                    self.gitPreviewChanged.emit();self.gitPluginPreview.emit(dict(self._git_preview));self.changed.emit()
+                except Exception as validation_error:
+                    self._cleanup_git_token(token);self._busy = False
+                    self._status = str(validation_error)[:1000]
+                    self.gitPluginFinished.emit(token, False, self._status)
+                    self.changed.emit()
+            self._status = '正在检查插件清单…';self.changed.emit()
+            self.manage({'id':'inspect_directory','operation':'inspect_directory','arguments':{'path':str(target)}}, inspected)
+        except Exception as error:
+            self._cleanup_git_token(token)
+            self._busy = False
+            self._status = str(error)[:1000]
+            self.gitPluginFinished.emit(token, False, self._status)
+            self.changed.emit()
+
+    @Slot(str, result=str)
+    def inspectGitPlugin(self, url):
+        if self.closed or self._busy:
+            return ''
+        try:
+            from .git_install import clone_git_source, parse_git_source, sanitize_git_url
+            source = parse_git_source(str(url))
+        except Exception as error:
+            self._status = str(error)[:1000];self.changed.emit();return ''
+        token = uuid.uuid4().hex
+        root = self._git_staging_root/token
+        try:
+            root.mkdir(parents=True)
+        except OSError:
+            self._status = 'Git 临时目录位置无效'
+            self.changed.emit()
+            return ''
+        cancel = threading.Event()
+        display_url = sanitize_git_url(str(url))
+        self._git_jobs[token] = {'cancel': cancel, 'root': str(root), 'source': source,
+                                 'display_url': display_url}
+        self._busy = True;self._status = '正在从 Git 获取插件…';self.changed.emit()
+        def run():
+            try:
+                result = clone_git_source(source, parent=root, cancel=cancel,
+                                         progress=lambda text: QTimer.singleShot(0, self, lambda t=text:self._set_git_progress(token,t)))
+                error = None
+            except Exception as caught:
+                result = None;error = caught
+            if cancel.is_set():
+                cleanup_git_tree(root)
+                return
+            QTimer.singleShot(0, self, lambda:self._git_clone_finished(token,result,error))
+        thread = threading.Thread(target=run, name='umeko-git-plugin', daemon=True)
+        self._git_jobs[token]['thread'] = thread
+        thread.start()
+        return token
+
+    @Slot(str, result=bool)
+    def cancelGitPlugin(self, token):
+        token = str(token)
+        known = token in self._git_jobs or token in self._git_previews
+        if not known:return False
+        self._cleanup_git_token(token)
+        self._busy = False;self._status = 'Git 安装已取消';self.changed.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def confirmGitPlugin(self, token):
+        token = str(token);preview = self._git_previews.get(token)
+        if not preview or self._busy:return False
+        def done(result):
+            success = False
+            try:
+                if not result.get('ok'):
+                    return
+                if self._apply_import_result(result, disable=True) is False:
+                    return False
+                self._status = '插件已导入，默认保持停用'
+                success = True
+            finally:
+                self._cleanup_git_token(token)
+                self.gitPluginFinished.emit(token, success, self._status)
+        request = {'id':'install_directory','operation':'install_directory','arguments':
+                   {'path':preview['target'],'destination':str(self.root/'packages'),
+                    'reserved':[k for k,e in self.entries.items() if e.get('builtin')],
+                    'configs':self.settings.get('config',{}),
+                    'expected':{k:preview.get(k) for k in ('id','version','name','description','permissions')},
+                    'replace':preview['replacing']}}
+        if not self.manage(request, done):
+            self._cleanup_git_token(token)
+            return False
+        return True
+
+    def _apply_import_result(self, result, disable=False):
+        if not result.get('ok'):return
+        value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
+        old_path=self.path(identifier) if identifier in self.entries else None
+        old_tools = self.has_session_tools(identifier)
+        old_global = self.has_global_tools(identifier)
+        if self._page==identifier:self.closePage()
+        self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
+        if disable or self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
+        if not self.save():self.entries=old;self.settings=options;return False
+        if old_path and old_path!=self.path(identifier):shutil.rmtree(old_path,ignore_errors=True)
+        if old_tools or self.has_session_tools(identifier):self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
+        self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
     @Slot(str,result=str)
     def importZip(self,url):
         path=QUrl(url).toLocalFile()
         if not path:self._status='请选择本机插件 ZIP 文件';self.changed.emit();return ''
-        def done(result):
-            if not result.get('ok'):return
-            value=result['result'];m={**value['manifest'],'builtin':False};identifier=m['id'];old=copy.deepcopy(self.entries);options=copy.deepcopy(self.settings)
-            old_path=self.path(identifier) if identifier in self.entries else None
-            old_tools = self.has_session_tools(identifier)
-            old_global = self.has_global_tools(identifier)
-            if self._page==identifier:self.closePage()
-            self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
-            if self.application(identifier):self.settings.setdefault('enabled',{})[identifier]=False
-            if not self.save():self.entries=old;self.settings=options;return False
-            if old_path and old_path!=self.path(identifier):
-                import shutil;shutil.rmtree(old_path,ignore_errors=True)
-            if old_tools or self.has_session_tools(identifier):
-                self.widget_tools.session_tools_changed(include_global=old_global or self.has_global_tools(identifier))
-            self._status='后台服务已导入，请启用以随应用运行' if self.application(identifier) else '插件已导入，可在当前会话启用'
-        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},done)
+        return self.manage({'id':'install','operation':'install','arguments':{'archive':path,'destination':str(self.root/'packages'),'reserved':[k for k,e in self.entries.items() if e.get('builtin')],'configs':self.settings.get('config',{})}},self._apply_import_result)
     @Slot(str,str,result=str)
     def saveConfig(self,identifier,raw):
         if identifier not in self.entries or len(raw)>65536:return ''
@@ -873,10 +1061,13 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        for token in list(self._git_jobs) + list(self._git_previews):
+            self._cleanup_git_token(token)
+        self._cleanup_git_staging()
         self.reminders.close()
         self.global_agents.close()
         self._pet.close()
-        processes=[w["process"] for w in self.workers.values() if 'process' in w]
+        processes=list(self._retiring_workers)+[w["process"] for w in self.workers.values() if 'process' in w]
         for identifier in list(self.workers):self.stop(identifier)
         for process in processes:
             if process.state()==QProcess.NotRunning or process.waitForFinished(1500):continue

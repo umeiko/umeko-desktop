@@ -4,7 +4,7 @@ import contextlib, copy, hashlib, importlib.util, json, os, queue, signal, sys, 
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from umeko_plugin_sdk import Context, Plugin, PluginError
-from umeko_plugin_sdk.packages import install, validate, validate_config
+from umeko_plugin_sdk.packages import install, install_directory, inspect_directory, validate, validate_config
 OUTPUT=sys.stdout
 sys.stdout=sys.stderr
 LOCK=threading.Lock()
@@ -52,6 +52,8 @@ def main():
             if len(raw)>MAX:raise PluginError('插件请求过大')
             request=json.loads(raw);op=request.get('operation');args=request.get('arguments',{})
             if op=='install': result=install(args['archive'],args['destination'],args.get('reserved',[]),args.get('configs'))
+            elif op=='inspect_directory': result={'manifest':inspect_directory(args['path'])}
+            elif op=='install_directory': result=install_directory(args['path'],args['destination'],args.get('reserved',[]),args.get('configs'),args.get('expected'),bool(args.get('replace')))
             elif op=='config':
                 _,_,schema=validate(args['path']);validate_config(args['config'],schema);result={'config':args['config']}
             elif op=='initialize':

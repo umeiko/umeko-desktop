@@ -149,6 +149,48 @@
           ]
         }
       },
+      "importAppearanceFromGit": {
+        "description": "从 Git 仓库获取并安装数据型形象；支持分支、标签、提交和可选子目录，安装后启用该形象",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "url"
+          ]
+        }
+      },
+      "cancelImport": {
+        "description": "取消正在进行的 Git 形象安装",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "importId": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "cancelGitImport": {
+        "description": "取消正在进行的 Git 形象安装",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "importId": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "additionalProperties": false
+        }
+      },
       "selectAppearance": {
         "description": "选择已导入的形象",
         "parameters": {

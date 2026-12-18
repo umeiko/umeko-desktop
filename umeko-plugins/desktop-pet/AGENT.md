@@ -30,6 +30,8 @@
 - `configure {"size":192,"alwaysOnTop":true,"paused":false,"sampleIntervalMs":1500,"minimumStateMs":3000}`：局部更新，立即生效。size 96–320px；观察间隔 1000–2000ms；状态保持 3000–30000ms。`visible` 与 `appearance` 也可配置。
 - `appearances {}`：列出可用 id、名称、是否内置，以及 `live`（是否为 2.0 Live2D/2.5D 形象）与 `version`（`1` 或 `2`）。
 - `importAppearance {"path":"C:/absolute/path/pet.zip"}`：异步导入本机形象（支持 1.0 单图/多状态 ZIP 与 2.0 Live2D/2.5D 皮套 ZIP）。Widget 请求完成后结果包含新 id；导入不会自动改选、显示或执行任何代码。导入失败保留现有形象。
+- `importAppearanceFromGit {"url":"https://host/org/repo.git#main:pets/cloud-cat"}`：异步从 Git 仓库浅克隆数据型形象。支持 `https://`、`ssh://`、`git@host:owner/repo.git`，以及可选 `#分支`、`#分支:子目录` 和 Web 仓库 `/tree/` 地址。仓库只会经过与 ZIP 相同的 `pet.json`、资源、相对路径、大小和链接检查，包内脚本不会执行。返回 `importId`，可用 `cancelImport` 或 `cancelGitImport` 取消；状态会显示当前阶段。
+- `cancelImport {"importId":"..."}` / `cancelGitImport {"importId":"..."}`：取消正在进行的 Git 形象安装并清理暂存目录。
 - `selectAppearance {"id":"my-pet"}`：切换形象，偏好跨重启保存。内置 id 为 `yanami`（八奈见杏菜）、`komari`（小鞠知花）、`tiara`（马剃天爱星）、`whale-girl`（鲸鱼娘）和 `doubao`（豆包），均不可删除、不可通过导入覆盖。
 - `removeAppearance {"id":"my-pet"}`：删除用户形象；当前形象先切回八奈见。不能删除内置资源。
 - `interact {"kind":"tap"}`：可选 tap、hover、drag；仍遵守最短状态保持。

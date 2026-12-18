@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import stat
@@ -308,15 +309,48 @@ def read_pack(folder, check=False):
     return result
 
 
-def import_pack(source, destination):
-    source, destination = Path(source).expanduser().resolve(), Path(destination)
-    if not source.is_file():
-        raise ValueError('请选择本机形象 ZIP、pet.json 或动画文件')
+def _reject_directory_links(source: Path) -> None:
+    """Reject links in an extracted pack while ignoring its VCS metadata."""
+    count = total = 0
+    for root, dirs, files in os.walk(source, topdown=True, followlinks=False):
+        root_path = Path(root)
+        # A checkout may retain .git metadata. It is never part of a pet pack.
+        dirs[:] = [name for name in dirs if name != '.git']
+        files = [name for name in files if name != '.git']
+        for name in (*dirs, *files):
+            path = root_path / name
+            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                raise ValueError('形象目录不能包含链接：' + path.relative_to(source).as_posix())
+
+        count += len(files)
+        total += sum((root_path / name).stat().st_size for name in files)
+        if count > 96 or total > MAX_BYTES:
+            raise ValueError('形象最多包含 96 个文件、解压后不超过 128 MiB')
+
+
+def _copy_declared_file(source: Path, stage: Path, name: str) -> None:
+    if '.git' in relative(name).lower().split('/'):
+        raise ValueError('形象文件不存在：' + name)
+    source_file = _safe_pack_path(source, name)
+    if not source_file.is_file():
+        raise ValueError('形象文件不存在：' + name)
+    target = stage / relative(name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source_file, target)
+
+
+def import_pack(source, destination, *, overwrite=False):
+    source, destination = Path(source).expanduser(), Path(destination)
+    if not source.is_file() and not source.is_dir():
+        raise ValueError('请选择本机形象目录、ZIP、pet.json 或动画文件')
+    if source.is_dir() and source.is_symlink():
+        raise ValueError('形象目录不能是链接')
+    source = source.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.import-', dir=destination) as temporary:
         stage = Path(temporary) / 'pack'
         stage.mkdir()
-        if source.suffix.lower() == '.zip':
+        if source.is_file() and source.suffix.lower() == '.zip':
             if source.stat().st_size > MAX_BYTES:
                 raise ValueError('形象 ZIP 不能超过 128 MiB')
             with zipfile.ZipFile(source) as archive:
@@ -346,6 +380,15 @@ def import_pack(source, destination):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(entry) as src, target.open('xb') as out:
                         shutil.copyfileobj(src, out, 65536)
+        elif source.is_dir():
+            _reject_directory_links(source)
+            manifest = source / 'pet.json'
+            if not manifest.is_file():
+                raise ValueError('形象目录根目录需要 pet.json')
+            value = read_pack(source)
+            shutil.copyfile(manifest, stage / 'pet.json')
+            for name in dict.fromkeys([*image_files(value), *live_files(value)]):
+                _copy_declared_file(source, stage, name)
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
             (stage / 'pet.json').write_bytes(source.read_bytes())
@@ -361,7 +404,7 @@ def import_pack(source, destination):
             (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
         value = read_pack(stage, check=True)
-        if value['id'] in BUILTIN_APPEARANCES or (destination / value['id']).exists():
+        if value['id'] in BUILTIN_APPEARANCES or ((destination / value['id']).exists() and not overwrite):
             raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
 
         # Auto-generate hit.png for 2.0 Live2D packs if the author omitted it!
@@ -387,5 +430,19 @@ def import_pack(source, destination):
             except OSError:
                 pass
         (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-        stage.rename(destination / value['id'])
+        target = destination / value['id']
+        backup = None
+        if target.exists() or target.is_symlink():
+            if not overwrite or target.is_symlink() or not target.is_dir():
+                raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
+            backup = destination / ('.replace-' + uuid.uuid4().hex)
+            target.rename(backup)
+        try:
+            stage.rename(target)
+        except Exception:
+            if backup is not None and not target.exists():
+                backup.rename(target)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, onerror=lambda fn, p, exc: (os.chmod(p, stat.S_IWRITE), fn(p)))
         return value

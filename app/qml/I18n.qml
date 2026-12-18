@@ -21,6 +21,8 @@ QtObject {
         const certificate = text.match(/^TLS certificate validation failed \(([^)]+)\); check the provider's Network settings and CA file, then open request details(.*)$/)
         if (certificate) return root.language === "en" ? text : "证书校验失败（" + certificate[1] + "），请检查供应商的网络设置与 CA 证书，并查看请求详情" + certificate[2]
         if (root.language !== "en") return text
+        const packError = text.match(/^(形象目录不能包含链接|形象文件不存在)：([\s\S]+)$/)
+        if (packError) return t(packError[1] + "：%1").arg(packError[2])
         const providerError = text.match(/^供应商返回 HTTP (\d+)：([\s\S]*)$/)
         if (providerError) {
             let detail = providerError[2]

@@ -1,6 +1,7 @@
 """Validate/import inert plugin ZIPs before any Python or QML is activated."""
 import json, os, re, shutil, stat, tempfile, zipfile
 import math
+import uuid
 from pathlib import Path, PurePosixPath
 from . import PluginError
 MAX_BYTES=128*1024*1024
@@ -166,6 +167,96 @@ def inspect_archive(archive, temporary_root=None):
         stage=Path(temporary)/'package';stage.mkdir()
         _unpack(archive,stage)
         return validate(stage)[0]
+
+def _check_directory_limits(folder):
+    """Check a checked-out package without following links or executing code."""
+    original = Path(folder)
+    if original.is_symlink():
+        raise PluginError('插件目录不存在或不是安全目录')
+    root = original.resolve()
+    if not root.is_dir() or root.is_symlink():
+        raise PluginError('插件目录不存在或不是安全目录')
+    total = 0
+    files = 0
+    for current, dirs, names in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        safe_dirs = []
+        for name in dirs:
+            path = current_path / name
+            if path.is_symlink():
+                raise PluginError('插件不支持符号链接')
+            safe_dirs.append(name)
+        dirs[:] = safe_dirs
+        for name in names:
+            path = current_path / name
+            if path.is_symlink() or not path.is_file():
+                raise PluginError('插件不支持符号链接或特殊文件')
+            files += 1
+            if files > MAX_FILES:
+                raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+            try:
+                total += path.stat().st_size
+            except OSError as error:
+                raise PluginError('无法读取插件文件') from error
+            if total > MAX_BYTES:
+                raise PluginError('插件包超过 128 MiB 或 2048 个文件的限制')
+    return root
+
+def inspect_directory(folder):
+    """Validate an extracted plugin directory without importing its code."""
+    root = _check_directory_limits(folder)
+    return validate(root)[0]
+
+def install_directory(source, destination, reserved=(), current_configs=None, expected=None, replace=False):
+    """Atomically install an already extracted, inert plugin directory."""
+    source = _check_directory_limits(source)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    m, config, schema = validate(source)
+    if expected:
+        for key in ('id', 'version', 'name', 'description', 'permissions'):
+            actual = list(m.get(key, [])) if key == 'permissions' else m.get(key, '')
+            wanted = list(expected.get(key, [])) if key == 'permissions' else expected.get(key)
+            if actual != wanted:
+                raise PluginError('插件内容在确认前发生变化，请重新检查')
+    if m['id'] in reserved:
+        raise PluginError('不能覆盖内置官方插件')
+    if current_configs and m['id'] in current_configs:
+        config = current_configs[m['id']]
+        validate_config(config, schema)
+    target = destination / m['id'] / m['version']
+    if target.exists() and not replace:
+        raise PluginError('该插件版本已安装；请先卸载或使用新版本号')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.staging-', dir=str(target.parent)))
+    try:
+        shutil.copytree(source, temporary / 'package', symlinks=True)
+        _check_directory_limits(temporary / 'package')
+        copied, _, _ = validate(temporary / 'package')
+        if expected:
+            for key in ('id', 'version', 'name', 'description', 'permissions'):
+                actual = list(copied.get(key, [])) if key == 'permissions' else copied.get(key, '')
+                wanted = list(expected.get(key, [])) if key == 'permissions' else expected.get(key)
+                if actual != wanted:
+                    raise PluginError('插件内容在确认前发生变化，请重新检查')
+        backup = None
+        if target.exists():
+            backup = target.parent / ('.backup-' + uuid.uuid4().hex)
+            target.rename(backup)
+        try:
+            (temporary / 'package').rename(target)
+        except Exception:
+            if backup is not None and not target.exists():
+                backup.rename(target)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(temporary, ignore_errors=True)
+    return {'manifest': m, 'config': config, 'path': str(target)}
 
 def install(archive, destination, reserved=(), current_configs=None):
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True)

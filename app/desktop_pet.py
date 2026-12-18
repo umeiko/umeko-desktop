@@ -9,6 +9,7 @@ import copy
 import json
 import random
 import re
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +23,8 @@ from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, rela
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice
+
+from .git_install import cleanup as cleanup_git_staging, clone_git_source, parse_git_source
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
@@ -74,6 +77,7 @@ class DesktopPet(QObject):
     soulChanged = Signal()
     resetPositionRequested = Signal()
     imported = Signal(str, object)
+    gitProgress = Signal(str, str)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
     taskAttachmentsChanged = Signal()
@@ -88,6 +92,9 @@ class DesktopPet(QObject):
         self._rare_idle = False
         self.closed = False
         self.importing = False
+        self.import_id = ''
+        self.import_progress = ''
+        self.import_result = {}
         self.last_error = ''
         self._packs = {}
         self._config = dict(DEFAULTS)
@@ -100,6 +107,7 @@ class DesktopPet(QObject):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-import')
         self._input_mask = PetInputMask(self)
         self._future = None
+        self._git_cancel = None
         self.directory = manager.root / 'state' / ID
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
@@ -112,6 +120,7 @@ class DesktopPet(QObject):
         self.timer.setTimerType(Qt.CoarseTimer)
         self.timer.timeout.connect(self.sample)
         self.imported.connect(self.finish_import)
+        self.gitProgress.connect(self._git_progress)
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
@@ -385,7 +394,10 @@ class DesktopPet(QObject):
                 'liveFaces': live['faces_url'] if use_live else '',
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
-                'activity': copy.deepcopy(self._activity), 'importing': self.importing, 'error': self.last_error}
+                'activity': copy.deepcopy(self._activity), 'importing': self.importing,
+                'importId': self.import_id, 'importStatus': self.import_progress,
+                'importResult': copy.deepcopy(self.import_result),
+                'error': self.last_error}
 
     def start(self):
         if self.running or self.closed:
@@ -409,6 +421,8 @@ class DesktopPet(QObject):
 
     def close(self):
         self.closed = True
+        if self._git_cancel is not None:
+            self._git_cancel.set()
         self.stop()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
@@ -704,6 +718,10 @@ class DesktopPet(QObject):
             return self.status()
         if method == 'importAppearance':
             return self.begin_import(args.get('path', ''))
+        if method == 'importAppearanceFromGit':
+            return self.begin_git_import(args.get('url', ''))
+        if method in ('cancelImport', 'cancelGitImport'):
+            return self.cancel_git_import(args.get('importId', ''))
         if method == 'selectAppearance':
             return self.configure({'appearance': args.get('id')})
         if method == 'removeAppearance':
@@ -764,13 +782,20 @@ class DesktopPet(QObject):
         path = url.toLocalFile() if url.isLocalFile() else source
         if not isinstance(path, str) or not Path(path).expanduser().is_absolute():
             raise ValueError('path 必须是本机绝对路径')
+        return self._submit_import(lambda: {'appearance': import_pack(path, self.pack_directory)})
+
+    def _submit_import(self, worker, cancel=None):
         self.importing = True
         self.last_error = ''
-        token = uuid.uuid4().hex
-        self._future = self._executor.submit(import_pack, path, self.pack_directory)
+        token = self.import_id = uuid.uuid4().hex
+        self._git_cancel = cancel
+        self.import_progress = '准备从 Git 获取形象…' if cancel else ''
+        self.import_result = {}
+        self._future = self._executor.submit(worker)
+
         def finish(future):
             try:
-                result = {'ok': True, 'appearance': future.result()}
+                result = {'ok': True, **future.result()}
             except Exception as error:
                 result = {'ok': False, 'error': str(error)}
             try:self.imported.emit(token, result)
@@ -780,11 +805,52 @@ class DesktopPet(QObject):
         return {'status': 'importing', 'importId': token}
 
     def finish_import(self, token, result):
+        if token != self.import_id:
+            return
         self.importing = False
+        self.import_id = ''
+        self.import_progress = ''
+        self.import_result = {'importId': token, **result}
+        self._git_cancel = None
         if not self.closed:
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()
+
+    def _git_progress(self, token, stage):
+        if token == self.import_id and not self.closed:
+            self.import_progress = stage
+            self.changed.emit()
+
+    def begin_git_import(self, source):
+        if self.importing or self.closed:
+            raise ValueError('正在导入形象，请稍候')
+        parsed = parse_git_source(source)
+        cancel = threading.Event()
+
+        def worker():
+            token = self.import_id
+            def progress(stage):
+                self.gitProgress.emit(token, stage)
+            staging, target, commit, display_url = clone_git_source(parsed, cancel=cancel, progress=progress)
+            try:
+                if cancel.is_set():
+                    raise ValueError('已取消 Git 导入')
+                progress('正在检查形象包…')
+                value = import_pack(target, self.pack_directory, overwrite=True)
+                return {'appearance': value, 'commit': commit, 'sourceUrl': display_url}
+            finally:
+                cleanup_git_staging(staging)
+
+        return self._submit_import(worker, cancel)
+
+    def cancel_git_import(self, token=''):
+        if self._git_cancel is None or (token and token != self.import_id):
+            return self.status()
+        self._git_cancel.set()
+        self.import_progress = '正在取消…'
+        self.changed.emit()
+        return {'status': 'cancelling', 'importId': self.import_id}
 
     @Slot(QWindow, QWindow)
     def prepareWindows(self, pet, composer):

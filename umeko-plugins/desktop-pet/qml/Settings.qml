@@ -12,6 +12,9 @@ ColumnLayout {
     property string personaId:""
     property bool personaDirty:false
     property var pending: ({})
+    property string gitImportStatus:""
+    property string gitImportError:""
+    property string gitImportToken:""
     readonly property var cfg:snapshot.config || ({})
     readonly property var packs:snapshot.appearances || []
     readonly property var soulPresets:snapshot.soulPresets || [
@@ -46,9 +49,33 @@ ColumnLayout {
         function onResponse(id,value) {
             if(!root.pending[id])return
             const method=root.pending[id];delete root.pending[id]
-            if(!value.ok){root.error=value.error || "";return}
+            if(!value.ok){
+                if(method==="importAppearanceFromGit") { root.gitImportStatus=""; root.gitImportError=root.sdk.t(value.error || "Git 形象安装失败"); root.gitImportToken="" }
+                root.error=value.error || "";return
+            }
             const result=value.result || {}
+            if(method==="importAppearanceFromGit") {
+                if(root.gitImportToken!=="pending") {
+                    root.call("cancelGitImport",{importId:result.importId})
+                    return
+                }
+                root.gitImportToken=result.importId
+                root.refresh()
+                return
+            }
             if(method==="status" || result.config){
+                const state=result.state || {}
+                const completed=state.importResult || {}
+                if(root.gitImportToken && state.importId===root.gitImportToken)
+                    root.gitImportStatus=root.sdk.t(state.importStatus)
+                if(root.gitImportToken && completed.importId===root.gitImportToken) {
+                    root.gitImportToken=""
+                    root.gitImportStatus=""
+                    if(completed.ok) {
+                        root.gitImportStatus=root.sdk.t("Git 形象安装完成")
+                        gitImportDialog.close()
+                    } else root.gitImportError=root.sdk.t(completed.error || "Git 形象安装失败")
+                }
                 if(method==="setPersona")root.personaDirty=false
                 if(!root.personaDirty || root.personaId!==(result.config || {}).appearance){
                     personaField.text=result.persona || "";root.personaId=(result.config || {}).appearance || "";root.personaDirty=false
@@ -57,11 +84,33 @@ ColumnLayout {
             }
         }
     }
-    Timer {interval:1500;repeat:true;running:root.visible && root.sdk.active;onTriggered:root.refresh()}
+    Timer {interval:root.gitImportToken ? 300 : 1500;repeat:true;running:root.visible && root.sdk.active;onTriggered:root.refresh()}
     FileDialog {
         id:picker;title:root.sdk.t("导入伴侣形象")
         nameFilters:["Pet appearance (*.zip *.json *.webp *.gif *.png)"]
         onAccepted:root.call("importAppearance",{path:String(selectedFile)})
+    }
+    Popup {
+        id:gitImportDialog
+        objectName:"desktopPetGitInstallDialog"
+        parent:Overlay.overlay; anchors.centerIn:parent
+        width:Math.min(500,parent ? parent.width-32 : 500); padding:22; modal:true; focus:true
+        closePolicy:Popup.NoAutoClose
+        background:Rectangle {color:root.sdk.colors.surface;radius:14;border.color:root.sdk.colors.line}
+        onClosed:if(root.gitImportToken && root.gitImportToken!=="pending") { root.call("cancelGitImport",{importId:root.gitImportToken}); root.gitImportToken="" }
+        contentItem:ColumnLayout {
+            spacing:13
+            Label {Layout.fillWidth:true;text:root.sdk.t("从 Git 安装形象");color:root.sdk.colors.ink;font.pixelSize:16*root.sdk.scale;font.bold:true}
+            TextField {id:gitUrl;objectName:"desktopPetGitUrlField";Layout.fillWidth:true;placeholderText:"https://example.org/team/repo.git#main:pets/cat";color:root.sdk.colors.ink;selectByMouse:true;background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:gitUrl.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}}
+            Label {Layout.fillWidth:true;text:root.sdk.t("支持 https://、ssh://、git@，可追加 #分支 与子目录");color:root.sdk.colors.muted;wrapMode:Text.Wrap;font.pixelSize:11*root.sdk.scale}
+            BusyIndicator {Layout.alignment:Qt.AlignHCenter;visible:!!root.gitImportToken;running:visible}
+            Label {Layout.fillWidth:true;visible:!!root.gitImportToken || !!root.gitImportStatus || !!root.snapshot.state.importStatus;text:root.gitImportStatus || root.snapshot.state.importStatus || root.sdk.t("正在检查 Git 形象…");color:root.sdk.colors.muted;wrapMode:Text.Wrap;font.pixelSize:12*root.sdk.scale}
+            Label {Layout.fillWidth:true;visible:!!root.gitImportError;textFormat:Text.PlainText;text:root.gitImportError;color:root.sdk.colors.danger;wrapMode:Text.Wrap;font.pixelSize:12*root.sdk.scale}
+            RowLayout {Layout.fillWidth:true;Item {Layout.fillWidth:true}
+                PetButton {objectName:"desktopPetGitCancelButton";text:root.sdk.t("取消");onClicked:{if(root.gitImportToken && root.gitImportToken!=="pending")root.call("cancelGitImport",{importId:root.gitImportToken});root.gitImportToken="";root.gitImportStatus="";gitImportDialog.close()}}
+                PetButton {objectName:"desktopPetGitInstallButton";text:root.sdk.t("安装");enabled:!!gitUrl.text.trim() && !root.gitImportToken;onClicked:{var url=gitUrl.text;gitUrl.text="";root.gitImportError="";root.gitImportStatus=root.sdk.t("正在下载 Git 形象…");root.gitImportToken="pending";var id=root.call("importAppearanceFromGit",{url:url});if(!id){root.gitImportToken="";root.gitImportError=root.sdk.t("无法开始 Git 安装")}}}
+            }
+        }
     }
     FileDialog {
         id:skillPicker;title:root.sdk.t("导出伴侣制作 Skill")
@@ -301,12 +350,14 @@ ColumnLayout {
     Flow {
         Layout.fillWidth:true;spacing:8
         PetButton {objectName:"desktopPetImportAppearanceButton";text:root.sdk.t("导入形象…");enabled:root.sdk.active && !root.snapshot.state.importing;onClicked:picker.open()}
+        PetButton {objectName:"desktopPetImportGitButton";text:root.sdk.t("从 Git 安装…");enabled:root.sdk.active && !root.snapshot.state.importing && !root.gitImportToken;onClicked:{root.gitImportError="";root.gitImportStatus="";gitUrl.text="";gitImportDialog.open()}}
         PetButton {objectName:"desktopPetExportSkillButton";text:root.sdk.t("导出制作 Skill");enabled:root.sdk.active;onClicked:{skillPicker.selectedFile=String(skillPicker.currentFolder)+"/create-umeko-pet.zip";skillPicker.open()}}
         PetButton {text:root.sdk.t("删除形象");enabled:root.sdk.active && !!root.packs[appearance.currentIndex] && !root.packs[appearance.currentIndex].builtin;onClicked:removeDialog.open()}
         PetButton {text:root.sdk.t("重置位置");enabled:root.sdk.active;onClicked:root.call("resetPosition",{})}
     }
     Label {visible:!!root.snapshot.state.importing;text:root.sdk.t("正在验证动画形象…");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
-    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;visible:!!text;text:root.error || root.snapshot.state.error || "";color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
+    Label {visible:!gitImportDialog.visible && !!root.gitImportStatus;text:root.gitImportStatus;color:root.sdk.colors.muted}
+    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;visible:!!text;textFormat:Text.PlainText;text:root.sdk.t(root.error || root.snapshot.state.error || "");color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale}
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("支持 1.0 透明 WebP/GIF/PNG（或动作 ZIP），以及 2.0 Live2D/2.5D 实时互动伴侣 ZIP。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
         Layout.fillWidth:true
