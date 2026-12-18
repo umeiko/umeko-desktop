@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -24,7 +25,7 @@ def find(name):
         stack.extend(item.childItems())
     raise AssertionError(name)
 try:
-    backend._view.messages=[{'role':'user','text':'Hover and copy this message','timestamp':1792559520000,'error':False},{'role':'assistant','text':'A historical reply','timestamp':1792559580000,'error':False}]
+    backend._view.messages=[{'role':'user','entryId':'question-1','text':'Hover and copy this message','timestamp':1792559520000,'error':False},{'role':'assistant','text':'A historical reply','timestamp':1792559580000,'error':False}]
     backend.chatChanged.emit();backend.transcriptChanged.emit();QTest.qWait(350)
     QTest.mouseMove(window,QPointF(50,40).toPoint());QTest.qWait(100)
     assert find('messageActions_0').property('opacity')==0
@@ -35,10 +36,20 @@ try:
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,button.mapToScene(button.boundingRect().center()).toPoint());QTest.qWait(50)
     assert app.clipboard().text()=='Hover and copy this message'
     output=ROOT/'artifacts/screenshots/61-message-hover.png';output.parent.mkdir(parents=True,exist_ok=True);assert window.grabWindow().save(str(output))
+    fork=find('forkMessage_0')
+    assert fork.isVisible() and fork.isEnabled()
+    assert not find('forkMessage_1').isVisible()
+    assert fork.x()>button.x() and fork.property('glyph')=='chat-fork'
+    backend._view.id='source'
+    with patch.object(backend,'_fork_session') as branch:
+        point=fork.mapToScene(fork.boundingRect().center()).toPoint()
+        QTest.mouseMove(window,point);QTest.qWait(50)
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,point);QTest.qWait(50)
+        branch.assert_called_once_with('source','question-1')
     QTest.mouseMove(window,QPointF(50,40).toPoint());QTest.qWait(100)
     assert find('messageActions_0').property('opacity')==0
     assert not warnings,'\n'.join(warnings)
-    print('MESSAGE_ACTIONS_UI_OK: hover time, click copy and hide on exit')
+    print('MESSAGE_ACTIONS_UI_OK: hover time, copy, fork from user message and hide on exit')
 finally:
     backend.close()
     import shiboken6

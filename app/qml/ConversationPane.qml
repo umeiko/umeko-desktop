@@ -1647,6 +1647,21 @@ Item {
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
                             }
                             ActionButton {
+                                objectName: "forkMessage_" + messageRow.index
+                                visible: pane.controller === backend && !pane.messagePrefix && modelData.role === "user"
+                                    && !!modelData.entryId && !modelData.scheduledWake && !modelData.origin
+                                    && !pane.window.studyBuddyActive && !backend.historyOnly
+                                selectionController: chatSelection
+                                glyph: "chat-fork"
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                enabled: parent.parent.opacity > 0 && !backend.busy
+                                hint: I18n.t("从这条消息分叉")
+                                Accessible.name: hint
+                                onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.entryId)
+                            }
+                            ActionButton {
                                 objectName: "sideInsertMessage_" + messageRow.index
                                 visible: pane.messagePrefix === "side" && modelData.role === "assistant" && !!(modelData.text || "").trim() && !modelData.error
                                 selectionController: chatSelection

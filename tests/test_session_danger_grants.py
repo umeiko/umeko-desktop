@@ -147,6 +147,32 @@ class SessionDangerGrantTests(unittest.TestCase):
         self.assertTrue(self.backend.store.data["sessionMeta"]["new-chat"]["pinned"])
         self.assertFalse(self.backend.dangerousAllowed)
 
+    def test_message_fork_checks_live_view_and_stable_entry_before_creating_branch(self):
+        backend = self.backend
+        backend._sessions[0].update(file="original.jsonl", model="selected-model", workspace="project")
+        backend._new_view = Mock(return_value=SessionState(key="branch"))
+        backend._activate = Mock()
+        backend._command_pi = Mock()
+        backend._chat_model = Mock()
+        message = {"role": "user", "entryId": "selected"}
+        backend._chat_model.message.return_value = message
+        backend.forkAtMessage("old-view", 2, "selected")
+        backend.forkAtMessage("view", 2, "")
+        backend.forkAtMessage("view", 2, "recycled")
+        for patch in ({"role": "assistant"}, {"scheduledWake": True}, {"origin": {"kind": "session"}}):
+            backend._chat_model.message.return_value = {**message, **patch}
+            backend.forkAtMessage("view", 2, "selected")
+        backend._chat_model.message.return_value = message
+        backend._view.phase = "running"
+        backend.forkAtMessage("view", 2, "selected")
+        backend._activate.assert_not_called()
+        backend._command_pi.assert_not_called()
+        backend._view.phase = "idle"
+        backend.forkAtMessage("view", 2, "selected")
+        backend._new_view.assert_called_once_with("project")
+        self.assertEqual(backend._activate.call_args.args[0].model, "selected-model")
+        backend._command_pi.assert_called_once_with("fork", targetFile="original.jsonl", entryId="selected")
+
     def test_fork_starts_fresh_record_and_does_not_copy_grants(self):
         self.grant()
         backend = self.backend

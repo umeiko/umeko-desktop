@@ -1300,6 +1300,27 @@ class PiTests(unittest.TestCase):
                 self.assertEqual(preview(state["session"]["file"])[0],state["messages"])
                 until(lambda e:e.get("type")=="done")
 
+    def test_message_fork_includes_selected_user_entry_without_replaying_or_copying_later_turns(self):
+        self.response_fn = lambda *_: Completion("reply")
+        self.command(self.payload)
+        for text in ("same question", "same question", "later"):
+            state = next(e for e in self.command({"type": "prompt", "text": text}) if e["type"] == "state")
+        original = Path(state["session"]["file"])
+        before = original.read_bytes()
+        calls = len(self.calls)
+        for row in (2, 0):
+            selected = state["messages"][row]
+            self.assertEqual(selected["role"], "user")
+            fork = next(e for e in self.command({"type": "fork", "targetFile": str(original),
+                                                 "entryId": selected["entryId"]}) if e["type"] == "state")
+            self.assertNotEqual(fork["session"]["id"], state["session"]["id"])
+            self.assertEqual(fork["messages"], state["messages"][:row + 1])
+            self.assertEqual(preview(fork["session"]["file"])[0], fork["messages"])
+            self.assertEqual(len(self.calls), calls)
+        continued = next(e for e in self.command({"type": "prompt", "text": "branch only"}) if e["type"] == "state")
+        self.assertEqual([m["text"] for m in continued["messages"]], ["same question", "branch only", "reply"])
+        self.assertEqual(original.read_bytes(), before)
+
     def test_native_rename_export_and_fork_target(self):
         self.command(self.payload)
         first = next(e for e in self.command({"type": "prompt", "text": "first session"}) if e["type"] == "state")

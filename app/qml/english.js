@@ -1597,6 +1597,7 @@ var strings = {
   "写入当前项目的 .pi/settings.json。": "Write to .pi/settings.json in the current project.",
   "分支": "Branch",
   "分支会话": "Branch conversation",
+  "从这条消息分叉": "Branch from this message",
   "刚刚": "Just now",
   "创建时间": "Created",
   "删除": "Delete",

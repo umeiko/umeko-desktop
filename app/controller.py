@@ -1533,6 +1533,22 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def forkSessionById(self, session_id):
+        self._fork_session(session_id)
+
+    @Slot(str, int, str)
+    def forkAtMessage(self, view_key, row, entry_id):
+        # Cached panes and virtualized rows may have changed since the press.
+        # Never let a stale or empty entry ID fall back to forking the leaf.
+        view = self._view
+        if view.key != view_key or not view.id or view.history_only or not entry_id:
+            return
+        message = self._chat_model.message(row)
+        if (message.get("entryId") != entry_id or message.get("role") != "user"
+                or message.get("scheduledWake") or message.get("origin")):
+            return
+        self._fork_session(view.id, entry_id)
+
+    def _fork_session(self, session_id, entry_id=None):
         source = self._pool.find(session_id)
         if source and source.busy:
             return self.toast.emit("此会话结束后可创建分支")
@@ -1544,7 +1560,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.model = session.get("model") or record.model
             record.provider = session.get("provider") or record.provider
             self._activate(record)
-            self._command_pi("fork", targetFile=session.get("file", ""))
+            target = {"targetFile": session.get("file", "")}
+            if entry_id is not None:
+                target["entryId"] = entry_id
+            self._command_pi("fork", **target)
 
     def _session_action(self, action, session_id, **values):
         session = next((s for s in self._sessions if s["id"] == session_id), None)
