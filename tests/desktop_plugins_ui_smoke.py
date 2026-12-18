@@ -212,6 +212,72 @@ try:
     click('fileTreeRow_'+image_path.name,Qt.RightButton)
     click('fileManagerPreview')
     check_image_preview()
+    # A server image read into the preview cache: the viewer names the server
+    # file, its menu copies the server path, and a cut copy never opens.
+    from app import remote_previews
+    from PySide6.QtGui import QGuiApplication
+    server_image='/home/umeko-dev/proj/plot.png';server_display='dev-linux:'+server_image
+    server_remote={'environment':'dev-linux','host':'dev-linux','platform':'linux','remotePath':'/home/umeko-dev/proj'}
+    cache_copy=base/'profile'/'cache'/'remote-previews'/'0123456789abcdef'/'plot.png'
+    cache_copy.parent.mkdir(parents=True,exist_ok=True);cache_copy.write_bytes(image_path.read_bytes())
+    remote_previews.remember(cache_copy,server_remote,server_image,display=server_display,truncated=False,size=cache_copy.stat().st_size)
+    backend.widgetDocumentRequested.emit(str(cache_copy),'plot.png','file','file-tree')
+    wait(lambda:find('imagePreview').property('opened') and find('imagePreviewPicture').property('implicitWidth')>0,'Remote image preview did not load')
+    wait(lambda:any(str(o.property('text') or '').startswith(server_display+'  ·  ') for o in window.findChildren(QObject)),'Remote image preview does not name the server file')
+    click('imagePreviewPan',Qt.RightButton)
+    click('copyChatbox_imagePreview')
+    wait(lambda:QGuiApplication.clipboard().text()==server_image,'Copy path did not copy the server path')
+    click('closeImagePreview')
+    wait(lambda:not find('imagePreview').property('visible'),'Could not close remote image preview')
+    remote_previews.remember(cache_copy,server_remote,server_image,display=server_display,truncated=True,size=11*1024*1024)
+    backend.widgetDocumentRequested.emit(str(cache_copy),'plot.png','file','file-tree')
+    wait(lambda:window.property('notification')==remote_previews.TRUNCATED_IMAGE_TEXT,'Cut remote image gave no message')
+    assert not find('imagePreview').property('visible'),'A cut remote image reached the image viewer'
+    # A server text file read into the preview cache, in the new WebPane (#477, b3225351):
+    # the path bar names the server file, "Open full file" downloads the server file and
+    # its notice stays up for the whole download, and a newer copy of the same server
+    # file updates the preview, the path bar and the cut note in place.
+    import threading
+    from app import remote_open
+    server_note='/home/umeko-dev/proj/logs/server.log';note_display='dev-linux:'+server_note
+    note_copy=base/'profile'/'cache'/'remote-previews'/'fedcba9876543210'/'server.log'
+    note_copy.parent.mkdir(parents=True,exist_ok=True);note_copy.write_text('first server line\n',encoding='utf-8')
+    remote_previews.remember(note_copy,server_remote,server_note,display=note_display,truncated=False,size=18)
+    backend.widgetDocumentRequested.emit(str(note_copy),'server.log','file','file-tree')
+    wait(lambda:find('webPane').property('mode')=='document' and not backend.documentPreview.state.get('busy'),'Remote text preview did not open')
+    assert find('documentPreviewPath').property('text')==note_display,find('documentPreviewPath').property('text')
+    assert not find('documentPreviewTruncated').property('visible')
+    first_bytes=backend.documentPreview.state.get('bytes')
+    newer=note_copy.with_name('server.log.new');newer.write_text('first server line\n'+'more\n'*4000,encoding='utf-8')
+    os.replace(newer,note_copy)
+    remote_previews.remember(note_copy,server_remote,server_note,display=note_display,truncated=True,size=64*1024*1024)
+    backend.widgetDocumentRequested.emit(str(note_copy),'server.log','file','file-tree')
+    wait(lambda:backend.documentPreview.state.get('bytes')!=first_bytes and not backend.documentPreview.state.get('busy'),'Newer server copy did not update the preview in place')
+    wait(lambda:find('documentPreviewTruncated').property('visible'),'Cut note did not follow the newer server copy')
+    assert find('documentPreviewPath').property('text')==note_display and find('webPane').property('mode')=='document'
+    toast_timer=window.findChild(QObject,'toastTimer');toast_timer.setProperty('interval',40)
+    release=threading.Event();downloads=[]
+    def slow_download(remote,path,*a,**k):
+        downloads.append((remote['environment'],path));release.wait(20)
+        return {'ok':False,'error':'link closed'} if len(downloads)>1 else {'ok':True,'localPath':str(note_copy)}
+    with patch.object(backend._workspace_executor,'download_server_file',side_effect=slow_download),patch.object(remote_open.QDesktopServices,'openUrl',return_value=True) as opened:
+        click('openDocumentFileButton')
+        wait(lambda:downloads==[('dev-linux',server_note)],'Open full file did not download the server file')
+        assert window.property('notification')==remote_open.DOWNLOADING_TEXT,window.property('notification')
+        QTest.qWait(400)  # ten toast intervals
+        assert window.property('notification')==remote_open.DOWNLOADING_TEXT,'Download notice vanished during the download'
+        release.set()
+        wait(lambda:opened.called and window.property('notification')==remote_open.COPY_NOTICE,'Downloaded copy did not open with the copy notice')
+        release.clear()
+        click('openDocumentFileButton')
+        wait(lambda:len(downloads)==2,'Second download did not start')
+        QTest.qWait(400)
+        assert window.property('notification')==remote_open.DOWNLOADING_TEXT,'Download notice vanished during the second download'
+        release.set()
+        wait(lambda:window.property('notification').startswith(remote_open.FAILED_TEXT),'Failed download did not replace its notice')
+        QTest.qWait(200)
+        assert window.property('notification')=='','Failure notice did not time out'
+    toast_timer.setProperty('interval',4200)
     file_row=find('fileTreeRow_hello.md')
     QTest.mouseDClick(window,Qt.LeftButton,Qt.NoModifier,file_row.mapToScene(file_row.boundingRect().center()).toPoint())
     wait(lambda:find('webPane').property('mode')=='document' and not find('webPane').property('moving'),'Double-click preview did not open')

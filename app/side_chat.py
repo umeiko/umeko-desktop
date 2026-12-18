@@ -370,6 +370,8 @@ class SideChat(QObject):
                 items.append(item)
             accepted = True
         if accepted:
+            from .remote_attachments import service as remote_attachments
+            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, self.changed.emit)
             self.changed.emit()
         return accepted
 
@@ -437,6 +439,9 @@ class SideChat(QObject):
         state = self._state(record)
         attachments = state.attachments if send_attachments else []
         if not question and not attachments:
+            return False
+        if any(item.get("uploading") for item in attachments):
+            self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}

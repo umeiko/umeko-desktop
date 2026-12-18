@@ -165,7 +165,14 @@ Rectangle {
     }
     Item {
         id: fileToolbar; x: 12; y: heading.height + viewSwitch.height; width: parent.width - 24; height: pane.mode === "document" ? Theme.control(36) : 0; visible: pane.mode === "document"
-        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: fileActions.left; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text { objectName: "documentPreviewPath"; font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: truncatedNote.visible ? truncatedNote.left : fileActions.left; anchors.rightMargin: truncatedNote.visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter; text: pane.documentSource.display || pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+        Text {
+            id: truncatedNote; objectName: "documentPreviewTruncated"
+            anchors.right: fileActions.left; anchors.rightMargin: visible ? 6 : 0; anchors.verticalCenter: parent.verticalCenter
+            visible: !!pane.documentSource.truncated
+            text: I18n.t("预览只显示了文件的前 %1").arg(pane.documentSource.shown || ""); textFormat: Text.PlainText; color: Theme.danger
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+        }
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
             ActionButton { objectName: "copyDocumentPreviewButton"; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }

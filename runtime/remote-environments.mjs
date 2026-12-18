@@ -462,6 +462,19 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         await entry.connection.rpc("fs/writeFile", { path: uriOf(target), dataBase64, followSymlinks: false }, { signal, retry: true });
         return { ok: true, path: target };
       }
+      if (args.op === "upload") {
+        // One local file to an explicit server path (chat attachments), reusing the
+        // chunked, SHA-256-checked transfer of the remote_files tool: each chunk is a
+        // separate small fs/writeFile, so no WebSocket frame carries the whole file.
+        const target = resolveTarget(args.path);
+        if (typeof args.localPath !== "string" || !args.localPath || args.localPath.includes("\0")) {
+          return { ok: false, error: "Upload requires localPath" };
+        }
+        const { stat } = await import("node:fs/promises");
+        if (!(await stat(args.localPath)).isFile()) return { ok: false, error: "Upload source must be a regular file" };
+        const result = await entry.files.execute({ action: "upload", path: target, localPath: args.localPath }, { signal });
+        return { ok: true, path: target, bytes: result.bytes };
+      }
       if (args.op === "mkdir") {
         const target = resolveTarget(args.path);
         await entry.connection.rpc("fs/createDirectory", { path: uriOf(target), recursive: true, followSymlinks: false }, { signal, retry: true });

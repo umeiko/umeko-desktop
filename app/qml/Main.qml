@@ -593,15 +593,27 @@ ApplicationWindow {
     }
     Connections { target: backend; function onLayoutChanged() { window.sidebarPreferredWidth = backend.sidebarWidth; window.sidebarCollapsed = backend.sidebarCollapsed } }
     Timer {
-        id: toastTimer; interval: 4200
-        // A server read can outlast the toast interval (the first read after a
-        // restart waits for the connection); keep its notice until it ends.
+        id: toastTimer; objectName: "toastTimer"; interval: 4200
+        // Downloading a whole server file or reading one for the preview can take
+        // minutes on a slow link; keep its notice until the transfer ends.
         onTriggered: {
-            if (window.notification === "正在读取服务器文件…" && backend.remoteFiles && backend.remoteFiles.loading) restart()
+            if ((backend.desktopPlugins.serverNotices && backend.desktopPlugins.serverNotices.includes(window.notification))
+                    || (window.notification === "正在读取服务器文件…" && backend.remoteFiles && backend.remoteFiles.loading)) restart()
             else window.notification = ""
         }
     }
     Connections { target: backend; function onToastWithdrawn(message) { if (window.notification === message) { toastTimer.stop(); window.notification = "" } } }
+    Connections {
+        target: backend.desktopPlugins
+        // A transfer that ends without a newer message (superseded, or the session
+        // changed) takes its notice with it instead of leaving it for a full interval.
+        function onServerNoticesChanged() {
+            const notice = window.notification
+            if ((notice === "正在从服务器下载完整文件…" || notice === "正在读取服务器文件…")
+                    && !backend.desktopPlugins.serverNotices.includes(notice)
+                    && !(notice === "正在读取服务器文件…" && backend.remoteFiles && backend.remoteFiles.loading)) { window.notification = ""; toastTimer.stop() }
+        }
+    }
     RequestDetails { id: requestInspector }
     Connections { target: backend; function onRequestDetailsRequested(identifier) { requestInspector.show(identifier) } }
     Loader {

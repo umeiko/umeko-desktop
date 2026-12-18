@@ -62,6 +62,9 @@ QtObject {
             [/^下载远程组件 (\S+) 失败：([\s\S]*)。可将该文件放到本机缓存目录 ([\s\S]+) 后重新连接。$/,
              English.strings["下载远程组件 {asset} 失败：{reason}。可将该文件放到本机缓存目录 {cache} 后重新连接。"]
                  .replace("{asset}", "$1").replace("{reason}", "$2").replace("{cache}", "$3")],
+            [/^附件上传到服务器失败：([\s\S]*)$/, "Could not upload the attachment to the server: $1"],
+            [/^无法下载服务器文件：([\s\S]*)$/, "Could not download the server file: $1"],
+            [/^该文件不在当前远程项目中：([\s\S]*)$/, "This file is not in the current remote project: $1"],
         ]
         for (const pair of patterns) if (pair[0].test(text)) return text.replace(pair[0], pair[1])
         return text

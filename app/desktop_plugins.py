@@ -27,6 +27,7 @@ class DesktopPlugins(QObject):
     managed=Signal(str,"QVariantMap")
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
+    serverNoticesChanged=Signal()
     def __init__(self, backend):
         super().__init__(backend)
         self.b=backend;self.root=backend.store.directory/'desktop-plugins';self.registry=self.root/'settings.json'
@@ -752,6 +753,16 @@ class DesktopPlugins(QObject):
             self.b.setDraft(draft+(chr(10) if draft and not draft.endswith(chr(10)) else '')+text)
             self.b.editorText.emit(self.b._view.draft)
             return
+        if kind in ('files.copy','file.openWith','file.open','file.reveal') and self._session.get('remoteWorkspace'):
+            # A remote project's local folder is an empty mirror: never open,
+            # reveal or copy from it. Remote pages use remote.open and the file tree.
+            return
+        if kind=='remote.open':
+            if 'workspace.read' in perms:self._open_remote(args)
+            return
+        if kind=='remote.preview':
+            if 'workspace.read' in perms:self._open_remote(args,preview=identifier)
+            return
         if kind in ('files.copy','file.openWith'):
             if 'workspace.read' not in perms or not self._session.get('workspace'):return
             from . import plugin_file_actions
@@ -808,6 +819,11 @@ class DesktopPlugins(QObject):
         if kind=='session.send':
             text=args.get('text','')
             if isinstance(text,str) and text.strip() and len(text)<=32000:(self.b.steer if args.get('steering') else self.b.send)(text)
+        if kind=='session.attach' and 'workspace.read' in perms and self._session.get('remoteWorkspace') and 'relative' in args:
+            # A file already on the server is attached by its server path.
+            from .remote_attachments import service as remote_attachments
+            if not remote_attachments(self.b).attach_server_file(self.b._view,args['relative']):self.b.toast.emit('无法附加该服务器文件')
+            return
         if kind in ('session.attach','preview.file') and 'workspace.read' in perms:
             if not self._session.get('workspace'):return
             root=Path(self._session['workspace']).resolve();path=Path(args.get('path','')).resolve()
@@ -816,6 +832,27 @@ class DesktopPlugins(QObject):
             if not allowed_root or not path.is_file():return
             if kind=='session.attach':self.b.attachChatboxFile(str(path))
             else:self.b.widgetDocumentRequested.emit(str(path),path.name,'file',identifier)
+    def _open_remote(self,args,preview=''):
+        remote=self._session.get('remoteWorkspace');relative=args.get('relative')
+        if not remote or not isinstance(relative,str):return
+        from . import remote_paths
+        from .remote_open import service as remote_open
+        try:server=remote_paths.resolve_in_workspace(remote['remotePath'],relative,remote.get('platform','linux'))
+        except ValueError:return
+        if not remote_paths.rel_path_under(remote['remotePath'],server):return
+        if preview:
+            # Read on the host, not inside the plugin call: a slow connection
+            # must not run into the 20 s plugin operation timeout.
+            target=args.get('session')
+            if isinstance(target,dict) and target.get('token')==self._session.get('token'):
+                remote_open(self.b).preview(remote,server,preview,self._session.get('token',''))
+            return
+        remote_open(self.b).open(remote,server,'openWith' if args.get('mode')=='openWith' else 'default')
+    @Property('QStringList',notify=serverNoticesChanged)
+    def serverNotices(self):
+        """Notices of server downloads and preview reads still running; the window keeps them up."""
+        service=getattr(self.b,'_remote_open_service',None)
+        return service.notices() if service is not None else []
     @Slot(str,result='QVariantMap')
     def remotePreview(self,path):
         """Server source of a preview copy: display ``host:path``, truncated, size; empty for local files."""
@@ -828,9 +865,8 @@ class DesktopPlugins(QObject):
         from . import remote_previews
         info=remote_previews.lookup(path)
         if info:
-            from . import remote_paths
-            item={**remote_paths.source_fields(info['remote'],info['serverPath']),'display':info['display'],'kind':'file'}
-            self.b._remote_chat_files().open(item,'external')
+            from .remote_open import service as remote_open
+            remote_open(self.b).open(info['remote'],info['serverPath'],'default')
         else:self.b.openChatboxPath(path,False)
     @Slot(str,str)
     def holdPreviewCopy(self,owner,path):
