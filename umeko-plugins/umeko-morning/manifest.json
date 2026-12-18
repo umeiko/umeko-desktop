@@ -1,0 +1,17 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "umeko-morning",
+  "name": "每日早报",
+  "summary": "今日待办、关注的资讯与订阅更新",
+  "description": "每天醒来，世界发生了什么，你关心的事有了什么进展，今天有什么值得做的。Umeko 都替你整理好了。",
+  "author": "Umeko",
+  "version": "1.0.0",
+  "icon": "clock",
+  "lifecycle": "application",
+  "entrypoint": "scripts/plugin.py:create_plugin",
+  "page": "qml/Main.qml",
+  "readme": "README.md",
+  "agent": {"document": "README.md", "methods": {}},
+  "permissions": ["session.write"]
+}

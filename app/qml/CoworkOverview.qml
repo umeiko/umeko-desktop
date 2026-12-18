@@ -113,6 +113,12 @@ Rectangle {
                                     }
                                     ExperimentalBadge {}
                                     Item { Layout.fillWidth: true }
+                                    ActionButton {
+                                        objectName: "coworkOpenMorning"
+                                        visible: backend.desktopPlugins.morningAvailable
+                                        text: "Umeko Morning"
+                                        onClicked: backend.desktopPlugins.showMorning()
+                                    }
                                 }
 
                                 Text {

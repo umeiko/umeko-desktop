@@ -50,6 +50,7 @@ class NativeCenter:
 class TaskNotifications(QObject):
     activated = Signal(str)
     reminderActivated = Signal(str)
+    morningActivated = Signal()
     posted = Signal(str, str, str)
 
     def __init__(self, window, tray, root, parent=None, native=None):
@@ -123,6 +124,8 @@ class TaskNotifications(QObject):
             kind, target = route
             if kind == 'task':
                 self.activated.emit(target)
+            elif kind == 'morning':
+                self.morningActivated.emit()
             else:
                 self.reminderActivated.emit(target)
 

@@ -51,6 +51,28 @@ class DesktopPluginTests(unittest.TestCase):
         key=self.manager.call(method,json.dumps(args or {}));self.assertTrue(key)
         self.wait(lambda:key in self.responses);return self.responses[key]
 
+    def test_morning_research_is_a_local_draft_bound_to_the_open_chat(self):
+        from app.morning import write_json
+        manager = self.manager
+        self.assertTrue(manager.openPage('umeko-morning'))
+        self.assertNotIn('messages', manager.session)
+        self.host._view.draft = 'Unsent'
+        day, url = '2026-12-17', 'https://example.org/story'
+        write_json(manager.morning.folder / f'{day}.json', {'date': day, 'news': [{'url': url}]})
+        manager.morning.dates = [day]
+        args = dict(date=day, url=url, token=manager.session['token'])
+        self.assertFalse(self.call('research', dict(args, token='different'))['ok'])
+        self.assertFalse(self.call('research', dict(args, url=url + '/other'))['ok'])
+        self.assertEqual(self.host._view.draft, 'Unsent')
+        self.assertTrue(self.call('research', args)['ok'])
+        self.assertTrue(self.host._view.draft.startswith('Unsent\n'))
+        self.assertTrue(self.host._view.draft.endswith(url))
+        self.assertFalse(self.host.sent)
+        manager.closePage()
+        self.assertIn('umeko-morning', manager.workers)
+        manager.setEnabled('umeko-morning', False)
+        self.assertNotIn('umeko-morning', manager.workers)
+
     def test_scheduled_tasks_defaults_on_and_respects_explicit_opt_out(self):
         self.assertTrue(self.manager.enabled('scheduled-tasks'))
         self.assertTrue(self.manager.session_enabled('scheduled-tasks'))
@@ -348,7 +370,7 @@ def create_plugin(context):return Fixture(context)
 
     def test_official_tree_is_lazy_bounded_and_closes_worker(self):
         directory=Path(self.host._view.workspace);(directory/'a.py').write_text('print(1)');(directory/'nested').mkdir();(directory/'nested/x.txt').write_text('hello')
-        self.assertEqual({row['id'] for row in self.manager.sessionPlugins},{'file-tree','git-viewer','global-agents','pi-manager','scheduled-tasks','skill-manager','terminal','change-review','web-browser'})
+        self.assertEqual({row['id'] for row in self.manager.sessionPlugins},{'file-tree','git-viewer','global-agents','pi-manager','scheduled-tasks','skill-manager','terminal','change-review','web-browser','umeko-morning'})
         self.assertFalse(self.manager.openPage('widget-market'))
         self.assertNotIn('pi-manager',self.manager.workers)
         self.assertTrue(self.manager.openPage('file-tree'));result=self.call('list',{'path':'.'})
@@ -356,7 +378,7 @@ def create_plugin(context):return Fixture(context)
         self.assertNotIn('x.txt',str(entries))
         self.assertNotIn('messages',self.manager.session)
         self.assertFalse(self.call('list',{'path':'..'})['ok'])
-        self.manager.closePage();self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'});self.app.processEvents()
+        self.manager.closePage();self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','umeko-morning'});self.app.processEvents()
 
     def test_widget_icons_have_a_shared_catalog_and_validate_custom_assets(self):
         rows={row['id']:row for row in self.manager.rows}
@@ -645,7 +667,7 @@ def create_plugin(context):return Fixture(context)
         self.assertEqual(self.host.sent,[('session-one','from-plugin',True)])
         self.assertTrue(marker.exists())
         self.manager.call('late','{}');self.host._view.key='token-two';self.host._view.id='session-two';self.host.viewChanged.emit()
-        self.assertFalse(self.manager.page);self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'})
+        self.assertFalse(self.manager.page);self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review','umeko-morning'})
         deadline=time.monotonic()+1
         while time.monotonic()<deadline:self.app.processEvents();time.sleep(.01)
         self.assertEqual(len(self.host.sent),1)
@@ -827,6 +849,8 @@ def create_plugin(context):return Fixture(context)
         self.manager.setEnabled('scheduled-tasks',False)
         self.assertEqual(self.manager.recentPlugin['id'],'change-review')
         self.manager.setEnabled('change-review',False)
+        self.assertEqual(self.manager.recentPlugin['id'],'umeko-morning')
+        self.manager.setEnabled('umeko-morning',False)
         self.assertEqual(self.manager.recentPlugin['id'],'terminal')
         self.manager.setEnabled('terminal',False)
         self.assertEqual(self.manager.recentPlugin,{})

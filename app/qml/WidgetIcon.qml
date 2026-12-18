@@ -20,6 +20,7 @@ Item {
         case "git-viewer":      return "widget-branch"
         case "pi-manager":      return "widget-tools"
         case "scheduled-tasks": return "widget-alarm"
+        case "umeko-morning":   return "widget-morning"
         case "side-chat":       return "widget-chat"
         case "web-browser":     return "widget-browser"
         case "widget-market":   return "widget-market"
@@ -41,7 +42,7 @@ Item {
         colorSource: root.plugin.colorIconSource || Artwork.colorPath(root.assetName)
         asynchronous: !root.plugin.builtin
         sourceSize: root.plugin.builtin && root.width > 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
-        tint: root.plugin.builtin ? root.color : "transparent"
+        tint: root.plugin.builtin && root.plugin.id !== "umeko-morning" ? root.color : "transparent"
         visible: status === Image.Ready
     }
 }

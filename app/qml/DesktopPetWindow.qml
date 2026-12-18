@@ -14,6 +14,7 @@ Window {
     property string caption: ""
     property bool assistantCaption: false
     property bool modelFailureCaption: false
+    property bool morningCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []
     property int revealedGlyphs: 0
@@ -83,6 +84,7 @@ Window {
         caption = ""
         assistantCaption = false
         modelFailureCaption = false
+        morningCaption = false
         pet.stopSpeechSound()
     }
     function stopSpeechBounce() {
@@ -215,6 +217,13 @@ Window {
             if(root.reminderCard.length || root.assistantCaption && speech.running)return
             root.showCaption(text, false)
         }
+        function onMorningReady(text) {
+            if (root.reminderCard.length || root.assistantCaption || taskComposer.visible) return
+            root.showCaption(text, false)
+            root.morningCaption = true
+            backend.desktopPlugins.morningService.petNoticeAccepted()
+            speech.restart()
+        }
         function onAssistantSpeech(text) {
             if(!text){root.clearCaption();return}
             if(root.reminderCard.length)return
@@ -253,7 +262,7 @@ Window {
         property bool waitedForTyping: false
         interval: {
             const extra = root.assistantCaption ? 2500 : 0
-            if (root.modelFailureCaption) return Math.max(12000, root.pet.speechDuration(root.caption) + extra)
+            if (root.modelFailureCaption || root.morningCaption) return Math.max(12000, root.pet.speechDuration(root.caption) + extra)
             if (waitedForTyping) return 900 + extra
             if (root.assistantCaption) return root.pet.speechDuration(root.caption) + extra
             return Math.max(root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
@@ -298,10 +307,10 @@ Window {
                                                     root.assistantCaption ? soundToggle.height + 8 : 0)
         // Respect both letterboxing and the transparent margin inside the art.
         y:Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        z: root.assistantCaption ? 2 : 0
+        z: root.assistantCaption || root.morningCaption ? 2 : 0
         width: Math.min(root.width, paddingX * 2 + Math.max(Math.ceil(captionUnwrapped.implicitWidth) + firstLineInset,
-                                                            root.modelFailureCaption ? modelSettings.implicitWidth : 0))
-        height: bodyHeight + (root.modelFailureCaption ? modelSettings.height + 6 : 0)
+                                                            root.modelFailureCaption || root.morningCaption ? modelSettings.implicitWidth : 0))
+        height: bodyHeight + (root.modelFailureCaption || root.morningCaption ? modelSettings.height + 6 : 0)
         radius:12
         color:Theme.surface;border.color:Theme.line;visible:!!root.caption && !root.reminderCard.length && (root.assistantCaption || !taskComposer.visible)
         Text {
@@ -357,17 +366,19 @@ Window {
         ActionButton {
             id: modelSettings
             objectName: "desktopPetModelSettings"
-            visible: root.modelFailureCaption
+            visible: root.modelFailureCaption || root.morningCaption
             anchors.right: parent.right; anchors.rightMargin: 12
             anchors.bottom: parent.bottom; anchors.bottomMargin: 8
             height: Theme.control(28)
             width: Math.min(implicitWidth, parent.width - 24)
             primary: true
-            text: I18n.t("去设置")
+            text: root.morningCaption ? I18n.t("查看早报") : I18n.t("去设置")
             onClicked: {
+                const morning = root.morningCaption
                 taskComposer.close()
                 root.clearCaption()
-                root.pet.assistantSettingsRequested()
+                if (morning) root.pet.morningRequested()
+                else root.pet.assistantSettingsRequested()
             }
         }
     }
@@ -546,7 +557,7 @@ Window {
         property int widthLimit: 400
         property bool applyingGeometry: false
         readonly property rect petFrame: Qt.rect(root.x, root.y, root.width, root.height)
-        readonly property var notice: reminder.visible ? reminder : bubble.visible && root.assistantCaption ? bubble : null
+        readonly property var notice: reminder.visible ? reminder : bubble.visible && (root.assistantCaption || root.morningCaption) ? bubble : null
         readonly property real headTop: notice ? notice.y
             : art.y + art.height - (art.item ? art.item.paintedHeight : art.height) * (1 - (root.state.contentTop || 0))
         readonly property real noticeBottom: notice ? notice.y + notice.height : 0

@@ -184,6 +184,13 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller._system_tray.restore()
     controller._task_notifications.activated.connect(open_finished_session)
     desktop = controller.desktopPlugins
+    def open_morning():
+        if desktop.enabled('umeko-morning'):
+            desktop.showMorning()
+    desktop.morning.ready.connect(lambda body: controller._task_notifications.post(
+        'morning', '', 'Umeko Morning', body))
+    controller._task_notifications.morningActivated.connect(open_morning)
+    desktop.pet.morningRequested.connect(open_morning)
     desktop.reminders.systemDue.connect(controller._task_notifications.reminders_due)
     controller._task_notifications.reminderActivated.connect(lambda identifier: desktop.pet.openReminders(identifier, False))
     controller._system_tray.remindersRequested.connect(lambda: desktop.pet.openReminders('', False))

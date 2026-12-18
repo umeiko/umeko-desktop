@@ -95,6 +95,22 @@ ApplicationWindow {
         }
     }
     Loader {
+        id: morningLoader
+        active: false
+        source: "../../umeko-plugins/umeko-morning/qml/MorningReader.qml"
+        onLoaded: Qt.callLater(item.present)
+    }
+    Connections {
+        target: backend.desktopPlugins
+        function onMorningRequested() {
+            if (morningLoader.item) morningLoader.item.present()
+            else morningLoader.active = true
+        }
+        function onChanged() {
+            if (morningLoader.active && !backend.desktopPlugins.morningAvailable) morningLoader.active = false
+        }
+    }
+    Loader {
         id:petWindowLoader;objectName:"desktopPetWindowLoader"
         active:backend.desktopPlugins.pet.visible
         sourceComponent:Component { DesktopPetWindow { pet:backend.desktopPlugins.pet } }

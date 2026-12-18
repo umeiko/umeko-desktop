@@ -64,6 +64,8 @@ class PetMotion:
 class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
+    morningReady = Signal(str)
+    morningRequested = Signal()
     assistantSpeech = Signal(str)
     assistantModelUnavailable = Signal(bool)
     restoreRequested = Signal()

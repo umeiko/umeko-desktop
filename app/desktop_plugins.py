@@ -19,6 +19,7 @@ class DesktopPlugins(QObject):
     pageChanged=Signal()
     reviewCardsChanged=Signal()
     scheduledSessionsChanged=Signal()
+    morningRequested=Signal()
     requested=Signal()
     importRequested=Signal()
     dismissed=Signal()
@@ -60,6 +61,8 @@ class DesktopPlugins(QObject):
             tasks.changed.connect(self._task_records_changed)
         from .desktop_reminders import DesktopReminders
         self.reminders = DesktopReminders(self)
+        from .morning_service import MorningService
+        self.morning = MorningService(self)
         from .desktop_pet import DesktopPet
         self._pet=DesktopPet(self)
         self._pet_imports={}
@@ -257,10 +260,21 @@ class DesktopPlugins(QObject):
     def enabled(self,identifier):
         if identifier not in self.entries:return False
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
-            or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal','change-review') and self.entries[identifier].get('builtin',False))
+            or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal','change-review','umeko-morning') and self.entries[identifier].get('builtin',False))
         return self.settings.get('enabled',{}).get(identifier,default)
     @Property(QObject,constant=True)
     def pet(self):return self._pet
+    @Property(QObject, constant=True)
+    def morningService(self):
+        return self.morning
+    @Property(bool, notify=changed)
+    def morningAvailable(self):
+        return self.enabled('umeko-morning') and self.entries['umeko-morning'].get('builtin', False)
+    @Slot()
+    def showMorning(self):
+        if self.morningAvailable:
+            self.start('umeko-morning')
+            self.morningRequested.emit()
     @Property(QObject,constant=True)
     def hostServices(self):return self._host_services
     @Slot(str,str,result=str)
@@ -540,8 +554,9 @@ class DesktopPlugins(QObject):
         env.insert('PYTHONDONTWRITEBYTECODE','1');process.setProcessEnvironment(env);return process
     def start(self,identifier):
         if self.closed or identifier in self.workers or identifier in self._failed_services:return
-        if identifier in ('desktop-pet','global-agents') and self.entries[identifier].get('builtin'):
-            service=self._pet if identifier=='desktop-pet' else self.global_agents
+        if identifier in ('desktop-pet','global-agents','umeko-morning') and self.entries[identifier].get('builtin'):
+            service = {'desktop-pet': self._pet, 'global-agents': self.global_agents,
+                       'umeko-morning': self.morning}[identifier]
             self.workers[identifier]={'service':service,'ready':True,'pending':set(),'token':self.application_token}
             service.start();self.changed.emit();return
         application=self.application(identifier)

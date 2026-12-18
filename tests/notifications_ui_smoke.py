@@ -40,7 +40,12 @@ client.reminders_due([{'id':'item-one','title':'Reminder title'}])
 assert native.sent[-1][1:] == ('Umeko · Reminder','Reminder title')
 native.events += ['clicked:'+native.sent[-1][0]];QTest.qWait(170)
 assert reminders == ['item-one'] and opened == ['B','A','visible-long']
-client.close();client.task_finished('closed','Ignore after shutdown',True,True);assert len(native.sent)==6
+morning=[]
+client.morningActivated.connect(lambda: morning.append(True))
+client.post('morning', '', 'Umeko Morning', 'Ready')
+native.events += ['clicked:'+native.sent[-1][0]];QTest.qWait(170)
+assert morning == [True] and reminders == ['item-one'] and opened == ['B','A','visible-long']
+client.close();client.task_finished('closed','Ignore after shutdown',True,True);assert len(native.sent)==7
 with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{'UMEKO_DATA_DIR':temp}):
     backend=Controller(ROOT);events=[];backend.taskFinished.connect(lambda *args:events.append(args))
     record=backend._view;record.id='notification-fixture';record.title='Local task';record.ready=True;record.action='prompt';record.phase='running'
