@@ -2213,6 +2213,7 @@ var strings = {
   "导出插件 SDK 和示例": "Export plugin SDK and examples",
   "插件": "Plugins",
   "插件页面加载失败，请检查 QML 文件": "Could not load the plugin page. Check its QML files.",
+  "插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP。": "Plugins run Python, QML or executables on this computer. Import ZIPs from trusted sources.",
   "插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP 或 Git 仓库。": "Plugins run Python, QML or executables on this computer. Only import ZIPs or Git repositories from trusted sources.",
   "Git tree URL 的路径段包含不安全编码分隔符。": "The Git tree URL contains an encoded path separator.",
   "Git SCP 地址主机名无效。": "Invalid host in the Git SCP address.",

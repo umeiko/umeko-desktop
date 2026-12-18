@@ -70,15 +70,15 @@ def fixture(source, *, parent=None, **kwargs):
 
 try:
     window.resize(1440, 940)
-    window.setProperty('settingsTab', 3)
     window.setProperty('page', 'settings')
-    activate('openDesktopPluginsButton')
-    page = find('desktopPluginsPage')
-    page.setProperty('selectedId', 'desktop-pet')
     with patch('app.git_install.clone_git_source', fixture), patch('app.desktop_pet.clone_git_source', fixture, create=True):
         for theme in ('white', 'dark'):
             backend.setTheme(theme)
+            window.setProperty('settingsTab', 8)
+            wait(lambda: find('petTabSettingsLoader') and find('petTabSettingsLoader').isVisible(),
+                 'Pet settings did not load')
             activate('desktopPetImportGitButton')
+            assert find('desktopPetImportGitButton').property('text') == '从 Git 安装…'
             assert find('desktopPetGitUrlField').isVisible()
             if theme == 'white':
                 pet_url = find('desktopPetGitUrlField')
@@ -95,6 +95,9 @@ try:
                      'Pet appearance missing')
                 wait(lambda: not find('desktopPetGitInstallDialog').property('visible'),
                      'Pet dialog stayed open after success')
+            window.setProperty('settingsTab', 7)
+            wait(lambda: find('desktopPluginsPage') and find('desktopPluginsPage').isVisible(),
+                 'Widgets settings did not load')
             activate('importDesktopPluginGitButton')
             field = find('gitPluginUrlField')
             field.setProperty('text', 'http://example.org/demo.git')
