@@ -13,6 +13,14 @@
     "paused": {
       "type": "boolean"
     },
+    "performanceMode": {
+      "type": "string",
+      "enum": [
+        "high",
+        "balanced",
+        "low"
+      ]
+    },
     "appearance": {
       "type": "string",
       "maxLength": 48

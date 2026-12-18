@@ -4,6 +4,7 @@
   "size": 192,
   "alwaysOnTop": true,
   "paused": false,
+  "performanceMode": "balanced",
   "reminderNotificationsEnabled": true,
   "sampleIntervalMs": 1500,
   "minimumStateMs": 3000,

@@ -1072,7 +1072,10 @@ class VoiceHotkeyFilter(QObject):
         self._watchdog = QTimer(self)
         self._watchdog.setInterval(120)
         self._watchdog.timeout.connect(self._check_windows_release)
-        app.installEventFilter(self)
+        # Attach to the main window (not QApplication) so unrelated timers, paints,
+        # and animation events across the whole process do not cross into Python/Shiboken.
+        self._filter_target = window if window is not None and hasattr(window, "installEventFilter") else app
+        self._filter_target.installEventFilter(self)
         if hasattr(app, "applicationStateChanged"):
             app.applicationStateChanged.connect(self._on_app_state)
         if hasattr(app, "focusWindowChanged"):

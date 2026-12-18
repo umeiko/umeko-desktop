@@ -34,6 +34,79 @@ ColumnLayout {
         background:Rectangle {radius:8;color:control.down?root.sdk.colors.accentBg:control.hovered?root.sdk.colors.hover:root.sdk.colors.surface;border.color:root.sdk.colors.line}
         contentItem:Text {text:control.text;font:control.font;color:root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
     }
+    component PetComboBox:ComboBox {
+        id:combo
+        hoverEnabled:true;opacity:enabled?1:0.45
+        font.pixelSize:12.5*root.sdk.scale
+        implicitHeight:Math.max(36, 36*root.sdk.scale)
+        leftPadding:12;rightPadding:30
+        HoverHandler {cursorShape:combo.enabled?Qt.PointingHandCursor:Qt.ArrowCursor}
+        background:Rectangle {
+            radius:8
+            color:root.sdk.colors.surface
+            border.color:(combo.activeFocus || combo.popup.visible)?root.sdk.colors.accent:combo.hovered?root.sdk.colors.muted:root.sdk.colors.line
+            border.width:1
+        }
+        contentItem:Text {
+            text:combo.displayText
+            font:combo.font
+            color:root.sdk.colors.ink
+            elide:Text.ElideRight
+            verticalAlignment:Text.AlignVCenter
+        }
+        indicator:Text {
+            text:"\u25BE"
+            color:root.sdk.colors.muted
+            font.pixelSize:12*root.sdk.scale
+            x:combo.width - width - 10
+            y:(combo.height - height) / 2
+        }
+        popup:Popup {
+            y:combo.height + 4
+            width:combo.width
+            padding:5
+            implicitHeight:Math.min(280, contentItem.implicitHeight + 10)
+            background:Rectangle {
+                radius:8
+                color:root.sdk.colors.surface
+                border.color:root.sdk.colors.line
+                border.width:1
+            }
+            contentItem:ListView {
+                clip:true
+                implicitHeight:contentHeight
+                model:combo.popup.visible ? combo.delegateModel : null
+                currentIndex:combo.highlightedIndex
+                ScrollIndicator.vertical:ScrollIndicator {}
+            }
+        }
+        delegate:ItemDelegate {
+            id:option
+            required property var modelData
+            required property int index
+            readonly property string labelText:combo.textRole && modelData && modelData[combo.textRole] !== undefined ? String(modelData[combo.textRole]) : String(modelData ?? "")
+            width:combo.width - 10
+            implicitHeight:Math.max(32, 32*root.sdk.scale)
+            leftPadding:10;rightPadding:10
+            hoverEnabled:true
+            highlighted:combo.highlightedIndex === index
+            text:labelText
+            font:combo.font
+            contentItem:Text {
+                text:option.labelText
+                font.family:option.font.family
+                font.pixelSize:option.font.pixelSize
+                font.weight:combo.currentIndex === option.index ? Font.Medium : Font.Normal
+                color:combo.currentIndex === option.index ? root.sdk.colors.accent : root.sdk.colors.ink
+                elide:Text.ElideRight
+                verticalAlignment:Text.AlignVCenter
+            }
+            background:Rectangle {
+                radius:6
+                color:option.highlighted ? root.sdk.colors.accentBg : option.hovered ? root.sdk.colors.hover : "transparent"
+            }
+        }
+    }
     function call(method,args) {
         const id=sdk.call(method,args || {})
         if(id) pending[id]=method
@@ -77,6 +150,27 @@ ColumnLayout {
     Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("后台观察已启用；隐藏桌面伴侣时也会继续跟随任务状态。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     RowLayout {
         Layout.fillWidth:true
+        Label {text:root.sdk.t("动画性能");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale}
+        PetComboBox {
+            id:performanceMode
+            objectName:"desktopPetPerformanceMode"
+            Layout.fillWidth:true
+            model:[
+                {label:root.sdk.t("流畅（60 FPS）"),value:"high"},
+                {label:root.sdk.t("均衡（30 FPS，推荐）"),value:"balanced"},
+                {label:root.sdk.t("省电（15 FPS）"),value:"low"}
+            ]
+            textRole:"label"
+            valueRole:"value"
+            currentIndex:root.cfg.performanceMode==="high"?0:root.cfg.performanceMode==="low"?2:1
+            enabled:root.sdk.active
+            Accessible.name:root.sdk.t("动画性能")
+            onActivated:root.call("configure",{performanceMode:currentValue})
+        }
+    }
+    Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("降低实时伴侣帧率与视线采样频率，可显著减少高刷屏下的 CPU 占用；拖动主窗口侧栏时会自动暂停。");color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+    RowLayout {
+        Layout.fillWidth:true
         Label {text:root.sdk.t("说话时有声音");color:root.sdk.colors.ink;font.pixelSize:14*root.sdk.scale;Layout.fillWidth:true}
         Switch {
             objectName:"desktopPetSpeechSoundSwitch"
@@ -89,7 +183,7 @@ ColumnLayout {
         Layout.fillWidth:true
         visible:!!root.cfg.speechSoundEnabled
         Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        ComboBox {
+        PetComboBox {
             id:voice
             objectName:"desktopPetSpeechVoice"
             Layout.fillWidth:true
@@ -102,8 +196,6 @@ ColumnLayout {
             currentIndex:root.cfg.speechVoice==="lumo"?0:1
             enabled:root.sdk.active
             Accessible.name:root.sdk.t("声线")
-            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
-            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:voice.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
             onActivated:root.call("configure",{speechVoice:currentValue})
         }
     }
@@ -171,12 +263,10 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         Label {text:root.sdk.t("动画形象");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        ComboBox {
+        PetComboBox {
             id:appearance;objectName:"desktopPetAppearancePicker";Layout.fillWidth:true
             model:root.packs;textRole:"name";valueRole:"id"
             font.pixelSize:12*root.sdk.scale
-            palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
-            background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:appearance.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
             currentIndex:root.packs.findIndex(p=>p.id===root.cfg.appearance)
             enabled:root.sdk.active
             onActivated:root.call("selectAppearance",{id:currentValue})
@@ -237,7 +327,7 @@ ColumnLayout {
                 Layout.fillWidth:true
                 spacing:8
                 Label {text:root.sdk.t("人格选择");color:root.sdk.colors.ink;font.pixelSize:12.5*root.sdk.scale}
-                ComboBox {
+                PetComboBox {
                     id:soulPersonaPicker
                     objectName:"desktopPetSoulPersonaPicker"
                     Layout.fillWidth:true
@@ -245,8 +335,6 @@ ColumnLayout {
                     textRole:"name"
                     valueRole:"id"
                     font.pixelSize:12*root.sdk.scale
-                    palette.text:root.sdk.colors.ink;palette.buttonText:root.sdk.colors.ink;palette.base:root.sdk.colors.surface;palette.highlight:root.sdk.colors.accent
-                    background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:soulPersonaPicker.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
                     currentIndex:Math.max(0, root.soulPresets.findIndex(p=>p.id===root.selectedSoulPersona))
                     enabled:root.sdk.active
                     onActivated:root.call("configure",{soulPersona:currentValue})

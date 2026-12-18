@@ -8,6 +8,7 @@ Window {
     id: root
     objectName: "desktopPetWindow"
     required property var pet
+    property bool hostResizing: false
     readonly property var state: pet.state
     readonly property var config: pet.config
     readonly property var assistant: pet.assistantStatus
@@ -426,7 +427,8 @@ Window {
                         atlasSource: root.state.liveAtlas || ""
                         appearanceId: root.state.appearance || ""
                         action: root.state.action
-                        paused: root.config.paused || !root.visible
+                        paused: root.config.paused || !root.visible || root.hostResizing
+                        performanceMode: root.config.performanceMode || "balanced"
                         dragging: pointer.pressed && root.dragged
                         tracking: pointer.containsMouse && !pointer.pressed && !paused
                         gazeTarget: tracking ? Qt.point(pointer.mouseX / pointer.width - .48,

@@ -9,6 +9,22 @@ ApplicationWindow {
     id: window
     objectName: "mainWindow"
     readonly property bool paneResizing: sidebarResizeHandle.resizing || webResizeHandle.resizing
+    property bool resizeLayoutHold: false
+    Timer {
+        id: resizeLayoutTimer
+        interval: 64
+        onTriggered: window.resizeLayoutHold = false
+    }
+    function deferResizeLayout() {
+        resizeLayoutHold = true
+        resizeLayoutTimer.restart()
+    }
+    onPaneResizingChanged: {
+        if (!paneResizing) {
+            resizeLayoutTimer.stop()
+            resizeLayoutHold = false
+        }
+    }
     readonly property var appWindow: window
     readonly property var scheduledSessions: backend.desktopPlugins.scheduledSessions
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
@@ -97,7 +113,7 @@ ApplicationWindow {
     Loader {
         id:petWindowLoader;objectName:"desktopPetWindowLoader"
         active:backend.desktopPlugins.pet.visible
-        sourceComponent:Component { DesktopPetWindow { pet:backend.desktopPlugins.pet } }
+        sourceComponent:Component { DesktopPetWindow { pet:backend.desktopPlugins.pet; hostResizing:window.paneResizing } }
     }
     Loader {
         id:petReminderWindowLoader;objectName:"desktopPetReminderWindowLoader"
@@ -1710,6 +1726,7 @@ ApplicationWindow {
         }
         onPositionChanged: mouse => {
             if (!pressed || !resizing) return
+            window.deferResizeLayout()
             sidebarGesture.move(mapToItem(window.contentItem, mouse.x, mouse.y).x)
         }
         onReleased: finishResize(sidebarGesture.collapseReady)
@@ -1752,7 +1769,7 @@ ApplicationWindow {
         }
 
         Item {
-            id: chatPage; objectName: "chatPage"; anchors.top: parent.top; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
+            id: chatPage; objectName: "chatPage"; anchors.top: parent.top; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0); clip: window.resizeLayoutHold
             readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
             visible: window.page === "chat" && !window.coworkEmpty
             opacity: visible ? 1 : 0
@@ -1803,7 +1820,7 @@ ApplicationWindow {
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
-                    when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
+                    when: !conversation.visible || (!sidebarWidthMotion.moving || sidebarResizeHandle.resizing) && !window.resizeLayoutHold
                     restoreMode: Binding.RestoreNone
                 }
                 anchors.top: parent.top; anchors.topMargin: 20; anchors.bottom: chatPage.chatFooter.top; anchors.bottomMargin: 24
@@ -2134,6 +2151,7 @@ ApplicationWindow {
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
             passiveResizing: sidebarResizeHandle.resizing
+            deferContentLayout: window.resizeLayoutHold
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
@@ -2178,6 +2196,7 @@ ApplicationWindow {
             }
             onPositionChanged: mouse => {
                 if (!pressed || !resizing) return
+                window.deferResizeLayout()
                 webGesture.move(mapToItem(window.contentItem,mouse.x,mouse.y).x)
             }
             onReleased: finishResize(webGesture.collapseReady)

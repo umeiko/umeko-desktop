@@ -25,7 +25,7 @@ from .pet_voice import PetVoice
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
-            'paused': False, 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
+            'paused': False, 'performanceMode': 'balanced', 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
             'speechIntervalMs': 95, 'speechVoice': 'fish',
             'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
@@ -431,6 +431,8 @@ class DesktopPet(QObject):
                                 ('minimumStateMs', 3000, 30000), ('speechPitch', -12, 12), ('speechIntervalMs', 50, 140)):
             if type(value[name]) is not int or not low <= value[name] <= high:
                 raise ValueError(f'{name} 必须是 {low}–{high} 的整数')
+        if value['performanceMode'] not in ('high', 'balanced', 'low'):
+            raise ValueError('所选性能模式不可用。')
         if value['speechVoice'] not in ('fish', 'lumo'):
             raise ValueError('所选声线不可用。')
         if value['soulPersona'] not in persona_preset_ids():

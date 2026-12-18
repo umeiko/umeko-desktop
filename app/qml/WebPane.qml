@@ -8,6 +8,7 @@ Rectangle {
     property bool blocked: false
     property bool resizing: false
     property bool passiveResizing: false
+    property bool deferContentLayout: false
     readonly property string pageUrl: browser.current?.location || ""
     property string pageTitle: ""
     readonly property var backTarget: mode === "web" ? browser.current?.origin : previewConversation
@@ -24,7 +25,13 @@ Rectangle {
     property var previewConversation: null
     property real preferredWidth: 480
     property real dragWidth: 0
-    readonly property real contentWidth: resizing && opened ? dragWidth : preferredWidth
+    property real contentWidth: 480
+    Component.onCompleted: contentWidth = preferredWidth
+    Binding on contentWidth {
+        value: pane.resizing && pane.opened ? pane.dragWidth : pane.preferredWidth
+        when: !pane.deferContentLayout
+        restoreMode: Binding.RestoreNone
+    }
     readonly property real animatedWidth: resizing && opened ? dragWidth : Math.max(0, motion.value.width - 1)
     readonly property bool moving: motion.moving && !resizing && !passiveResizing
     readonly property bool live: opened && !moving && !blocked && visible
