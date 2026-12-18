@@ -18,6 +18,7 @@ class MarketJobs(QObject):
         self.prepared = {}
         self.active = None
         self.imports = {}
+        self.uninstalls = {}
         self.b.jobDone.connect(self._finished)
         self.m.managed.connect(self._imported)
 
@@ -131,7 +132,7 @@ class MarketJobs(QObject):
             self.confirmation(request)
             if not self.m.uninstall(args['id']):
                 raise ValueError(self.m.status or 'Could not uninstall Widget')
-            self.host._reply(request, {'ok': True, 'result': {'uninstalled': args['id']}})
+            self.uninstalls['uninstall:'+args['id']] = request
             return
         if self.active:
             raise ValueError('The market is busy; please retry')
@@ -204,6 +205,10 @@ class MarketJobs(QObject):
             self.host._reply(request, {'ok': False, 'error': str(error)})
 
     def _imported(self, key, result):
+        uninstall = self.uninstalls.pop(key, None)
+        if uninstall is not None:
+            self.host._reply(uninstall, result)
+            return
         pending = self.imports.pop(key, None)
         if not pending:
             return

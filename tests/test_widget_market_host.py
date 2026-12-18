@@ -88,6 +88,11 @@ class WidgetMarketHostTests(unittest.TestCase):
         self.assertTrue(self.result('market.install', {'token': token}, True)['ok'])
         self.assertEqual(self.manager.entries['sample-widget']['version'], '2.0.0')
         self.assertEqual(self.manager.settings['config']['sample-widget'], {'choice': 'retained'})
+        with patch('app.widget_uninstall.clean_package', return_value=False):
+            failed = self.result('market.uninstall', {'id': 'sample-widget'}, True)
+        self.assertFalse(failed['ok'], failed)
+        self.assertIn('sample-widget', self.manager.entries)
+        self.assertFalse(self.manager.enabled('sample-widget'))
         with patch.object(self.manager, 'uninstall', wraps=self.manager.uninstall) as uninstall:
             key = request(self.backend, self.app, 'market.uninstall', {'id': 'sample-widget'})
             uninstall.assert_not_called()

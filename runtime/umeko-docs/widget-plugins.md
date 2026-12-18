@@ -73,7 +73,7 @@ Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例
 | `widgets.activate` | `id`、`enabled`：在当前聊天激活或停用 |
 | `widgets.open` / `widgets.close` | 前者传 `id` 打开页面；后者关闭当前 Widget 页面 |
 | `widgets.config` | `id`、完整 `config` 对象，后台校验保存 |
-| `widgets.uninstall` | `id`，卸载用户安装的包 |
+| `widgets.uninstall` | `id`，请求卸载用户安装的包；返回 `accepted` 和 `jobId`，通过 `jobs.get` 确认实际结果。卸载会保留本地数据。 |
 | `widgets.resource` / `widgets.exportSdk` | 获取 Widget SDK 路径；或传 `path` 导出 |
 | `widgets.call` | `id`、`method`、`arguments` 对象；仅调用插件声明的公开方法 |
 | `widgets.result` | `requestId`，取实际结果及请求期间的更新消息 |

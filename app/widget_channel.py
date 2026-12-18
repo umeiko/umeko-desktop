@@ -200,8 +200,8 @@ class WidgetChannel(QObject):
         elif name=='close':self.m.closePage();return {'status':'applied'}
         elif name=='uninstall':
             self.require(identifier)
+            token='uninstall:'+identifier
             if not self.m.uninstall(identifier):raise ValueError('不能卸载内置 Widget，或当前正在管理插件')
-            return {'status':'applied'}
         elif name=='exportSdk':
             path=Path(args.get('path','')).expanduser()
             if not path.is_absolute():raise ValueError('path 必须是本机绝对路径')

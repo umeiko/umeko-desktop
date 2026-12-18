@@ -941,7 +941,7 @@ class DesktopPlugins(QObject):
             try:self.uninstallSettled.emit(identifier,removed)
             except RuntimeError:pass  # Host closed; persisted pending entry permits retry.
         try:Thread(target=attempt,name='widget-uninstall',daemon=True).start()
-        except RuntimeError:self._finish_uninstall(identifier,False)
+        except RuntimeError:QTimer.singleShot(0,self,lambda:self._finish_uninstall(identifier,False))
         return True
 
     @Slot(str,bool)
@@ -962,7 +962,10 @@ class DesktopPlugins(QObject):
                 for tree in self._retiring.pop(identifier,[]):tree.close()
         self._status=('插件已卸载，已保留本地数据' if removed else
                       '卸载待完成：安装文件或设置尚未清理，可再次点击卸载重试')
+        result=({'ok':True,'result':{'uninstalled':identifier}} if removed
+                else {'ok':False,'error':self._status})
         self.changed.emit();self.b.toast.emit(self._status)
+        self.managed.emit('uninstall:'+identifier,result)
 
     @Slot(str,result=bool)
     def exportSdk(self,url):

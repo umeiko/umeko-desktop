@@ -1477,6 +1477,7 @@ var strings = {
   " 个账号": " accounts",
   "添加账号": "Add account",
   "卸载插件": "Uninstall plugin",
+  "重试卸载": "Retry uninstall",
   "删除账号，保留已安装插件": "Delete account; keep the installed plugin",
   "卸载此版本的插件及其关联账号和登录凭据。其他插件和版本不受影响，卸载后可重新安装同版本修正版。": "Remove this plugin version and its accounts and credentials. Other plugins and versions are kept. You can then install a corrected package with the same version.",
   "供应商导入失败": "Provider import failed",

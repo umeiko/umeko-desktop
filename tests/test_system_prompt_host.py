@@ -69,6 +69,7 @@ class SystemPromptHostTests(unittest.TestCase):
 
     def test_default_off_and_session_switches_do_not_leak_activation(self):
         fake = SimpleNamespace(settings={}, entries={'system-prompt': {'builtin': True}}, application=lambda _: False)
+        fake._pending_uninstall = lambda identifier: DesktopPlugins._pending_uninstall(fake, identifier)
         fake.enabled = lambda identifier: DesktopPlugins.enabled(fake, identifier)
         record = SimpleNamespace(id='', key='one')
         self.assertFalse(DesktopPlugins.system_prompt_enabled(fake, record))

@@ -482,7 +482,18 @@ def create_plugin(context):return Fixture(context)
         self.wait(lambda:control.jobs[saved['jobId']]['status']!='running')
         self.assertEqual(control.jobs[saved['jobId']]['status'],'done')
         self.assertIs(self.manager.settings['config']['session-demo']['showHidden'],True)
-        self.assertTrue(control.execute({'operation':'widgets.uninstall','arguments':{'id':'session-demo'}})['ok'])
+        uninstall={'operation':'widgets.uninstall','arguments':{'id':'session-demo'}}
+        with patch('app.widget_uninstall.clean_package',return_value=False):
+            accepted=control.execute(uninstall)
+            self.assertEqual(accepted['status'],'accepted')
+            self.wait(lambda:control.jobs[accepted['jobId']]['status']!='running')
+        self.assertEqual(control.jobs[accepted['jobId']]['status'],'failed')
+        self.assertIn('session-demo',self.manager.entries)
+        self.assertFalse(self.manager.enabled('session-demo'))
+        accepted=control.execute(uninstall)
+        self.assertEqual(accepted['status'],'accepted')
+        self.wait(lambda:control.jobs[accepted['jobId']]['status']!='running')
+        self.assertEqual(control.jobs[accepted['jobId']]['status'],'done')
         self.assertNotIn('session-demo',self.manager.entries)
 
     def test_widget_notification_push_is_separate_from_editor_and_has_delivery_receipts(self):
