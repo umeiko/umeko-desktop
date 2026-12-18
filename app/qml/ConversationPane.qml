@@ -1154,7 +1154,7 @@ Item {
             onBodyLoadedChanged: if (!bodyLoaded)
                 shown = false
             width: conversation.width - 16
-            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData._estimatedHeight || pane.messageModel.estimatedHeight(index))
+            height: bodyReady && measuredHeight > 0 ? measuredHeight : (modelData?._estimatedHeight || pane.messageModel.estimatedHeight(index))
             Loader {
                 id: bodyLoader
                 width: parent.width
@@ -1257,15 +1257,15 @@ Item {
                         visible: !modelData._loading && !messageRow.statusNotice
                         readonly property bool userMessage: modelData.role === "user"
                         readonly property real userBodyWidth: userBody.item ? userBody.item.implicitWidth : 0
-                        width: userMessage ? (modelData.text.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
+                        width: userMessage ? (modelData?.text?.length > 512 ? messageRow.width * 0.82 : Math.min(messageRow.width * 0.82, Math.max(64, userBodyWidth + 28))) : parent.width - 33
                         x: userMessage ? parent.width - width : 33
-                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData.error ? 28 : 4)
+                        height: replyColumn.implicitHeight + (userMessage ? 22 : modelData?.error ? 28 : 4)
                         radius: userMessage ? 13 : 8
-                        color: userMessage ? Theme.userBubble : modelData.error ? Theme.accentBg : "transparent"
+                        color: userMessage ? Theme.userBubble : modelData?.error ? Theme.accentBg : "transparent"
                         Column {
                             id: replyColumn
-                            x: parent.userMessage || modelData.error ? 14 : 0
-                            y: parent.userMessage ? 11 : modelData.error ? 14 : 0
+                            x: parent.userMessage || modelData?.error ? 14 : 0
+                            y: parent.userMessage ? 11 : modelData?.error ? 14 : 0
                             width: parent.width - x * 2
                             spacing: 10
                             ActivityHistory {
@@ -1617,7 +1617,7 @@ Item {
                             id: actionHover
                         }
                         Row {
-                            x: modelData.role === "user" ? parent.width - width : 33
+                            x: modelData?.role === "user" ? parent.width - width : 33
                             height: parent.height
                             spacing: 7
                             Text {
