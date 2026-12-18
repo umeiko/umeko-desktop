@@ -22,6 +22,7 @@ Item {
         case "scheduled-tasks": return "widget-alarm"
         case "side-chat":       return "widget-chat"
         case "web-browser":     return "widget-browser"
+        case "database":        return "file-database"
         case "widget-market":   return "widget-market"
         default: return ""
         }

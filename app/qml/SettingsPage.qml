@@ -15,6 +15,10 @@ Item {
     property string editId: ""
     function openPluginManagement(identifier) { agentPage.openPlugins(identifier) }
     function openPluginImport() { agentPage.openPlugins("", true) }
+    function openDatabaseSettings() {
+        if (root.tab !== 3) root.tabSelected(3)
+        Qt.callLater(() => agentPage.openDatabaseSettings())
+    }
     function openTranscriptionSettings() {
         multimodalOpen = true
         multimodalSettings.kind = "transcription"

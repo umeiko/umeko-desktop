@@ -23,6 +23,7 @@ import { closeCommandHost } from "./command-process.mjs";
 import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolveLocalBash, sandboxCommand,
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
+import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
 import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
@@ -30,7 +31,7 @@ import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
-import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
+import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
@@ -233,7 +234,15 @@ function preparedMcpServer(server) {
 function createBridgeSandboxMcp(loadConfig) {
   return createWindowsSandboxMcp({
     createExtension: Pi.createMcpExtension,
-    createTransport: createDefaultTransport,
+    createTransport: (server, work, auth) => {
+      if (server.name === DATABASE_SERVER_NAME) {
+        const sessionId = server.config.args?.[0];
+        const transport = databaseTransports.get(sessionId);
+        if (!transport) throw new Error("Database transport is unavailable");
+        return transport;
+      }
+      return createDefaultTransport(server, work, auth);
+    },
     resolveEntry: preparedMcpServer,
     registerCleanup: registerSessionResourceCleanup,
     onCleanupError: error => emit({ type: "notice", message: String(error) }),
@@ -494,6 +503,8 @@ registerSessionResourceCleanup(id => {
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
+const databaseTransports = new Map();
+const databaseControls = new Map();
 const mcpTools = new Map();
 let commandCancellation = 0;
 const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=>executing,
@@ -607,6 +618,9 @@ async function bindSession(session) {
   const originalBeforeToolCall = session.agent.beforeToolCall;
   session.agent.beforeToolCall = async (...args) => {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
+    const call = args[0]?.toolCall;
+    const privateBlock = privateDataBlock(currentToolPolicy(), call?.name, args[0]?.args, session.sessionManager.getCwd());
+    if (privateBlock) return privateBlock;
     const result = await originalBeforeToolCall?.apply(session.agent,args);
     return blockedSessions.has(session) ? {block:true,reason:"This run was stopped"} : result;
   };
@@ -828,6 +842,19 @@ async function bindSession(session) {
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") emit({ type: "delta", text: event.assistantMessageEvent.delta });
     if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") emit({ type: "thinking_delta", text: event.assistantMessageEvent.delta });
+    // Database traces use the raw MCP structured result.  Pi's content text is
+    // intentionally limited to 8 KiB for the chat transcript and can never be
+    // used as the SQL/CSV trace source.
+    if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
+        event.toolName === "mcp__umeko_database__ask") {
+      const structured = event.type === "tool_execution_end"
+        ? (event.result?.structuredContent?.structuredContent ?? event.result?.structuredContent)
+        : undefined;
+      emit({ type: "database_trace", sessionId: session.sessionManager.getSessionId(), phase: event.type === "tool_execution_start" ? "start" : "end",
+        id: event.toolCallId, args: event.args, result: structured,
+        isError: event.type === "tool_execution_end" ? !!event.isError : false,
+        timestamp: Date.now() });
+    }
     if (event.type.startsWith("tool_execution_") && event.toolName !== "subagent" &&
         !(event.type === "tool_execution_start" && blockedSessions.has(session))) emit({ type: "tool", name: event.toolName, id: event.toolCallId,
       args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args, result: event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined,
@@ -1028,6 +1055,17 @@ async function reloadSession(session) {
   exposeNativeTools(session);
 }
 
+// Database enablement changes only the skill catalog and native tool list.
+// Refreshing these resource objects directly preserves every other extension
+// and MCP connection in the active session.
+function refreshDatabaseSkills(session) {
+  if (!session?.resourceLoader) return;
+  const loader = session.resourceLoader;
+  loader.updateSkillsFromPaths?.(loader.lastSkillPaths || [], loader.resourceMetadataByPath || new Map());
+  exposeNativeTools(session);
+  void promptControllers.get(session)?.refresh?.();
+}
+
 async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
@@ -1123,6 +1161,8 @@ async function restoreSubagentSession(child, context, customTools) {
 let closePiWebNetwork;
 async function init(input) {
   config = input;
+  input.databaseSkill = input.databaseSkill && typeof input.databaseSkill === "object"
+    ? input.databaseSkill : { enabled: input.databaseEnabled === true };
   if (closePiWebNetwork) await closePiWebNetwork();
   const codingWeb = !sideWorker && input.webToolScope && {gateway:input.gateway, token:input.token, scope:input.webToolScope};
   closePiWebNetwork = codingWeb ? installPiWebNetwork(codingWeb, () =>
@@ -1153,7 +1193,7 @@ async function init(input) {
   ], webNetwork);
   globalThis[Symbol.for("umeko:auxiliary-vision")] = auxiliaryVision;
   globalThis[Symbol.for("umeko:recent-images-policy")] = { getLimit: () => config.agent?.maxContextImages };
-  permissionPolicy = { mode: input.permissionMode || input.agent?.toolPermissionMode || "auto", language: input.language || "en", dataDir: input.dataDir, workspace: input.workspace, safeMode: input.agent?.safeMode, generation: input.generation, dangerousAllowed: input.dangerousAllowed === true };
+  permissionPolicy = { mode: input.permissionMode || input.agent?.toolPermissionMode || "auto", language: input.language || "en", dataDir: input.dataDir, workspace: input.workspace, safeMode: input.agent?.safeMode, generation: input.generation, windowsSandbox: input.windowsSandbox, databasePrivateRoot: input.databasePrivateRoot, dangerousAllowed: input.dangerousAllowed === true };
   if (input.pluginSessionPolicy) permissionPolicy = {...permissionPolicy,
     allowedTools: sideWorker ? [...input.pluginSessionPolicy.allowedTools, SPEC_MAIN_CHAT] : input.pluginSessionPolicy.allowedTools, pluginApprovalRequired: input.pluginSessionPolicy.mode === 'ask', dangerousAllowed: false};
   configureUmekoDocs({directory: input.docsDir || join(input.agentDir, "cache", "umeko-docs"), models: input.models});
@@ -1339,6 +1379,28 @@ async function init(input) {
           { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
           { name: "codemode", builtin: true, replaceable: true, factory: Pi.createCodemodeExtension() },
           { name: "tool-search", builtin: true, replaceable: true, factory: withDirectToolSearch(Pi.createToolSearchExtension()) },
+          ...((input.databaseInstalled === true || input.databaseEnabled === true || input.databaseDefaultEnabled === true) && !input.agent?.safeMode && !input.pluginSessionPolicy ? [{
+            name: "database-mcp", hidden: true, replaceable: false, factory: pi => {
+              const sessionId = sessionManager.getSessionId();
+              const install = () => {
+                const transport = new LazyDatabaseMcpTransport({ emit: event => emit({ ...event, sessionId }) });
+                databaseTransports.set(sessionId, transport);
+                pi.registerMcpServer(DATABASE_SERVER_NAME, { command: "", args: [sessionId], exposure: "direct", timeout: 300 });
+                return transport;
+              };
+              const transport = input.databaseEnabled === true ? install() : null;
+              databaseControls.set(sessionId, {
+                enable() { if (!databaseTransports.has(sessionId)) install(); },
+                disable() { const current = databaseTransports.get(sessionId); databaseTransports.delete(sessionId); void current?.close(); try { pi.unregisterMcpServer(DATABASE_SERVER_NAME); } catch {} },
+              });
+              pi.on("session_shutdown", () => {
+                databaseControls.delete(sessionId);
+                const current = databaseTransports.get(sessionId);
+                databaseTransports.delete(sessionId);
+                void current?.close();
+              });
+            },
+          }] : []),
           ...(!input.terminalOwned ? [{ name: "mcp", builtin: true, replaceable: true, factory: restrictedCowork
             ? trackMcpTools(coworkMcpFactory(input, input.cowork.allowedTools, input.cowork.toolOwners, servers => {
               mcpEntries = servers;
@@ -1740,6 +1802,20 @@ function stopRun() {
 }
 
 async function execute(input) {
+  if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
+    const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
+    const transport = databaseTransports.get(sessionId);
+    if (input.type === "database_set_enabled") {
+      if (config?.databaseSkill) config.databaseSkill.enabled = input.enabled === true;
+      if (input.enabled === true) databaseControls.get(sessionId)?.enable();
+      else databaseControls.get(sessionId)?.disable();
+      if (runtime?.session?.sessionManager?.getSessionId() === sessionId) refreshDatabaseSkills(runtime.session);
+    } else if (transport) {
+      if (input.type === "database_activate_response") transport.handleHostMessage(input);
+      else transport.handleControl(input);
+    }
+    return;
+  }
   if (input.type === "member-model") {
     if (config?.globalCoordinator && executing && modelRuntime?.getModel("umeko", input.model)) {
       pendingMemberModel = input;
@@ -1849,7 +1925,7 @@ async function execute(input) {
   }
   if (input.type === "tool_permission_mode") {
     if (!["auto", "ask"].includes(input.mode)) { emit({ type: "error", message: "Invalid tool permission mode" }); return; }
-    permissionPolicy = { ...permissionPolicy, mode: config?.pluginSessionPolicy?.mode === 'ask' ? 'ask' : input.mode, language: input.language || permissionPolicy.language, dataDir: input.dataDir || permissionPolicy.dataDir };
+    permissionPolicy = { ...permissionPolicy, mode: config?.pluginSessionPolicy?.mode === 'ask' ? 'ask' : input.mode, language: input.language || permissionPolicy.language, dataDir: input.dataDir || permissionPolicy.dataDir, databasePrivateRoot: input.databasePrivateRoot || permissionPolicy.databasePrivateRoot };
     return;
   }
   if (input.type === "async_auto_compaction") {

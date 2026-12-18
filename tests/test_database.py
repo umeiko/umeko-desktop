@@ -1,0 +1,155 @@
+"""Offline contract tests for the Controller-owned Database manager."""
+import hashlib
+import os
+from tests.database_copy import DatabaseTranslations
+from unittest.mock import patch
+from app.pi_sessions import SessionState
+from app.gateway import ConversationGrants
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+from app.database import DatabaseManager, data_busy, data_records, retire_idle
+
+
+class DatabaseManagerTests(unittest.TestCase):
+    def make_backend(self, root):
+        support = patch('app.database.SUPPORTED', True)
+        support.start()
+        self.addCleanup(support.stop)
+        store = NS(directory=Path(root), default_workspace=Path(root) / 'workspace',
+                   data={'desktop': {'databaseDefaultEnabled': True}, 'sessionMeta': {},
+                         'projects': [], 'agent': {}}, save=Mock())
+        capabilities = NS(paths=Mock(side_effect=lambda asset: {'engine': 'rubik.exe', 'weights': 'bge.bin'}),
+                          operationFinished=Mock(), activeOperation=None, _migration={}, _root=Path(root))
+        pool = NS(records={})
+        backend = NS(store=store, localCapabilities=capabilities, _pool=pool,
+                     root=Path(root), _closing=False, private_server=NS(),
+                     gateway=Mock(), toast=Mock())
+        backend._view = SessionState()
+        backend._pool.records['session'] = backend._view
+        backend.private_server = NS(port=1234, data_grants=ConversationGrants())
+        backend._write_pi = Mock()
+        return backend
+
+    def test_private_root_and_scope_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            self.assertEqual(manager.private_root, Path(td) / 'cowork' / 'data-private')
+            workspace = Path(td) / 'Workspace'
+            expected = hashlib.sha256(os.path.normcase(str(workspace.resolve())).encode()).hexdigest()[:16]
+            self.assertEqual(manager.scope_id(workspace), expected)
+
+    def test_cold_bridge_read_does_not_start_daemon(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            bridge = manager.private_root / 'shared' / 'bridge.json'
+            bridge.parent.mkdir(parents=True)
+            bridge.write_text(json.dumps({'sources': {'global': [
+                {'source_id': 's1', 'scope': 'global', 'name': 'book.xlsx',
+                 'tables': [{'name': 'Sheet1', 'row_count': 2,
+                             'columns': [{'name': 'amount', 'type': 'number'}]}]}
+            ]}}), encoding='utf8')
+            manager.daemon.ensure = Mock(side_effect=AssertionError('cold read woke daemon'))
+            rows = manager.sourcesFor('global', 'global')
+            self.assertEqual(rows[0]['source_id'], 's1')
+            self.assertEqual(rows[0]['tables'][0]['columns'][0]['name'], 'amount')
+            self.assertFalse(manager.daemon.live())
+
+    def test_cold_trace_read_accepts_list_and_object_forms(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            manager.private_root.mkdir(parents=True)
+            backend._view.id = 'chat'
+            path = manager.private_root / 'chat.database-traces.json'
+            path.write_text(json.dumps({'items': [{'question': 'total', 'sql': 'select 1'}]}), encoding='utf8')
+            self.assertEqual(manager.traceRows('chat')[0]['sql'], 'select 1')
+
+    def test_default_and_session_toggles_are_independent(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            self.assertTrue(manager.defaultEnabled)
+            self.assertTrue(manager.sessionEnabled)
+            manager.setSessionEnabled(False)
+            self.assertFalse(manager.sessionEnabled)
+            self.assertTrue(manager.defaultEnabled)
+            manager.setDefaultEnabled(True)
+            self.assertFalse(manager.sessionEnabled)
+            self.assertTrue(manager.defaultEnabled)
+
+    def test_cancel_during_registration_does_not_publish_late_lease(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            manager = DatabaseManager(b)
+            self.addCleanup(manager.close)
+            r = b._view
+            r.process = object()
+            r.workspace = str(Path(td) / 'x')
+            callbacks = []
+            manager._submit = lambda fn, done: callbacks.append((fn, done))
+            manager.daemon.activate = Mock()
+            manager.handle_event(r, dict(type='database_activate', id='pending'))
+            manager.handle_event(r, dict(type='database_rollback', id='pending'))
+            fn, done = callbacks.pop()
+            done(fn(), None)
+            self.assertEqual(manager.daemon.activate.call_args.args[3][3],
+                             [{'id': 'global', 'kind': 'global'}, {'id': manager.scope_id(r.workspace), 'kind': 'project'}])
+            self.assertFalse(b.private_server.data_grants.entries)
+            b._write_pi.assert_not_called()
+
+    def test_untruncated_trace_survives_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            manager = DatabaseManager(b)
+            r = b._view
+            r.file = str(Path(td) / 'session.jsonl')
+            sql = 'select ' + 'x' * 12000
+            manager.handle_event(r, dict(type='database_trace', phase='start', id='a', args={'question':'total'}))
+            manager.handle_event(r, dict(type='database_trace', phase='end', id='a',
+                                        result=dict(run_id='run', sql=sql, row_count=3)))
+            manager.close()
+            cold = DatabaseManager(b)
+            self.addCleanup(cold.close)
+            row = cold.traceRows('')[0]
+            self.assertEqual((row['sql'], row['question']), (sql, 'total'))
+            self.assertFalse(cold.daemon.live())
+
+    def test_draft_and_scope_isolation(self):
+        with tempfile.TemporaryDirectory() as td:
+            b = self.make_backend(td)
+            manager = DatabaseManager(b)
+            self.addCleanup(manager.close)
+            b._view.workspace = str(Path(td) / 'x')
+            x = manager.workspaceScopeId
+            y = manager.scope_id(Path(td) / 'y')
+            manager.daemon.home.mkdir(parents=True)
+            (manager.daemon.home / 'bridge.json').write_text(json.dumps({'scopes': {
+                x: {'sources': [{'name':'x'}]}, y: {'sources': [{'name':'y'}]}}}))
+            self.assertEqual(manager.sourcesFor('project', x), [{'name':'x'}])
+            self.assertFalse(manager.sessionId)
+            self.assertFalse(b.store.data['sessionMeta'])
+            manager.setSessionEnabled(False)
+            self.assertFalse(b._view.database_enabled)
+            self.assertFalse(b.store.data['sessionMeta'])
+
+
+class DataBusyTests(unittest.TestCase):
+    def test_records_and_busy_are_tolerant_of_drafts(self):
+        pool = NS(records={'a': NS(data_lease=True, process=object(), busy=False)})
+        self.assertEqual(len(data_records(pool)), 1)
+        self.assertFalse(data_busy([NS(busy=False)]))
+
+
+if __name__ == '__main__':
+    unittest.main()

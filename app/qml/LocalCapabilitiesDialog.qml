@@ -6,6 +6,12 @@ import QtQuick.Layouts
 PidPopup {
     id: root
     objectName: "localCapabilitiesDialog"
+    FileDialog {
+        id: dataFiles
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["ZIP (*.zip)", I18n.t("所有文件 (*)")]
+        onAccepted: root.manager.importDataFiles(selectedFiles)
+    }
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(820, parent.width - 32)
@@ -14,6 +20,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     property string packageId: ""
     readonly property var packageNames: ({
+        "data-qa": I18n.t("Database"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -36,7 +43,12 @@ PidPopup {
             const components = asset.optional ? group.extras : group.required
             components.push(asset)
         }
-        return Array.from(groups.values())
+        const data = groups.get("data-qa")
+        if (data && (data.required.length !== 2 || data.required.some(item => item.state === "unsupported")))
+            groups.delete("data-qa")
+        const order = Object.keys(packageNames)
+        return order.filter(id => groups.has(id)).map(id => groups.get(id))
+            .concat(Array.from(groups.values()).filter(group => !order.includes(group.id)))
     }
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
@@ -53,6 +65,8 @@ PidPopup {
         if (providerActivity === "managing") return I18n.t("供应商正在登录或刷新，请稍后操作。")
         if (providerActivity === "stopping") return I18n.t("正在释放本地能力，请稍后操作。")
         if (providerActivity === "running") return I18n.t("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
+        if (packageId === "data-qa" && activity.dataQaBusy)
+            return I18n.t("Database 正在运行，请先停止相关对话再卸载或迁移。")
         if (activity.modelsBusy) return I18n.t("会话任务进行中，结束后可删除或卸载。")
         if (!manager.busy) return ""
         const downloads = manager.downloads
@@ -112,13 +126,13 @@ PidPopup {
 
     function transferLabel(transfer, details) {
         const state = transfer.state
-        const route = transfer.route === "direct" ? I18n.t("直连") : I18n.t("系统代理")
+        const route = transfer.route === "direct" ? I18n.t("直连") : transfer.route === "configured-proxy" ? I18n.t("手动代理") : I18n.t("系统代理")
         const label = state === "switching-route" ? I18n.t("正在切换到%1…").replace("%1", route) : I18n.t(({
             queued: "排队中", removing: "等待删除或卸载", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
             installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
             "waiting-idle": "等待当前任务结束后部署", deploying: "正在部署…",
-            interrupted: "下载中断", failed: "下载失败", done: "已安装"
+            paused: "已暂停", interrupted: "下载中断", failed: "下载失败", done: "已安装"
         })[state] || "")
         if (!details || !transfer.total || state === "done" || (state === "queued" && !transfer.bytes)) return label
         const percent = Math.min(100, Math.floor(100 * (transfer.bytes || 0) / transfer.total))
@@ -140,6 +154,7 @@ PidPopup {
             return running || { state: "preparing" }
         }
         if (downloads.queued.some(includes)) return { state: "queued" }
+        if (downloads.paused?.some(includes)) return { state: "paused" }
         if (group.required.concat(group.extras).some(asset => asset.partialBytes > 0)) return { state: "interrupted" }
         if (Object.keys(downloads.failed).some(includes)) return { state: "failed" }
         return null
@@ -154,6 +169,8 @@ PidPopup {
         else if (downloads.queued.includes(asset.id) || (!asset.optional &&
                 (downloads.active === asset.capability || downloads.queued.includes(asset.capability))))
             state = "queued"
+        else if (downloads.paused?.includes(asset.id) ||
+                 (asset.partialBytes > 0 && downloads.paused?.includes(asset.capability))) state = "paused"
         else if (asset.partialBytes > 0) state = "interrupted"
         else if (downloads.failed[asset.id]) state = "failed"
         return state ? { state: state, bytes: asset.partialBytes || 0, total: asset.source.bytes } : null
@@ -617,6 +634,16 @@ PidPopup {
                 font.pixelSize: Theme.font(12)
             }
             ActionButton {
+                visible: root.packageId === "data-qa"
+                text: I18n.t("从文件导入…")
+                onClicked: dataFiles.open()
+            }
+            ActionButton {
+                visible: root.packageId === "data-qa" && root.belongsTo(root.currentPackage, root.manager.downloads.active)
+                text: I18n.t("暂停下载")
+                onClicked: root.manager.cancelDataDownload()
+            }
+            ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
                 text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载" : "下载必需组件")
                 visible: !!root.currentPackage
@@ -659,6 +686,33 @@ PidPopup {
             Layout.fillHeight: true
             clip: true
             spacing: 8
+            header: Column {
+                bottomPadding: 8
+                width: listing.width - 20
+                spacing: 6
+                visible: root.packageId === "data-qa" && !!root.currentPackage
+                height: visible ? implicitHeight : 0
+                Text {
+                    color: Theme.muted
+                    width: parent.width
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12)
+                    wrapMode: Text.Wrap
+                    text: I18n.t("没有网络时，可以在其他电脑上下载下面两个文件，拷到这台电脑后点「从文件导入」，一起选中即可。文件改过名、选择顺序不同都没关系。")
+                }
+                Repeater {
+                    model: root.packageId === "data-qa" ? root.currentPackage?.required || [] : []
+                    Text {
+                        required property var modelData
+                        color: Theme.muted
+                        width: parent.width
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        wrapMode: Text.Wrap
+                        text: modelData.source?.filename || ""
+                    }
+                }
+            }
             model: root.packageId ? root.components : root.packages
             delegate: root.packageId ? componentRow : packageRow
             ScrollBar.vertical: ScrollBar { }

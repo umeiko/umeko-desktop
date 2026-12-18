@@ -136,6 +136,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._local_capabilities
 
     @Property(QObject, constant=True)
+    def database(self):
+        """The session-scoped Database service owned by Controller.
+
+        Database deliberately lives beside LocalCapabilities instead of under
+        Cowork. This keeps the private data root stable for Windows Sandbox and
+        lets ordinary chats use the same service without enabling Cowork.
+        """
+        return self._database
+
+    @Property(QObject, constant=True)
     def voiceInput(self):
         return self._voice_input
 
@@ -464,6 +474,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.adapter = load_adapter(self.store.directory)
         from .local_capabilities import LocalCapabilities
         self._local_capabilities = LocalCapabilities(self)
+        # Keep the old on-disk location for compatibility with the sandbox
+        # deny-read rule and existing installations. DatabaseManager derives
+        # this path from Controller.store, never from a Cowork profile.
+        from .database import DatabaseManager
+        self._database = DatabaseManager(self)
         self._provider_plugins = ProviderPlugins(self)
         self._local_capabilities.connect_providers(self._provider_plugins)
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
@@ -675,7 +690,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             provider, model = GROUP_SELECTION
         return SessionState(workspace=self.store.data["workspace"] if workspace is None else workspace,
             reasoning_effort=reconcile_effort(self.store.data["ui"].get("reasoningEffort", "off"), self._reasoning_levels()),
-            model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop())
+            model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop(),
+            database_enabled=None)
 
     def _activate(self, record):
         self._session_preview.cancel()
@@ -754,6 +770,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.retryChanged.emit()
         self.backgroundJobsChanged.emit()
         self.viewChanged.emit()
+        # Database UI derives session scope and enablement from the selected
+        # record. Notify it directly when the selected chat changes. The
+        # signal must not be wired back to Controller.changed, which would
+        # create a notification loop during ordinary settings updates.
+        self.database.changed.emit()
         self.agentResourcesChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
@@ -1697,6 +1718,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("Pi 加载完成后可添加附件")
             return False
         accepted = False
+        added = []
         encode_image = not self._cowork.image_paths_only(self._view)
         try:
             for url in json.loads(raw):
@@ -1712,9 +1734,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     self.toast.emit("一次最多添加 20 个附件")
                     break
                 self._view.attachments.append(item)
+                added.append(item)
                 accepted = True
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
+        table_files = [item for item in added
+                       if Path(item.get('path', '')).suffix.lower() in ('.xlsx', '.csv')]
+        if table_files and self.database.enabled_for(self._view):
+            try:
+                self.database.preflight(self._view, table_files)
+            except ValueError as error:
+                added_paths = {item.get('path') for item in table_files}
+                self._view.attachments = [item for item in self._view.attachments
+                                          if item.get('path') not in added_paths]
+                accepted = False
+                self.toast.emit(str(error))
         self.attachmentsChanged.emit()
         return accepted
 
@@ -3106,8 +3140,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         else:
             if (model, provider) != (record.model, record.provider):
                 record.context_usage = {}
+            model_changed = (model, provider) != (record.model, record.provider)
             record.model, record.provider = model, provider
             record.pending_selection = None
+            if model_changed:
+                database = getattr(self, '_database', None)
+                if database is not None:
+                    database.reset(record)
             if changes_group and record.process:
                 record.stale = True
             if changes_group and record.id:
@@ -3131,9 +3170,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record.pending_selection is None and record.pending_reasoning_effort is None:
             return
         if record.pending_selection is not None:
+            model_changed = record.pending_selection != (record.provider, record.model)
             record.provider, record.model = record.pending_selection
             record.pending_selection = None
             record.context_usage = {}
+            if model_changed:
+                database = getattr(self, '_database', None)
+                if database is not None:
+                    database.reset(record)
         if record.pending_reasoning_effort is not None:
             record.reasoning_effort, record.pending_reasoning_effort = record.pending_reasoning_effort, None
             if record.id:
@@ -3423,6 +3467,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.skill_modes = clean_skill_modes(self.store.data["sessionMeta"].get(session_id, {}).get("skillModes"))
         record.blocked_tools = clean_blocked_tools(self.store.data["sessionMeta"].get(session_id, {}).get("blockedTools"))
         record.pi_capabilities = self.store.data["sessionMeta"].get(session_id, {}).get("piCapabilities") or {}
+        metadata = self.store.data["sessionMeta"].get(session_id, {})
+        if type(metadata.get("databaseEnabled")) is bool:
+            record.database_enabled = metadata["databaseEnabled"]
+        if isinstance(metadata.get("dataQaId"), str):
+            record.data_qa_id = metadata["dataQaId"]
         effort = self.store.data["sessionMeta"].get(session_id, {}).get("reasoningEffort", record.reasoning_effort)
         record.reasoning_effort = effort
         record.history = copy.deepcopy(session.get("history", []))
@@ -3747,6 +3796,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
+        database = getattr(self, '_database', None)
+        if database is not None and hasattr(database, 'close'):
+            database.close()
         self._cowork.close()
         self._appearance_save.stop()
         self._viewport_save.stop()

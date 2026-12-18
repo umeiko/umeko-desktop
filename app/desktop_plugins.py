@@ -51,6 +51,22 @@ class DesktopPlugins(QObject):
         self.refresh=QTimer(self);self.refresh.setSingleShot(True);self.refresh.setInterval(200);self.refresh.timeout.connect(self.synchronize)
         backend.viewChanged.connect(self.synchronize)
         backend.chatChanged.connect(lambda: self.refresh.start() if not self.refresh.isActive() else None)
+        # Database is installed and removed by Local Capabilities outside the
+        # normal Widget settings registry.  Reflect that change immediately so
+        # the chat launcher can expose its native row without a chat switch.
+        database = getattr(backend, 'database', None)
+        if database is not None:
+            installed_changed = getattr(database, 'installedChanged', None)
+            if installed_changed is not None:
+                installed_changed.connect(self.changed.emit)
+            # Database keeps its row visible regardless of the per-session
+            # toggle.  Do not rebuild the popup delegate tree for each click.
+            # The dedicated installedChanged signal still refreshes the row
+            # when the component is installed or removed.
+            for name in ('sessionEnabledChanged', 'globalEnabledChanged'):
+                signal = getattr(database, name, None)
+                if signal is not None:
+                    signal.connect(self.changed.emit)
         from .widget_channel import WidgetChannel
         self.bridge=WidgetChannel(self)
         from .widget_host import WidgetHost
@@ -213,10 +229,52 @@ class DesktopPlugins(QObject):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
     def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+    def _native_page(self, identifier):
+        """Return whether a built-in page is hosted directly by QML.
+
+        Native pages have no worker process and are deliberately exempt from
+        the per-session worker limit.  Keep this predicate central so adding a
+        host-owned page cannot accidentally prefix a ``file://`` URL or start
+        a plugin subprocess.
+        """
+        return (identifier in ('web-browser', 'database')
+                and self.entries.get(identifier, {}).get('builtin', False))
+
+    @staticmethod
+    def _database_value(database, name, fallback=False):
+        """Read either a Qt property or the transitional Python method."""
+        value = getattr(database, name, fallback) if database is not None else fallback
+        try:
+            return value() if callable(value) else value
+        except (TypeError, RuntimeError):
+            return fallback
+
+    def _database_installed(self):
+        return bool(self._database_value(getattr(self.b, 'database', None), 'installed', False))
+
+    def _database_global_enabled(self):
+        # This is the Widget's application-level switch.  DatabaseManager's
+        # default-for-new-chats preference is intentionally independent.
+        return bool(self.settings.get('enabled', {}).get('database', True))
+
+    def _database_session_enabled(self):
+        database = getattr(self.b, 'database', None)
+        value = getattr(database, 'sessionEnabled', None) if database is not None else None
+        if value is None:
+            value = getattr(database, 'enabled', False) if database is not None else False
+        try:
+            return bool(value() if callable(value) else value)
+        except (TypeError, RuntimeError):
+            return False
+
+    # Compatibility for callers and third-party widgets that used the old
+    # browser-specific helper.
     def _native_browser(self, identifier):
-        return identifier == 'web-browser' and self.entries.get(identifier, {}).get('builtin', False)
+        return self._native_page(identifier)
     def enabled(self,identifier):
         if identifier not in self.entries:return False
+        if identifier == 'database':
+            return self._database_installed() and self._database_global_enabled()
         default = identifier not in ('task-records', 'system-prompt', 'widget-market') and (not self.application(identifier)
             or identifier in ('desktop-pet','global-agents','scheduled-tasks','terminal','change-review') and self.entries[identifier].get('builtin',False))
         return self.settings.get('enabled',{}).get(identifier,default)
@@ -232,10 +290,14 @@ class DesktopPlugins(QObject):
         except ValueError:return ''
         return self._host_services.request_for(self._page,{'operation':operation,'arguments':args,'session':self._session},page=True)
     def session_enabled(self,identifier):
+        if identifier == 'database':
+            return self._database_session_enabled()
         if self.application(identifier):return self.enabled(identifier)
         sessions=self.settings.get('sessions',{})
         return identifier in sessions[self.storage_key] if self.storage_key in sessions else self.entries[identifier].get('builtin',False)
     def session_enabled_for(self, identifier, record):
+        if identifier == 'database':
+            return self._database_session_enabled()
         if self.application(identifier):
             return self.enabled(identifier)
         sessions = self.settings.get('sessions', {})
@@ -277,7 +339,13 @@ class DesktopPlugins(QObject):
             if key and key in sessions:return identifier in sessions[key]
         return self.entries[identifier].get('builtin', False)
     @Property('QVariantList',notify=changed)
-    def rows(self):return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready']} for k,e in self.entries.items()],key=lambda e:e['name'])
+    def rows(self):
+        # Older embedders and isolated plugin tests may not expose the
+        # controller-owned Database object yet.  Keep the native entry out of
+        # their registry view until the host binding exists.
+        entries = ((k, e) for k, e in self.entries.items()
+                   if k != 'database' or getattr(self.b, 'database', None) is not None)
+        return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready']} for k,e in entries],key=lambda e:e['name'])
     @Property('QVariantList',constant=True)
     def iconCatalog(self):return self._icons
     def icon_for(self,identifier):
@@ -299,8 +367,15 @@ class DesktopPlugins(QObject):
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):
         side = getattr(self.b, 'sideChat', None)
-        pages = [e for e in self.rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
+        rows = list(self.rows)
+        pages = [e for e in rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
                  and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
+        # Database is a built-in native page.  Keep its row visible while the
+        # component is installed so its inline session switch remains usable
+        # even when the switch itself is off.
+        database = next((e for e in rows if e['id'] == 'database' and e['enabled'] and e['hasPage']), None)
+        if database and not any(e['id'] == 'database' for e in pages):
+            pages.append(database)
         # Keep the messaging connector last in the launcher, independent of locale.
         return sorted(pages, key=lambda e: e['id'] == 'im-bot')
     def recent_key(self):return os.path.normcase(os.path.abspath(self._session.get('workspace') or '.'))
@@ -326,7 +401,7 @@ class DesktopPlugins(QObject):
     def page(self):
         if not self._page:return {}
         e=self.entries[self._page];worker=self.workers.get(self._page)
-        if self._native_browser(self._page):
+        if self._native_page(self._page):
             return {'id': self._page, 'title': e['name'], 'builtin': True,
                     **self.icon_for(self._page), 'loading': False, 'error': ''}
         return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error,'loading':not worker or not worker['ready']}
@@ -401,6 +476,17 @@ class DesktopPlugins(QObject):
     @Slot(str,bool)
     def setEnabled(self,identifier,value):
         if identifier not in self.entries:return
+        if identifier == 'database':
+            old = copy.deepcopy(self.settings)
+            self.settings.setdefault('enabled', {})['database'] = bool(value)
+            if not self.save():
+                self.settings = old
+                return
+            if not value and self._page == 'database':
+                self.closePage()
+            self.b.database.widget_changed()
+            self.changed.emit()
+            return
         if value and self.application(identifier) and sum(self.application(k) and self.enabled(k) for k in self.entries if k!=identifier)>=8:
             self.b.toast.emit('应用级后台服务最多同时启用 8 个');return
         was_enabled = self.enabled(identifier)
@@ -422,6 +508,13 @@ class DesktopPlugins(QObject):
     @Slot(str,bool)
     def setSessionEnabled(self,identifier,value):
         if identifier not in self.entries:return
+        if identifier == 'database':
+            database = getattr(self.b, 'database', None)
+            setter = getattr(database, 'setSessionEnabled', None) if database else None
+            if callable(setter):
+                setter(bool(value))
+                self.changed.emit()
+            return
         if self.application(identifier):self.setEnabled(identifier,value);return
         # Native Pi can promote the session identity before the 200 ms UI
         # notification catches up. Persist this action under the current ID.
@@ -430,7 +523,7 @@ class DesktopPlugins(QObject):
         selected=[k for k in self.entries if not self.application(k) and self.session_enabled(k) and k!=identifier]
         if value:selected.append(identifier)
         # The browser reuses the existing web pane and never starts a plugin worker.
-        if sum(not self._native_browser(k) for k in selected) > 8:
+        if sum(not self._native_page(k) for k in selected) > 8:
             self.b.toast.emit('每个会话最多启用 8 个 Umeko 插件');return
         old=copy.deepcopy(self.settings);self.settings.setdefault('sessions',{})[self.storage_key]=selected
         if not self.save():self.settings=old;return
@@ -461,7 +554,15 @@ class DesktopPlugins(QObject):
         if self.closed:return False
         # Chat notifications are debounced; bind a newly opened page immediately.
         self.synchronize()
-        if identifier not in self.entries or not self.enabled(identifier) or not self.session_enabled(identifier) or not self.entries[identifier].get('page'):return False
+        native_page = self._native_page(identifier) if identifier in self.entries else False
+        session_allowed = self.session_enabled(identifier) if identifier in self.entries else False
+        # Database remains a useful native settings/status panel while its
+        # session tools are switched off.  The panel displays the disabled
+        # state and its own switch can re-enable the session without routing a
+        # worker call through this manager.
+        if (identifier not in self.entries or not self.enabled(identifier)
+                or (not session_allowed and identifier != 'database')
+                or not self.entries[identifier].get('page')):return False
         if identifier == 'side-chat' and self.entries[identifier].get('builtin'):
             if not self.b.sideChat.available(self.b._view):return False
             recent=self.settings.setdefault('recentPages',{})
@@ -469,14 +570,13 @@ class DesktopPlugins(QObject):
                 recent[self.recent_key()]=identifier;self.save();self.changed.emit()
             self.b.sideChat.open()
             return True
-        native_browser = self._native_browser(identifier)
-        if self._page==identifier and not self._error and (native_browser or identifier in self.workers):return True
+        if self._page==identifier and not self._error and (native_page or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
         recent=self.settings.setdefault('recentPages',{})
         if recent.get(self.recent_key())!=identifier:
             recent[self.recent_key()]=identifier;self.save();self.changed.emit()
-        if not native_browser:
+        if not native_page:
             self.start(identifier)
             self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
         self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
@@ -572,7 +672,8 @@ class DesktopPlugins(QObject):
     def call(self,method,raw):
         return self.call_for(self._page,method,raw)
     def call_for(self,identifier,method,raw,*,agent=False,timeout_ms=20000,session=None):
-        if identifier not in self.entries or not self.enabled(identifier) or not self.session_enabled(identifier):return ''
+        if (identifier not in self.entries or not self.enabled(identifier)
+                or (not self.session_enabled(identifier) and identifier != 'database')):return ''
         if agent and method not in self.entries[identifier].get('agent',{}).get('methods',{}):return ''
         self.start(identifier)
         w=self.workers.get(identifier)

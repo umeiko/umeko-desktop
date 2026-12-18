@@ -46,6 +46,7 @@ pub fn copy_hashed(mut source: impl Read, mut sink: impl Write, limit: u64) -> R
     let mut bytes = 0;
     let mut buffer = vec![0; 128 * 1024];
     loop {
+        crate::data_qa::checkpoint()?;
         let length = source.read(&mut buffer)?;
         if length == 0 {
             break;
@@ -74,6 +75,7 @@ struct Extraction<'a> {
 
 impl Extraction<'_> {
     fn entry(&mut self, name: &str, size: u64, input: impl Read) -> Result<()> {
+        crate::data_qa::checkpoint()?;
         let name = if self.prefix.is_empty() {
             name
         } else if let Some(relative) = name

@@ -8,21 +8,24 @@ Column {
     property bool toolsOpen: false
     property bool pluginsOpen: false
     property bool desktopOpen: false
+    property bool databaseOpen: false
     property bool requestHeadersOpen: false
     property real availableHeight: 600
     signal navigated()
-    function openPlugins(identifier, importZip) { piOpen = false; desktopOpen = false; pluginsOpen = true; if(identifier)pluginManager.selectedId=identifier; if(importZip)Qt.callLater(()=>pluginManager.openImport()) }
+    function openPlugins(identifier, importZip) { piOpen = false; desktopOpen = false; databaseOpen = false; pluginsOpen = true; if(identifier)pluginManager.selectedId=identifier; if(importZip)Qt.callLater(()=>pluginManager.openImport()) }
+    function openDatabaseSettings() { piOpen = false; pluginsOpen = false; desktopOpen = false; databaseOpen = true }
     spacing: 18
     onPiOpenChanged: { if (!piOpen) toolsOpen = false; else { pluginsOpen = false; desktopOpen = false; backend.piManagement.scan() }; navigated() }
     onToolsOpenChanged: navigated()
     onPluginsOpenChanged: navigated()
-    onDesktopOpenChanged: { requestHeadersOpen = false; if (desktopOpen) { piOpen = false; pluginsOpen = false }; navigated() }
+    onDesktopOpenChanged: { requestHeadersOpen = false; if (desktopOpen) { piOpen = false; pluginsOpen = false; databaseOpen = false }; navigated() }
+    onDatabaseOpenChanged: { requestHeadersOpen = false; if (databaseOpen) { piOpen = false; pluginsOpen = false; desktopOpen = false }; navigated() }
     onRequestHeadersOpenChanged: navigated()
-    onVisibleChanged: if (!visible) { piOpen = false; pluginsOpen = false; desktopOpen = false }
+    onVisibleChanged: if (!visible) { piOpen = false; pluginsOpen = false; desktopOpen = false; databaseOpen = false }
     Button {
         id: piCard
         objectName: "openPiSettingsButton"
-        width: parent.width; implicitHeight: Theme.control(96); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen
+        width: parent.width; implicitHeight: Theme.control(96); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen && !root.databaseOpen
         padding: 20; hoverEnabled: true
         Accessible.name: I18n.t("配置 Pi Coding Agent")
         HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -56,7 +59,7 @@ Column {
     Button {
         id: pluginsCard
         objectName: "openDesktopPluginsButton"
-        width: parent.width; implicitHeight: Theme.control(72); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen
+        width: parent.width; implicitHeight: Theme.control(72); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen && !root.databaseOpen
         padding: 20; hoverEnabled: true
         Accessible.name: I18n.t("Widgets")
         HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -79,14 +82,14 @@ Column {
                 }
             }
             Text { font.family: Theme.fontFamily; text: I18n.t("Widgets"); color: Theme.ink; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
-            Glyph { name: "chevron-right"; width: Theme.icon(16); height: Theme.icon(16); color: Theme.muted }
+            Glyph { name: "chevron-right"; Layout.preferredWidth: Theme.icon(16); Layout.preferredHeight: Theme.icon(16); color: Theme.muted }
         }
         onClicked: root.openPlugins()
     }
     Button {
         id: desktopCard
         objectName: "openUmekoDesktopSettingsButton"
-        width: parent.width; implicitHeight: Theme.control(72); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen
+        width: parent.width; implicitHeight: Theme.control(72); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen && !root.databaseOpen
         padding: 20; hoverEnabled: true
         Accessible.name: "Umeko Desktop"
         HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -109,8 +112,29 @@ Column {
         }
         onClicked: root.desktopOpen = true
     }
+    Button {
+        id: databaseCard
+        objectName: "openDatabaseSettingsButton"
+        width: parent.width; implicitHeight: Theme.control(72); visible: !root.piOpen && !root.pluginsOpen && !root.desktopOpen && !root.databaseOpen
+        padding: 20; hoverEnabled: true
+        Accessible.name: I18n.t("Database")
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle { radius: 12; color: databaseCard.hovered ? Theme.hover : Theme.surface; border.color: databaseCard.activeFocus ? Theme.accent : Theme.line }
+        contentItem: RowLayout {
+            spacing: 16
+            Item { Layout.preferredWidth: Theme.icon(48); Layout.preferredHeight: Theme.icon(40)
+                WidgetIcon { anchors.centerIn: parent; plugin: ({builtin:true,id:"database",name:"Database",iconSource:"../icons/file-database.svg"}); color: Theme.accent; width: Theme.icon(30); height: width }
+            }
+            ColumnLayout { Layout.fillWidth: true; spacing: 4
+                Text { text: I18n.t("Database"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16); font.weight: Font.DemiBold }
+                Text { Layout.fillWidth: true; text: backend.database?.supported === false ? I18n.t("仅支持 Windows x64") : backend.database?.installed ? (backend.database.defaultEnabled ? I18n.t("已启用 · 全局 %1 / 项目 %2 个数据源").arg(backend.database.globalSourceCount || 0).arg(backend.database.projectSourceCount || 0) : I18n.t("已安装 · 默认关闭")) : I18n.t("本地数据引擎与表格问答"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); elide: Text.ElideRight }
+            }
+            Glyph { name: "chevron-right"; Layout.preferredWidth: Theme.icon(16); Layout.preferredHeight: Theme.icon(16); color: Theme.muted }
+        }
+        onClicked: root.openDatabaseSettings()
+    }
     PluginSessionModels {
-        width: parent.width; visible: profiles.length > 0 && !root.piOpen && !root.pluginsOpen && !root.desktopOpen
+        width: parent.width; visible: profiles.length > 0 && !root.piOpen && !root.pluginsOpen && !root.desktopOpen && !root.databaseOpen
     }
     Column {
         width: parent.width; visible: root.desktopOpen && !root.requestHeadersOpen; spacing: 14
@@ -122,6 +146,17 @@ Column {
             Item { Layout.fillWidth: true }
         }
         DesktopSettings { width: parent.width; onRequestHeadersRequested: root.requestHeadersOpen = true }
+    }
+    Column {
+        objectName: "databaseSettingsPage"
+        width: parent.width; visible: root.databaseOpen; spacing: 14
+        RowLayout { width: parent.width; spacing: 8
+            ActionButton { objectName: "backFromDatabaseButton"; text: "Agent"; glyph: "arrow-left"; quiet: true; onClicked: root.databaseOpen = false }
+            Glyph { name: "chevron-right"; width: Theme.icon(13); height: Theme.icon(13) }
+            Text { text: I18n.t("Database"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.Medium }
+            Item { Layout.fillWidth: true }
+        }
+        DatabaseSettings { width: parent.width }
     }
     Column {
         objectName: "customRequestsPage"

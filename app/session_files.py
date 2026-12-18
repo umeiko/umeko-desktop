@@ -67,6 +67,13 @@ class SessionFiles(QObject):
         if result.returncode or not value.get('ok'): raise RuntimeError(value.get('error', '会话文件操作失败'))
         return value
 
+    def _database_workspace_changed(self, identifier, workspace, *, operation='move'):
+        """Rebind Database project scope after a session filesystem move."""
+        b = self.b
+        database = getattr(b, 'database', None)
+        if database is not None:
+            database.workspace_changed(identifier, workspace)
+
     def _start(self, payload, context):
         self._busy = True
         self._job = (payload, context)
@@ -135,7 +142,8 @@ class SessionFiles(QObject):
         metadata = b.store.data['sessionMeta']
         if operation == 'clone':
             copied = {key: item for key, item in metadata.get(identifier, {}).items()
-                      if key in ('reasoningEffort', 'extensionModes', 'skillModes', 'blockedTools')}
+                      if key in ('reasoningEffort', 'extensionModes', 'skillModes', 'blockedTools',
+                                 'databaseEnabled')}
             if project and project.get('archived'):
                 copied['archived'] = True
             metadata[updated['id']] = copied
@@ -165,6 +173,7 @@ class SessionFiles(QObject):
             record.workspace = updated['workspace']
             if record is b._view:
                 b.store.data.update(workspace=record.workspace, activeProject=project_id)
+        self._database_workspace_changed(row['id'], updated['workspace'], operation='move')
 
     @Slot(str, str)
     def moveProjectSessions(self, project_id, destination):
@@ -343,11 +352,34 @@ class SessionFiles(QObject):
                                'records': records, 'finished': finished, 'replace_current': replace_current})
         def work():
             from .side_chat import side_chat_file
+            database = getattr(b, 'database', None)
+            database_keys = {
+                session.get('id'): b.store.data.get('sessionMeta', {}).get(session.get('id'), {}).get('dataQaId', '')
+                for session in sessions
+            }
             for session in sessions:
                 if session.get('file') and not is_history_only(session):
                     b.transcripts.discard(session['file'])
                     side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
+            # Runtime cleanup covers Pi-owned files. Keep the per-session trace
+            # sidecar in the same lifecycle even when deleting an old project
+            # or a session whose transcript was already missing.
+            deleted_ids = {row.get('id') for row in result.get('deleted', []) if isinstance(row, dict)}
+            for session in sessions:
+                if session.get('id') not in deleted_ids:
+                    continue
+                file_name = session.get('file')
+                if file_name:
+                    try:
+                        transcript = Path(file_name)
+                        if transcript.name:
+                            transcript.with_name(transcript.stem + '.database-traces.json').unlink(missing_ok=True)
+                    except (OSError, ValueError):
+                        pass
+                purge_session = getattr(database, 'purge_session', None) if database is not None else None
+                if purge_session is not None:
+                    purge_session(session.get('id'), database_keys.get(session.get('id'), ''))
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore
                 TaskStore(b.store.directory/'tasks.sqlite3').erase_sessions({row['id'] for row in result['deleted']})

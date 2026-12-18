@@ -340,6 +340,7 @@ ApplicationWindow {
         if (tab === 7) Qt.callLater(() => settingsPage.openPluginManagement())
     }
     function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    function openDatabaseSettings() { settings(3); Qt.callLater(() => settingsPage.openDatabaseSettings()) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
         capabilitiesDialog.packageId = packageId

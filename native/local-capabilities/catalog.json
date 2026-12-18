@@ -1086,6 +1086,55 @@
           }
         }
       }
+    },
+    {
+      "id": "data-qa-engine",
+      "capability": "data-qa",
+      "kind": "engines",
+      "version": "0.2.0",
+      "names": [
+        "Database 本地数据引擎",
+        "Database local data engine"
+      ],
+      "variants": {
+        "windows-x64": {
+          "bytes": 125897280,
+          "sha256": "10bbc7efe6da497cd0d93def3ffbd1d6de9679eb12134519d17e8cee9fcb28dc",
+          "format": "zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/rubik-0.2.0-windows-x64.zip",
+          "paths": {
+            "engine": "rubik/rubik.exe"
+          },
+          "executable": [
+            "engine"
+          ],
+          "mirrors": []
+        }
+      }
+    },
+    {
+      "id": "data-qa-bge-base-zh",
+      "capability": "data-qa",
+      "kind": "weights",
+      "version": "1.0.0",
+      "names": [
+        "Database 中文向量模型",
+        "Database Chinese embedding model"
+      ],
+      "variants": {
+        "all": {
+          "bytes": 77244262,
+          "sha256": "620da20987342cc62002a375c391eb378bbd966ad9e08e76fbd6b174cc7ffa33",
+          "format": "zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/weights-bge-base-zh-v1.5-r1/bge-base-zh-v1.5-r1.zip",
+          "paths": {
+            "weights": "bge-base-zh-v1.5",
+            "model": "bge-base-zh-v1.5/model.onnx",
+            "tokenizer": "bge-base-zh-v1.5/tokenizer.json"
+          },
+          "mirrors": []
+        }
+      }
     }
   ],
   "previousAssets": [

@@ -1,9 +1,10 @@
 mod archive;
+mod data_qa;
 mod download;
 
 use anyhow::{Context, Result, anyhow, bail};
 use archive::{FileInfo, copy_hashed, portable_path};
-use reqwest::{Certificate, Url, blocking::Client, redirect::Policy};
+use reqwest::{Certificate, Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +45,8 @@ struct Asset {
 
 #[derive(Deserialize, Serialize)]
 struct Source {
+    #[serde(default)]
+    mirrors: Vec<String>,
     url: String,
     sha256: String,
     bytes: u64,
@@ -106,6 +109,8 @@ struct Request {
     progress: bool,
     #[serde(default)]
     anchor: String,
+    #[serde(default)]
+    paths: Vec<PathBuf>,
 }
 
 fn supports_cpu_feature(feature: &str) -> bool {
@@ -372,7 +377,6 @@ impl Store<'_> {
             || saved.platform != platform
             || saved.sha256 != source.sha256
             || saved.bytes != source.bytes
-            || saved.url != source.url
         {
             bail!("Installed asset metadata does not match the catalog");
         }
@@ -496,13 +500,19 @@ impl Store<'_> {
         } else {
             let found = if downloading {
                 checked_path(self.root, &archive)?;
-                let url = Url::parse(&source.url)?;
-                if !release_url(&url) {
+                let urls = std::iter::once(&source.url)
+                    .chain(&source.mirrors)
+                    .map(|s| Url::parse(s))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !urls.iter().all(release_url) {
                     bail!("Invalid catalog download URL");
+                }
+                if asset.capability == "data-qa" {
+                    data_qa::space(parent, data_qa::reserve(source.bytes))?;
                 }
                 download_route = download::fetch(
                     &download_routes(request)?,
-                    &url,
+                    &urls,
                     &archive,
                     source.bytes,
                     progress,
@@ -540,6 +550,10 @@ impl Store<'_> {
                 return self.row(asset);
             }
             progress("installing", source.bytes, 0, "");
+            data_qa::checkpoint()?;
+            if source.format == "zip" {
+                data_qa::space(parent, data_qa::expanded(&archive)?)?;
+            }
             archive::extract(
                 &archive,
                 &payload,
@@ -721,7 +735,32 @@ impl Store<'_> {
                 }
             }
         }
-        fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
+        if asset.capability == "data-qa" {
+            // Move the whole version out of the live catalog before deleting any member.
+            let trash = Builder::new()
+                .prefix(".remove-")
+                .tempdir_in(folder.parent().unwrap())?;
+            let target = trash.path().join("retired");
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match fs::rename(&folder, &target) {
+                    Ok(()) => break,
+                    Err(e)
+                        if cfg!(windows)
+                            && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                            && std::time::Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100))
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            trash
+                .close()
+                .context("Could not remove retired asset files")?;
+        } else {
+            fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
+        }
         self.row(asset)
     }
 
@@ -865,7 +904,7 @@ fn download_client(proxy: Option<&str>, certificates: &[Certificate]) -> reqwest
     let mut client = Client::builder()
         .user_agent("Umeko-Local-Capabilities/0.1")
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(45))
+        .read_timeout(Duration::from_secs(45))
         .redirect(Policy::custom(|attempt| {
             if release_url(attempt.url()) && attempt.previous().len() < 8 {
                 attempt.follow()
@@ -912,7 +951,11 @@ fn download_routes(request: &Request) -> Result<Vec<download::Route>> {
         return Ok(if proxy.is_empty() {
             vec![direct()]
         } else {
-            vec![route("configured-proxy", "指定代理", Some(proxy))]
+            vec![route(
+                "configured-proxy",
+                "指定代理",
+                Some(&proxy.replacen("socks5://", "socks5h://", 1)),
+            )]
         });
     }
     if let Some(proxy) = request.system_proxy.as_deref() {
@@ -960,6 +1003,34 @@ fn run(request: Request) -> Result<Value> {
             let rows = store.list(&catalog)?;
             Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
         }
+        "data-qa-paths" => {
+            // Resolve the release layout even when installation has not started.
+            let mut paths = BTreeMap::new();
+            for asset in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
+                let (platform, source) = store.variant(asset).context("unsupported_platform")?;
+                paths.extend(path_map(&store.folder(asset, platform), &source.paths)?);
+            }
+            Ok(json!(paths))
+        }
+        "data-qa-space" => {
+            let mut missing = 0_u64;
+            for item in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
+                let (platform, source) = store
+                    .variant(item)
+                    .context("本地 Database 引擎当前仅支持 Windows x64。")?;
+                if store.installed(item, platform, source).is_err() {
+                    missing = missing
+                        .checked_add(source.bytes)
+                        .context("archive size overflow")?;
+                }
+            }
+            checked_path(&request.root, &request.root)?;
+            fs::create_dir_all(&request.root)?;
+            data_qa::space(&request.root, data_qa::reserve(missing))?;
+            Ok(json!({"required":data_qa::reserve(missing)}))
+        }
+        "table-check" => data_qa::preflight(&request),
+        "import-batch" => data_qa::batch(&store, &catalog, &request),
         "tts-view" => store.tts_view(&catalog, &request.id),
         "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
         "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
@@ -984,9 +1055,24 @@ fn main() {
         println!("umeko-local-capabilities {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let result = serde_json::from_reader(io::stdin().lock().take(64 * 1024))
-        .context("Invalid local asset request")
-        .and_then(run);
+    let result = if env::args().nth(1).as_deref() == Some("--control") {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let _ = io::stdin().lock().take(65536).read_line(&mut line);
+        std::thread::spawn(|| {
+            let mut frame = String::new();
+            if io::stdin().read_line(&mut frame).is_ok()
+                && (frame.trim() == "cancel" || frame.is_empty())
+            {
+                data_qa::CANCELLED.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        serde_json::from_str(&line)
+    } else {
+        serde_json::from_reader(io::stdin().lock().take(64 * 1024))
+    }
+    .context("Invalid local asset request")
+    .and_then(run);
     match result {
         Ok(value) => println!("{}", json!({"ok":true,"result":value})),
         Err(error) => {
@@ -1025,7 +1111,9 @@ mod tests {
             assert!(matches!(asset.kind.as_str(), "engines" | "weights"));
             assert_eq!(asset.version.split('.').count(), 3);
             for source in asset.variants.values() {
-                assert!(release_url(&Url::parse(&source.url)?));
+                for url in std::iter::once(&source.url).chain(&source.mirrors) {
+                    assert!(release_url(&Url::parse(url)?));
+                }
                 assert_eq!(source.sha256.len(), 64, "{}", source.url);
                 assert!(
                     source
@@ -1082,6 +1170,16 @@ mod tests {
             platform: platform(),
         };
         let installed = store.install(&catalog.previous_assets[0], &request)?;
+        let asset = &catalog.previous_assets[0];
+        let mut relocated: Source =
+            serde_json::from_value(serde_json::to_value(&asset.variants["all"])?)?;
+        relocated.url.push_str("?mirror");
+        assert_eq!(
+            store.installed_record(asset, "all", &relocated)?.url,
+            asset.variants["all"].url
+        );
+        relocated.bytes += 1;
+        assert!(store.installed_record(asset, "all", &relocated).is_err());
         let rows = store.list(&catalog)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["version"], "0.2.0");
@@ -1161,9 +1259,11 @@ mod tests {
             ca_file: None,
             progress: false,
             anchor: String::new(),
+            paths: vec![],
         };
         let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
         let source = Source {
+            mirrors: vec![],
             url: "https://github.com/example/example/releases/download/v1/test.onnx".into(),
             sha256: digest.sha256.clone(),
             bytes: digest.bytes,

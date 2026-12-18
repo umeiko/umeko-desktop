@@ -66,7 +66,7 @@ Item {
         onAboutToHide: focus = false
         onClosed: if (backend.sideChat.state.open) root.sideChatFocusRequested()
         parent: root; alignRight: true; padding: 6
-        fullWidth: Theme.control(240)
+        fullWidth: root.manager.sessionPlugins.some(function(row) { return row.id === "database" }) ? Theme.control(268) : Theme.control(240)
         fullHeight: Math.min(Theme.control(330), Math.max(1, root.manager.sessionPlugins.length) * Theme.control(34) + Theme.control(48) + 12)
         contentItem: Item {
             clip: true; opacity: menu.contentOpacity
@@ -79,22 +79,53 @@ Item {
                     clip: true; boundsBehavior: Flickable.StopAtBounds
                     model: root.manager.sessionPlugins
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                    delegate: ItemDelegate {
+                    delegate: Item {
                         id: entry
                         required property var modelData
                         objectName: "openDesktopPlugin_" + modelData.id
+                        readonly property bool databaseEntry: modelData.id === "database"
                         readonly property bool pageOpen: modelData.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === modelData.id
-                        text: I18n.widgetText(modelData, modelData.name)
-                        width: pluginList.width; height: Theme.control(34); padding: 8
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle { radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
-                        contentItem: RowLayout {
+                        width: pluginList.width; height: Theme.control(34)
+                        property bool hovered: false
+                        HoverHandler { cursorShape: Qt.PointingHandCursor; onHoveredChanged: entry.hovered = hovered }
+                        Rectangle { anchors.fill: parent; radius: 6; color: entry.pageOpen ? Theme.accentBg : entry.hovered ? Theme.hover : "transparent" }
+                        RowLayout {
+                            id: rowContent
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: entry.databaseEntry ? 48 : 8
                             spacing: 9
                             WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
-                            Text { font.family: Theme.fontFamily; text: entry.text; textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { font.family: Theme.fontFamily; text: I18n.widgetText(entry.modelData, entry.modelData.name); textFormat: Text.PlainText; font.pixelSize: Theme.font(12, visible); color: Theme.ink; elide: Text.ElideRight; Layout.fillWidth: true }
                             Glyph { name: "check"; visible: entry.pageOpen; width: Theme.icon(14); height: Theme.icon(14); color: Theme.accent }
                         }
-                        onClicked: { const id = modelData.id; menu.close(); root.manager.openPage(id) }
+                        MouseArea {
+                            id: leftHit
+                            visible: entry.databaseEntry
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.right: databaseSwitch.left
+                            anchors.rightMargin: 4
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { menu.close(); if (entry.pageOpen) root.manager.closePage(); else root.manager.openPage("database") }
+                        }
+                        MouseArea {
+                            id: ordinaryHit
+                            visible: !entry.databaseEntry
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { menu.close(); root.manager.openPage(entry.modelData.id) }
+                        }
+                        Switch {
+                            id: databaseSwitch
+                            visible: entry.databaseEntry
+                            objectName: entry.databaseEntry ? "databaseSessionSwitch" : ""
+                            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                            scale: 0.82
+                            checked: !!backend.database.sessionEnabled
+                            enabled: !backend.config.agent.safeMode
+                            onClicked: backend.database.setSessionEnabled(checked)
+                            HoverTip { active: databaseSwitch.hovered && backend.config.agent.safeMode; text: I18n.t("安全模式下不可用") }
+                        }
                     }
                     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: pluginList.count === 0; text: I18n.t("暂无已启用的插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
                 }

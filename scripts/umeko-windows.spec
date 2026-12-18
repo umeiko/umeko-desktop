@@ -14,6 +14,7 @@ runtime_files = (
     'study-pdf.mjs',
     'cowork-subagents.mjs',
     'skills.mjs',
+    'database-mcp.mjs',
     'markdown-preview.mjs',
     'math-service.mjs',
     'session-capabilities.mjs',
@@ -61,6 +62,7 @@ runtime_files = (
     'webview-component.json',
 )
 data_files = (
+    ('runtime/skills', 'runtime/skills'),
     ('bundled-skills', 'bundled-skills'),
     ('cowork-skills', 'cowork-skills'),
     ('build/desktop-plugin-resources', 'desktop-plugin-resources'),
@@ -84,6 +86,7 @@ binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
+    (str(root / "build/local-capabilities/umeko-data-launcher.exe"), "local-capabilities"),
     (str(root / "build/local-capabilities/umeko-local-capabilities.exe"), "local-capabilities"),
     (str(root / "build/pet-speech/umeko_pet_speech.dll"), "pet-speech"),
     (str(root / "build/pet-soul/umeko_pet_soul.dll"), "pet-soul"),

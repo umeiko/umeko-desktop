@@ -720,6 +720,9 @@ class PiManagement(QObject):
         if self._busy or c.kernelBusy: return
         old = c.store.data["agent"].get("safeMode", False)
         try:
+            from .database import release
+            for record in c._pool.records.values():
+                release(record)
             c.store.data["agent"]["safeMode"] = enabled
             c.store.save()
         except (OSError, RuntimeError):

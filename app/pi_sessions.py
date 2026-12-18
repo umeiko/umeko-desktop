@@ -64,6 +64,13 @@ class SessionState:
     model: str = ""
     provider: str = ""
     pending_selection: tuple[str, str] | None = None
+    # Per-chat Database preference. ``None`` means inherit the desktop default.
+    # Keeping this on the draft is important because a first send promotes the
+    # temporary ``pending-*`` id to Pi's real UUID.
+    database_enabled: bool | None = None
+    # Legacy per-session home id. DatabaseManager migrates this value while
+    # preserving old private data during the transition from data_qa.
+    data_qa_id: str = ""
     pending_reasoning_effort: str | None = None
     title: str = "新会话"
     initial_title: str = ""
@@ -466,7 +473,9 @@ class PiSessionPool(QObject):
         self._finish_record(record, process, message)
 
     def _finish_record(self, record, process, message=""):
+        from .database import release
         if record.process is process:
+            release(record)
             self._cancel_catalogs(record)
             record.process, record.buffer = None, b""
             if not self.closing:
@@ -478,6 +487,8 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        from .database import release
+        release(record)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False

@@ -135,6 +135,8 @@ jobs:
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
+            tests/database-bridge.test.mjs \
+            tests/database.test.mjs \
             tests/windows-sandbox-mcp.test.mjs \
             tests/mcp-connection-pool.test.mjs \
             runtime/test-plugin-session-permissions.mjs \
@@ -367,6 +369,11 @@ jobs:
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1
+      - name: Database offscreen UI
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: .venv/Scripts/python.exe tests/database_ui_offscreen.py
       - name: Verify long paths, native argv and running-tool layout
         shell: pwsh
         run: |
