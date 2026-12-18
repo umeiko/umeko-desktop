@@ -19,7 +19,7 @@ SectionCard {
         return voices && typeof voices.length === "number" ? voices : []
     }
     readonly property var voiceChoices: {
-        const rows = [{id: "", label: I18n.t(account && account.api !== "plugin" ? "选择音色" : "供应商默认")}]
+        const rows = modelId === "qwen3-tts-0.6b-base" ? [] : [{id: "", label: I18n.t(account && account.api !== "plugin" ? "选择音色" : "供应商默认")}]
         for (const row of offeredVoices)
             rows.push({id: row.id, label: (I18n.language === "zh" ? row.nameZh : row.name) || row.name || row.id})
         // Keep a saved custom voice selectable after an upgrade adds a catalog.
@@ -45,6 +45,8 @@ SectionCard {
             const name = (preset ? I18n.t(provider.name) : provider.name) +
                 (provider.accountLabel ? " (" + provider.accountLabel + ")" : "")
             for (const model of provider.models[type] || []) {
+                if (model === "qwen3-tts-0.6b-base" && !provider.speechVoices?.[model]?.length && model !== root.modelId)
+                    continue
                 const detail = preset ? preset.modelDetails.find(row => row.id === model) : null
                 rows.push({providerId: provider.id, model: model, label: (detail ? detail.name : model) + " · " + name})
             }
@@ -125,6 +127,45 @@ SectionCard {
             }
             Item { Layout.fillWidth: true }
         }
+        RowLayout {
+            id: engines
+            visible: root.kind === "speech"
+            Layout.fillWidth: true
+            readonly property var manager: backend.localCapabilities
+            readonly property var ids: ["speech-output", "speech-qwen3"]
+            readonly property var providers: visible ? manager.providerRows : []
+            readonly property int selected: ids.indexOf(providers.find(p => p.providerId && p.providerId === root.providerId)?.id)
+            readonly property var provider: providers.find(p => p.id === ids[enginePicker.currentIndex])
+            onVisibleChanged: if (visible && manager && !manager.rows.length && !manager.busy) manager.refresh()
+            onSelectedChanged: if (selected >= 0 && enginePicker) enginePicker.currentIndex = selected
+            Text {
+                text: I18n.t("本地引擎"); font.family: Theme.fontFamily; color: Theme.muted
+                font.pixelSize: Theme.font(12, visible)
+            }
+            Picker {
+                id: enginePicker
+                objectName: root.kind === "speech" ? "speechLocalEngine" : ""
+                Layout.fillWidth: true
+                model: ["GPT-SoVITS", "Qwen3-TTS"]
+                currentIndex: Math.max(0, engines.selected)
+            }
+            ActionButton {
+                text: !engines.provider?.available ? I18n.t("暂不可用") : engines.provider.state === "enabled" ? I18n.t("已启用")
+                    : engines.provider.state === "installed" ? I18n.t("启用") : I18n.t("安装并启用")
+                enabled: !!engines.provider?.available && engines.provider.state !== "enabled" && !engines.manager.busy
+                onClicked: engines.manager.perform("installProvider", engines.provider.id, "")
+            }
+            ActionButton {
+                text: I18n.t("克隆音色"); objectName: root.kind === "speech" ? "openVoiceClone" : ""
+                onClicked: cloneLoader.active = true
+            }
+            Loader {
+                id: cloneLoader
+                active: false
+                sourceComponent: VoiceCloneDialog { onClosed: cloneLoader.active = false }
+                onLoaded: item.start(engines.ids[enginePicker.currentIndex])
+            }
+        }
         Picker {
             id: modelPicker
             objectName: root.kind + "GenerationModel"; Layout.fillWidth: true
@@ -193,7 +234,7 @@ SectionCard {
                 Picker {
                     id: voicePicker
                     objectName: root.kind === "speech" ? "speechGenerationVoicePicker" : ""
-                    enabled: root.voiceChoices.length > 1
+                    enabled: root.voiceChoices.length > 1 || root.offeredVoices.length > 0
                     Layout.fillWidth: true
                     plainText: true
                     model: root.voiceChoices.map(row => row.label)

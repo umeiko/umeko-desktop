@@ -1,0 +1,334 @@
+"""Private, local voice enrolment. Nothing is registered until the user accepts the preview."""
+import json
+import os
+import secrets
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, Qt
+
+from umeko_provider_sdk import request_scope
+
+from .multimodal_settings import QWEN_BASE, provider_models, speech_voices
+from .voice_input import _QtMicCapture, pcm16_rms, wav_bytes_from_pcm16, convert_audio_to_pcm16_16k
+from .voice_models import CLONE_ASSETS, qwen_engine, voices_dir
+
+
+QWEN_LANGUAGES = {'zh': 'chinese', 'en': 'english', 'ja': 'japanese', 'ko': 'korean', 'auto': 'auto',
+                  'de': 'german', 'fr': 'french', 'ru': 'russian', 'pt': 'portuguese', 'es': 'spanish', 'it': 'italian'}
+
+
+def clone_command(manager, account, reference, output, language, transcript):
+    args = ['--reference', str(reference), '--output', str(output), '--name', output.stem]
+    if transcript:
+        args += ['--ref-text', transcript]
+    if account['localCapability'] == 'speech-qwen3':
+        package = manager.b.providerPlugins._package_path(account)
+        return [str(qwen_engine(package, manager.platform)), 'clone',
+                '--talker', manager.paths('qwen3-tts-base')['talker'],
+                '--tokenizer', manager.paths('qwen3-tts-tokenizer')['tokenizer'],
+                '--language', QWEN_LANGUAGES[language], *args]
+    if not transcript:
+        raise ValueError('请填写与样本一致的原文')
+    shared = manager.paths('tts-shared')
+    return [manager.paths('tts-engine')['engine'], '--data-dir', shared['models'], 'clone',
+            '--base-pack', shared['base'], '--encoder-pack', manager.paths('sovits-clone')['encoder'],
+            '--ref-lang', language, *args]
+
+
+def render_preview(command, pack, synthesize, cancelled):
+    env = {k: v for k, v in os.environ.items() if k not in ('UMEKO_OBS_URL', 'UMEKO_LOG_FILE', 'TTS_DATA_DIR')}
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, env=env,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+        for _ in range(1200):
+            if cancelled.is_set():
+                break
+            try:
+                _, err = child.communicate(timeout=.25)
+                if child.returncode or not pack.is_file() or not pack.stat().st_size:
+                    raise ValueError('克隆失败，请检查引擎版本和样本。' + err.decode('utf-8', 'replace')[-250:])
+                if cancelled.is_set():
+                    break
+                return synthesize()
+            except subprocess.TimeoutExpired:
+                continue
+        child.kill()
+        child.communicate()
+        raise ValueError('已取消' if cancelled.is_set() else '克隆超时，请稍后重试')
+
+
+class VoiceCloning(QObject):
+    changed = Signal()
+    finished = Signal(object, object, str)
+
+    def __init__(self, controller):
+        super().__init__(controller)
+        self.b = controller
+        self._capture = self._decoder = self._job = self._draft = self._temp = None
+        self._cap = 'speech-output'
+        self._samples = bytearray()
+        self._error = self._source = self._preview = ''
+        self.finished.connect(self._complete, Qt.QueuedConnection)
+
+    @Property('QVariantMap', notify=changed)
+    def state(self):
+        return dict(busy=bool(self._job or self._decoder), recording=bool(self._capture),
+                    seconds=len(self._samples) / 32000, error=self._error, source=self._source,
+                    preview=self._preview, limit=self.limit)
+
+    @property
+    def limit(self):
+        return 15 if self._cap == 'speech-qwen3' else 10
+
+    @Slot(str)
+    def begin(self, capability):
+        self.close()
+        if capability in CLONE_ASSETS:
+            self._cap = capability
+            self._temp = tempfile.TemporaryDirectory(prefix='umeko-sample-', ignore_cleanup_errors=True)
+        self.changed.emit()
+
+    @Slot()
+    def discardPreview(self):
+        if self._draft:
+            self._draft['pack'].unlink(missing_ok=True)
+            self._draft = None
+        self._preview = ''
+        self.changed.emit()
+
+    def _stop_input(self):
+        if self._capture:
+            capture, self._capture = self._capture, None
+            capture.stop()
+            capture.deleteLater()
+        if self._decoder:
+            decoder, self._decoder = self._decoder, None
+            decoder.stop()
+            decoder.deleteLater()
+
+    @Slot()
+    def close(self):
+        self._stop_input()
+        if self._job:
+            self._job.set()
+            self._job = None
+        if self._temp:
+            self._temp.cleanup()
+            self._temp = None
+        self._samples.clear()
+        self._source = self._error = ''
+        self.discardPreview()
+
+    def _fail(self, message):
+        self._stop_input()
+        self._samples.clear()
+        self._error = str(message)
+        self.changed.emit()
+
+    def _reset(self):
+        self._stop_input()
+        self.discardPreview()
+        self._source = self._error = ''
+        self._samples.clear()
+
+    @Slot()
+    def record(self):
+        if self._job or not self._temp:
+            return
+        self._reset()
+        mic = self.b.store.data['multimodal']['transcription'].get('microphoneId', '')
+        self._capture = _QtMicCapture(self._append, self._fail, parent=self, device_id=mic)
+        try:
+            self._capture.start()
+            self.changed.emit()
+        except Exception as exc:
+            self._fail(exc)
+
+    def _append(self, data):
+        self._samples.extend(data[:max(0, self.limit * 32000 - len(self._samples))])
+        if self._capture and len(self._samples) >= self.limit * 32000:
+            QTimer.singleShot(0, self.stop)
+        self.changed.emit()
+
+    @Slot()
+    def stop(self):
+        if self._capture:
+            self._stop_input()
+            self._prepare()
+
+    @Slot(str)
+    def importFile(self, url):
+        if self._job or not self._temp:
+            return
+        self._reset()
+        try:
+            from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
+            path = Path(QUrl(url).toLocalFile())
+            if path.suffix.lower() not in ('.wav', '.mp3', '.m4a', '.flac') or not path.is_file():
+                raise ValueError('请选择本地 WAV、MP3、M4A 或 FLAC 文件')
+            if path.stat().st_size > 32 * 1024**2:
+                raise ValueError('样本过大，请先截取一段清晰的语音')
+            decoder = self._decoder = QAudioDecoder(self)
+            fmt = QAudioFormat()
+            # With gapless MP3s Qt can stall before bufferReady if the first
+            # decoded frame is shorter than the 16 kHz resampler delay.
+            fmt.setSampleRate(48000 if path.suffix.lower() == '.mp3' else 16000)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            decoder.setAudioFormat(fmt)
+            decoder.setSource(QUrl.fromLocalFile(str(path)))
+            decoder.bufferReady.connect(self._read)
+            decoder.finished.connect(self._decoded)
+            decoder.error.connect(self._decode_error)
+            watchdog = QTimer(decoder)
+            watchdog.setSingleShot(True)
+            watchdog.timeout.connect(lambda: self._fail('读取音频超时，请尝试其他音频或 WAV 文件')
+                                     if self._decoder is decoder else None)
+            watchdog.start(15000)
+            decoder.start()
+            self.changed.emit()
+        except Exception as exc:
+            self._fail(exc)
+
+    def _decode_error(self):
+        if self.sender() is self._decoder:
+            self._fail(self._decoder.errorString() or '无法解码音频')
+
+    def _read(self):
+        if self.sender() is not self._decoder:
+            return
+        buffer = self._decoder.read()
+        if not buffer.isValid():
+            return
+        fmt = buffer.format()
+        if fmt.channelCount() != 1 or fmt.sampleFormat().name != 'Int16':
+            self._fail('无法转换音频，请使用 16 kHz 单声道 WAV')
+            return
+        self._samples.extend(convert_audio_to_pcm16_16k(bytes(buffer.data()), fmt.sampleRate(), 1, 'int16'))
+        if len(self._samples) > self.limit * 32000 + 1600:
+            self._fail(f'样本过长，请截取 3–{self.limit} 秒的语音')
+
+    def _decoded(self):
+        if self.sender() is self._decoder:
+            self._stop_input()
+            self._prepare()
+
+    def _prepare(self):
+        del self._samples[self.limit * 32000:]
+        # The decoder may trim a millisecond of resampling latency.
+        if 95840 <= len(self._samples) < 96000:
+            self._samples.extend(bytes(96000 - len(self._samples)))
+        if len(self._samples) < 96000:
+            return self._fail('样本不足 3 秒，请重新录制或选择音频')
+        if pcm16_rms(self._samples) < .001:
+            return self._fail('样本音量太低，请靠近麦克风重新录制')
+        try:
+            path = Path(self._temp.name) / (secrets.token_hex(6) + '.wav')
+            path.write_bytes(wav_bytes_from_pcm16(self._samples))
+            self._source = QUrl.fromLocalFile(str(path)).toString()
+            self.changed.emit()
+        except OSError as exc:
+            self._fail(exc)
+
+    @Slot(str, str, str, bool)
+    def generate(self, name, language, transcript, consent):
+        if self._job or not self._source or self._draft:
+            return
+        try:
+            name, transcript = name.strip(), transcript.strip()
+            if not consent or not 1 <= len(name) <= 40 or len(transcript) > 500:
+                raise ValueError('请确认音色授权、名称和样本原文')
+            qwen = self._cap == 'speech-qwen3'
+            if language not in (QWEN_LANGUAGES if qwen else ('zh', 'en', 'ja', 'ko', 'yue')):
+                raise ValueError('请选择有效的样本语言')
+            manager = self.b.localCapabilities
+            account = manager._deployment.account(self._cap)
+            if not account or manager.busy:
+                raise ValueError('请等待本地引擎安装完成')
+            identifier = account['id']
+            model = QWEN_BASE if qwen else 'umeko-local-tts'
+            directory = voices_dir(self.b.store.directory, identifier)
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            pack = directory / ('clone_' + secrets.token_hex(8) + ('.qvoice' if qwen else '.refpack'))
+            command = clone_command(manager, account, QUrl(self._source).toLocalFile(), pack, language, transcript)
+        except Exception as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return
+        self._error = ''
+        token = self._job = threading.Event()
+        temp = self._temp
+        self.changed.emit()
+
+        def synthesize():
+            parameters = {'voice': pack.stem, 'format': 'wav', 'speed': 1.}
+            if qwen:
+                parameters['max_tokens'] = 100  # At 12 Hz a short preview needs at most eight seconds.
+            text = 'Hello, nice to meet you.' if self.b.language == 'en' else '你好，很高兴认识你。'
+            with request_scope(token):
+                result = self.b.providerPlugins.generate(identifier, 'speech', model, text, parameters)
+            return result[0]['data']
+
+        def run():
+            draft = dict(name=name, model=model, identifier=identifier, pack=pack)
+            try:
+                audio = render_preview(command, pack, synthesize, token)
+                preview = Path(temp.name) / (pack.stem + '.wav')
+                preview.write_bytes(audio)
+                draft['preview'] = QUrl.fromLocalFile(str(preview)).toString()
+                error = ''
+            except Exception as exc:
+                error = str(exc)[:400] or '生成试听失败'
+            if token.is_set() or error:
+                pack.unlink(missing_ok=True)
+            if not token.is_set():
+                self.finished.emit(token, draft, error)
+
+        threading.Thread(target=run, daemon=True, name='voice-clone').start()
+
+    @Slot(object, object, str)
+    def _complete(self, token, draft, error):
+        if token is not self._job:
+            draft['pack'].unlink(missing_ok=True)
+            return
+        self._job = None
+        self._error = error
+        if not error:
+            self._draft = draft
+            self._preview = draft['preview']
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def save(self):
+        draft = self._draft
+        if not draft:
+            return False
+        try:
+            account = self.b.localCapabilities._deployment.account(self._cap)
+            identifier, model = draft['identifier'], draft['model']
+            if not account or account['id'] != identifier or self.b._models_busy():
+                raise ValueError('请检查引擎是否已安装，并在当前任务结束后保存')
+            models = list(provider_models(account, 'speech'))
+            old = speech_voices(account).get(model, [])
+            name = draft['name']
+            voice = draft['pack'].stem
+            rows = [*old, {'id': voice, 'name': name, 'nameZh': name}]
+            def register(entries):
+                return self.b.providerPlugins.saveGenerationModels(identifier, 'speech', json.dumps(
+                    {'models': models, 'speechVoiceLists': {model: entries}}), background=True)
+            if not register(rows):
+                raise ValueError('保存音色失败，请检查模型配置')
+            settings = dict(providerId=identifier, model=model, voice=voice, format='wav', speed=1., toolEnabled=True)
+            if not self.b.saveMultimodalSettings(json.dumps({'speech': settings})):
+                register(old)
+                raise ValueError('无法切换音色，请稍后重试')
+            self._draft = None
+            self.close()
+            return True
+        except Exception as exc:
+            self._error = str(exc)
+            self.changed.emit()
+            return False

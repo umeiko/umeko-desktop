@@ -277,6 +277,10 @@ class LocalCapabilities(QObject):
             self.downloadsChanged.emit()
 
     @Property(str, notify=changed)
+    def platform(self):
+        return self._platform
+
+    @Property(str, notify=changed)
     def activeAsset(self):
         return self._pending[1] if self._pending else ''
 
@@ -300,7 +304,7 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantList', notify=changed)
     def displayAssets(self):
-        return [{**row, 'optional': self._deployment.is_voice(row) and row['id'] != DEFAULT_VOICE,
+        return [{**row, 'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] == DEFAULT_VOICE,
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package']
@@ -432,6 +436,8 @@ class LocalCapabilities(QObject):
                 raise ValueError('Unknown local capability or asset')
             if selector == 'speech-output':
                 rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
+            elif selector == 'speech-qwen3':
+                rows = [row for row in rows if not self._deployment.optional(row)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')
             connection = {}

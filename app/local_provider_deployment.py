@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from .bundled_providers import _version
 from .local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
-from .multimodal_settings import provider_models, speech_voices
+from .multimodal_settings import QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, provider_models, speech_voices
 
 
 class ProviderSpec(NamedTuple):
@@ -19,6 +19,7 @@ class ProviderSpec(NamedTuple):
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
     'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
+    'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_CUSTOM, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
@@ -112,22 +113,26 @@ class LocalProviderDeployment:
             legacy = self.legacy_account(capability, managed)
             record = legacy or managed
             upgrade = self.can_upgrade(capability, record, package.get('version'))
+            models = (QWEN_CUSTOM, QWEN_BASE) if spec.plugin == QWEN_TTS else (spec.model,)
             enabled = bool(record and active['providerId'] == record['id']
-                           and active['model'] == spec.model and active['toolEnabled']
+                           and active['model'] in models and active['toolEnabled']
                            and (spec.kind != 'transcription' or active['voiceInputEnabled']))
             supported = bool(package or bundled) and not any(
                 row['capability'] == capability and row['state'] == 'unsupported' for row in rows.values())
-            required = [row for row in rows.values() if row['capability'] == capability and not self.is_voice(row)]
+            required = [row for row in rows.values() if row['capability'] == capability and not self.optional(row)
+                        and row['id'] != DEFAULT_VOICE]
             enabled = enabled and all(row['state'] == 'installed' for row in required)
             if capability == 'image-bf16':
                 enabled = enabled and bool(rows.get('image-bf16-part2', {}).get('paths', {}).get('model'))
-            if spec.kind == 'speech' and enabled:
+            if spec.plugin == QWEN_TTS and enabled and active['model'] == QWEN_BASE:
+                enabled = rows.get('qwen3-tts-base', {}).get('state') == 'installed' and bool(active.get('voice'))
+            if spec.plugin == TTS and enabled:
                 voice = active.get('voice') or 'narrator_female'
-                enabled = any(self.is_voice(row) and row['state'] == 'installed' and
-                              self.voice_entry(row)['id'] == voice for row in rows.values())
-            if package:
+                enabled = (voice.startswith('clone_') or any(self.is_voice(row) and row['state'] == 'installed' and
+                              self.voice_entry(row)['id'] == voice for row in rows.values()))
+            if package and package not in required:
                 required.append(package)
-            if spec.kind == 'speech' and DEFAULT_VOICE in rows:
+            if spec.plugin == TTS and DEFAULT_VOICE in rows:
                 required.append(rows[DEFAULT_VOICE])
             missing_bytes = sum(row.get('source', {}).get('bytes', 0) for row in required
                                 if row['state'] in ('missing', 'incomplete'))
@@ -143,7 +148,11 @@ class LocalProviderDeployment:
 
     @staticmethod
     def is_voice(row):
-        return row['capability'] == 'speech-output' and row['kind'] == 'weights' and row['id'] != 'tts-shared'
+        return row['capability'] == 'speech-output' and row['kind'] == 'weights' and row['id'].startswith('tts-') and row['id'] != 'tts-shared'
+
+    @classmethod
+    def optional(cls, row):
+        return row['id'] in ('sovits-clone', 'qwen3-tts-base') or (cls.is_voice(row) and row['id'] != DEFAULT_VOICE)
 
     @staticmethod
     def voice_entry(row):
@@ -163,7 +172,13 @@ class LocalProviderDeployment:
             assets._request(root, 'image-bf16-view')
             if report:
                 report({'image-bf16-part2': {'state': 'done'}})
-        if spec.kind == 'speech':
+        if weight_id in ('sovits-clone', 'qwen3-tts-base'):
+            assets.prepare(weight_id, root, publish=False, **options)
+        if spec.plugin == QWEN_TTS:
+            voice = 'vivian'
+        elif spec.kind == 'speech':
+            if weight_id == 'sovits-clone':
+                weight_id = ''
             if weight_id and weight_id not in ('tts-shared', DEFAULT_VOICE):
                 voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
             else:
@@ -171,7 +186,9 @@ class LocalProviderDeployment:
             voice = self.voice_entry(voice_row)['id']
             assets._request(root, 'tts-view', id=voice_row['id'])
         if spec.package:
-            package = assets.prepare(spec.package, root, publish=False, **options)['assets'][0]
+            package = next((row for row in prepared if row['id'] == spec.package), None)
+            if not package:
+                package = assets.prepare(spec.package, root, publish=False, **options)['assets'][0]
             version, path = package['version'], package['paths']['package']
         else:
             version, path = bundled
@@ -211,6 +228,8 @@ class LocalProviderDeployment:
         spec = PROVIDERS[capability]
         account = self.plugins._record(identifier)
         models = list(provider_models(account, spec.kind))
+        if spec.plugin == QWEN_TTS:
+            models = [model for model in models if model in (QWEN_CUSTOM, QWEN_BASE)]
         if spec.model not in models:
             raise ValueError('本地供应商未返回预期的模型 ID')
         current = self.b.store.data['multimodal'][spec.kind]
@@ -218,19 +237,22 @@ class LocalProviderDeployment:
         if spec.kind == 'transcription':
             settings['voiceInputEnabled'] = True
         if spec.kind == 'speech':
-            voices = [self.voice_entry(row) for row in self.manager.rows
-                      if self.is_voice(row) and row['state'] == 'installed']
+            voices = ([{'id': key, 'name': key.replace('_', ' ').title()} for key in QWEN_VOICES]
+                      if spec.plugin == QWEN_TTS else [self.voice_entry(row) for row in self.manager.rows
+                      if self.is_voice(row) and row['state'] == 'installed'])
             if not any(row['id'] == deployment['voice'] for row in voices):
                 raise ValueError('请选择已部署的音色')
-            if automatic:
-                entries = {voice['id']: voice for voice in voices}
-                entries.update({voice['id']: voice for voice in speech_voices(account).get(spec.model, [])})
-                voices = list(entries.values())
-            choices = {'models': models, 'speechVoiceLists': {spec.model: voices}}
+            entries = {voice['id']: voice for voice in voices}
+            entries.update({voice['id']: voice for voice in speech_voices(account).get(spec.model, [])
+                            if automatic or voice['id'].startswith('clone_')})
+            voices = list(entries.values())
+            choices = {'models': models, 'speechVoiceLists': {**account.get('speechVoiceLists', {}), spec.model: voices}}
             if not self.plugins.saveGenerationModels(identifier, spec.kind, json.dumps(choices), background=automatic):
                 raise ValueError('无法登记已部署音色')
             selected = current['voice'] if current['providerId'] == identifier else ''
             settings.update(format='wav', voice=selected if selected in {row['id'] for row in voices} else deployment['voice'])
+            if spec.plugin == QWEN_TTS and selected.startswith('clone_') and self.manager.paths('qwen3-tts-base'):
+                settings.update(model=QWEN_BASE, voice=selected)
         if (not automatic or not current['providerId']) and not self.b.saveMultimodalSettings(
                 json.dumps({spec.kind: settings}), background=automatic):
             raise ValueError('无法启用本地供应商，请在当前任务结束后重新安装')
