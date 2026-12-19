@@ -878,16 +878,48 @@ class Cowork(QObject):
             return str(error)
         if not existing:
             self._create_initial_session(identifier, workspace, name)
-        elif workspace != existing['workspace'] and self.activeRole == identifier and not self.b._view.id and not self.b._view.busy:
+        elif workspace != existing['workspace'] and self.activeRole == identifier and not self.b._view.busy:
             previous = self.b._view
-            self._drafts.pop((identifier, previous.workspace), None)
-            self.newTask(identifier, '')
-            self.b.setDraft(previous.draft)
-            self.b._view.attachments = previous.attachments[:]
-            self.b.attachmentsChanged.emit()
+            if not previous.id:
+                self._drafts.pop((identifier, previous.workspace), None)
+                self.newTask(identifier, '')
+                self.b.setDraft(previous.draft)
+                self.b._view.attachments = previous.attachments[:]
+                self.b.attachmentsChanged.emit()
+            elif not previous.messages:
+                self._rebind_empty_session_workspace(previous, workspace)
         self.changed.emit()
         self.refresh_rows()
         return ''
+
+    def _rebind_empty_session_workspace(self, record, workspace):
+        """Update an untouched initial session's working directory when the user
+        changes its Coworker instance folder before sending any messages."""
+        resolved = self.folderPath(workspace) or workspace
+        if not resolved:
+            return
+        record.workspace = resolved
+        if record.process:
+            record.stale = True
+        for row in self.b._sessions:
+            if row.get('id') == record.id:
+                row['workspace'] = resolved
+                self.b.store.save_sessions(self.b._sessions)
+                break
+        if record.file:
+            try:
+                path = Path(record.file)
+                if path.is_file():
+                    lines = path.read_text(encoding='utf-8').splitlines()
+                    if lines:
+                        header = json.loads(lines[0])
+                        if isinstance(header, dict) and header.get('type') == 'session':
+                            header['cwd'] = resolved
+                            lines[0] = json.dumps(header, ensure_ascii=False)
+                            path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            except (OSError, ValueError, TypeError):
+                pass
+        self.b.chatChanged.emit()
 
     def _create_initial_session(self, identifier, workspace, title):
         """Materialize a valid Pi v3 session file so a new Coworker instance

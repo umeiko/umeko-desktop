@@ -329,7 +329,7 @@ Rectangle {
 
                                     ActionButton {
                                         id: deleteInstanceButton
-                                        objectName: "coworkInstanceDelete_" + instanceCard.modelData.id
+                                        objectName: "coworkOverviewInstanceDelete_" + instanceCard.modelData.id
                                         z: 2
                                         glyph: "trash"
                                         glyphColor: hovered ? Theme.danger : Theme.muted

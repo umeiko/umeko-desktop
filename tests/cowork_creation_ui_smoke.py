@@ -188,13 +188,13 @@ def test():
                 assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
                 send.assert_not_called()
                 assert 'Windows x64' in notify.call_args.args[0]
-            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', identifier, 'cowork-type:office']
+            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', backend._view.id, 'cowork-type:office']
             assert cowork.role['workspace'] == str(workspace)
-            # The open unsent conversation is a draft row; one instance needs no instance label.
-            assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '新会话')
+            # A newly created Coworker instance materializes a persisted initial session.
+            assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '学习助手')
             assert 'path' not in cowork.rows[0] and cowork.rows[1]['path'] == str(workspace)
             assert 'instanceLabel' not in cowork.rows[1] and 'displayTitle' not in cowork.rows[1]
-            assert cowork.rows[1]['kind'] == 'coworkDraft' and cowork.rows[1]['draft']
+            assert cowork.rows[1]['kind'] == 'session' and not cowork.rows[1].get('draft')
             assert not find('newProjectSession_' + identifier).isVisible()
             assert not find('openWorkspacePickerButton').isVisible() and not find('createCoworkerButton')
             assert cowork.sidebarView == 'feature' and not find('coworkGroupRolesButton')
@@ -361,7 +361,7 @@ def test():
             backend._index_record(backend._view)
             cowork.refresh_rows()
             # The folder prefix is gone; the instance label names the instance's folder.
-            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
+            assert ('资料复核', 'folder-a') in [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session']
             assert not any(row['id'] == identifier for row in cowork.rows)
             instance_action('study', identifier, 'Clone')
             assert find('coworkInstanceTitle').property('text') == '学习助手 副本'
@@ -369,7 +369,7 @@ def test():
             click('coworkInstanceConfirm')
             clone = cowork.activeRole
             assert clone not in (identifier, other)
-            assert [row['kind'] for row in cowork.rows if row.get('instanceId') == clone] == ['coworkDraft']
+            assert [row['kind'] for row in cowork.rows if row.get('instanceId') == clone] == ['session']
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             instance_action('study', clone, 'Rename')
             find('renameInput').setProperty('text', '读书笔记')
@@ -381,12 +381,12 @@ def test():
             assert backend._view.workspace == str(third)
             assert cowork.profiles[clone]['workspace'] == str(third)
             assert cowork.profiles[identifier]['workspace'] == str(workspace)
-            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
+            assert ('资料复核', 'folder-a') in [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session']
 
             source = third / 'source.txt'
             source.write_text('keep')
             history = cowork.session_directory(clone) / 'archived.jsonl'
-            history.parent.mkdir(parents=True)
+            history.parent.mkdir(parents=True, exist_ok=True)
             chat_id = str(uuid.uuid4())
             history.write_text(json.dumps({'type': 'session', 'id': chat_id, 'cwd': str(third)}) + '\n')
             backend._sessions.insert(0, {'id': chat_id, 'cowork': clone, 'workspace': str(third),

@@ -1411,8 +1411,8 @@ ApplicationWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        // View-all rows have no context actions of their own.
-                        acceptedButtons: sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
+                        // Drafts and the view-all row have no context actions of their own.
+                        acceptedButtons: sidebarItem.coworkDraft || sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
                         Connections {
                             target: window

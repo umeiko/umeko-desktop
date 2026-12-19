@@ -308,6 +308,7 @@ class PiControllerMixin:
         from .remote_environments import network_config
         from .compaction_policy import routes
         action = payload["type"]
+        remote_engine_paths = getattr(self.localCapabilities, 'remote_engine_paths', None)
         payload.update(gateway=f"http://127.0.0.1:{self.private_server.port}/", token=self.private_token,
             workspace=record.workspace, defaultCwd=str(default_cwd),
             agentDir=agent.get("agentDir") or str(Path.home() / ".pi/agent"),
@@ -327,8 +328,8 @@ class PiControllerMixin:
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
-            remoteExecAssets=self.localCapabilities.remote_engine_paths(),
-            localCapabilitiesRoot=self.localCapabilities.root,
+            remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
+            localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv=self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},

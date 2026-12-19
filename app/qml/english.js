@@ -3127,5 +3127,8 @@ var strings = {
   "正在上传远程引擎…": "Uploading remote engine…",
   "正在解压并安装远程引擎…": "Extracting and installing remote engine…",
   "正在启动远程工作区服务…": "Starting remote workspace service…",
-  "正在建立安全隧道并初始化…": "Establishing secure tunnel and initializing…"
+  "正在建立安全隧道并初始化…": "Establishing secure tunnel and initializing…",
+  "返回协同办公侧栏": "Back to Cowork sidebar",
+  "添加远程机器": "Add remote machine",
+  "下载中…": "Downloading…"
 }

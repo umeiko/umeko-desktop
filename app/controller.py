@@ -1384,16 +1384,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             path = os.fspath(path)
         if not isinstance(path, str) or not path:
             return ''
-        key = self._project_workspace_keys.get(path)
+        cache = getattr(self, '_project_workspace_keys', None)
+        if cache is None:
+            cache = self._project_workspace_keys = {}
+        key = cache.get(path)
         if key is None:
             try:
                 resolved = str(Path(path).expanduser().resolve())
             except (OSError, ValueError, RuntimeError):
                 resolved = path
             key = os.path.normcase(resolved)
-            if len(self._project_workspace_keys) >= 1024:
-                self._project_workspace_keys.clear()
-            self._project_workspace_keys[path] = key
+            if len(cache) >= 1024:
+                cache.clear()
+            cache[path] = key
         return key
 
     def _project_rows(self):
@@ -1537,7 +1540,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not project or self._session_files.busy:
             return
         project['archived'] = archived
-        ids = [s["id"] for s in self._sessions if not s.get("cowork") and s.get("workspace") and os.path.normcase(str(Path(s["workspace"]).resolve())) == os.path.normcase(project["path"])]
+        project_key = self._project_workspace_key(project["path"])
+        ids = [s["id"] for s in self._sessions if not s.get("cowork") and s.get("workspace") and self._project_workspace_key(s["workspace"]) == project_key]
         for session_id in ids:
             self.store.data["sessionMeta"].setdefault(session_id, {})["archived"] = archived
             if archived:
