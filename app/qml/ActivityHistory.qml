@@ -234,7 +234,7 @@ Column {
         property bool insideProcess: false
         readonly property var entry: root.activity[activityIndex] || ({kind:"", blockOffset:0})
         readonly property var fold: root.expansionState(root.entryKey(entry))
-        sourceComponent: ({text: prose, thinking: thinking, tools: tools, media: media, generation: generation, subagents: subagents})[entry.kind] || null
+        sourceComponent: entry.kind === "text" && entry.groupReply ? groupProse : ({text: prose, thinking: thinking, tools: tools, media: media, generation: generation, subagents: subagents})[entry.kind] || null
 
         Component {
             id: prose
@@ -244,6 +244,20 @@ Column {
                 preparedBlocks: step.entry._rendered || null
                 compact: step.activityIndex < root.activity.length - 1
                 selectionController: root.selectionController; messageIndex: root.messageIndex; blockOffset: step.entry.blockOffset
+            }
+        }
+        Component {
+            id: groupProse
+            Column {
+                spacing: 3
+                Text {
+                    objectName: "conversationGroupReplyLabel"
+                    text: I18n.t("来自群聊")
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(11, visible, root.selectionController)
+                }
+                Loader { width: parent.width; sourceComponent: prose }
             }
         }
         Component {

@@ -1,10 +1,37 @@
 import copy
+import json
 import unittest
 
 from app.chat_model import ChatModel
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_group_reply_receipt_renders_once_without_mutating_native_rows(self):
+        receipt = {'ok': True, 'operation': 'agent_bus.reply_to_groupchat',
+                   'showInConversation': True, 'messageId': 42}
+        posted = {'name': 'reply_to_groupchat', 'id': 'a', 'state': 'done',
+                  'arguments': {'text': '  定向回复正文  '}, 'result': json.dumps(receipt)}
+        rejected = {**posted, 'id': 'b', 'state': 'error'}
+        broadcast = {**posted, 'id': 'c', 'result': json.dumps({**receipt, 'showInConversation': False})}
+        ordinary = {'role': 'assistant', 'text': '保留正常回复'}
+        launch = {'name': 'subagent', 'id': 'launch', 'state': 'done', 'subagent': {'id': 'child'}}
+        resumes = [{**launch, 'id': f'resume-{number}',
+                    'subagent': {'id': 'child', 'resumeCall': True},
+                    'arguments': {'resume': 'child', 'prompt': f'Follow-up {number}'},
+                    'result': 'Continued work'} for number in (1, 2)]
+        native = [{'role': 'assistant', 'tools': [rejected, launch, posted, resumes[0],
+                                                 posted, broadcast, resumes[1]]}, ordinary]
+        original = copy.deepcopy(native)
+        row, = ChatModel.project(native)
+        replies = [step for step in row['activity'] if step.get('groupReply')]
+        self.assertEqual([step['text'] for step in replies], ['定向回复正文'])
+        self.assertEqual([child['id'] for step in row['activity'] if step['kind'] == 'subagents'
+                          for child in step['agents']], ['child'])
+        self.assertEqual([tool for step in row['activity'] if step['kind'] == 'tools'
+                          for tool in step['tools'] if tool['id'].startswith('resume-')], resumes)
+        self.assertEqual(row['activity'][-1]['text'], ordinary['text'])
+        self.assertEqual(native, original)
+
     def test_partial_response_keeps_failure_separate_and_request_details_discoverable(self):
         identifier = '12345678-1234-1234-1234-123456789abc'
         failure = 'Provider failed [Umeko:' + identifier + ']'

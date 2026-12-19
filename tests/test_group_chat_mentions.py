@@ -91,6 +91,33 @@ class GroupChatMentionsTests(unittest.TestCase):
         self.assertEqual(followup['recipients'], ['agent:a', 'agent:b'])
         self.assertEqual([target for target, _, _ in self.bus.enqueued], ['agent:a', 'agent:b'])
 
+    def test_only_single_effective_user_target_is_eligible_for_history_mirror(self):
+        a, b, c = ('agent:a', 'agent:b', 'agent:c')
+
+        def check(args, expected, *, poke=False):
+            self.bus.enqueued.clear()
+            result = self.chat.send(self.bus, args, poke=poke)['message']
+            self.assertEqual([(target, context['directUserMessage'])
+                              for target, _, context in self.bus.enqueued], expected)
+            return result
+
+        check({'recipients': [a], 'text': 'Only A'}, [(a, True)])
+        attachment = self.bus.root / 'inert.txt'
+        attachment.write_text('fixture', encoding='utf-8')
+        followup = check({'files': [attachment.as_uri()]}, [(a, True)])
+        self.assertEqual(followup['recipients'], [a])
+        self.assertEqual([file['name'] for file in followup['files']], ['inert.txt'])
+        check({'recipient': b, 'text': 'Only B'}, [(b, True)])
+        check({'recipients': [a, b], 'text': 'A and B'}, [(a, False), (b, False)])
+        check({'recipients': [b, a], 'text': 'B and A'}, [(b, False), (a, False)])
+        check({'text': 'Inherit both'}, [(b, False), (a, False)])
+        check({'recipient': 'all', 'text': 'Broadcast'}, [(a, False), (b, False), (c, False)])
+        check({'recipient': a}, [(a, False)], poke=True)
+        self.bus.enqueued.clear()
+        self.chat.enqueue({'targetId': b}, {'id': 999, 'author': a, 'recipient': b,
+                          'files': [], 'poke': False}, {'invited': {a, b}, 'forwarded': True})
+        self.assertFalse(self.bus.enqueued[0][2]['directUserMessage'])
+
     def test_removed_previous_targets_fall_back_gracefully_and_clear_resets_to_all(self):
         self.chat.send(self.bus, {'recipients': ['agent:a', 'agent:b'], 'text': '先看这里'}, poke=False)
         self.bus.enqueued.clear()
