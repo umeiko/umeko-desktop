@@ -6,8 +6,20 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {updateRequest} from './update-engine.mjs';
 
-const base = 'https://raw.githubusercontent.com/umeiko/umeko-desktop-pets/main/';
+const defaultBase = 'https://raw.githubusercontent.com/umeiko/umeko-desktop-pets/main/';
 const mib = 1024 * 1024;
+
+function normalizeBase(rawBase) {
+  const candidate = rawBase === undefined ? defaultBase : rawBase;
+  if (typeof candidate !== 'string' || !candidate.startsWith('https://') || !candidate.endsWith('/'))
+    throw Error('Invalid origin');
+  let parsed;
+  try { parsed = new URL(candidate); } catch { throw Error('Invalid origin'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash)
+    throw Error('Invalid origin');
+  if (parsed.href !== candidate) throw Error('Invalid origin');
+  return candidate;
+}
 
 const transient = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'EINCOMPLETE',
   'ERR_STREAM_PREMATURE_CLOSE', 'ECONNABORTED']);
@@ -32,10 +44,11 @@ async function writeAll(file, chunk) {
   }
 }
 
-export async function fetchPet({url, destination, limit, retryDelay = sleep}, request = updateRequest) {
-  if (typeof url !== 'string' || !url.startsWith(base) || new URL(url).href !== url)
+export async function fetchPet({url, base, destination, limit, retryDelay = sleep}, request = updateRequest) {
+  const allowedBase = normalizeBase(base);
+  if (typeof url !== 'string' || !url.startsWith(allowedBase) || new URL(url).href !== url)
     throw Error('Invalid origin');
-  const name = url.slice(base.length);
+  const name = url.slice(allowedBase.length);
   if (!/^(catalog\.json|preview\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.png|dist\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.zip)$/.test(name))
     throw Error('Invalid path');
   const maximum = name.startsWith('dist/') ? 128 * mib : 4 * mib;

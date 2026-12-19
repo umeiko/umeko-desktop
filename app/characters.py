@@ -354,6 +354,12 @@ class CharactersMixin:
 
     @Slot(str, result=bool)
     def importCharacter(self, url):
+        return self._import_character_package(url, select=True)
+
+    def installVerifiedCharacter(self, url, *, select=False):
+        return self._import_character_package(url, select=select)
+
+    def _import_character_package(self, url, *, select=True):
         staging = revision = dialogue = None
         extraction = None
         committed = False
@@ -390,13 +396,15 @@ class CharactersMixin:
                 shutil.copyfile(file.parent/item['dialogue'],dialogue)
                 published['dialogue'] = dialogue.name
             try:
-                self.store.data['character'] = item['id']
-                self.store.save()
+                if select:
+                    self.store.data['character'] = item['id']
+                    self.store.save()
                 write_character_manifest(target/'manifest.json',published)
                 committed = True
             except Exception:
-                self.store.data['character'] = previous
-                self.store.save()
+                if select:
+                    self.store.data['character'] = previous
+                    self.store.save()
                 raise
             self._refresh_characters()
             self.changed.emit()

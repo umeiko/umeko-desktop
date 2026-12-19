@@ -142,6 +142,19 @@
           "additionalProperties": false
         }
       },
+      "openSkinCatalog": {
+        "description": "打开统一皮肤商店弹窗（支持切换官方/自定义/内网皮肤仓库、按 v1/v2 与分类检索桌面伴侣与主角色）",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": ["pet", "character"]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
       "recommendedAppearances": {
         "description": "读取推荐目录和安装状态，可按 id 请求本地预览",
         "parameters": {
@@ -196,48 +209,6 @@
           "required": [
             "path"
           ]
-        }
-      },
-      "importAppearanceFromGit": {
-        "description": "从 Git 仓库获取并安装数据型形象；支持分支、标签、提交和可选子目录；安装后不会自动切换当前形象，请使用 selectAppearance",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "url": {
-              "type": "string",
-              "maxLength": 4096
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "url"
-          ]
-        }
-      },
-      "cancelImport": {
-        "description": "取消正在进行的 Git 形象安装",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "importId": {
-              "type": "string",
-              "maxLength": 64
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "cancelGitImport": {
-        "description": "取消正在进行的 Git 形象安装",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "importId": {
-              "type": "string",
-              "maxLength": 64
-            }
-          },
-          "additionalProperties": false
         }
       },
       "selectAppearance": {

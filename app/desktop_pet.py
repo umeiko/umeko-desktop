@@ -26,6 +26,7 @@ from PySide6.QtGui import QWindow
 
 from .pet_input import PetInputMask
 from threading import Event
+from .characters import BUILTINS as BUILTIN_CHARACTERS
 from .pet_catalog import Catalog, safe_reason
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
@@ -35,7 +36,7 @@ from .pet_speech_plugins import SpeechPlugins, BUILTINS
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
-from .git_install import cleanup as cleanup_git_staging, clone_git_source, parse_git_source, _is_link_or_junction
+from .git_install import cleanup as cleanup_git_staging, _is_link_or_junction
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
@@ -87,14 +88,16 @@ class DesktopPet(QObject):
     assistantSettingsRequested = Signal()
     remindersRequested = Signal()
     personaManagerRequested = Signal()
+    skinCatalogRequested = Signal(str)
+    skinCatalogChanged = Signal()
     soulChanged = Signal()
     resetPositionRequested = Signal()
     catalogFinished = Signal(object)
     catalogUpdated = Signal(object)
+    repoOpFinished = Signal(object)
     imported = Signal(str, object)
     _speechDone = Signal(object, str, object, str)
     speechReady = Signal(int)
-    gitProgress = Signal(str, str)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
     taskAttachmentsChanged = Signal()
@@ -155,20 +158,30 @@ class DesktopPet(QObject):
         self._catalog_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-catalog')
         self._refresh_cancel = Event()
         self._install_cancel = Event()
+        self._repo_cancel = Event()
         self._entries = {}
+        self._character_entries = {}
         self._preview_requests = set()
         self.recommendedCatalog = []
+        self.recommendedCharacters = []
         self.recommendedCategories = []
+        self.recommendedCollections = []
         self.recommendedPreviews = {}
         self.recommendedLoading = False
         self.recommendedError = ''
         self.recommendedInstallingId = ''
+        self.recommendedInstallingKind = ''
         self.recommendedImportId = ''
         self.recommendedStatus = ''
+        self._repo_busy = False
+        self._repo_error = ''
         self.catalogFinished.connect(self._catalog_finished)
         self.catalogUpdated.connect(self._catalog_updated)
+        self.repoOpFinished.connect(self._repo_op_finished)
         self.imported.connect(self.finish_import)
-        self.gitProgress.connect(self._git_progress)
+        self.changed.connect(self.skinCatalogChanged)
+        if hasattr(self.b, 'characterCatalogChanged'):
+            self.b.characterCatalogChanged.connect(self.skinCatalogChanged)
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
@@ -634,6 +647,7 @@ class DesktopPet(QObject):
         self.stop()
         self._refresh_cancel.set()
         self._install_cancel.set()
+        self._repo_cancel.set()
         self._catalog_worker.shutdown(wait=False, cancel_futures=True)
         if self.recommendedImportId:
             self._future.add_done_callback(lambda _: self.catalog.sweep())
@@ -986,6 +1000,9 @@ class DesktopPet(QObject):
         if method == 'interact':
             self.interact(args.get('kind', 'tap'))
             return self.status()
+        if method == 'openSkinCatalog':
+            self.openSkinCatalog(args.get('scope', 'pet'))
+            return self.status()
         if method == 'recommendedAppearances':
             identifier = args.get('previewId')
             if (identifier in self._entries and identifier not in self._preview_requests
@@ -994,41 +1011,16 @@ class DesktopPet(QObject):
                 self._catalog_worker.submit(self._load_preview, self._entries[identifier], self._refresh_cancel)
             return self.recommendations()
         if method == 'refreshRecommendedAppearances':
-            if not self.recommendedLoading and not self.closed and not self.recommendedInstallingId:
-                self._refresh_cancel.set()
-                self._refresh_cancel = Event()
-                self.recommendedLoading = True
-                self.recommendedStatus = ''
-                self.recommendedError = ''
-                self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel)
+            self.refreshSkinCatalog()
             return self.status()
         if method == 'cancelRecommendedInstall':
-            if self.recommendedInstallingId and not self._install_cancel.is_set():
-                self._install_cancel.set()
-                self._future.add_done_callback(self._cancel_done)
+            self.cancelSkinInstall()
             return self.status()
         if method == 'installRecommendedAppearance':
-            identifier = args['id']
-            if self.closed or self.importing or identifier not in self._entries:
-                raise ValueError('无法安装该形象')
-            target = self.pack_directory / identifier
-            if identifier in BUILTIN_APPEARANCES or identifier in self._packs or target.exists() or target.is_symlink():
-                raise ValueError('已安装')
-            self._install_cancel = Event()
-            self.recommendedInstallingId = identifier
-            self.recommendedImportId = uuid.uuid4().hex
-            self.recommendedStatus = '正在安装 ' + identifier + '…'
-            self.importing = True
-            self._future = self._executor.submit(self.catalog.install, self._entries[identifier], self._install_cancel)
-            self._future.add_done_callback(self._install_done)
-            self.changed.emit()
+            self.installSkin('pet', args['id'])
             return self.status()
         if method == 'importAppearance':
             return self.begin_import(args.get('path', ''))
-        if method == 'importAppearanceFromGit':
-            return self.begin_git_import(args.get('url', ''))
-        if method in ('cancelImport', 'cancelGitImport'):
-            return self.cancel_git_import(args.get('importId', ''))
         if method == 'selectAppearance':
             return self.configure({'appearance': args.get('id')})
         if method == 'removeAppearance':
@@ -1087,58 +1079,328 @@ class DesktopPet(QObject):
         self.b.toast.emit('伴侣制作 Skill 已导出')
         return {'ok': True, 'path': target}
 
-    def recommendations(self):
-        return dict(recommendedCategories=self.recommendedCategories, recommendedPreviews=self.recommendedPreviews,
-                    recommendedCatalog=self.recommendedCatalog, recommendedLoading=self.recommendedLoading,
-                    recommendedError=self.recommendedError, recommendedInstallingId=self.recommendedInstallingId,
-                    recommendedImportId=self.recommendedImportId, recommendedStatus=self.recommendedStatus)
-
-    def _refresh_catalog(self, cancel):
+    def _installed_character_ids(self):
+        packs_fn = getattr(self.b, '_characterPacks', None)
+        if not callable(packs_fn):
+            return set()
         try:
-            rows, categories, offline = self.catalog.refresh(cancel)
+            return {row['id'] for row in packs_fn(False) if isinstance(row, dict) and row.get('id')}
         except Exception:
-            rows, categories, offline = None, [], False
+            return set()
+
+    def _active_character_id(self):
+        data = getattr(getattr(self.b, 'store', None), 'data', None)
+        return data.get('character', 'yanami') if isinstance(data, dict) else 'yanami'
+
+    @Property('QVariantMap', notify=skinCatalogChanged)
+    def skinCatalogState(self):
+        active_repo = self.catalog.active_repository()
+        active_pet_id = self._config.get('appearance', 'yanami')
+        installed_chars = self._installed_character_ids()
+        active_char_id = self._active_character_id()
+        pets = [
+            {**row, 'installed': row['id'] in self._packs, 'active': row['id'] == active_pet_id}
+            for row in self.recommendedCatalog
+        ]
+        chars = [
+            {**row, 'installed': row['id'] in installed_chars, 'active': row['id'] == active_char_id}
+            for row in self.recommendedCharacters
+        ]
+        return {
+            'repositories': self.catalog.repositories(),
+            'activeRepoId': active_repo['id'],
+            'activeRepo': active_repo,
+            'loading': self.recommendedLoading,
+            'error': self.recommendedError,
+            'status': self.recommendedStatus,
+            'repoBusy': self._repo_busy,
+            'repoError': self._repo_error,
+            'categories': list(self.recommendedCategories),
+            'collections': list(self.recommendedCollections),
+            'pets': pets,
+            'mainCharacters': chars,
+            'previews': dict(self.recommendedPreviews),
+            'installingId': self.recommendedInstallingId,
+            'installingKind': self.recommendedInstallingKind,
+            'installingKey': f'{self.recommendedInstallingKind}:{self.recommendedInstallingId}' if self.recommendedInstallingId else '',
+            'importing': self.importing,
+        }
+
+    def recommendations(self):
+        active_repo = self.catalog.active_repository()
+        return dict(recommendedCategories=self.recommendedCategories,
+                    recommendedCollections=self.recommendedCollections,
+                    recommendedPreviews=self.recommendedPreviews,
+                    recommendedCatalog=self.recommendedCatalog,
+                    recommendedCharacters=self.recommendedCharacters,
+                    recommendedLoading=self.recommendedLoading,
+                    recommendedError=self.recommendedError,
+                    recommendedInstallingId=self.recommendedInstallingId,
+                    recommendedInstallingKind=self.recommendedInstallingKind,
+                    recommendedImportId=self.recommendedImportId,
+                    recommendedStatus=self.recommendedStatus,
+                    activeSkinRepository=active_repo,
+                    skinRepositories=self.catalog.repositories())
+
+    @Slot(str)
+    def openSkinCatalog(self, scope='pet'):
+        clean = 'character' if scope == 'character' else 'pet'
+        self.skinCatalogRequested.emit(clean)
+
+    @Slot()
+    def refreshSkinCatalog(self):
+        if self.recommendedLoading or self.closed or self.recommendedInstallingId:
+            return
+        self._refresh_cancel.set()
+        self._refresh_cancel = Event()
+        self.recommendedLoading = True
+        self.recommendedStatus = ''
+        self.recommendedError = ''
+        self.skinCatalogChanged.emit()
+        repo = self.catalog.active_repository()
+        self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel, repo['id'])
+
+    @Slot(str, str)
+    def installSkin(self, kind, identifier):
+        kind = 'character' if kind == 'character' else 'pet'
+        if self.closed or self.importing:
+            raise ValueError('无法安装该形象')
+        if kind == 'pet':
+            if identifier not in self._entries:
+                raise ValueError('无法安装该形象')
+            target = self.pack_directory / identifier
+            if identifier in BUILTIN_APPEARANCES or identifier in self._packs or target.exists() or target.is_symlink():
+                raise ValueError('已安装')
+            row = self._entries[identifier]
+            repo_id = self.catalog.active_repository()['id']
+            self._install_cancel = Event()
+            self.recommendedInstallingId = identifier
+            self.recommendedInstallingKind = 'pet'
+            self.recommendedImportId = uuid.uuid4().hex
+            self.recommendedStatus = '正在安装 ' + row.get('name', identifier) + '…'
+            self.importing = True
+            self._future = self._executor.submit(self.catalog.install, row, self._install_cancel, repo_id)
+            self._future.add_done_callback(self._install_done)
+            self.changed.emit()
+            return
+        if identifier not in self._character_entries:
+            raise ValueError('无法安装该形象')
+        installed = self._installed_character_ids()
+        characters_dir = self.b.store.directory / 'characters'
+        target = characters_dir / identifier
+        if identifier in BUILTIN_CHARACTERS or identifier in installed or target.exists() or target.is_symlink():
+            raise ValueError('已安装')
+        row = self._character_entries[identifier]
+        repo_id = self.catalog.active_repository()['id']
+        self._install_cancel = Event()
+        self.recommendedInstallingId = identifier
+        self.recommendedInstallingKind = 'character'
+        self.recommendedImportId = uuid.uuid4().hex
+        self.recommendedStatus = '正在安装 ' + row.get('name', identifier) + '…'
+        self.importing = True
+        self._future = self._executor.submit(
+            self.catalog.stage_character, row, self._install_cancel, characters_dir, repo_id
+        )
+        self._future.add_done_callback(self._install_done)
+        self.changed.emit()
+
+    @Slot()
+    def cancelSkinInstall(self):
+        if self.recommendedInstallingId and not self._install_cancel.is_set():
+            self._install_cancel.set()
+            self._future.add_done_callback(self._cancel_done)
+
+    @Slot(str, str, result=bool)
+    def activateSkin(self, kind, identifier):
+        if kind == 'character':
+            select_fn = getattr(self.b, 'selectCharacter', None)
+            ok = bool(select_fn(identifier)) if callable(select_fn) else False
+            if ok:
+                self.skinCatalogChanged.emit()
+            return ok
+        if identifier not in self._packs:
+            return False
+        self.configure({'appearance': identifier})
+        self.skinCatalogChanged.emit()
+        return True
+
+    @Slot(str)
+    def selectSkinRepository(self, repo_id):
+        if self.closed or self.recommendedInstallingId or self._repo_busy:
+            return
+        try:
+            self.catalog.select_repository(repo_id)
+        except ValueError as exc:
+            self._repo_error = str(exc)
+            self.skinCatalogChanged.emit()
+            return
+        self._repo_error = ''
+        self._refresh_cancel.set()
+        self._refresh_cancel = Event()
+        self.recommendedCatalog = []
+        self.recommendedCharacters = []
+        self.recommendedCategories = []
+        self.recommendedCollections = []
+        self.recommendedPreviews = {}
+        self._entries = {}
+        self._character_entries = {}
+        self.recommendedLoading = True
+        self.recommendedStatus = ''
+        self.recommendedError = ''
+        self.skinCatalogChanged.emit()
+        self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel, repo_id)
+
+    @Slot(str, str)
+    def addSkinRepository(self, name, url):
+        if self.closed or self._repo_busy or self.recommendedInstallingId:
+            return
+        self._repo_busy = True
+        self._repo_error = ''
+        self._repo_cancel.set()
+        self._repo_cancel = Event()
+        cancel = self._repo_cancel
+        self.skinCatalogChanged.emit()
+
+        def worker():
+            try:
+                spec, parsed = self.catalog.add_repository(url, name, cancel)
+                return ('add', cancel, spec, parsed, '')
+            except Exception as exc:
+                return ('add', cancel, None, None, str(exc) or '皮肤仓库校验失败')
+
+        future = self._catalog_worker.submit(worker)
+
+        def done(fut):
+            if self.closed or cancel.is_set():
+                return
+            try:
+                payload = fut.result()
+            except Exception as exc:
+                payload = ('add', cancel, None, None, str(exc) or '皮肤仓库校验失败')
+            with suppress(RuntimeError):
+                self.repoOpFinished.emit(payload)
+
+        future.add_done_callback(done)
+
+    @Slot(str)
+    def removeSkinRepository(self, repo_id):
+        if self.closed or self._repo_busy or self.recommendedInstallingId:
+            return
+        try:
+            active = self.catalog.remove_repository(repo_id)
+        except ValueError as exc:
+            self._repo_error = str(exc)
+            self.skinCatalogChanged.emit()
+            return
+        self._repo_error = ''
+        self.selectSkinRepository(active['id'])
+
+    @Slot()
+    def clearSkinRepoError(self):
+        if self._repo_error:
+            self._repo_error = ''
+            self.skinCatalogChanged.emit()
+
+    def _repo_op_finished(self, payload):
+        _, cancel, spec, parsed, err = payload
+        if self.closed or cancel.is_set():
+            return
+        self._repo_busy = False
+        if err or not spec or not parsed:
+            self._repo_error = err or '皮肤仓库校验失败'
+            self.skinCatalogChanged.emit()
+            return
+        self._repo_error = ''
+        self._refresh_cancel.set()
+        self._refresh_cancel = Event()
+        self._apply_catalog_payload(self._refresh_cancel, parsed, False, spec)
+
+    def _refresh_catalog(self, cancel, repo_id=None):
+        try:
+            if hasattr(self.catalog, 'refresh_unified'):
+                parsed, offline, repo = self.catalog.refresh_unified(cancel, repo_id)
+                payload = (cancel, parsed, offline, repo)
+            else:
+                rows, categories, offline = self.catalog.refresh(cancel)
+                payload = (cancel, {'pets': rows, 'mainCharacters': [], 'categories': categories, 'collections': []}, offline, None)
+        except Exception:
+            payload = (cancel, None, False, None)
         if self.closed or cancel.is_set():
             return
         try:
-            self.catalogUpdated.emit((cancel, rows, categories, offline))
+            self.catalogUpdated.emit(payload)
         except RuntimeError:
             pass
 
-    def _load_preview(self, row, cancel):
+    def _load_preview(self, row, cancel, repo_id=None):
         if self.closed or cancel.is_set():
             return
         try:
-            url = self.catalog.preview(row, cancel)
+            url = self.catalog.preview(row, cancel, repo_id) if repo_id else self.catalog.preview(row, cancel)
         except (ValueError, OSError, RuntimeError):
             return
         if self.closed or cancel.is_set():
             return
         try:
-            self.catalogUpdated.emit((cancel, row['id'], None, url))
+            key = f"{row.get('kind', 'pet')}:{row['id']}"
+            self.catalogUpdated.emit((cancel, key, row['id'], url))
         except RuntimeError:
             pass
 
-    def _catalog_updated(self, update):
-        cancel, rows, categories, info = update
+    def _load_previews_batch(self, rows, cancel, repo_id):
         if self.closed or cancel.is_set():
             return
-        if isinstance(rows, str):
-            self.recommendedPreviews[rows] = info
+        try:
+            urls = self.catalog.fetch_previews_batch(rows, cancel, repo_id)
+        except Exception:
             return
+        if self.closed or cancel.is_set():
+            return
+        for key, url in urls.items():
+            bare = key.split(':', 1)[1] if ':' in key else key
+            try:
+                self.catalogUpdated.emit((cancel, key, bare, url))
+            except RuntimeError:
+                break
+
+    def _apply_catalog_payload(self, cancel, parsed, offline, repo):
         self.recommendedLoading = False
-        if rows is None:
+        if parsed is None:
             self.recommendedError = '推荐目录加载失败'
+            self.skinCatalogChanged.emit()
             return
-        self.recommendedError = '无法更新，正在显示缓存目录' if info else ''
-        self.recommendedCategories = categories
+        self.recommendedError = '无法更新，正在显示缓存目录' if offline else ''
+        self.recommendedCategories = list(parsed.get('categories', []))
+        self.recommendedCollections = list(parsed.get('collections', []))
         self.recommendedPreviews = {}
-        self._entries = {r['id']: r for r in rows}
-        fields = ('id', 'name', 'category', 'description', 'version', 'bytes')
-        self.recommendedCatalog = [{k: r.get(k, '') for k in fields} for r in rows]
+        pet_rows = list(parsed.get('pets', []))
+        char_rows = list(parsed.get('mainCharacters', []))
+        self._entries = {r['id']: r for r in pet_rows}
+        self._character_entries = {r['id']: r for r in char_rows}
+        fields = ('id', 'kind', 'name', 'englishName', 'category', 'collection', 'skinFormat', 'format', 'tags', 'description', 'version', 'bytes')
+        self.recommendedCatalog = [{k: r.get(k, [] if k == 'tags' else '') for k in fields} for r in pet_rows]
+        self.recommendedCharacters = [{k: r.get(k, [] if k == 'tags' else '') for k in fields} for r in char_rows]
         self._preview_requests = set(self._entries)
-        for row in rows:
-            self._catalog_worker.submit(self._load_preview, row, cancel)
+        self.skinCatalogChanged.emit()
+        all_rows = [*pet_rows, *char_rows]
+        repo_id = repo['id'] if isinstance(repo, dict) else self.catalog.active_repository()['id']
+        if isinstance(repo, dict) and repo.get('transport') == 'git':
+            self._catalog_worker.submit(self._load_previews_batch, all_rows, cancel, repo_id)
+        else:
+            for row in all_rows:
+                self._catalog_worker.submit(self._load_preview, row, cancel, repo_id)
+
+    def _catalog_updated(self, update):
+        cancel, first, second, third = update
+        if self.closed or cancel.is_set():
+            return
+        if isinstance(first, str):
+            self.recommendedPreviews[first] = third
+            if first.startswith('pet:') and second:
+                self.recommendedPreviews[second] = third
+            self.skinCatalogChanged.emit()
+            return
+        self._apply_catalog_payload(cancel, first, second, third)
 
     def _install_done(self, future):
         if self.closed or self._install_cancel.is_set():
@@ -1162,14 +1424,32 @@ class DesktopPet(QObject):
             return
         exc = None if future.cancelled() else future.exception()
         success = not future.cancelled() and exc is None
+        kind = self.recommendedInstallingKind or 'pet'
+        if kind == 'character' and success:
+            staged_zip = None
+            try:
+                staged_zip = future.result()
+                install_fn = getattr(self.b, 'installVerifiedCharacter', None)
+                if callable(install_fn):
+                    success = bool(install_fn(str(staged_zip), select=False))
+                else:
+                    success = bool(self.b.importCharacter(str(staged_zip)))
+                if not success:
+                    exc = OSError('Commit failed')
+            except Exception as commit_exc:
+                success = False
+                exc = commit_exc
+            finally:
+                if staged_zip is not None:
+                    shutil.rmtree(Path(staged_zip).parent, ignore_errors=True)
         if not success and not self._install_cancel.is_set():
             failed_id = self.recommendedInstallingId
             if not re.fullmatch('[a-z][a-z0-9-]{0,47}', failed_id):
                 failed_id = 'unknown'
-            kind = type(exc).__name__ if exc is not None else 'CancelledError'
-            if not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,63}', kind):
-                kind = 'Exception'
-            reason = f'{kind}: {safe_reason(exc)}'[:200]
+            err_kind = type(exc).__name__ if exc is not None else 'CancelledError'
+            if not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,63}', err_kind):
+                err_kind = 'Exception'
+            reason = f'{err_kind}: {safe_reason(exc)}'[:200]
             logging.getLogger(__name__).warning('Recommended pet install failed (%s): %s', failed_id, reason)
             diagnostics = os.environ.get('UMEKO_DIAGNOSTICS')
             if diagnostics:
@@ -1177,13 +1457,14 @@ class DesktopPet(QObject):
                     with open(diagnostics, 'a', encoding='utf8') as stream:
                         stream.write(f'RECOMMENDED_PET_INSTALL_FAILED:{failed_id}:{reason}\n')
         self.importing = False
-        self.recommendedInstallingId = self.recommendedImportId = ''
+        self.recommendedInstallingId = self.recommendedInstallingKind = self.recommendedImportId = ''
         self.recommendedStatus = ('安装成功' if success else
                                   '已取消' if self._install_cancel.is_set() else '下载或校验失败')
         if not self.closed:
-            if success:
+            if success and kind == 'pet':
                 self.load_packs()
             self.changed.emit()
+            self.skinCatalogChanged.emit()
 
     def begin_import(self, source):
         if self._removing or self.importing or self.closed:
@@ -1230,49 +1511,6 @@ class DesktopPet(QObject):
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()
-
-    def _git_progress(self, token, stage):
-        if token == self.import_id and not self.closed:
-            self.import_progress = stage
-            self.changed.emit()
-
-    def begin_git_import(self, source):
-        if self.importing or self.closed:
-            raise ValueError('正在导入形象，请稍候')
-        parsed = parse_git_source(source)
-        if _is_link_or_junction(self._git_staging_parent):
-            raise ValueError('Git 临时目录位置无效')
-        cancel = threading.Event()
-        token = uuid.uuid4().hex
-
-        def worker():
-            def progress(stage):
-                if self.closed:
-                    return
-                try:
-                    self.gitProgress.emit(token, stage)
-                except RuntimeError:
-                    pass
-            staging, target, commit, display_url = clone_git_source(
-                parsed, cancel=cancel, progress=progress, parent=self._git_staging_parent)
-            try:
-                if cancel.is_set():
-                    raise ValueError('已取消 Git 导入')
-                progress('正在检查形象包…')
-                value = import_pack(target, self.pack_directory, overwrite=True)
-                return {'appearance': value, 'commit': commit, 'sourceUrl': display_url}
-            finally:
-                cleanup_git_staging(staging)
-
-        return self._submit_import(worker, cancel, token=token)
-
-    def cancel_git_import(self, token=''):
-        if self._git_cancel is None or (token and token != self.import_id):
-            return self.status()
-        self._git_cancel.set()
-        self.import_progress = '正在取消…'
-        self.changed.emit()
-        return {'status': 'cancelling', 'importId': self.import_id}
 
     @Slot(QWindow, QWindow)
     def prepareWindows(self, pet, composer):

@@ -1,4 +1,6 @@
-"""Exercise the real settings loader with an offline catalog and real ZIP import."""
+"""Exercise the unified SkinCatalogDialog & SkinRepoManagerDialog with offline v2 catalog & real ZIP import."""
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import sys
 import tempfile
 from threading import Event
 import shutil
+import zipfile
 from unittest.mock import patch
 
 import shiboken6
@@ -13,7 +16,7 @@ import shiboken6
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 temp = tempfile.TemporaryDirectory()
-folder = Path(temp.name)
+folder = Path(temp.name).resolve()
 os.environ.update(UMEKO_DATA_DIR=str(folder / 'profile'), PI_CODING_AGENT_DIR=str(folder / 'agent'),
                   UMEKO_LANGUAGE='zh', QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QObject
@@ -29,16 +32,51 @@ main = engine.rootObjects()[0]
 pet = backend.desktopPlugins.pet
 warnings = []
 engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+
 data, package = fixture(folder)
-data['pets'].append(dict(data['pets'][0], id='hero', category='characters', download='dist/hero.zip'))
-data['categories'] = [dict(id=k, name=n) for k,n in
-                      [('animals','动物'), ('characters','人物'), ('fantasy','Fantasy')]]
-data['pets'].extend(dict(data['pets'][0], id=f'dragon-{i}', category='fantasy') for i in range(10))
+# Upgrade test fixture to v2 unified schema with v1/v2 pets, fine-grained categories/collections & main character
+char_buf = io.BytesIO()
+with zipfile.ZipFile(char_buf, 'w') as zf:
+    zf.write(folder / 'idle.png', 'avatar.png')
+    zf.writestr('manifest.json', json.dumps({
+        'format': 'umeko-character', 'version': 1,
+        'id': 'star-assistant', 'name': '星导助手',
+        'assets': {'picker': 'avatar.png', 'avatarSmile': 'avatar.png'},
+    }))
+char_package = char_buf.getvalue()
+
+data['version'] = 2
+data['categories'] = [
+    {'id': 'memes', 'name': '网络热梗', 'englishName': 'Memes'},
+    {'id': 'animals', 'name': '萌宠动物', 'englishName': 'Animals'},
+    {'id': 'original', 'name': '原创形象', 'englishName': 'Original'},
+]
+data['collections'] = [
+    {'id': 'internet-memes', 'category': 'memes', 'name': '抽象热梗'},
+    {'id': 'dogs', 'category': 'animals', 'name': '狗狗'},
+]
+data['pets'] = [
+    {**data['pets'][0], 'id': 'pup', 'name': '拉布拉多', 'category': 'animals', 'collection': 'dogs',
+     'skinFormat': 'v1', 'tags': ['狗狗', '萌宠']},
+    {**data['pets'][0], 'id': 'hero', 'name': '圆头耄耋', 'category': 'memes', 'collection': 'internet-memes',
+     'skinFormat': 'v2', 'format': 'live2d', 'tags': ['耄耋', 'Live2D', '哈气'], 'download': 'dist/hero.zip'},
+]
+data['mainCharacters'] = [
+    {
+        'id': 'star-assistant', 'kind': 'character', 'name': '星导助手', 'englishName': 'Star Assistant',
+        'category': 'original', 'collection': '', 'tags': ['原创', '主角色'],
+        'version': '1.0.0', 'description': '测试社区主角色包',
+        'preview': 'preview/main-characters/star-assistant.png',
+        'download': 'dist/main-characters/star-assistant.zip',
+        'bytes': len(char_package), 'sha256': hashlib.sha256(char_package).hexdigest(),
+    }
+]
+
 release = Event()
 started = []
 
 
-def download(root, path, dest, limit, cancel, timeout=180):
+def download(root, path, dest, limit, cancel, timeout=180, **_kwargs):
     if path == 'catalog.json':
         dest.write_text(json.dumps(data), encoding='utf8')
     elif path.endswith('.png'):
@@ -50,6 +88,8 @@ def download(root, path, dest, limit, cancel, timeout=180):
             assert cancel.wait(20)
             raise InterruptedError()
         raise OSError()
+    elif path == 'dist/main-characters/star-assistant.zip':
+        dest.write_bytes(char_package)
     else:
         dest.write_bytes(package)
 
@@ -75,92 +115,93 @@ def wait(predicate, message):
 
 
 def click(name):
-    wait(lambda: find(name) and find(name).isEnabled(), name)
+    wait(lambda: find(name) and find(name).isVisible() and find(name).isEnabled(), name)
     find(name).clicked.emit()
-
-
-def shows(name, text):
-    wait(lambda: find(name) and text in find(name).property('text'), name + ' ' + text)
+    QTest.qWait(40)
 
 
 try:
+    main.resize(1280, 840)
+    main.show()
+    QTest.qWait(80)
     with patch('app.pet_catalog.fetch', download):
         main.setProperty('page', 'settings')
         wait(lambda: find('globalSettingsSearch'), 'search')
         search = find('globalSettingsSearch')
         search.forceActiveFocus()
-        for query in ('recommended pets', 'install pet', '推荐形象'):
+        for query in ('recommended pets', '皮肤商店', '皮肤仓库'):
             search.setProperty('text', query)
             QTest.qWait(150)
             wait(lambda: find('settingsSearchResult_pet-companion'), query)
         click('settingsSearchResult_pet-companion')
         wait(lambda: main.property('settingsTab') == 8 and find('petCompanionSettings'), 'tab 8')
-        assert not pet.recommendedCatalog
         backend.setTheme('white')
-        manager = backend.desktopPlugins
-        with patch.object(manager, 'call_for', wraps=manager.call_for) as rpc:
-            click('desktopPetRecommendedButton')
-            shows('petAction_pup', '安装')
-            assert 1 <= rpc.call_count <= 2, rpc.call_args_list
-        cards = find('petCards')
-        assert cards.property('count') == 12
-        cards.setProperty('contentY', 70)
-        QTest.qWait(50)
-        offset = cards.property('contentY')
-        image = find('petPreview_hero')
-        action = find('petAction_hero')
-        assert offset > 0 and image.property('source').isEmpty()
-        release.set()
-        wait(lambda: shiboken6.isValid(image) and image.property('source').isLocalFile(), 'preview')
-        assert find('petAction_hero') is action and cards.property('contentY') == offset
-        shows('petSize_hero', ' KB')
-        shows('petCategory_fantasy', 'Fantasy')
-        click('petCategory_fantasy')
-        assert cards.property('count') == 10 and find('petAction_dragon-0')
-        is_link = Path.is_symlink
-        blocked = pet.pack_directory / 'dragon-0'
-        with patch.object(Path, 'is_symlink', lambda path: path == blocked or is_link(path)):
-            click('petAction_dragon-0')
-            shows('petNotice', '已安装')
-            QTest.qWait(1100)
-            assert '已安装' in find('petNotice').property('text') and not pet.importing
-        click('petCategory_animals')
-        assert not find('petAction_hero')
-        original = shutil.rmtree
-        locked = []
 
-        def cleanup(path, *args, **kwargs):
-            if Path(path).parent == pet.catalog.staging and (pet.pack_directory / 'pup').exists() and not locked:
-                locked.append(path)
-                raise PermissionError()
-            return original(path, *args, **kwargs)
-
-        with patch('shutil.rmtree', cleanup), patch.object(pet, 'load_packs', wraps=pet.load_packs) as reload:
-            click('petAction_pup')
-            shows('petAction_pup', '已安装')
-            assert locked and reload.called
-        click('petCategory_characters')
-        click('petAction_hero')
-        wait(lambda: started and pet.recommendedImportId, 'download')
-        token = pet.recommendedImportId
-        main.setProperty('settingsTab', 0)
-        wait(lambda: not find('petCompanionSettings'), 'unload')
-        backend.setTheme('dark')
-        main.setProperty('settingsTab', 8)
+        # Open unified SkinCatalogDialog from Desktop Companion settings
         click('desktopPetRecommendedButton')
-        shows('petAction_hero', '取消')
-        assert pet.recommendedImportId == token
-        click('petAction_hero')
-        shows('petNotice', '已取消')
-        click('petAction_hero')
-        shows('petNotice', '下载或校验失败')
-        click('petRefresh')
-        wait(lambda: not pet.recommendedStatus and not pet.recommendedLoading, 'clear status')
-        assert not list(pet.catalog.staging.iterdir())
-        assert not [w for w in warnings if 'desktop-pet' in w], warnings
-        print('Pet catalog UI passed')
+        wait(lambda: find('skinCatalogDialog') and find('skinCatalogDialog').property('visible'), 'skin catalog open')
+        wait(lambda: find('skinAction_pup') and find('skinAction_hero'), 'cards rendered')
+        assert find('skinCatalogGrid').property('count') == 2
+
+        # Verify async preview image loads cleanly
+        release.set()
+        wait(lambda: find('skinPreview_hero') and find('skinPreview_hero').property('source').isLocalFile(), 'hero preview')
+        wait(lambda: find('skinPreview_pup') and find('skinPreview_pup').property('source').isLocalFile(), 'pup preview')
+
+        # Test v1 / v2 skin format filter
+        click('skinFormat_v2')
+        wait(lambda: find('skinCatalogGrid').property('count') == 1, 'v2 filter')
+        assert find('skinAction_hero') is not None
+        click('skinFormat_v1')
+        wait(lambda: find('skinCatalogGrid').property('count') == 1, 'v1 filter')
+        assert find('skinAction_pup') is not None
+        click('skinFormat_all')
+        wait(lambda: find('skinCatalogGrid').property('count') == 2, 'all formats')
+
+        # Test keyword search
+        field = find('skinSearchField')
+        field.setProperty('text', '哈气')
+        wait(lambda: find('skinCatalogGrid').property('count') == 1, 'keyword search')
+        click('skinSearchClear')
+        wait(lambda: find('skinCatalogGrid').property('count') == 2, 'clear search')
+
+        # Test Level-1 category & Level-2 collection filter
+        click('skinCategory_memes')
+        wait(lambda: find('skinCatalogGrid').property('count') == 1 and find('skinCollection_internet-memes'), 'memes category')
+        click('skinCategory_')
+        wait(lambda: find('skinCatalogGrid').property('count') == 2, 'all category')
+
+        # Install pet & verify activate button appears
+        click('skinAction_pup')
+        wait(lambda: find('skinActivate_pup') and find('skinActivate_pup').isVisible(), 'pup installed')
+        click('skinActivate_pup')
+        wait(lambda: pet.config['appearance'] == 'pup', 'pup activated')
+
+        # Switch to Main Character tab & install main character pack
+        click('skinScopeCharacter')
+        wait(lambda: find('skinAction_star-assistant'), 'main character card')
+        click('skinAction_star-assistant')
+        wait(lambda: find('skinActivate_star-assistant') and find('skinActivate_star-assistant').isVisible(), 'character installed')
+
+        # Switch back to Pet tab, test install cancel & dark theme
+        click('skinScopePet')
+        backend.setTheme('dark')
+        click('skinAction_hero')
+        wait(lambda: started and pet.recommendedImportId, 'download started')
+        click('skinAction_hero')  # Cancel
+        wait(lambda: '已取消' in (find('skinCatalogNotice').property('text') or ''), 'cancel notice')
+
+        # Open SkinRepoManagerDialog
+        click('manageSkinReposButton')
+        wait(lambda: find('skinRepoManagerDialog') and find('skinRepoManagerDialog').property('visible'), 'repo manager open')
+        assert find('skinRepoRow_official') is not None
+        click('closeSkinRepoManager')
+        click('skinCatalogRefresh')
+        wait(lambda: not pet.recommendedLoading and not pet.recommendedStatus, 'refresh clear')
+
+        assert not [w for w in warnings if any(k in w for k in ('SkinCatalog', 'SkinRepo', 'desktop-pet'))], warnings
+        print('Unified SkinCatalogDialog & SkinRepoManagerDialog smoke passed in light & dark themes')
 finally:
-    release.set()
     backend.close()
     shiboken6.delete(engine)
     app.processEvents()

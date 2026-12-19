@@ -1,4 +1,4 @@
-"""Exercise both Git dialogs in the real settings page without network access."""
+"""Exercise Desktop Plugin Git install dialog & Skin Repository manager in light/dark themes."""
 import json
 import os
 import shutil
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 work = tempfile.TemporaryDirectory(prefix='git-dialogs-')
-os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name)/'agent'),
+os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name) / 'agent'),
                   UMEKO_LANGUAGE='zh', QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 QSystemTrayIcon.show = lambda self: None
 from main import create_application
@@ -31,6 +31,8 @@ def find(name):
     stack = [window.contentItem()]
     while stack:
         item = stack.pop()
+        if not shiboken6.isValid(item):
+            continue
         if item.objectName() == name:
             return item
         stack.extend(item.childItems())
@@ -51,50 +53,29 @@ def activate(name):
     QTest.qWait(80)
 
 
-def fixture(source, *, parent=None, **kwargs):
+def plugin_fixture(source, *, parent=None, **kwargs):
     if parent:
         Path(parent).mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=parent))
     target = stage / 'demo'
-    if source.subdir == 'pet':
-        target.mkdir()
-        shutil.copyfile(ROOT / 'app/icons/yanami-installer.png', target / 'idle.png')
-        (target / 'pet.json').write_text(json.dumps({
-            'format': 'umeko-pet', 'version': 1, 'id': 'demo-cat',
-            'name': 'Demo Cat', 'states': {'idle': 'idle.png'}
-        }), encoding='utf-8')
-    else:
-        shutil.copytree(ROOT / 'plugin-runtime/examples/application-service', target)
+    shutil.copytree(ROOT / 'plugin-runtime/examples/application-service', target)
     return stage, target, 'a' * 40, 'https://example.org/demo.git'
 
 
 try:
     window.resize(1440, 940)
     window.setProperty('page', 'settings')
-    with patch('app.git_install.clone_git_source', fixture), patch('app.desktop_pet.clone_git_source', fixture, create=True):
+    with patch('app.git_install.clone_git_source', plugin_fixture):
         for theme in ('white', 'dark'):
             backend.setTheme(theme)
+            # Verify desktop pet settings exposes unified Skin Store (no single-pet Git install)
             window.setProperty('settingsTab', 8)
             wait(lambda: find('petTabSettingsLoader') and find('petTabSettingsLoader').isVisible(),
                  'Pet settings did not load')
-            activate('desktopPetImportGitButton')
-            assert find('desktopPetImportGitButton').property('text') == '从 Git 安装…'
-            assert find('desktopPetGitUrlField').isVisible()
-            if theme == 'white':
-                pet_url = find('desktopPetGitUrlField')
-                pet_url.setProperty('text', 'http://example.org/demo.git')
-                pet_url.accepted.emit()
-                QTest.qWait(200)
-                assert pet_url.property('text') == 'http://example.org/demo.git'
-                assert pet_url.isEnabled()
-                activate('desktopPetGitCancelButton')
-            else:
-                find('desktopPetGitUrlField').setProperty('text', 'https://example.org/demo.git#main:pet')
-                activate('desktopPetGitInstallButton')
-                wait(lambda: any(row['id'] == 'demo-cat' for row in manager.pet.appearances),
-                     'Pet appearance missing')
-                wait(lambda: not find('desktopPetGitInstallDialog').property('visible'),
-                     'Pet dialog stayed open after success')
+            assert find('desktopPetRecommendedButton').property('text') == '皮肤商店…'
+            assert find('desktopPetImportGitButton') is None
+
+            # Verify Desktop Plugin Git install two-step confirmation dialog
             window.setProperty('settingsTab', 7)
             wait(lambda: find('desktopPluginsPage') and find('desktopPluginsPage').isVisible(),
                  'Widgets settings did not load')

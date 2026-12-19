@@ -1,4 +1,4 @@
-"""Git dialog and localization contracts, paired with git_install_ui_smoke.py."""
+"""Git dialog, skin repository manager, and localization contracts."""
 import json
 import re
 import unittest
@@ -10,15 +10,24 @@ QML = ROOT / 'app/qml'
 
 
 class GitDialogTests(unittest.TestCase):
-    def test_pet_response_identity_and_cleanup(self):
+    def test_pet_settings_uses_skin_store_not_single_git_import(self):
         settings = (PET / 'qml/Settings.qml').read_text(encoding='utf8')
-        for part in ('id!==root.gitImportCallId', 'root.gitImportCallId!==id',
-                     'completed.importId!==root.gitImportToken', 'Component.onDestruction',
-                     'desktopPetGitCancelStatusButton', 'root.sdk.t(root.snapshot.state.importStatus)',
-                     'enabled:!root.gitImportToken', 'placeholderTextColor:root.sdk.colors.muted',
-                     'onAccepted:gitImportDialog.startImport()'):
+        self.assertIn('openSkinCatalog', settings)
+        self.assertIn('皮肤商店…', settings)
+        self.assertNotIn('desktopPetImportGitButton', settings)
+        self.assertNotIn('importAppearanceFromGit', settings)
+
+    def test_skin_catalog_and_repo_manager_contracts(self):
+        catalog_qml = (QML / 'SkinCatalogDialog.qml').read_text(encoding='utf8')
+        repo_qml = (QML / 'SkinRepoManagerDialog.qml').read_text(encoding='utf8')
+        for part in ('skinRepoSelector', 'manageSkinReposButton', 'skinScopePet',
+                     'skinScopeCharacter', 'skinSearchField', 'skinFormat_', 'skinCollection_'):
             with self.subTest(part=part):
-                self.assertIn(part, settings)
+                self.assertIn(part, catalog_qml)
+        for part in ('skinRepoNameInput', 'skinRepoUrlInput', 'skinRepoAddButton',
+                     'addSkinRepository', 'selectSkinRepository', 'removeSkinRepository'):
+            with self.subTest(part=part):
+                self.assertIn(part, repo_qml)
 
     def test_filename_error_prefixes(self):
         source = (QML / 'I18n.qml').read_text(encoding='utf8')
@@ -38,11 +47,11 @@ class GitDialogTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, dialog)
 
-    def test_manifest_describes_explicit_selection(self):
+    def test_manifest_exposes_skin_catalog(self):
         manifest = json.loads((PET / 'manifest.json').read_text(encoding='utf8'))
-        method = manifest['agent']['methods']['importAppearanceFromGit']
-        self.assertIn('selectAppearance', method['description'])
-        self.assertIn('不会自动切换', method['description'])
+        methods = manifest['agent']['methods']
+        self.assertIn('openSkinCatalog', methods)
+        self.assertNotIn('importAppearanceFromGit', methods)
 
     def test_disclaimer_and_already_installed_translation(self):
         disclaimer = '可信来源的 ZIP 或 Git 仓库'

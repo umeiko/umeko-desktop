@@ -657,8 +657,168 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
         raise
 
 
+_SKIN_PATH_RE = re.compile(
+    r"^(catalog\.json|preview/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.png|dist/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.zip)$",
+    re.ASCII,
+)
+
+
+def _validate_skin_repo_path(path: str) -> str:
+    if not isinstance(path, str) or not _SKIN_PATH_RE.fullmatch(path):
+        raise ValueError("Invalid catalog path")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") or part.endswith((" ", ".")) or part.casefold() == ".git" for part in parts):
+        raise ValueError("Invalid catalog path")
+    return path
+
+
+def _check_sparse_index(output: str, expected_limits: dict[str, int]) -> set[str]:
+    found: set[str] = set()
+    for record in output.split("\0"):
+        if not record:
+            continue
+        try:
+            header, path = record.split("\t", 1)
+            fields = header.split()
+            mode, object_type = fields[0], fields[1]
+            size = int(fields[3])
+        except (IndexError, ValueError):
+            raise GitInstallError("Git 仓库索引格式无效。")
+        if path not in expected_limits:
+            continue
+        if mode in {"120000", "160000"} or object_type != "blob" or mode not in {"100644", "100755"}:
+            raise GitInstallError("Git 仓库包含不允许的符号链接、子模块或特殊文件。")
+        if size < 0 or size > expected_limits[path]:
+            raise GitInstallError("Size limit exceeded")
+        found.add(path)
+    return found
+
+
+def fetch_skin_repo_files(
+    source: str | GitSource,
+    requests: dict[str, tuple[Path, int]],
+    *,
+    cancel=None,
+    progress: Optional[Callable[[str], None]] = None,
+    parent: str | os.PathLike | None = None,
+    timeout: float = 180,
+) -> tuple[str, set[str]]:
+    """Fetch specific skin-repo files via blobless sparse checkout (zero hooks, no full clone).
+
+    ``requests`` maps repository-relative POSIX paths (e.g. ``catalog.json``,
+    ``preview/foo.png``, ``dist/foo.zip``) to ``(destination_path, byte_limit)``.
+    Returns ``(resolved_commit, fetched_relative_paths)``.
+    """
+    if not requests:
+        raise ValueError("Invalid path")
+    parsed = parse_git_source(source)
+    validated: dict[str, tuple[Path, int]] = {}
+    repo_prefix = (parsed.subdir.strip("/") + "/") if parsed.subdir else ""
+    repo_to_rel: dict[str, str] = {}
+    expected_limits: dict[str, int] = {}
+    for rel_path, (dest, limit) in requests.items():
+        clean = _validate_skin_repo_path(rel_path)
+        if not isinstance(limit, int) or limit < 1 or limit > MAX_WORKTREE_BYTES:
+            raise ValueError("Invalid limit")
+        repo_path = repo_prefix + clean
+        validated[clean] = (Path(dest), limit)
+        repo_to_rel[repo_path] = clean
+        expected_limits[repo_path] = limit
+
+    git = find_git()
+    progress = progress or (lambda _stage: None)
+    if timeout <= 0:
+        raise ValueError("Git 超时时间必须大于零。")
+    base = Path(parent).resolve() if parent else None
+    if base:
+        base.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".umeko-git-", dir=str(base) if base else None))
+    repo = staging / "repo"
+    hooks = staging / ".hooks"
+    isolated_config = staging / "gitconfig"
+    deadline = time.monotonic() + timeout
+    try:
+        hooks.mkdir(mode=0o500)
+        hooks.chmod(0o500)
+        isolated_config.touch()
+        progress("准备 Git 环境")
+        env = _environment(parsed.url, isolated_config, hooks)
+        _run_git(git, hooks, ["init", "--quiet", "--", str(repo)], env, staging,
+                 cancel, deadline, progress)
+        progress("正在连接皮肤仓库")
+        wanted = parsed.ref or "HEAD"
+        # Prefer blobless partial clone so huge art/ directories are never downloaded.
+        try:
+            _run_git(
+                git, hooks,
+                ["fetch", "--depth", "1", "--filter=blob:none", "--no-tags", "--", parsed.url, wanted],
+                env, repo, cancel, deadline, progress,
+            )
+        except GitInstallError:
+            if _cancelled(cancel):
+                raise
+            # Fallback for older intranet Git servers that disable partial clone filters.
+            _run_git(
+                git, hooks,
+                ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
+                env, repo, cancel, deadline, progress,
+            )
+        resolved = _run_git(
+            git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            env, repo, cancel, deadline, progress,
+        ).strip().splitlines()[-1]
+        if not _HEX_RE.fullmatch(resolved):
+            raise GitInstallError("Git 未返回有效提交。")
+
+        repo_paths = sorted(expected_limits)
+        index = _run_git(
+            git, hooks, ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD", "--", *repo_paths],
+            env, repo, cancel, deadline, progress,
+        )
+        present_repo_paths = _check_sparse_index(index, expected_limits)
+        if not present_repo_paths:
+            raise FileNotFoundError("ENOENT")
+
+        progress("正在拉取皮肤文件")
+        _run_git(git, hooks, ["sparse-checkout", "init", "--no-cone"], env, repo, cancel, deadline, progress)
+        _run_git(
+            git, hooks,
+            ["sparse-checkout", "set", "--no-cone", "--", *[f"/{p}" for p in sorted(present_repo_paths)]],
+            env, repo, cancel, deadline, progress,
+        )
+        _run_git(
+            git, hooks, ["checkout", "--detach", "--force", "FETCH_HEAD"],
+            env, repo, cancel, deadline, progress,
+        )
+
+        fetched: set[str] = set()
+        for repo_path in sorted(present_repo_paths):
+            if _cancelled(cancel):
+                raise GitInstallCancelled("Git 安装已取消。")
+            rel_path = repo_to_rel[repo_path]
+            dest, limit = validated[rel_path]
+            checked_file = repo / Path(repo_path)
+            current = repo
+            for part in Path(repo_path).parts:
+                current = current / part
+                if _is_link_or_junction(current):
+                    raise GitInstallError("Git 仓库包含不允许的链接或目录联接。")
+            if not checked_file.is_file():
+                continue
+            info = checked_file.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise GitInstallError("Size limit exceeded")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checked_file, dest)
+            fetched.add(rel_path)
+        return resolved, fetched
+    finally:
+        cleanup(staging)
+
+
 __all__ = [
     "GitSource", "GitInstallError", "GitInstallCancelled", "GitInstallTimeout",
-    "parse_git_source", "sanitize_git_url", "find_git", "clone_git_source", "cleanup",
+    "parse_git_source", "sanitize_git_url", "find_git", "clone_git_source",
+    "fetch_skin_repo_files", "cleanup",
     "_is_link_or_junction",
 ]

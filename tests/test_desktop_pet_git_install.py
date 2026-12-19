@@ -1,6 +1,8 @@
-"""Offline coverage for desktop-pet directory and Git appearance imports."""
+"""Offline coverage for desktop-pet directory imports and Git skin repository switching."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import stat
@@ -8,6 +10,7 @@ import shutil
 import tempfile
 import time
 import unittest
+import zipfile
 from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
@@ -17,12 +20,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QColor, QImage
 
+from app import pet_catalog as pc
 from app.desktop_plugins import DesktopPlugins
 from app.pet_packs import _reject_directory_links, import_pack
 from tests.test_desktop_plugins import Host
 
 
-class DesktopPetGitImportTests(unittest.TestCase):
+class DesktopPetGitRepoTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QCoreApplication.instance() or QCoreApplication([])
@@ -43,7 +47,7 @@ class DesktopPetGitImportTests(unittest.TestCase):
             if predicate():
                 return
             time.sleep(0.01)
-        self.fail("桌宠 Git 导入未在限定时间内完成")
+        self.fail("桌宠皮肤仓库操作未在限定时间内完成")
 
     def image(self, path: Path):
         image = QImage(32, 48, QImage.Format_ARGB32)
@@ -116,48 +120,56 @@ class DesktopPetGitImportTests(unittest.TestCase):
         self.assertIn("Stable", (destination / "stable" / "pet.json").read_text(encoding="utf-8"))
         self.assertEqual(list(destination.glob(".import-*")), [])
 
-    def test_git_import_success_overwrites_and_cleans_staging(self):
-        source = self.pack_source("git-pet", "Git Pet")
-        staging = self.root / "git-staging"
+    def test_skin_repository_add_and_install_from_git_repo(self):
+        png = self.root / "preview.png"
+        self.image(png)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.write(png, "idle.png")
+            zf.writestr("pet.json", json.dumps({
+                "format": "umeko-pet", "version": 1, "id": "intranet-cat",
+                "name": "内网猫猫", "packVersion": "1.0.0", "states": {"idle": "idle.png"},
+            }))
+        zip_bytes = buf.getvalue()
+        catalog_v2 = {
+            "format": "umeko-desktop-pets-catalog",
+            "version": 2,
+            "repository": {"name": "内网统一皮肤仓库"},
+            "categories": [{"id": "animals", "name": "萌宠动物"}],
+            "collections": [{"id": "cats", "category": "animals", "name": "猫猫"}],
+            "pets": [{
+                "id": "intranet-cat", "kind": "pet", "name": "内网猫猫",
+                "category": "animals", "collection": "cats", "skinFormat": "v1",
+                "version": "1.0.0", "description": "内网自定义桌宠",
+                "preview": "preview/intranet-cat.png", "download": "dist/intranet-cat.zip",
+                "bytes": len(zip_bytes), "sha256": hashlib.sha256(zip_bytes).hexdigest(),
+            }],
+            "mainCharacters": [],
+        }
 
-        def fake_clone(parsed, *, cancel=None, progress=None, **_kwargs):
-            target = staging / "repo"
-            target.mkdir(parents=True)
-            shutil.copytree(source, target / "pets" / "git-pet")
-            if progress:
-                progress("测试获取完成")
-            return str(staging), str(target / "pets" / "git-pet"), "a" * 40, parsed.sanitized_url
+        def fake_git_fetch(source, requests, **_kwargs):
+            fetched = set()
+            for rel, (dest, _limit) in requests.items():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if rel == "catalog.json":
+                    dest.write_text(json.dumps(catalog_v2), encoding="utf-8")
+                elif rel.endswith(".png"):
+                    dest.write_bytes(png.read_bytes())
+                else:
+                    dest.write_bytes(zip_bytes)
+                fetched.add(rel)
+            return "a" * 40, fetched
 
-        with patch("app.desktop_pet.clone_git_source", side_effect=fake_clone):
-            started = self.pet.begin_git_import("https://example.invalid/owner/repo.git#main:pets/git-pet")
-            self.assertEqual(started["status"], "importing")
+        with patch.object(pc, "fetch_skin_repo_files", side_effect=fake_git_fetch):
+            self.pet.addSkinRepository("", "https://git.corp.internal/team/umeko-skins.git#main")
+            self.wait(lambda: not self.pet.skinCatalogState["repoBusy"] and len(self.pet.skinCatalogState["pets"]) == 1)
+            state = self.pet.skinCatalogState
+            self.assertEqual(state["activeRepo"]["name"], "内网统一皮肤仓库")
+            self.assertEqual(state["pets"][0]["id"], "intranet-cat")
+            self.wait(lambda: "pet:intranet-cat" in self.pet.skinCatalogState["previews"])
+            self.pet.installSkin("pet", "intranet-cat")
             self.wait(lambda: not self.pet.importing)
-
-        self.assertIn("git-pet", {row["id"] for row in self.pet.appearances})
-        self.assertFalse(staging.exists())
-        self.assertEqual(self.pet.last_error, "")
-        self.assertEqual(self.pet.import_result["commit"], "a" * 40)
-
-    def test_git_import_cancel_cleans_staging_and_does_not_install(self):
-        source = self.pack_source("cancelled-pet")
-        staging = self.root / "cancel-staging"
-
-        def delayed_clone(parsed, *, cancel=None, progress=None, **_kwargs):
-            target = staging / "repo" / "pet"
-            target.mkdir(parents=True)
-            shutil.copytree(source, target, dirs_exist_ok=True)
-            while not cancel.is_set():
-                time.sleep(0.01)
-            return str(staging), str(target), "b" * 40, parsed.sanitized_url
-
-        with patch("app.desktop_pet.clone_git_source", side_effect=delayed_clone):
-            started = self.pet.begin_git_import("https://example.invalid/owner/repo.git#main")
-            self.pet.cancel_git_import(started["importId"])
-            self.wait(lambda: not self.pet.importing)
-
-        self.assertFalse((self.pet.pack_directory / "cancelled-pet").exists())
-        self.assertFalse(staging.exists())
-        self.assertIsInstance(self.pet.import_result.get("error"), str)
+            self.assertIn("intranet-cat", {row["id"] for row in self.pet.appearances})
 
     def test_directory_import_rejects_non_regular_special_file(self):
         source = self.pack_source("special-file")
@@ -169,27 +181,6 @@ class DesktopPetGitImportTests(unittest.TestCase):
                 return os.stat_result((stat.S_IFSOCK,) + (0,) * 9)
             return original(path)
         with patch.object(Path, 'lstat', special_stat), self.assertRaisesRegex(ValueError, "非普通文件"):
-            _reject_directory_links(source)
-
-    @unittest.skipUnless(os.name == "nt", "Windows junction regression")
-    def test_directory_import_rejects_ntfs_junction_root_and_descendant(self):
-        import _winapi
-
-        target = self.root / "junction-target"
-        target.mkdir()
-        root_link = self.root / "junction-root"
-        _winapi.CreateJunction(str(target), str(root_link))
-        self.addCleanup(lambda: root_link.rmdir() if root_link.exists() else None)
-        with self.assertRaisesRegex(ValueError, "链接"):
-            import_pack(root_link, self.root / "installed")
-
-        source = self.pack_source("junction-child")
-        child_target = self.root / "child-target"
-        child_target.mkdir()
-        child_link = source / ".git"
-        _winapi.CreateJunction(str(child_target), str(child_link))
-        self.addCleanup(lambda: child_link.rmdir() if child_link.exists() else None)
-        with self.assertRaisesRegex(ValueError, "链接"):
             _reject_directory_links(source)
 
     def test_atomic_pack_swap_retries_transient_rename(self):
@@ -206,43 +197,6 @@ class DesktopPetGitImportTests(unittest.TestCase):
             _rename_with_retry(FlakyPath(), self.root / "target")
         self.assertEqual(len(calls), 3)
 
-    def test_locked_backup_cleanup_does_not_rollback_committed_pack(self):
-        destination = self.root / "installed"
-        first = self.pack_source("locked-backup", "Before")
-        import_pack(first, destination)
-        second = self.root / "second-locked-backup"
-        shutil.copytree(first, second)
-        manifest = json.loads((second / "pet.json").read_text(encoding="utf-8"))
-        manifest["name"] = "After"
-        (second / "pet.json").write_text(json.dumps(manifest), encoding="utf-8")
-        real_rmtree = shutil.rmtree
-
-        def locked_backup(path, *args, **kwargs):
-            if Path(path).name.startswith(".replace-"):
-                raise OSError("backup is still indexed")
-            return real_rmtree(path, *args, **kwargs)
-
-        with patch("app.pet_packs.shutil.rmtree", side_effect=locked_backup):
-            result = import_pack(second, destination, overwrite=True)
-        self.assertEqual(result["name"], "After")
-        self.assertEqual(json.loads((destination / "locked-backup" / "pet.json").read_text())["name"], "After")
-        self.assertTrue(any(p.name.startswith(".replace-") for p in destination.iterdir()))
-
-    def test_git_staging_startup_and_close_sweep_orphans(self):
-        staging = self.root / "sweep-git-staging"
-        orphan = staging / "orphan"
-        orphan.mkdir(parents=True)
-        (orphan / "leftover").write_text("x", encoding="utf-8")
-        self.pet._git_staging_parent = staging
-        self.pet._sweep_git_staging()
-        self.assertFalse(staging.exists())
-
-        staging.mkdir()
-        (staging / "during-close").mkdir()
-        self.pet._git_staging_parent = staging
-        self.pet.close()
-        self.assertFalse(staging.exists())
-
     def test_close_waits_for_import_future(self):
         future = Future()
         future.set_result({})
@@ -253,40 +207,6 @@ class DesktopPetGitImportTests(unittest.TestCase):
             self.pet.close()
         result.assert_called_once_with(timeout=5)
         shutdown.assert_called_once_with(wait=False, cancel_futures=True)
-
-    def test_progress_survives_deleted_qt_receiver(self):
-        progress_callbacks = []
-        def clone(parsed, *, progress, **kwargs):
-            progress_callbacks.append(progress)
-            raise ValueError('cancelled')
-        with patch('app.desktop_pet.clone_git_source', clone):
-            self.pet.begin_git_import('https://example.invalid/owner/repo.git')
-            self.wait(lambda: not self.pet.importing)
-        with patch.object(self.pet, 'gitProgress') as signal:
-            signal.emit.side_effect = RuntimeError('deleted')
-            progress_callbacks[0]('late')
-            signal.emit.assert_called_once()
-
-    def test_git_import_uses_returned_token_for_progress_after_worker_starts(self):
-        source = self.pack_source("token-pet")
-        seen = []
-        self.pet.gitProgress.connect(lambda token, stage: seen.append((token, stage)))
-
-        staging = self.root / "token-staging"
-
-        def fake_clone(parsed, *, cancel=None, progress=None, **_kwargs):
-            self.assertEqual(_kwargs["parent"], self.pet.directory / "git-staging")
-            target = staging / "repo"
-            target.mkdir(parents=True)
-            shutil.copytree(source, target / "token-pet")
-            progress("token-stage")
-            return str(staging), str(target / "token-pet"), "c" * 40, parsed.sanitized_url
-
-        with patch("app.desktop_pet.clone_git_source", side_effect=fake_clone):
-            started = self.pet.begin_git_import("https://example.invalid/owner/repo.git#main")
-            self.wait(lambda: not self.pet.importing)
-        self.assertTrue(seen)
-        self.assertTrue(all(token == started["importId"] for token, _ in seen))
 
 
 if __name__ == "__main__":

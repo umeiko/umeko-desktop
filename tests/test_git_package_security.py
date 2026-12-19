@@ -15,7 +15,7 @@ from umeko_plugin_sdk import packages
 class GitPackageSecurityTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='umeko-package-security-')
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.source = self.base / 'source'
         shutil.copytree(ROOT / 'umeko-plugins' / 'file-tree', self.source)
 

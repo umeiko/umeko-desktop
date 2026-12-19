@@ -27,7 +27,7 @@ class GitGuardTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".umeko-git-")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
 
     def test_transport_policy(self):
         args = git_install._command("git", self.root, ["fetch"])

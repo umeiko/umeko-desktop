@@ -125,8 +125,12 @@ ApplicationWindow {
         active:false
         sourceComponent:Component { DesktopPetSoulWindow { pet:backend.desktopPlugins.pet } }
     }
+    SkinCatalogDialog { id: skinCatalogDialog }
     Connections {
         target:backend.desktopPlugins.pet
+        function onSkinCatalogRequested(scope) {
+            skinCatalogDialog.openScope(scope)
+        }
         function onRemindersRequested() {
             if(petReminderWindowLoader.item)petReminderWindowLoader.item.present()
             else petReminderWindowLoader.active=true

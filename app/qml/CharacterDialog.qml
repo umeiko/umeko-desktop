@@ -153,6 +153,7 @@ PidPopup {
             ActionButton { objectName: "resetSubagentCharacter"; visible: root.roleMode; text: I18n.t("恢复此槽位默认形象"); quiet: true; onClicked: backend.selectSubagentCharacter(roleSlot.currentIndex, "") }
             ActionButton { objectName: "exportCharacterSkill"; visible: !root.roleMode; text: I18n.t("制作角色 Skill"); glyph: "download"; quiet: true; onClicked: { skillPicker.selectedFile = String(skillPicker.currentFolder) + "/create-umeko-character.zip"; skillPicker.open() } }
             Item { Layout.fillWidth: true }
+            ActionButton { objectName: "openCharacterSkinCatalogButton"; visible: !root.roleMode; text: I18n.t("皮肤商店…"); glyph: "widget-market"; onClicked: backend.desktopPlugins.pet.openSkinCatalog("character") }
             ActionButton { objectName: "importCharacterButton"; visible: !root.roleMode; text: I18n.t("导入人设包"); glyph: "plus"; onClicked: importPicker.open() }
         }
     }

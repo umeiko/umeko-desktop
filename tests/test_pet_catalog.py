@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -329,3 +330,128 @@ await import('./runtime/pet-catalog.mjs');
         self.assertIn('runtime/pet-catalog.mjs:runtime', (ROOT / 'build.sh').read_text(encoding='utf8'))
         self.assertIn('resources / "runtime/pet-catalog.mjs"', (ROOT / 'scripts/ci-smoke.py').read_text(encoding='utf8'))
         self.assertIn("'pet-catalog.mjs'", (ROOT / 'scripts/umeko-windows.spec').read_text(encoding='utf8'))
+
+    def test_v2_schema_and_main_characters(self):
+        char_zip = io.BytesIO()
+        png = self.folder / 'idle.png'
+        with zipfile.ZipFile(char_zip, 'w') as archive:
+            archive.write(png, 'avatar.png')
+            archive.writestr('manifest.json', json.dumps({
+                'format': 'umeko-character', 'version': 1,
+                'id': 'community-hero', 'name': '社区主角',
+                'assets': {'picker': 'avatar.png', 'avatarSmile': 'avatar.png'},
+                'lines': {'greeting': '你好！'},
+            }))
+        char_bytes = char_zip.getvalue()
+        v2 = {
+            'format': 'umeko-desktop-pets-catalog',
+            'version': 2,
+            'repository': {'id': 'intranet', 'name': '内网皮肤仓库'},
+            'categories': [{'id': 'memes', 'name': '网络热梗', 'englishName': 'Memes'}],
+            'collections': [{'id': 'internet-memes', 'category': 'memes', 'name': '抽象热梗'}],
+            'pets': [{
+                **self.row,
+                'category': 'memes',
+                'collection': 'internet-memes',
+                'skinFormat': 'v2',
+                'format': 'live2d',
+                'tags': ['Live2D', '热梗'],
+            }],
+            'mainCharacters': [{
+                'id': 'community-hero',
+                'kind': 'character',
+                'name': '社区主角',
+                'englishName': 'Community Hero',
+                'category': 'memes',
+                'collection': 'internet-memes',
+                'tags': ['原创'],
+                'version': '1.0.0',
+                'description': '社区贡献的主角色',
+                'preview': 'preview/main-characters/community-hero.png',
+                'download': 'dist/main-characters/community-hero.zip',
+                'bytes': len(char_bytes),
+                'sha256': hashlib.sha256(char_bytes).hexdigest(),
+            }],
+        }
+        parsed = pc.validate_v2(v2)
+        self.assertEqual(parsed['pets'][0]['skinFormat'], 'v2')
+        self.assertEqual(parsed['pets'][0]['collection'], 'internet-memes')
+        self.assertEqual(parsed['mainCharacters'][0]['id'], 'community-hero')
+        self.assertEqual(parsed['repository']['name'], '内网皮肤仓库')
+        # Built-in main character ID must be rejected
+        bad_char = dict(v2['mainCharacters'][0], id='yanami')
+        with self.assertRaises(ValueError):
+            pc.validate_v2({**v2, 'mainCharacters': [bad_char]})
+
+    def test_custom_git_skin_repository_switch_and_persist(self):
+        v2 = {
+            'format': 'umeko-desktop-pets-catalog',
+            'version': 2,
+            'repository': {'name': '研发内网皮肤源'},
+            'categories': [{'id': 'memes', 'name': '网络热梗'}],
+            'collections': [{'id': 'internet-memes', 'category': 'memes', 'name': '抽象热梗'}],
+            'pets': [{**self.row, 'category': 'memes', 'collection': 'internet-memes', 'skinFormat': 'v2'}],
+            'mainCharacters': [],
+        }
+
+        def fake_git_fetch(source, requests, **_kwargs):
+            fetched = set()
+            for rel, (dest, _limit) in requests.items():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if rel == 'catalog.json':
+                    dest.write_text(json.dumps(v2), encoding='utf-8')
+                elif rel.endswith('.png'):
+                    dest.write_bytes((self.folder / 'idle.png').read_bytes())
+                else:
+                    dest.write_bytes(self.package)
+                fetched.add(rel)
+            return 'a' * 40, fetched
+
+        with patch.object(pc, 'fetch_skin_repo_files', side_effect=fake_git_fetch):
+            spec, parsed = self.catalog.add_repository('https://git.corp.internal/team/umeko-skins.git#main', '', self.cancel)
+            self.assertEqual(spec['transport'], 'git')
+            self.assertEqual(spec['name'], '研发内网皮肤源')
+            self.assertEqual(self.catalog.active_repository()['id'], spec['id'])
+            # Batch preview fetch works in one sparse-checkout call
+            previews = self.catalog.fetch_previews_batch(parsed['pets'], self.cancel, spec['id'])
+            self.assertTrue(previews['pet:pup'].startswith('file:///'))
+            # Reloading Catalog preserves repositories and activeRepoId
+            reloaded = pc.Catalog(ROOT, self.folder, self.folder)
+            self.assertEqual(reloaded.active_repository()['id'], spec['id'])
+            self.assertEqual(len(reloaded.repositories()), 2)
+            # Removing official is blocked; removing custom switches back to official
+            with self.assertRaises(ValueError):
+                reloaded.remove_repository('official')
+            active = reloaded.remove_repository(spec['id'])
+            self.assertEqual(active['id'], 'official')
+
+    def test_stage_main_character_zip(self):
+        char_zip = io.BytesIO()
+        png = self.folder / 'idle.png'
+        with zipfile.ZipFile(char_zip, 'w') as archive:
+            archive.write(png, 'avatar.png')
+            archive.writestr('manifest.json', json.dumps({
+                'format': 'umeko-character', 'version': 1,
+                'id': 'star-guide', 'name': '星导',
+                'assets': {'picker': 'avatar.png', 'avatarSmile': 'avatar.png'},
+            }))
+        char_bytes = char_zip.getvalue()
+        row = {
+            'id': 'star-guide', 'kind': 'character', 'name': '星导', 'category': 'original',
+            'version': '1.0.0', 'description': '测试主角色',
+            'preview': 'preview/main-characters/star-guide.png',
+            'download': 'dist/main-characters/star-guide.zip',
+            'bytes': len(char_bytes), 'sha256': hashlib.sha256(char_bytes).hexdigest(),
+        }
+        chars_dir = self.folder / 'characters'
+        chars_dir.mkdir()
+
+        def download(root, path, dest, limit, cancel, timeout=180):
+            dest.write_bytes(char_bytes)
+
+        with patch.object(pc, 'fetch', download):
+            staged = self.catalog.stage_character(row, self.cancel, chars_dir)
+            self.assertTrue(staged.is_file())
+            shutil.rmtree(staged.parent, ignore_errors=True)
+            with self.assertRaises(ValueError):
+                self.catalog.stage_character({**row, 'sha256': '0' * 64}, self.cancel, chars_dir)
