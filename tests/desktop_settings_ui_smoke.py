@@ -90,19 +90,20 @@ try:
     assert find('desktopCoworkEnabled').property('checked')
     assert find('openCoworkButton').isVisible()
     assert find('teamCollaborationSettings') is None
-    assert not find('desktopRemoteWorkspaceEnabled').property('checked')
+    assert find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('teamRole_planningModelPicker') is None
-    assert find('remoteEnvironmentHostInput') is None
+    assert find('remoteEnvironmentHostInput').isVisible()
     click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
     assert Store(store.directory).data['desktop']['coworkEnabled'] is False
     click('desktopCoworkEnabled')
     assert find('coworkSidebarExperimentalBadge').isVisible()
     click('desktopRemoteWorkspaceEnabled')
-    assert find('remoteEnvironmentHostInput').isVisible()
-    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled']
-    click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
+    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled'] is False
+    click('desktopRemoteWorkspaceEnabled')
+    assert find('remoteEnvironmentHostInput').isVisible()
+    assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled'] is True
     window.setProperty('settingsTab',4);QTest.qWait(150)
     assert (find('desktopGitBashSettings') is not None) == (sys.platform == 'win32')
     if sys.platform == 'win32':

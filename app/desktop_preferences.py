@@ -13,7 +13,7 @@ COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 # What Enter does while a task runs: after the current tool round, now, or after the task.
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
-            'coworkEnabled': True, 'remoteWorkspaceEnabled': False,
+            'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
             'runningInputDelivery': 'afterTask',
@@ -46,7 +46,7 @@ def normalize(value):
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
             'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
             'coworkEnabled': value.get('coworkEnabled') is not False,
-            'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is True,
+            'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is not False,
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',

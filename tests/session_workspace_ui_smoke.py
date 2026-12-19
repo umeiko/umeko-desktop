@@ -69,8 +69,7 @@ def test():
             assert find('localPathInput').property('text') == str(second)
             assert find('localChooseButton').isEnabled()
             assert backend._view is existing_view
-            assert not find('workspaceTabRemote')
-            assert backend.saveDesktopSettings('{"remoteWorkspaceEnabled":true}')
+            assert find('workspaceTabRemote').isVisible()
             click('workspaceTabRemote')
             wait(lambda: find('remoteHostCombo'), 'remote host picker')
             assert backend.saveDesktopSettings('{"remoteWorkspaceEnabled":false}')

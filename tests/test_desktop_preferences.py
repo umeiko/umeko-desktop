@@ -84,6 +84,11 @@ class DesktopPreferencesTests(unittest.TestCase):
         self.assertTrue(normalize({'coworkEnabled': None})['coworkEnabled'])
         self.assertFalse(normalize(validate_patch({'coworkEnabled': False}))['coworkEnabled'])
 
+    def test_remote_workspace_defaults_on_and_preserves_explicit_off(self):
+        self.assertTrue(normalize(None)['remoteWorkspaceEnabled'])
+        self.assertTrue(normalize({'remoteWorkspaceEnabled': None})['remoteWorkspaceEnabled'])
+        self.assertFalse(normalize(validate_patch({'remoteWorkspaceEnabled': False}))['remoteWorkspaceEnabled'])
+
     def test_width_hint_change_notifies_chat_without_refreshing_all_settings_or_pi(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'UMEKO_DATA_DIR':temp}):
             controller = Controller(ROOT)
