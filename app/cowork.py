@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import uuid
+from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 
@@ -441,6 +442,11 @@ class Cowork(QObject):
         return self._instance_rows
 
     def _refresh_instances(self):
+        session_counts = {}
+        for session in self.b._sessions:
+            cid = session.get('cowork')
+            if cid:
+                session_counts[cid] = session_counts.get(cid, 0) + 1
         result = []
         for identifier, role in self.profiles.items():
             category = self.categories.get(role['typeId'], {})
@@ -457,6 +463,7 @@ class Cowork(QObject):
                 'tone': category.get('tone', 'blue'),
                 'workspace': path,
                 'folder': folder,
+                'sessionCount': session_counts.get(identifier, 0),
             })
         if result != self._instance_rows:
             self._instance_rows = result
@@ -870,7 +877,7 @@ class Cowork(QObject):
                 del self.profiles[identifier]
             return str(error)
         if not existing:
-            self.newTask(identifier, '')
+            self._create_initial_session(identifier, workspace, name)
         elif workspace != existing['workspace'] and self.activeRole == identifier and not self.b._view.id and not self.b._view.busy:
             previous = self.b._view
             self._drafts.pop((identifier, previous.workspace), None)
@@ -881,6 +888,49 @@ class Cowork(QObject):
         self.changed.emit()
         self.refresh_rows()
         return ''
+
+    def _create_initial_session(self, identifier, workspace, title):
+        """Materialize a valid Pi v3 session file so a new Coworker instance
+        immediately exists as a real, persistent conversation in the sidebar."""
+        role = self.profiles.get(identifier)
+        if not role:
+            return
+        try:
+            if workspace:
+                resolved = self.folderPath(workspace) or workspace
+            else:
+                default_dir = self.default_workspace(identifier)
+                default_dir.mkdir(parents=True, exist_ok=True)
+                resolved = str(default_dir.resolve())
+            session_dir = self.session_directory(identifier)
+            session_dir.mkdir(parents=True, exist_ok=True)
+            session_id = str(uuid.uuid4())
+            now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+            stamp = now.replace(':', '-').replace('.', '-')
+            path = session_dir / f'{stamp}_{session_id}.jsonl'
+            header = {'type': 'session', 'version': 3, 'id': session_id, 'timestamp': now, 'cwd': resolved}
+            info = {'type': 'session_info', 'id': uuid.uuid4().hex[:8], 'parentId': None, 'timestamp': now, 'name': title}
+            path.write_text(
+                json.dumps(header, ensure_ascii=False) + '\n' + json.dumps(info, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+            entry = {
+                'id': session_id,
+                'file': str(path),
+                'cowork': identifier,
+                'workspace': resolved,
+                'title': title,
+            }
+            self.b._sessions.insert(0, entry)
+            self.b.store.save_sessions(self.b._sessions)
+            record = self.b._saved_pi_record(entry, read_transcript=False)
+            record.loaded = True
+            record.messages = []
+            record.tree = []
+            self._set_collapsed(role['typeId'], False)
+            self.b._activate(record)
+        except OSError:
+            self.newTask(identifier, '')
 
     @Slot(str, str, result=str)
     def renameInstance(self, identifier, name):
@@ -897,6 +947,8 @@ class Cowork(QObject):
         except OSError:
             self.profiles[identifier] = previous
             raise
+        if getattr(self, '_study', None):
+            self._study.cleanup_briefing_schedule(previous)
         self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
         if self.activeRole == identifier:
             self.showOverview()
@@ -904,6 +956,57 @@ class Cowork(QObject):
             if target:
                 self.openRole(target)
         self.refresh_rows()
+
+    @Slot(str)
+    def discardDraft(self, identifier):
+        if not identifier:
+            return
+        self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
+        active = self.b._view
+        if active.cowork == identifier and not active.file and not active.busy:
+            self.showOverview()
+        self.refresh_rows()
+
+    @Slot(result=int)
+    def pruneEmptyInstances(self):
+        if not self.b.desktopSettings['coworkEnabled'] or self.b.sessionFiles.busy:
+            return 0
+        used_ids = {session.get('cowork') for session in self.b._sessions if session.get('cowork')}
+        busy_ids = {
+            record.cowork for record in self.b._pool.records.values()
+            if record.cowork and self.b._pool.protected(record, side=False)
+        }
+        removable = []
+        for identifier in list(self.profiles):
+            if identifier in used_ids or identifier in busy_ids:
+                continue
+            session_dir = self.session_directory(identifier)
+            try:
+                if session_dir.is_dir() and any(session_dir.glob('*.jsonl')):
+                    continue
+            except OSError:
+                continue
+            removable.append(identifier)
+        if not removable:
+            return 0
+        removed = {identifier: self.profiles.pop(identifier) for identifier in removable}
+        try:
+            self._save()
+        except OSError:
+            self.profiles.update(removed)
+            return 0
+        study = getattr(self, '_study', None)
+        for identifier, role in removed.items():
+            if study:
+                study.cleanup_briefing_schedule(role)
+            self._drafts = {key: record for key, record in self._drafts.items() if key[0] != identifier}
+        if self.activeRole in removed:
+            self.showOverview()
+        self.changed.emit()
+        self.refresh_rows()
+        count = len(removed)
+        self.b.toast.emit(self._local((f'已清理 {count} 个空实例', f'Removed {count} empty instances')))
+        return count
 
     @Slot(str)
     def requestTask(self, identifier):

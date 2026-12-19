@@ -37,7 +37,7 @@ PLUGIN_ICONS = [
         "background-jobs", "chatbox", "codemode", "mcp", "package", "subagents", "tool-search", "umeko-control")),
 ]
 # Cowork, Study Buddy, provider and brand artwork keeps its own colours.
-KEPT = ["cowork-data", "cowork-knowledge", "cowork-media", "cowork-mode", "cowork-ocr", "cowork-office",
+KEPT = ["cowork-briefing", "cowork-data", "cowork-knowledge", "cowork-media", "cowork-mode", "cowork-ocr", "cowork-office",
         "cowork-papers", "cowork-study", "cowork-workspace", "umeko-mode", "study-excel", "study-html", "study-map",
         "study-powerpoint", "study-quiz", "study-report", "study-research", "study-slides", "study-translate",
         "study-video", "study-word", "pi", "alert-triangle"]

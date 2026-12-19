@@ -1411,8 +1411,8 @@ ApplicationWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        // Drafts and the view-all row have no actions of their own.
-                        acceptedButtons: sidebarItem.coworkDraft || sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
+                        // View-all rows have no context actions of their own.
+                        acceptedButtons: sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
                         Connections {
                             target: window
@@ -1870,6 +1870,11 @@ ApplicationWindow {
                     backend.cowork.openRole(instanceId)
                     Qt.callLater(window.focusWorkArea)
                 }
+                onNewSessionRequested: instanceId => backend.cowork.requestTask(instanceId)
+                onCloneInstanceRequested: instanceId => window.manageCoworker(instanceId, "clone")
+                onDeleteInstanceRequested: (instanceId, name) => sidebarMenus.confirmDeleteInstance(instanceId, name)
+                onRenameInstanceRequested: (instanceId, name) => sidebarMenus.renameInstance(instanceId, name)
+                onChangeFolderRequested: instanceId => window.manageCoworker(instanceId, "folder")
             }
             onLoaded: if (showing) Qt.callLater(window.focusWorkArea)
         }

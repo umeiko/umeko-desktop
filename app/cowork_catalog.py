@@ -76,6 +76,7 @@ SKILL_LABELS = {
     'study-buddy-mindmap': ('学习助手思维导图', 'Study Buddy mind maps', 'Umeko Desktop'),
     'study-buddy-research': ('学习助手深度研究', 'Study Buddy deep research', 'Umeko Desktop'),
     'study-buddy-video': ('学习助手演示视频', 'Study Buddy presentation video', 'Umeko Desktop'),
+    'morning-briefing': ('每日早报', 'Morning briefing', 'Umeko Desktop'),
     'local-image-ocr': ('本地图像 OCR', 'Local image OCR', 'Umeko'),
     'complex-document-ocr': ('复杂文档 OCR', 'Complex document OCR', 'Umeko'),
     'evidence-citations': ('来源与引文', 'Grounded citations', 'Nous Research · grounded-citations'),
@@ -190,6 +191,21 @@ BUILTINS = [
            'Inspect the schema and summarize missing values, duplicates and units before computing. Use reproducible calculations and verify totals. Use the available file tools or Python standard library for CSV. For Excel, follow the bundled Office Skill’s format-specific preflight. Explain assumptions, include relevant charts or a workbook when requested, and deliver output files with submit_to_chatbox.',
            [('分析这份表格的趋势和异常', 'Find trends and outliers in this spreadsheet'), ('按类别汇总数据并画图', 'Summarize the data by category and make a chart')],
            ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
+    recipe('briefing', 'clock', 'amber', ('每日早报', 'Morning Briefing'),
+           ('聚合 AI 前沿、Umeko 更新与自定义信息源，生成单文件 HTML 早报。', 'Aggregate AI news, Umeko updates and custom sources into a single-file HTML briefing.'),
+           'Follow the morning-briefing Skill to manage user-selected sources (defaulting to one-sentence AI prompt sources, AI frontiers, and recent umeiko/umeko-desktop new features), support adding one-sentence natural-language sources as well as RSS, GitHub and web sources and TrendRadar-style keyword filters, and render an offline single-file illustrated "Umeko DAILY" HTML newspaper delivered via submit_to_chatbox. '
+           'For efficiency, orchestrate up to 2–3 parallel researcher subagents via subagent and get_subagent_result alongside fetch_briefing.py to search one-sentence prompt sources and deep-read top candidate articles concurrently. '
+           'Always author headlines, decks, full multi-paragraph in-page stories, key points, visual metrics/charts and Yanami-style editorial notes in the user’s language (passing matching --lang zh or en), run enrich-images so stories include real inline visuals where available, and ensure every story can be read completely inside the newspaper without forcing external link jumps; never dump raw untranslated feeds or long lists of historical releases, and bind every TL;DR item to a clickable story_id. '
+           'When the user specifies a deep-dive goal or research topic, combine with the study-buddy-research Skill and available research subagents (researcher), verify claims with evidence-citations, and include a cited deep-research section in the HTML briefing. '
+           'Never fabricate news items, release features or URLs. Report unavailable or timed-out sources honestly. '
+           'When the user asks to automate or schedule recurring briefings (e.g. daily at 08:00, weekdays, or weekly), use the registered scheduled_task tool directly with action="create" before confirming. Omit zone so the computer’s local time zone is used (e.g. daily 08:00 -> {frequency:"daily", local_time:"08:00"}; weekdays -> {frequency:"weekly", weekdays:["mon","tue","wed","thu","fri"], local_time:"08:00"}). Write a self-contained wake-up message telling your future self to read sources.json, run fetch_briefing.py + enrich-images + render_html.py, and deliver the fresh Umeko DAILY HTML via submit_to_chatbox. Confirm the scheduled time from next_label, and support listing/pausing/deleting schedules via scheduled_task. '
+           'On a network failure, use web_tools_config with testUrl to diagnose the same address. If a trusted proxy is configured and DNS fails, try proxyDns=proxy and retry after the test succeeds. For HTTP 407, report the authentication scheme and direct the user to Cowork network settings to enter the credentials. Credentials belong in desktop settings. For TLS errors, identify whether the failure is at the HTTPS proxy or the target and point to the additional CA setting if trust is missing. For an access notice, explain the requested acknowledgement.',
+           [('生成今天的 AI 与 Umeko 更新早报', 'Generate today’s AI and Umeko updates briefing'),
+            ('查看并定制我关注的早报信息源', 'View and customize my briefing sources'),
+            ('设置每天早上 8 点自动生成综合晨报', 'Schedule a daily 8:00 AM morning briefing'),
+            ('围绕一个主题做一份深度研究早报', 'Create a deep-research briefing around a topic')],
+           ('read', 'write', 'edit', 'find', 'grep', 'ls', 'bash', 'powershell', 'web_search', 'web_fetch', 'web_tools_config', 'submit_to_chatbox', 'scheduled_task'),
+           ('morning-briefing', 'study-buddy-research', 'evidence-citations'), 'files'),
 ]
 
 # Every built-in role has an instance-local reference and output sidebar.
