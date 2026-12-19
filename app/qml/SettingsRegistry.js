@@ -168,12 +168,12 @@ var ITEMS = [
       tab: 7 },
 
     // --- 外观 (tab 5) ---
-    { id: "theme", title: "主题配色与导入主题", titleEn: "Theme & colors", category: "外观", categoryEn: "Appearance",
-      keywords: "深色 浅色 dark light 海盐蓝 柠檬黄 纯白 草绿 皮肤 主题",
-      tab: 5, target: "importThemeButton" },
-    { id: "character", title: "主角色设置", titleEn: "Main character", category: "外观", categoryEn: "Appearance",
-      keywords: "角色 头像 立绘 八奈见 character",
+    { id: "character", title: "形象与皮肤（主角色 / 桌面伴侣 / 皮肤商店）", titleEn: "Appearances & Skins (Characters / Companions / Store)", category: "外观", categoryEn: "Appearance",
+      keywords: "形象 皮肤 皮肤商店 皮肤仓库 角色 头像 立绘 桌面伴侣 桌宠 八奈见 character skin store pet",
       tab: 5, target: "chooseCharacterButton" },
+    { id: "theme", title: "主题配色与导入主题", titleEn: "Theme & colors", category: "外观", categoryEn: "Appearance",
+      keywords: "深色 浅色 dark light 海盐蓝 柠檬黄 纯白 草绿 主题 theme",
+      tab: 5, target: "importThemeButton" },
     { id: "icon-style", title: "图标风格 (彩色 / 单线)", titleEn: "Icon style", category: "外观", categoryEn: "Appearance",
       keywords: "图标 icon 彩色 单线",
       tab: 5, target: "iconStyle_color" },
