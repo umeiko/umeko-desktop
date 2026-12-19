@@ -87,7 +87,7 @@ class RuntimePathTests(unittest.TestCase):
         retry.write_text("const errorMessage = message.errorMessage;")
         (release_io / "manifest.json").write_text(json.dumps({"package":PACKAGE, "projection":2}))
         source_io.mkdir(parents=True)
-        for name in ("compaction-policy.mjs", "async-compaction.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+        for name in ("compaction-policy.mjs", "async-compaction.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
         (source_io / "session-capabilities.mjs").write_text("fixture")
         (source_io / "desktop-output.mjs").write_text("spool helper")

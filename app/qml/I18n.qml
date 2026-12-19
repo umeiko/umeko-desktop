@@ -41,6 +41,8 @@ QtObject {
         if (groupFailed) return "All available models in the model group failed (last error: " + t(groupFailed[1]) + ")"
         const connectFailed = text.match(/^无法连接供应商：([\s\S]*)$/)
         if (connectFailed) return "Could not connect to provider: " + connectFailed[1]
+        const petInstall = text.match(/^正在安装 ([a-z][a-z0-9-]{0,47})…$/)
+        if (petInstall) return English.strings["正在安装 %1…"].arg(petInstall[1])
         if (Object.prototype.hasOwnProperty.call(English.strings, text)) return English.strings[text]
         const patterns = [
             [/^已压缩：(\d+) → (\d+) tokens$/, English.strings["已压缩：{before} → {after} tokens"].replace("{before}", "$1").replace("{after}", "$2")],

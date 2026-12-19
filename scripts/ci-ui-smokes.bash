@@ -133,6 +133,7 @@ smokes=(
   tests/desktop_plugins_ui_smoke.py
   tests/git_install_ui_smoke.py
   tests/im_bot_ui_smoke.py
+  tests/pet_catalog_ui_smoke.py
   tests/desktop_pet_ui_smoke.py
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
