@@ -9,12 +9,13 @@ import copy
 import json
 import random
 import re
+import threading
 import time
 import threading
 import tempfile
 import uuid
 import shutil
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
@@ -28,6 +29,8 @@ from .pet_voice import PetVoice
 from .pet_speech_plugins import SpeechPlugins, BUILTINS
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
+
+from .git_install import cleanup as cleanup_git_staging, clone_git_source, parse_git_source, _is_link_or_junction
 
 ID = 'desktop-pet'
 DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop': True,
@@ -84,6 +87,7 @@ class DesktopPet(QObject):
     imported = Signal(str, object)
     _speechDone = Signal(object, str, object, str)
     speechReady = Signal(int)
+    gitProgress = Signal(str, str)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
     taskAttachmentsChanged = Signal()
@@ -104,6 +108,9 @@ class DesktopPet(QObject):
         self.importing = False
         self.last_import_id = self.last_imported_id = ''
         self._voice_packs = {}
+        self.import_id = ''
+        self.import_progress = ''
+        self.import_result = {}
         self.last_error = ''
         self._packs = {}
         self._config = dict(DEFAULTS)
@@ -119,11 +126,14 @@ class DesktopPet(QObject):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-import')
         self._input_mask = PetInputMask(self)
         self._future = None
+        self._git_cancel = None
         self.directory = manager.root / 'state' / ID
         self._engines = SpeechPlugins(self.directory / 'voices', self.b)
         self._speechDone.connect(self._finish_speech, Qt.QueuedConnection)
         self._speech_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-voice')
         self._speech_token = self._speech_future = None
+        self._git_staging_parent = self.directory / 'git-staging'
+        self._sweep_git_staging()
         self._reminder_card = []
         self._reminder_selection = {'id': '', 'create': False, 'serial': 0}
         self._task_attachments = []
@@ -135,6 +145,7 @@ class DesktopPet(QObject):
         self.timer.setTimerType(Qt.CoarseTimer)
         self.timer.timeout.connect(self.sample)
         self.imported.connect(self.finish_import)
+        self.gitProgress.connect(self._git_progress)
         self.load_packs()
         stored = manager.settings.get('config', {}).get(ID, {})
         if isinstance(stored, dict):
@@ -556,7 +567,11 @@ class DesktopPet(QObject):
                 'contentTop': top,
                 'appearance': pack.get('id', 'yanami'), 'name': pack.get('name', ''), 'running': self.running,
                 'activity': copy.deepcopy(self._activity), 'importing': self.importing,
-                'lastImportId': self.last_import_id, 'lastImportedId': self.last_imported_id, 'error': self.last_error}
+                'lastImportId': self.last_import_id, 'lastImportedId': self.last_imported_id,
+                'importId': self.import_id, 'importStatus': self.import_progress,
+                'gitImporting': self.importing and self._git_cancel is not None,
+                'importResult': copy.deepcopy(self.import_result),
+                'error': self.last_error}
 
     def start(self):
         if self.running or self.closed:
@@ -580,6 +595,19 @@ class DesktopPet(QObject):
 
     def close(self):
         self.closed = True
+        if self._git_cancel is not None:
+            self._git_cancel.set()
+        future = self._future
+        if future is not None and not future.done():
+            try:
+                future.result(timeout=5)
+            except TimeoutError:
+                pass
+            except Exception:
+                # Cancellation is cooperative.  The worker's finally block
+                # still owns staging cleanup if a child takes longer to exit.
+                pass
+        self._sweep_git_staging()
         self.stop()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
@@ -588,6 +616,22 @@ class DesktopPet(QObject):
         self._clean_removed()
         self._executor.shutdown(wait=False, cancel_futures=True)
         self._speech_pool.shutdown(wait=False, cancel_futures=True)
+
+    def _sweep_git_staging(self):
+        """Remove abandoned Git import directories from an earlier run."""
+        parent = self._git_staging_parent
+        if not parent.exists() or _is_link_or_junction(parent):
+            return
+        try:
+            children = list(parent.iterdir())
+        except OSError:
+            return
+        for child in children:
+            cleanup_git_staging(child)
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
 
     def configure(self, patch, persist=True):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
@@ -913,6 +957,10 @@ class DesktopPet(QObject):
             return self.status()
         if method == 'importAppearance':
             return self.begin_import(args.get('path', ''))
+        if method == 'importAppearanceFromGit':
+            return self.begin_git_import(args.get('url', ''))
+        if method in ('cancelImport', 'cancelGitImport'):
+            return self.cancel_git_import(args.get('importId', ''))
         if method == 'selectAppearance':
             return self.configure({'appearance': args.get('id')})
         if method == 'removeAppearance':
@@ -978,15 +1026,24 @@ class DesktopPet(QObject):
         path = url.toLocalFile() if url.isLocalFile() else source
         if not isinstance(path, str) or not Path(path).expanduser().is_absolute():
             raise ValueError('path 必须是本机绝对路径')
+        return self._submit_import(lambda: {'appearance': import_pack(path, self.pack_directory)})
+
+    def _submit_import(self, worker, cancel=None, *, token=None):
         self.importing = True
         self.last_error = ''
-        token = uuid.uuid4().hex
-        self._future = self._executor.submit(import_pack, path, self.pack_directory)
+        token = self.import_id = token or uuid.uuid4().hex
+        self._git_cancel = cancel
+        self.import_progress = '准备从 Git 获取形象…' if cancel else ''
+        self.import_result = {}
+        self._future = self._executor.submit(worker)
+
         def finish(future):
             try:
-                result = {'ok': True, 'appearance': future.result()}
+                result = {'ok': True, **future.result()}
             except Exception as error:
                 result = {'ok': False, 'error': str(error)}
+            if self.closed:
+                return
             try:self.imported.emit(token, result)
             except RuntimeError:pass  # The application may have exited during validation.
         self._future.add_done_callback(finish)
@@ -994,13 +1051,62 @@ class DesktopPet(QObject):
         return {'status': 'importing', 'importId': token}
 
     def finish_import(self, token, result):
+        if token != self.import_id:
+            return
         self.importing = False
+        self.import_id = ''
+        self.import_progress = ''
+        self.import_result = {'importId': token, **result}
+        self._git_cancel = None
         if not self.closed:
             self.last_import_id = token
             self.last_imported_id = result['appearance']['id'] if result['ok'] else ''
             self.last_error = '' if result['ok'] else result['error']
             self.load_packs()
             self.changed.emit()
+
+    def _git_progress(self, token, stage):
+        if token == self.import_id and not self.closed:
+            self.import_progress = stage
+            self.changed.emit()
+
+    def begin_git_import(self, source):
+        if self.importing or self.closed:
+            raise ValueError('正在导入形象，请稍候')
+        parsed = parse_git_source(source)
+        if _is_link_or_junction(self._git_staging_parent):
+            raise ValueError('Git 临时目录位置无效')
+        cancel = threading.Event()
+        token = uuid.uuid4().hex
+
+        def worker():
+            def progress(stage):
+                if self.closed:
+                    return
+                try:
+                    self.gitProgress.emit(token, stage)
+                except RuntimeError:
+                    pass
+            staging, target, commit, display_url = clone_git_source(
+                parsed, cancel=cancel, progress=progress, parent=self._git_staging_parent)
+            try:
+                if cancel.is_set():
+                    raise ValueError('已取消 Git 导入')
+                progress('正在检查形象包…')
+                value = import_pack(target, self.pack_directory, overwrite=True)
+                return {'appearance': value, 'commit': commit, 'sourceUrl': display_url}
+            finally:
+                cleanup_git_staging(staging)
+
+        return self._submit_import(worker, cancel, token=token)
+
+    def cancel_git_import(self, token=''):
+        if self._git_cancel is None or (token and token != self.import_id):
+            return self.status()
+        self._git_cancel.set()
+        self.import_progress = '正在取消…'
+        self.changed.emit()
+        return {'status': 'cancelling', 'importId': self.import_id}
 
     @Slot(QWindow, QWindow)
     def prepareWindows(self, pet, composer):

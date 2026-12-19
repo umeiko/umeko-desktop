@@ -6,15 +6,20 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
 
 from PySide6.QtGui import QImageReader
+
+from .git_install import _is_link_or_junction
 
 STATES = ('idle', 'thinking', 'working', 'waiting', 'done', 'error')
 BUILTIN_APPEARANCES = ('yanami', 'komari', 'tiara', 'whale-girl')
@@ -56,7 +61,8 @@ def relative(name):
 def _safe_pack_path(folder: Path, name: str) -> Path:
     path = folder / relative(name)
     if not path.resolve().is_relative_to(folder) or any(
-        p.is_symlink() for p in (path, *path.parents) if p != folder and p.is_relative_to(folder)
+        _is_link_or_junction(p) for p in (path, *path.parents)
+        if p != folder and p.is_relative_to(folder)
     ):
         raise ValueError('形象不能使用链接或指向包外：' + name)
     return path
@@ -317,17 +323,85 @@ def voice_files(folder, value):
     return VoicePack(folder, value['voice']).files
 
 
-def import_pack(source, destination):
-    if Path(source).expanduser().is_symlink():
-        raise ValueError('形象不能使用链接')
-    source, destination = Path(source).expanduser().resolve(), Path(destination)
-    if not source.is_file():
-        raise ValueError('请选择本机形象 ZIP、pet.json 或动画文件')
+def _reject_directory_links(source: Path) -> None:
+    """Reject links in an extracted pack while ignoring its VCS metadata."""
+    if _is_link_or_junction(source):
+        raise ValueError('形象目录不能是链接')
+    count = total = 0
+    for root, dirs, files in os.walk(source, topdown=True, followlinks=False):
+        root_path = Path(root)
+        # Check .git itself before skipping checkout metadata. A symlink or
+        # junction named .git must never be allowed to redirect the scan.
+        entries = list(dirs) + list(files)
+        for name in entries:
+            path = root_path / name
+            if _is_link_or_junction(path):
+                raise ValueError('形象目录不能包含链接：' + path.relative_to(source).as_posix())
+            try:
+                info = path.lstat()
+            except OSError as exc:
+                raise ValueError('无法读取形象文件：' + path.relative_to(source).as_posix()) from exc
+            if name in dirs and not stat.S_ISDIR(info.st_mode):
+                raise ValueError('形象目录包含非目录特殊文件：' + path.relative_to(source).as_posix())
+            if name in files and not stat.S_ISREG(info.st_mode):
+                raise ValueError('形象目录包含非普通文件：' + path.relative_to(source).as_posix())
+        # A checkout may retain ordinary .git metadata. It is never part of a
+        # pet pack, but it still counts as a regular tree while being scanned.
+        dirs[:] = [name for name in dirs if name != '.git']
+        files = [name for name in files if name != '.git']
+
+        count += len(files)
+        for name in files:
+            path = root_path / name
+            info = path.lstat()
+            total += info.st_size
+        if count > 256 or total > MAX_BYTES:
+            raise ValueError('形象最多包含 256 个文件、解压后不超过 128 MiB')
+
+
+def _is_transient_rename_error(error: OSError) -> bool:
+    return (getattr(error, 'winerror', None) in (5, 32)
+            or (os.name == 'nt' and isinstance(error, PermissionError))
+            or getattr(error, 'errno', None) in (13, 16))
+
+
+def _rename_with_retry(source: Path, destination: Path) -> None:
+    """Retry atomic swaps across short Windows AV/Indexer locks."""
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except OSError as error:
+            if not _is_transient_rename_error(error) or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+def _copy_declared_file(source: Path, stage: Path, name: str) -> None:
+    if '.git' in relative(name).lower().split('/'):
+        raise ValueError('形象文件不存在：' + name)
+    source_file = _safe_pack_path(source, name)
+    if not source_file.is_file():
+        raise ValueError('形象文件不存在：' + name)
+    target = stage / relative(name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source_file, target)
+
+
+def import_pack(source, destination, *, overwrite=False):
+    source, destination = Path(source).expanduser(), Path(destination)
+    if not source.is_file() and not source.is_dir():
+        raise ValueError('请选择本机形象目录、ZIP、pet.json 或动画文件')
+    if _is_link_or_junction(source):
+        raise ValueError('形象目录不能是链接')
+    if _is_link_or_junction(destination):
+        raise ValueError('形象安装目录不能是链接或目录联接')
+    source = source.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.import-', dir=destination) as temporary:
         stage = Path(temporary) / 'pack'
         stage.mkdir()
-        if source.suffix.lower() == '.zip':
+        if source.is_file() and source.suffix.lower() == '.zip':
             if source.stat().st_size > MAX_BYTES:
                 raise ValueError('形象 ZIP 不能超过 128 MiB')
             with zipfile.ZipFile(source) as archive:
@@ -372,6 +446,15 @@ def import_pack(source, destination):
                             if extracted > MAX_BYTES:
                                 raise ValueError('形象解压后不能超过 128 MiB')
                             out.write(chunk)
+        elif source.is_dir():
+            _reject_directory_links(source)
+            manifest = source / 'pet.json'
+            if not manifest.is_file():
+                raise ValueError('形象目录根目录需要 pet.json')
+            value = read_pack(source)
+            shutil.copyfile(manifest, stage / 'pet.json')
+            for name in dict.fromkeys([*image_files(value), *live_files(value), *voice_files(source, value)]):
+                _copy_declared_file(source, stage, name)
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
             names = set(image_files(value)) | set(live_files(value)) | voice_files(source.parent, value)
@@ -390,7 +473,7 @@ def import_pack(source, destination):
             (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
         value = read_pack(stage, check=True)
-        if value['id'] in BUILTIN_APPEARANCES or (destination / value['id']).exists():
+        if value['id'] in BUILTIN_APPEARANCES or ((destination / value['id']).exists() and not overwrite):
             raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
 
         # Auto-generate hit.png for 2.0 Live2D packs if the author omitted it!
@@ -423,5 +506,33 @@ def import_pack(source, destination):
             except OSError:
                 pass
         (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-        stage.rename(destination / value['id'])
+        target = destination / value['id']
+        backup = None
+        if _is_link_or_junction(target):
+            raise ValueError('该形象目标不能是链接或目录联接')
+        if target.exists():
+            if not overwrite or not target.is_dir():
+                raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
+            backup = destination / ('.replace-' + uuid.uuid4().hex)
+            _rename_with_retry(target, backup)
+        try:
+            _rename_with_retry(stage, target)
+        except Exception:
+            if backup is not None and not target.exists():
+                _rename_with_retry(backup, target)
+            raise
+        if backup is not None:
+            try:
+                def remove_readonly(fn, path, exc):
+                    os.chmod(path, stat.S_IWRITE)
+                    fn(path)
+
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(backup, onexc=remove_readonly)
+                else:
+                    shutil.rmtree(backup, onerror=remove_readonly)
+            except OSError:
+                # The replacement is already committed. A stale backup locked
+                # by Defender or the indexer must not report a false failure.
+                pass
         return value

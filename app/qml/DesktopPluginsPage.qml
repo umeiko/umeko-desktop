@@ -18,6 +18,7 @@ Item {
     Component.onCompleted: if (allRows.length) selectedId=allRows[0].id
     onAllRowsChanged: if (!allRows.some(p=>p.id===selectedId)) selectedId=allRows.length ? allRows[0].id : ""
     function openImport() { picker.open() }
+    function openGitImport() { gitImport.open() }
     FileDialog {id:picker;objectName:"desktopPluginImportDialog";title:I18n.t("导入 Umeko 插件");nameFilters:["Umeko plugins (*.zip)"];onAccepted:root.manager.importZip(String(selectedFile))}
     FileDialog {id:sdkPicker;title:I18n.t("导出插件 SDK 和示例");fileMode:FileDialog.SaveFile;defaultSuffix:"zip";nameFilters:["ZIP (*.zip)"];onAccepted:root.manager.exportSdk(String(selectedFile))}
     QtObject {
@@ -46,8 +47,9 @@ Item {
             ActionButton {objectName:"desktopPluginIconCatalogButton";text:I18n.t("内置图标");quiet:true;onClicked:iconCatalog.open()}
             ActionButton {objectName:"exportDesktopPluginSdkButton";text:I18n.t("导出 SDK 和示例");quiet:true;onClicked:sdkPicker.open()}
             ActionButton {objectName:"importDesktopPluginButton";text:I18n.t("导入 ZIP");glyph:"plus";enabled:!root.manager.busy;onClicked:root.openImport()}
+            ActionButton {objectName:"importDesktopPluginGitButton";text:I18n.t("从 Git 安装…");glyph:"plus";enabled:!root.manager.busy;onClicked:root.openGitImport()}
         }
-        Text { font.family: Theme.fontFamily;visible:!!root.manager.status;text:root.manager.status;textFormat:Text.PlainText;color:Theme.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(11, visible)}
+        Text { font.family: Theme.fontFamily;visible:!!root.manager.status;text:I18n.t(root.manager.status);textFormat:Text.PlainText;color:Theme.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(11, visible)}
         Rectangle {
             Layout.fillWidth:true;Layout.fillHeight:true;color:Theme.surface;radius:12;border.color:Theme.line
             RowLayout {
@@ -124,7 +126,7 @@ Item {
                                 Item {Layout.fillWidth:true}
                                 ActionButton {objectName:"uninstallDesktopPluginButton";text:I18n.t("卸载插件");visible:!!root.selected && !root.selected.builtin;enabled:!root.manager.busy;destructive:true;onClicked:uninstall.open()}
                             }
-                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
+                            Text { font.family: Theme.fontFamily;text:I18n.t("插件包含本机执行的 Python、QML 或可执行文件，请仅导入可信来源的 ZIP 或 Git 仓库。");Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
                         }
                         Item {height:20}
                     }
@@ -172,5 +174,11 @@ Item {
             Text { font.family: Theme.fontFamily;Layout.fillWidth:true;wrapMode:Text.Wrap;text:I18n.t("卸载所选插件及其配置？插件创建的会话和工作文件会保留。");color:Theme.ink;font.pixelSize: Theme.font(13, visible)}
             RowLayout {Item {Layout.fillWidth:true} ActionButton {text:I18n.t("取消");onClicked:uninstall.close()} ActionButton {text:I18n.t("卸载插件");destructive:true;onClicked:{root.manager.uninstall(root.selectedId);uninstall.close()}}}
         }
+    }
+    GitInstallDialog {
+        id:gitImport
+        objectName:"desktopPluginGitInstallDialog"
+        manager:root.manager
+        onClosed: { if (token) cancelImport() }
     }
 }
