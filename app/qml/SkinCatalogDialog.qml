@@ -435,6 +435,7 @@ PidPopup {
         // 3. Level-1 Categories + Skin Format Filter (v1 / v2)
         RowLayout {
             Layout.fillWidth: true
+            visible: (root.scope === "character" ? root.allCharacters.length : root.allPets.length) > 0
             spacing: 8
 
             Flow {

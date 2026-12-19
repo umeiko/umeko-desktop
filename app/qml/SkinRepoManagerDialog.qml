@@ -9,7 +9,7 @@ PidPopup {
     z: 30
     anchors.centerIn: parent
     width: Math.min(560, parent ? parent.width - 40 : 560)
-    height: Math.min(600, parent ? parent.height - 40 : 600, Math.max(380, repoList.implicitHeight + 310))
+    height: Math.min(640, parent ? parent.height - 40 : 640, repoContent.implicitHeight + padding * 2 + 4)
     padding: Theme.control(22)
 
     readonly property var pet: backend.desktopPlugins.pet
@@ -34,6 +34,7 @@ PidPopup {
     }
 
     contentItem: ColumnLayout {
+        id: repoContent
         spacing: 14
 
         RowLayout {
@@ -69,7 +70,8 @@ PidPopup {
         Flickable {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 74
+            Layout.minimumHeight: Math.min(180, Math.max(68, repoList.implicitHeight))
+            Layout.preferredHeight: Math.min(220, Math.max(68, repoList.implicitHeight))
             clip: true
             contentHeight: repoList.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -198,6 +200,8 @@ PidPopup {
 
         Rectangle {
             Layout.fillWidth: true
+            Layout.minimumHeight: addForm.implicitHeight + 24
+            Layout.preferredHeight: addForm.implicitHeight + 24
             radius: 12
             color: Theme.bg
             border.color: Theme.line
@@ -222,6 +226,8 @@ PidPopup {
                     objectName: "skinRepoNameInput"
                     Layout.fillWidth: true
                     implicitHeight: Theme.control(36)
+                    leftPadding: 12; rightPadding: 12
+                    selectByMouse: true
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12, visible)
                     color: Theme.ink
@@ -241,6 +247,8 @@ PidPopup {
                     objectName: "skinRepoUrlInput"
                     Layout.fillWidth: true
                     implicitHeight: Theme.control(36)
+                    leftPadding: 12; rightPadding: 12
+                    selectByMouse: true
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12, visible)
                     color: Theme.ink
