@@ -260,9 +260,36 @@ Rectangle {
             LabelText {Layout.fillWidth:true;visible:root.attempts.length===0;color:root.c.muted;text:root.t("目标已保存。准备到聊天后，输入要求并发送才会开始。","Goal saved. Prepare it in chat, then enter your request and send to start.")}
             ComboBox {
                 id:selector;objectName:"taskAttemptSelector";Layout.fillWidth:true;visible:root.attempts.length>1 || root.attemptsMore || root.attemptOffset>0;enabled:!root.request
-                palette.buttonText:root.c.ink;palette.button:root.c.surface;palette.base:root.c.surface;palette.text:root.c.ink
+                implicitHeight:Math.max(36, 36*root.sdk.scale);leftPadding:12;rightPadding:30
+                font.pixelSize:12*root.sdk.scale
+                palette.buttonText:root.c.ink;palette.button:root.c.surface;palette.base:root.c.surface;palette.window:root.c.surface;palette.text:root.c.ink;palette.highlight:root.c.accentBg;palette.highlightedText:root.c.ink
                 model:root.attempts.map(row=>root.timeText(row.started)+" · "+root.status(row.accepted?"accepted":row.state));currentIndex:root.attemptIndex
                 onActivated:index=>{root.deliveryMode=root.attempts[index].state!=="running";root.showAttempt(index,0,false)}
+                background:Rectangle {radius:8;color:selector.enabled?root.c.bg:root.c.hover;border.color:selector.activeFocus?root.c.accent:root.c.line}
+                contentItem:Text {text:selector.displayText;textFormat:Text.PlainText;elide:Text.ElideRight;color:selector.enabled?root.c.ink:root.c.muted;font:selector.font;verticalAlignment:Text.AlignVCenter}
+                indicator:Text {x:selector.width-width-12;y:(selector.height-height)/2;text:"⌄";color:root.c.muted;font.pixelSize:16*root.sdk.scale}
+                popup:Popup {
+                    y:selector.height+4;width:selector.width;padding:5
+                    implicitHeight:Math.min(280,selectorList.contentHeight+10)
+                    background:Rectangle {radius:8;color:root.c.surface;border.color:root.c.line}
+                    contentItem:ListView {
+                        id:selectorList;clip:true;boundsBehavior:Flickable.StopAtBounds;implicitHeight:contentHeight
+                        model:selector.popup.visible?selector.delegateModel:null
+                        currentIndex:selector.highlightedIndex
+                        ScrollBar.vertical:ScrollBar {policy:ScrollBar.AsNeeded}
+                    }
+                }
+                delegate:ItemDelegate {
+                    id:selectorItem
+                    required property var modelData
+                    required property int index
+                    width:selector.width-10;height:Math.max(34,selectorItem.font.pixelSize+14)
+                    font:selector.font
+                    highlighted:selector.highlightedIndex===index
+                    text:String(modelData ?? "")
+                    contentItem:Text {text:selectorItem.text;textFormat:Text.PlainText;color:root.c.ink;font:selectorItem.font;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter}
+                    background:Rectangle {radius:5;color:selectorItem.highlighted?root.c.accentBg:"transparent"}
+                }
             }
             LabelText {visible:root.attempts.length===1 && !selector.visible;Layout.fillWidth:true;text:root.attempt?root.timeText(root.attempt.started)+" · "+root.status(root.attempt.accepted?"accepted":root.attempt.state):"";color:root.attempt?root.tone(root.attempt.state):root.c.muted}
             RowLayout {visible:root.attemptOffset>0 || root.attemptsMore

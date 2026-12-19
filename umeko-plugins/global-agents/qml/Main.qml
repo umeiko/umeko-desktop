@@ -373,7 +373,7 @@ Rectangle {
                             TextArea {id:approvalDetail;text:((root.state.approval || {}).detail || "").slice(0,16000);readOnly:true;selectByMouse:true;wrapMode:TextArea.Wrap;color:root.c.ink;font.pixelSize:12*root.sdk.scale;background:null;padding:0}
                         }
                         Field {id:approvalInput;visible:["input","editor"].includes((root.state.approval || {}).method);Layout.fillWidth:true;placeholderText:Umeko.I18n.t("回复")}
-                        ComboBox {id:approvalChoice;visible:(root.state.approval || {}).method==="select";model:(root.state.approval || {}).options || [];Layout.fillWidth:true}
+                        Umeko.Picker {id:approvalChoice;plainText:true;visible:(root.state.approval || {}).method==="select";model:(root.state.approval || {}).options || [];Layout.fillWidth:true}
                         RowLayout {Layout.fillWidth:true;Item {Layout.fillWidth:true}
                             SmallButton {text:Umeko.I18n.t("拒绝");onClicked:root.call("respond",{id:root.selected,requestId:root.state.approval.id,value:root.state.approval.method==="confirm"?false:null})}
                             SmallButton {objectName:"confirmGlobalAgentApproval";text:Umeko.I18n.t("确认");primary:true;onClicked:root.call("respond",{id:root.selected,requestId:root.state.approval.id,value:root.state.approval.method==="confirm"?true:root.state.approval.method==="select"?approvalChoice.currentText:approvalInput.text})}

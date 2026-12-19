@@ -146,7 +146,7 @@ Column {
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                ComboBox {
+                Picker {
                     id: completionSoundChoice
                     objectName: "desktopTaskCompletionSoundChoice"
                     Layout.fillWidth: true
@@ -165,25 +165,11 @@ Column {
                     Component.onCompleted: syncSelection()
                     Connections { target: backend; function onDesktopSettingsChanged() { completionSoundChoice.syncSelection() } }
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                    palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
-                    palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
                     implicitHeight: Theme.control(38)
                     Accessible.name: I18n.t("任务完成提示音")
                     onActivated: {
                         backend.saveDesktopSettings(JSON.stringify({taskCompletionSound: currentValue}))
                         syncSelection()
-                    }
-                    background: Rectangle {
-                        radius: 8; color: Theme.surface
-                        border.color: completionSoundChoice.activeFocus ? Theme.accent : Theme.line
-                    }
-                    contentItem: Text {
-                        text: completionSoundChoice.displayText; font: completionSoundChoice.font; color: Theme.ink
-                        verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; leftPadding: 12; rightPadding: 30
-                    }
-                    indicator: Glyph {
-                        name: "chevron-down"; width: Theme.icon(14); height: width
-                        x: parent.width-width-12; y: (parent.height-height)/2; color: Theme.muted
                     }
                 }
                 ActionButton {
@@ -392,7 +378,7 @@ Column {
                     Text { text: I18n.t("网页打开方式"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); Layout.fillWidth: true }
                     HelpButton { help: I18n.t("网页链接和本地 HTML 均遵循此设置。系统默认浏览器可绕过内置 WebView 的兼容性问题。"); Layout.alignment: Qt.AlignVCenter }
                 }
-                ComboBox {
+                Picker {
                     id: browserChoice
                     objectName: "desktopWebDisplay"
                     Layout.fillWidth: true
@@ -402,14 +388,9 @@ Column {
                     Component.onCompleted: syncSelection()
                     Connections { target: backend; function onDesktopSettingsChanged() { browserChoice.syncSelection() } }
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                    palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
-                    palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
                     implicitHeight: Theme.control(38)
                     Accessible.name: I18n.t("网页打开方式")
                     onActivated: index => { backend.saveDesktopSettings(JSON.stringify({webDisplay:index === 1 ? "external" : "embedded"})); syncSelection() }
-                    background: Rectangle { radius: 8; color: Theme.surface; border.color: browserChoice.activeFocus ? Theme.accent : Theme.line }
-                    contentItem: Text { text: browserChoice.displayText; font: browserChoice.font; color: Theme.ink; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; leftPadding: 12; rightPadding: 30 }
-                    indicator: Glyph { name: "chevron-down"; width: Theme.icon(14); height: width; x: parent.width-width-12; y: (parent.height-height)/2; color: Theme.muted }
                 }
             }
         }
@@ -797,11 +778,37 @@ Column {
                     palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
                     Accessible.name: I18n.t("OpenSSH 主机别名")
                     delegate: ItemDelegate {
+                        id: remoteHostDelegate
                         required property string modelData
                         required property int index
-                        width: remoteHostInput.width
+                        width: remoteHostInput.width - 10
+                        height: Math.max(Theme.control(32), remoteHostDelegate.font.pixelSize + 14)
+                        font: remoteHostInput.font
                         text: modelData || I18n.t("OpenSSH 主机别名")
                         highlighted: remoteHostInput.highlightedIndex === index
+                        contentItem: Text {
+                            text: remoteHostDelegate.text
+                            textFormat: Text.PlainText
+                            color: remoteHostDelegate.modelData ? Theme.ink : Theme.muted
+                            font: remoteHostDelegate.font
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                        }
+                        background: Rectangle { radius: 5; color: remoteHostDelegate.highlighted ? Theme.accentBg : "transparent" }
+                    }
+                    popup: Popup {
+                        y: remoteHostInput.height + 4; width: remoteHostInput.width; padding: 5
+                        implicitHeight: Math.min(280, remoteHostList.contentHeight + 10)
+                        background: Rectangle { radius: 8; color: Theme.surface; border.color: Theme.line }
+                        contentItem: ListView {
+                            id: remoteHostList
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            implicitHeight: contentHeight
+                            model: remoteHostInput.popup.visible ? remoteHostInput.delegateModel : null
+                            currentIndex: remoteHostInput.highlightedIndex
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        }
                     }
                     background: Rectangle { radius: 8; color: Theme.surface; border.color: remoteHostInput.activeFocus ? Theme.accent : Theme.line }
                     contentItem: TextField {
@@ -818,20 +825,16 @@ Column {
                     }
                     indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 10; y: (parent.height - height) / 2; color: Theme.muted }
                 }
-                ComboBox {
+                Picker {
                     id: remotePlatformInput
                     objectName: "remoteEnvironmentPlatformInput"
                     Layout.preferredWidth: Math.max(112, Math.ceil(platformMetrics.advanceWidth(remotePlatformInput.displayText)) + 44)
                     implicitHeight: Theme.control(36)
-                    leftPadding: 0; rightPadding: 0
+                    leftPadding: 10; rightPadding: 26
                     model: [I18n.t("自动检测"), "Linux", "Windows"]
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(13)
                     FontMetrics { id: platformMetrics; font: remotePlatformInput.font }
-                    palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
-                    palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
-                    background: Rectangle { radius: 8; color: Theme.surface; border.color: remotePlatformInput.activeFocus ? Theme.accent : Theme.line }
-                    contentItem: Text { text: remotePlatformInput.displayText; font: remotePlatformInput.font; color: Theme.ink; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; leftPadding: 10; rightPadding: 26 }
                     indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 8; y: (parent.height - height) / 2; color: Theme.muted }
                 }
                 Button {

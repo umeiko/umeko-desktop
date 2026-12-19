@@ -331,11 +331,31 @@ Column {
                                         color: Theme.surface
                                         border.color: quickPetPicker.activeFocus ? Theme.accent : Theme.line
                                     }
+                                    popup: Popup {
+                                        y: quickPetPicker.height + 4
+                                        width: quickPetPicker.width
+                                        padding: 5
+                                        implicitHeight: Math.min(280, quickPetList.contentHeight + 10)
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: Theme.surface
+                                            border.color: Theme.line
+                                        }
+                                        contentItem: ListView {
+                                            id: quickPetList
+                                            clip: true
+                                            boundsBehavior: Flickable.StopAtBounds
+                                            implicitHeight: contentHeight
+                                            model: quickPetPicker.popup.visible ? quickPetPicker.delegateModel : null
+                                            currentIndex: quickPetPicker.highlightedIndex
+                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                        }
+                                    }
                                     delegate: ItemDelegate {
                                         id: petOpt
                                         required property var modelData
                                         required property int index
-                                        width: quickPetPicker.width
+                                        width: quickPetPicker.width - 10
                                         highlighted: quickPetPicker.highlightedIndex === index
                                         contentItem: RowLayout {
                                             spacing: 6
@@ -356,7 +376,8 @@ Column {
                                             }
                                         }
                                         background: Rectangle {
-                                            color: petOpt.highlighted ? Theme.accentBg : Theme.surface
+                                            radius: 5
+                                            color: petOpt.highlighted ? Theme.accentBg : "transparent"
                                         }
                                     }
                                 }

@@ -260,11 +260,31 @@ PidPopup {
                     color: Theme.bg
                     border.color: repoSelector.activeFocus ? Theme.accent : Theme.line
                 }
+                popup: Popup {
+                    y: repoSelector.height + 4
+                    width: repoSelector.width
+                    padding: 5
+                    implicitHeight: Math.min(280, repoSelectorList.contentHeight + 10)
+                    background: Rectangle {
+                        radius: 8
+                        color: Theme.surface
+                        border.color: Theme.line
+                    }
+                    contentItem: ListView {
+                        id: repoSelectorList
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        implicitHeight: contentHeight
+                        model: repoSelector.popup.visible ? repoSelector.delegateModel : null
+                        currentIndex: repoSelector.highlightedIndex
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    }
+                }
                 delegate: ItemDelegate {
                     id: repoDelegate
                     required property var modelData
                     required property int index
-                    width: repoSelector.width
+                    width: repoSelector.width - 10
                     highlighted: repoSelector.highlightedIndex === index
                     contentItem: RowLayout {
                         spacing: 6
@@ -284,7 +304,8 @@ PidPopup {
                         }
                     }
                     background: Rectangle {
-                        color: repoDelegate.highlighted ? Theme.accentBg : Theme.surface
+                        radius: 5
+                        color: repoDelegate.highlighted ? Theme.accentBg : "transparent"
                     }
                 }
             }

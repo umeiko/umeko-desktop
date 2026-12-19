@@ -698,23 +698,13 @@ Popup {
                             text: root.tr("默认上下文", "Default context")
                             color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
                         }
-                        ComboBox {
+                        Picker {
                             id: contextChoice; objectName: "coworkContextChoice"
                             Layout.preferredWidth: 232
                             model: root.service.contextOptions; textRole: "label"; valueRole: "id"
                             Accessible.name: root.tr("默认上下文", "Default context")
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                            palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
                             background: Rectangle { radius: 8; color: Theme.bg; border.color: contextChoice.activeFocus ? Theme.accent : Theme.line }
-                            contentItem: Text {
-                                text: contextChoice.displayText; font: contextChoice.font; color: Theme.ink
-                                verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                                leftPadding: 12; rightPadding: 27
-                            }
-                            indicator: Glyph {
-                                name: "chevron-down"; color: Theme.muted; width: 13; height: 13
-                                x: parent.width - width - 11; y: (parent.height - height) / 2
-                            }
                         }
                     }
                 }

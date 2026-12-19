@@ -133,8 +133,9 @@ Popup {
                 }
             }
             Item { Layout.fillWidth: true }
-            ComboBox {
+            Picker {
                 objectName: "requestDetailsHttpCall"
+                plainText: true
                 visible: root.calls.length > 1
                 Layout.preferredWidth: Math.min(420, root.width * 0.48)
                 model: root.calls.map((call, index) => (index + 1) + " · " + ((call.request || {}).method || "HTTP") + " " + ((call.request || {}).url || ""))

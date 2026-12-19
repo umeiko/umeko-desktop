@@ -350,7 +350,7 @@ Window {
                         font.pixelSize: Theme.font(12.5, visible)
                         font.weight: Font.DemiBold
                     }
-                    ComboBox {
+                    Picker {
                         id: personaPicker
                         objectName: "petSoulPersonaPicker"
                         Layout.fillWidth: true
@@ -360,10 +360,6 @@ Window {
                         valueRole: "id"
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12, visible)
-                        palette.text: Theme.ink
-                        palette.buttonText: Theme.ink
-                        palette.base: Theme.surface
-                        palette.highlight: Theme.accent
                         background: Rectangle {
                             radius: 8
                             color: personaPicker.hovered ? Theme.hover : Theme.surface
@@ -1223,7 +1219,7 @@ Window {
             width: parent.width
             spacing: 10
             Text { text: I18n.t("Hook 类型"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
-            ComboBox {
+            Picker {
                 id: hookKindPicker
                 Layout.fillWidth: true
                 implicitHeight: Math.round(34 * Theme.fontScale)
@@ -1236,8 +1232,6 @@ Window {
                 valueRole: "id"
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.font(12, visible)
-                palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface; palette.highlight: Theme.accent
-                background: Rectangle { radius: 8; color: Theme.surface; border.color: hookKindPicker.activeFocus ? Theme.accent : Theme.line }
             }
             Text { text: I18n.t("Hook 名称"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
             TextField {
@@ -1257,7 +1251,7 @@ Window {
                     Layout.fillWidth: true
                     spacing: 4
                     Text { text: I18n.t("触发方式"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
-                    ComboBox {
+                    Picker {
                         id: hookModePicker
                         Layout.fillWidth: true
                         implicitHeight: Math.round(34 * Theme.fontScale)
@@ -1269,8 +1263,6 @@ Window {
                         valueRole: "id"
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12, visible)
-                        palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface; palette.highlight: Theme.accent
-                        background: Rectangle { radius: 8; color: Theme.surface; border.color: hookModePicker.activeFocus ? Theme.accent : Theme.line }
                     }
                 }
                 ColumnLayout {

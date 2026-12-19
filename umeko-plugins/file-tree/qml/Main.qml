@@ -188,6 +188,28 @@ Rectangle {
                 background:Rectangle {color:root.c.surface;border.color:actionChoice.activeFocus?root.c.accent:root.c.line;radius:3}
                 contentItem:Text {text:actionChoice.displayText;font:actionChoice.font;color:root.c.ink;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight;leftPadding:8*root.sdk.scale;rightPadding:24*root.sdk.scale}
                 indicator:VsIcon {name:"chevron-down";size:14*root.sdk.scale;color:root.c.muted;x:parent.width-width-6*root.sdk.scale;y:(parent.height-height)/2}
+                popup:Popup {
+                    y:actionChoice.height+2;width:actionChoice.width;padding:3
+                    implicitHeight:Math.min(220,actionChoiceList.contentHeight+6)
+                    background:Rectangle {color:root.c.surface;border.color:root.c.line;radius:3}
+                    contentItem:ListView {
+                        id:actionChoiceList;clip:true;boundsBehavior:Flickable.StopAtBounds;implicitHeight:contentHeight
+                        model:actionChoice.popup.visible?actionChoice.delegateModel:null
+                        currentIndex:actionChoice.highlightedIndex
+                        ScrollBar.vertical:ScrollBar {policy:ScrollBar.AsNeeded}
+                    }
+                }
+                delegate:ItemDelegate {
+                    id:actionChoiceItem
+                    required property var modelData
+                    required property int index
+                    width:actionChoice.width-6;height:Math.max(26*root.sdk.scale,actionChoiceItem.font.pixelSize+10)
+                    font:actionChoice.font
+                    highlighted:actionChoice.highlightedIndex===index
+                    text:String(modelData ?? "")
+                    contentItem:Text {text:actionChoiceItem.text;textFormat:Text.PlainText;color:root.c.ink;font:actionChoiceItem.font;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter}
+                    background:Rectangle {radius:2;color:actionChoiceItem.highlighted?root.c.accentBg:"transparent"}
+                }
             }
         }
         TextField {

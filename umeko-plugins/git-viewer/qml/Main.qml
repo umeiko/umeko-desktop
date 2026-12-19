@@ -284,20 +284,49 @@ Rectangle {
     BranchPicker {id:branchPicker;parent:root;sdk:root.sdk;entries:root.refs;onReferencesRequested:root.call("branches",{});onOperation:(method,args)=>root.call(method,args)}
     FileContextMenu {id:fileMenu;parent:root;sdk:root.sdk;entry:root.contextEntry;onOperation:(method,args)=>root.fileOperation(method,args)}
     Menu {
-        id: changesMenu; font.pixelSize: 13 * root.s
-        MenuItem { text: Umeko.I18n.t("刷新"); onTriggered: root.refresh() }
-        MenuItem { text: Umeko.I18n.t("暂存所有更改"); enabled: !!root.changes.length; onTriggered: root.call("stageAll", {}) }
-        MenuItem { text: Umeko.I18n.t("取消全部暂存"); enabled: root.stagedCount > 0; onTriggered: root.call("unstageAll", {}) }
-        MenuItem { text: Umeko.I18n.t("复制当前分支名称"); enabled: !!root.branch; onTriggered: root.sdk.copyText(root.branch) }
+        id: changesMenu; padding: 4; width: 220 * root.s
+        background: Rectangle { radius: 5; color: root.c.surface; border.color: root.c.line }
+        VsMenuItem { text: Umeko.I18n.t("刷新"); colors: root.c; uiScale: root.s; onTriggered: root.refresh() }
+        VsMenuItem { text: Umeko.I18n.t("暂存所有更改"); colors: root.c; uiScale: root.s; enabled: !!root.changes.length; onTriggered: root.call("stageAll", {}) }
+        VsMenuItem { text: Umeko.I18n.t("取消全部暂存"); colors: root.c; uiScale: root.s; enabled: root.stagedCount > 0; onTriggered: root.call("unstageAll", {}) }
+        VsMenuItem { text: Umeko.I18n.t("复制当前分支名称"); colors: root.c; uiScale: root.s; enabled: !!root.branch; onTriggered: root.sdk.copyText(root.branch) }
     }
     Menu {
-        id: commitMenu; font.pixelSize: 13 * root.s
-        MenuItem { text: Umeko.I18n.t("提交暂存的更改"); enabled: root.canCommit; onTriggered: root.commit() }
-        MenuItem { text: Umeko.I18n.t("暂存所有更改"); enabled: !!root.changes.length; onTriggered: root.call("stageAll", {}) }
+        id: commitMenu; padding: 4; width: 220 * root.s
+        background: Rectangle { radius: 5; color: root.c.surface; border.color: root.c.line }
+        VsMenuItem { text: Umeko.I18n.t("提交暂存的更改"); colors: root.c; uiScale: root.s; enabled: root.canCommit; onTriggered: root.commit() }
+        VsMenuItem { text: Umeko.I18n.t("暂存所有更改"); colors: root.c; uiScale: root.s; enabled: !!root.changes.length; onTriggered: root.call("stageAll", {}) }
     }
     Menu {
-        id: graphMenu; font.pixelSize: 13 * root.s
-        MenuItem { text: Umeko.I18n.t("所有分支"); checkable: true; checked: root.allBranches; onTriggered: { root.allBranches = true; root.call("history", {all:true}) } }
-        MenuItem { text: Umeko.I18n.t("当前分支"); checkable: true; checked: !root.allBranches; onTriggered: { root.allBranches = false; root.call("history", {all:false}) } }
+        id: graphMenu; padding: 4; width: 180 * root.s
+        background: Rectangle { radius: 5; color: root.c.surface; border.color: root.c.line }
+        MenuItem {
+            id: graphAllBranchesItem
+            implicitHeight: 26 * root.s; leftPadding: 10 * root.s; rightPadding: 16 * root.s
+            font.family: "Segoe UI"; font.pixelSize: 13 * root.s
+            text: Umeko.I18n.t("所有分支"); checkable: true; checked: root.allBranches
+            onTriggered: { root.allBranches = true; root.call("history", {all:true}) }
+            indicator: Item {}
+            contentItem: RowLayout {
+                spacing: 8 * root.s
+                Text { text: graphAllBranchesItem.checked ? "✓" : ""; color: root.c.ink; font: graphAllBranchesItem.font; Layout.preferredWidth: 14 * root.s; horizontalAlignment: Text.AlignHCenter }
+                Text { text: graphAllBranchesItem.text; textFormat: Text.PlainText; color: root.c.ink; font: graphAllBranchesItem.font; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+            background: Rectangle { radius: 3; color: graphAllBranchesItem.highlighted ? root.c.hover : "transparent" }
+        }
+        MenuItem {
+            id: graphCurrentBranchItem
+            implicitHeight: 26 * root.s; leftPadding: 10 * root.s; rightPadding: 16 * root.s
+            font.family: "Segoe UI"; font.pixelSize: 13 * root.s
+            text: Umeko.I18n.t("当前分支"); checkable: true; checked: !root.allBranches
+            onTriggered: { root.allBranches = false; root.call("history", {all:false}) }
+            indicator: Item {}
+            contentItem: RowLayout {
+                spacing: 8 * root.s
+                Text { text: graphCurrentBranchItem.checked ? "✓" : ""; color: root.c.ink; font: graphCurrentBranchItem.font; Layout.preferredWidth: 14 * root.s; horizontalAlignment: Text.AlignHCenter }
+                Text { text: graphCurrentBranchItem.text; textFormat: Text.PlainText; color: root.c.ink; font: graphCurrentBranchItem.font; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+            background: Rectangle { radius: 3; color: graphCurrentBranchItem.highlighted ? root.c.hover : "transparent" }
+        }
     }
 }
