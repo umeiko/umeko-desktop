@@ -7,7 +7,7 @@
 // the server project. This module reads the same files from the server, with the
 // discovery and parsing rules of the pinned Pi release, and hands them to Pi
 // through DefaultResourceLoader options. Nothing read here runs code locally.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { joinRemotePath, nativePathFromUri, normalizeRemotePath, remoteDirname, remotePathToUri } from "./remote-paths.mjs";
@@ -570,7 +570,13 @@ export function remoteMcpEntries(resources) {
 // main session.
 const registryKey = Symbol.for("umeko:remote-project-resources");
 const registry = globalThis[registryKey] ||= new Map();
-const mirrorKey = path => process.platform === "win32" ? String(path).replaceAll("/", "\\").toLowerCase() : String(path);
+const mirrorKey = path => {
+  let raw = String(path || "");
+  if (raw) {
+    try { raw = realpathSync(raw); } catch {}
+  }
+  return process.platform === "win32" ? raw.replaceAll("/", "\\").toLowerCase() : raw;
+};
 export function rememberRemoteProject(mirrorDir, value) {
   if (value) registry.set(mirrorKey(mirrorDir), value); else registry.delete(mirrorKey(mirrorDir));
 }

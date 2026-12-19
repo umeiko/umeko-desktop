@@ -297,7 +297,7 @@ async function prepareCoworkCommand({ file, args, cwd }, signal) {
   if (!policy?.enabled) return { file, args };
   return { ...sandboxCommand({ file, args, cwd, workspace: cwd, policy }), cwd };
 }
-const stopDeadlineMs = 2_400;
+const stopDeadlineMs = 5_500;
 
 function runCommandSession(request) {
   const { shellConfig, signal, env } = request;

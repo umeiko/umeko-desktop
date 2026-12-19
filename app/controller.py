@@ -1434,25 +1434,51 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             # Unranked (including newly created) sessions retain catalog order
             # above manually ordered peers within their pin group.
             children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
-        for project in sorted(valid_projects, key=lambda p: not p.get("pinned", False)):
-            if project.get('archived') and not self._show_archived:
-                continue
-            children = by_workspace.get(os.path.normcase(project["path"]), [])
-            if self._show_archived and not children and not project.get('archived'):
-                continue
-            collapsed = project["id"] in self._collapsed_projects
-            is_remote = bool(project.get("environment") and project.get("remotePath"))
-            rows.append({**project, "kind": "project", "title": project["name"], "collapsed": collapsed, "pinned": bool(project.get("pinned")),
-                         "isRemote": is_remote,
-                         "remoteHost": project.get("remoteHost", ""),
-                         "remotePath": project.get("remotePath", ""),
-                         "remoteEnvironment": project.get("environment", ""),
-                         "remotePlatform": project.get("remotePlatform", ""),
-                         "selected": project["id"] == self.store.data["activeProject"]})
-            for session in children:
-                grouped.add(session["id"])
-                if not collapsed:
-                    rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+        def _remote_display_title(project):
+            raw_path = str(project.get("remotePath") or "").strip()
+            if not raw_path:
+                return project["name"]
+            trimmed = raw_path.rstrip("/\\")
+            if not trimmed:
+                return "/"
+            if len(trimmed) == 2 and trimmed[1] == ":" and trimmed[0].isalpha():
+                return trimmed + "\\"
+            parts = [part for part in re.split(r"[\\/]+", trimmed) if part]
+            return parts[-1] if parts else raw_path
+
+        def _append_project_group(group_projects):
+            for project in sorted(group_projects, key=lambda p: not p.get("pinned", False)):
+                if project.get('archived') and not self._show_archived:
+                    continue
+                children = by_workspace.get(os.path.normcase(project["path"]), [])
+                if self._show_archived and not children and not project.get('archived'):
+                    continue
+                collapsed = project["id"] in self._collapsed_projects
+                is_remote = bool(project.get("environment") and project.get("remotePath"))
+                row = {**project, "kind": "project", "title": project["name"], "collapsed": collapsed, "pinned": bool(project.get("pinned")),
+                       "isRemote": is_remote,
+                       "remoteHost": project.get("remoteHost", ""),
+                       "remotePath": project.get("remotePath", ""),
+                       "remoteEnvironment": project.get("environment", ""),
+                       "remotePlatform": project.get("remotePlatform", ""),
+                       "selected": project["id"] == self.store.data["activeProject"]}
+                if is_remote:
+                    row["displayTitle"] = _remote_display_title(project)
+                rows.append(row)
+                for session in children:
+                    grouped.add(session["id"])
+                    if not collapsed:
+                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+
+        local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
+        remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
+        _append_project_group(local_projects)
+        remote_rows_start = len(rows)
+        if remote_projects:
+            rows.append({"id": "remote-projects", "kind": "label", "title": "远程项目", "selected": False})
+            _append_project_group(remote_projects)
+            if len(rows) == remote_rows_start + 1:
+                rows.pop()
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
@@ -1671,7 +1697,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if source is None or before_id == project_id:
             return False
         target = next((p for p in projects if p.get("id") == before_id), None) if before_id else None
-        if (before_id and target is None) or (target is not None and bool(target.get("pinned")) != bool(source.get("pinned"))):
+        source_remote = bool(source.get("environment") and source.get("remotePath"))
+        target_remote = bool(target.get("environment") and target.get("remotePath")) if target is not None else source_remote
+        if (before_id and target is None) or (target is not None and (bool(target.get("pinned")) != bool(source.get("pinned")) or target_remote != source_remote)):
             return False
         ordered = [p for p in projects if p is not source]
         ordered.insert(next((i for i, p in enumerate(ordered) if p is target), len(ordered)) if target is not None else len(ordered), source)
@@ -2817,14 +2845,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 host = payload['host']
                 platform = payload['platform']
                 requested_name = payload.get('requestedName') or ''
+                identity_file = str(payload.get('identityFile') or '').strip()
+                key_installed = bool(payload.get('keyInstalled'))
                 existing = next((row for row in self._remote_environments.configured() if row['host'] == host), None)
                 if existing:
-                    payload = {'ok': True, 'environment': existing}
+                    if identity_file and existing.get('identityFile') != identity_file:
+                        try:
+                            existing = self._remote_environments.add(existing['name'], existing['host'], existing['platform'], identity_file=identity_file)
+                        except ValueError:
+                            pass
+                    payload = {'ok': True, 'environment': existing, 'keyInstalled': key_installed}
                 else:
                     try:
                         env_name = requested_name or self._unique_remote_env_name(host)
-                        added = self._remote_environments.add(env_name, host, platform)
-                        payload = {'ok': True, 'environment': added}
+                        added = self._remote_environments.add(env_name, host, platform, identity_file=identity_file)
+                        payload = {'ok': True, 'environment': added, 'keyInstalled': key_installed}
                     except ValueError as error:
                         payload = {'ok': False, 'error': str(error)}
             self.remoteAddHostFinished.emit(req_id, payload)
@@ -2863,22 +2898,31 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             QTimer.singleShot(0, self, lambda r=result: self.remoteAddHostFinished.emit(req_id, r))
             return req_id
         def probe():
-            res = self._remote_service.call('detectPlatform', {'host': host}, timeout=30.0)
+            res = self._remote_service.call('detectPlatform', {'host': host, 'acceptNewHostKey': True}, timeout=30.0)
             if not res.get('ok'):
                 return res
-            return {'ok': True, '_pendingAdd': True, 'host': host, 'platform': res['platform']}
+            return {'ok': True, '_pendingAdd': True, 'host': host, 'platform': res['platform'], 'identityFile': res.get('identityFile', '')}
         return self._start_remote_op('ensureHost', probe)
 
-    @Slot(str, str, str, result=str)
-    def addRemoteEnvironment(self, name, host, platform=''):
+    def _add_remote_environment_impl(self, name, host, platform='', auth=None):
         name = str(name or '').strip()
         host = str(host or '').strip()
         platform = str(platform or '').strip().lower()
+        if hasattr(auth, 'toVariant'):
+            auth = auth.toVariant()
+        auth_dict = None
+        if isinstance(auth, dict) and auth.get('mode') in ('password', 'key'):
+            auth_dict = {
+                'mode': str(auth.get('mode')),
+                'password': str(auth.get('password') or ''),
+                'keyPath': str(auth.get('keyPath') or ''),
+                'passphrase': str(auth.get('passphrase') or ''),
+            }
         if not host:
             req_id = uuid.uuid4().hex
             QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入 OpenSSH 主机别名'}))
             return req_id
-        if platform in ('linux', 'windows'):
+        if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex
             try:
                 added = self._remote_environments.add(name or self._unique_remote_env_name(host), host, platform)
@@ -2887,12 +2931,33 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 result = {'ok': False, 'error': str(error)}
             QTimer.singleShot(0, self, lambda r=result: self.remoteAddHostFinished.emit(req_id, r))
             return req_id
+        key_store_dir = str(self.store.directory / 'ssh-keys')
         def probe():
-            res = self._remote_service.call('detectPlatform', {'host': host}, timeout=30.0)
+            params = {'host': host, 'acceptNewHostKey': True, 'keyStoreDir': key_store_dir}
+            if auth_dict:
+                params['auth'] = auth_dict
+            res = self._remote_service.call('detectPlatform', params, timeout=45.0)
             if not res.get('ok'):
                 return res
-            return {'ok': True, '_pendingAdd': True, 'host': host, 'requestedName': name, 'platform': res['platform']}
+            resolved_platform = platform if platform in ('linux', 'windows') else res['platform']
+            return {
+                'ok': True,
+                '_pendingAdd': True,
+                'host': host,
+                'requestedName': name,
+                'platform': resolved_platform,
+                'identityFile': res.get('identityFile', ''),
+                'keyInstalled': bool(res.get('keyInstalled')),
+            }
         return self._start_remote_op('ensureHost', probe)
+
+    @Slot(str, str, str, result=str)
+    def addRemoteEnvironment(self, name, host, platform=''):
+        return self._add_remote_environment_impl(name, host, platform, auth=None)
+
+    @Slot(str, str, str, 'QVariant', result=str)
+    def addRemoteEnvironmentWithAuth(self, name, host, platform='', auth=None):
+        return self._add_remote_environment_impl(name, host, platform, auth=auth)
 
     @Slot(str, result=str)
     def testRemoteEnvironment(self, name):

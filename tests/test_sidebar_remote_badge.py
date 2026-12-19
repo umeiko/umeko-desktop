@@ -44,6 +44,15 @@ class SidebarRemoteBadgeTests(unittest.TestCase):
             self.assertEqual(row['titleX'], summary['rows']['local']['titleX'])
             self.assertEqual(row['link'][2], badge[2] - 2, 'one pixel ring around the link')
         self.assertFalse(summary['rows']['local']['badgeVisible'])
+        self.assertTrue(summary['remoteGroupHeaderVisible'])
+        self.assertGreater(summary['rows']['linux']['y'], summary['remoteGroupHeaderY'])
+        self.assertGreater(summary['remoteGroupHeaderY'], summary['rows']['local']['y'])
+        self.assertEqual(summary['rows']['linux']['title'], 'app%2')
+        self.assertEqual(summary['rows']['linux']['hostLabel'], 'devbox.example')
+        self.assertEqual(summary['rows']['windows']['title'], 'proj')
+        self.assertEqual(summary['rows']['windows']['hostLabel'], 'winbox')
+        self.assertEqual(summary['rows']['linux']['sourceName'], 'sidebar-remote-folder')
+        self.assertEqual(summary['rows']['local']['sourceName'], 'sidebar-folder')
         self.assertEqual(summary['rows']['linux']['description'], '远程项目：devbox.example:/home/dev/app%2')
         self.assertEqual(summary['rows']['windows']['description'], '远程项目：winbox:C:\\Users\\dev\\proj')
         self.assertEqual(summary['rows']['local']['description'], '')
@@ -146,13 +155,22 @@ def run_child(base, scale):
     summary = {'rows': {}, 'warnings': [], 'ringColors': {}, 'menus': {}}
     for key, identifier in ids.items():
         row = find('sidebarRow_' + identifier)
+        glyph = find('sidebarGlyph_' + identifier)
+        title = find('sidebarTitle_' + identifier)
+        host_item = find('sidebarRemoteHost_' + identifier)
         badge = find('sidebarRemoteBadge_' + identifier)
         link = find('sidebarRemoteBadgeLink_' + identifier)
         interface = QAccessible.queryAccessibleInterface(row)
         summary['rows'][key] = {
-            'glyph': rect(find('sidebarGlyph_' + identifier)), 'titleX': rect(find('sidebarTitle_' + identifier))[0],
+            'y': rect(row)[1], 'title': title.property('text'),
+            'hostLabel': host_item.property('text') if host_item and host_item.isVisible() else '',
+            'sourceName': glyph.property('sourceName'),
+            'glyph': rect(glyph), 'titleX': rect(title)[0],
             'badgeVisible': bool(badge and badge.isVisible()), 'badge': rect(badge) if badge else None,
             'link': rect(link) if link else None, 'description': interface.text(QAccessible.Description)}
+    remote_header = find('sidebarRow_remote-projects')
+    summary['remoteGroupHeaderVisible'] = bool(remote_header and remote_header.isVisible())
+    summary['remoteGroupHeaderY'] = rect(remote_header)[1] if remote_header else -1
     summary['ringColors']['default'] = ring('linux')
     row = find('sidebarRow_' + ids['linux'])
     QTest.mouseMove(window, row.mapToScene(row.boundingRect().center()).toPoint())

@@ -64,6 +64,9 @@ class RemoteServiceClient:
             if not script.is_file():
                 raise RuntimeError('Remote service runtime is missing: ' + str(script))
             env = node_environment()
+            capabilities = getattr(self._controller, 'localCapabilities', None)
+            if capabilities is not None:
+                env['UMEKO_LOCAL_CAPABILITIES_ROOT'] = capabilities.root
             process = subprocess.Popen(
                 [node_executable(), str(script)],
                 stdin=subprocess.PIPE,
@@ -133,6 +136,10 @@ class RemoteServiceClient:
             if registry is not None:
                 payload_params['environments'] = registry.configured()
             payload_params['remoteNetwork'] = network_config(self._controller.store)
+            capabilities = getattr(self._controller, 'localCapabilities', None)
+            if capabilities is not None:
+                payload_params['remoteExecAssets'] = capabilities.remote_engine_paths()
+                payload_params['localCapabilitiesRoot'] = capabilities.root
             test_ssh = self._test_ssh_command()
             if test_ssh is not None:
                 payload_params['remoteTestSshCommand'] = test_ssh

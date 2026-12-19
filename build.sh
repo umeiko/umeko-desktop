@@ -24,11 +24,6 @@ if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-metho
 .venv/bin/python scripts/build-transcript-worker.py
 .venv/bin/python prepare_runtime.py
 .venv/bin/python scripts/fetch-search-tools.py
-if [[ "$(uname -s)" == Linux ]]; then
-    arch=x64
-    if [[ "$(uname -m)" == aarch64 ]]; then arch=arm64; fi
-    .venv/bin/python scripts/fetch-remote-exec.py --platform linux --arch "$arch" --output runtime/releases/coding-1.5.2/remote-exec-assets
-fi
 QT_QPA_PLATFORM=offscreen .venv/bin/python build_icons.py
 .venv/bin/python scripts/write-build-info.py
 .venv/bin/python scripts/build-provider-resources.py

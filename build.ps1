@@ -32,10 +32,6 @@ if ($LASTEXITCODE -ne 0) { throw 'umeko-transcript-worker 异步会话索引组�
 if ($LASTEXITCODE -ne 0) { throw 'Pi compatibility validation failed' }
 & '.venv/Scripts/python.exe' scripts/fetch-search-tools.py
 if ($LASTEXITCODE -ne 0) { throw 'Pi search tool preparation failed' }
-# Windows servers use the Windows executor; Linux servers of either architecture
-# use the Linux executors, so machines without release-server access still connect.
-& '.venv/Scripts/python.exe' scripts/fetch-remote-exec.py --platform windows-x64 --platform linux-x64 --platform linux-arm64 --output runtime/releases/coding-1.5.2/remote-exec-assets
-if ($LASTEXITCODE -ne 0) { throw 'Remote exec-server preparation failed' }
 & '.venv/Scripts/python.exe' scripts/build-windows-sandbox.py
 if ($LASTEXITCODE -ne 0) { throw 'Windows sandbox build failed' }
 $sandboxGit = 'build/sandbox-git'

@@ -13,7 +13,7 @@ from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
-from .legacy_local_assets import scan_generation_assets
+from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
 from .update_proxy import system_proxy
@@ -23,7 +23,7 @@ from .windows_job import assign_subprocess, run_managed
 OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
 DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
-REMOVALS = ('remove', 'uninstallProvider')
+REMOVALS = ('remove', 'removeLegacy', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
 DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
 
@@ -346,6 +346,15 @@ class LocalCapabilities(QObject):
             return row.get('previousPaths', {}).get(version, {})
         return row.get('paths', {}) if row.get('state') in READY else {}
 
+    def remote_engine_paths(self):
+        result = {}
+        for identifier, row in self._rows.items():
+            if identifier.startswith('remote-engine-') and row.get('state') in READY:
+                asset = row.get('paths', {}).get('asset')
+                if asset:
+                    result[identifier.removeprefix('remote-engine-')] = asset
+        return result
+
     def tts_directory(self, voice):
         return self._request(self._root, 'tts-view', id=voice)['models']
 
@@ -640,6 +649,31 @@ class LocalCapabilities(QObject):
                 return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
 
             return self._start(identifier, migrate, operation=operation)
+        if operation == 'removeLegacy':
+            row = self._rows.get(identifier, {})
+            paths = row.get('legacyPaths', {})
+            if not paths:
+                raise ValueError('没有可删除的旧版文件')
+            spec = PROVIDERS.get(row.get('capability', ''))
+            if self.b._models_busy() or (spec and any(
+                account.get('pluginId') == spec.plugin and self.b.providerPlugins._account_in_use(account['id'])
+                for account in self.b.store.data['providers']
+            )):
+                raise ValueError('请等待当前任务结束后删除旧版组件')
+            managed = self._managed_accounts().get(row.get('capability', ''))
+            legacy = (self._deployment.legacy_account(row['capability'], None)
+                      if row.get('capability') in PROVIDERS else None)
+            pause = tuple(dict.fromkeys(
+                acc for acc in (managed, legacy['id'] if legacy else '') if acc
+            ))
+            if any(self._activity(acc) == 'running' for acc in pause):
+                raise ValueError('本地能力正在使用，请等待当前调用结束')
+
+            def remove_legacy(_root):
+                remove_legacy_asset(identifier, paths, profile=self.b.store.directory)
+                return {'removedLegacy': identifier}
+
+            return self._start(identifier, remove_legacy, operation=operation, pause=pause)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
         if operation == 'download':

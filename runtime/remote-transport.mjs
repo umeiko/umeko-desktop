@@ -5,10 +5,10 @@
 // SSH owns authentication and host identity; Umeko never handles private keys.
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { pipeline } from "node:stream/promises";
@@ -69,9 +69,14 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, ms);
   signal?.addEventListener("abort", abort, { once: true });
 });
-export function sshArguments(host) {
+export function sshArguments(host, options = {}) {
   if (typeof host !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.@:\-]*$/.test(host)) throw new Error("Enter an OpenSSH host alias or hostname");
-  return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  const strictMode = options?.acceptNewHostKey ? "accept-new" : "yes";
+  const args = ["-T", "-o", "BatchMode=yes", "-o", `StrictHostKeyChecking=${strictMode}`, "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  if (typeof options?.identityFile === "string" && options.identityFile.trim()) {
+    args.push("-i", options.identityFile.trim(), "-o", "IdentitiesOnly=yes");
+  }
+  return args;
 }
 
 function remoteCommand(platform, script) {
@@ -264,13 +269,27 @@ async function fileSha256(file) {
 }
 
 export async function remoteExecAsset(platform, arch, options = {}) {
-  const asset = manifest.assets[`${platform}-${arch}`];
+  const key = `${platform}-${arch}`;
+  const asset = manifest.assets[key];
   if (!asset) throw new Error("Unsupported remote architecture");
+  const sha256 = options.assetSha256 ?? asset.sha256;
+  const managedMap = options.managedAssets || (typeof options.getManagedAssetPaths === "function" ? options.getManagedAssetPaths() : null);
+  const managedPath = managedMap && typeof managedMap[key] === "string" ? managedMap[key] : "";
+  if (managedPath && await exists(managedPath) && await fileSha256(managedPath).catch(() => "") === sha256) {
+    return managedPath;
+  }
+  const capRoot = options.localCapabilitiesRoot ?? (typeof options.getLocalCapabilitiesRoot === "function" ? options.getLocalCapabilitiesRoot() : "") ?? process.env.UMEKO_LOCAL_CAPABILITIES_ROOT ?? "";
+  if (capRoot) {
+    const catalogVersion = manifest.catalogVersion || String(manifest.version || "").replace(/^rust-v/, "");
+    const libraryAsset = join(capRoot, "engines", `remote-engine-${key}`, catalogVersion, "all", asset.name);
+    if (await exists(libraryAsset) && await fileSha256(libraryAsset).catch(() => "") === sha256) {
+      return libraryAsset;
+    }
+  }
   const packaged = join(options.assetsDir || join(here, "remote-exec-assets"), asset.name);
   if (await exists(packaged)) return packaged;
   const cache = options.cacheDir || join(process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "Umeko", "remote-exec", manifest.version);
   const target = join(cache, asset.name);
-  const sha256 = options.assetSha256 ?? asset.sha256;
   // A cached file may have been placed by hand (the failure text asks for
   // that) or left incomplete; only a file with the release digest is used.
   // Any other file is removed and downloaded again, and the user is told.
@@ -279,6 +298,26 @@ export async function remoteExecAsset(platform, arch, options = {}) {
     if (await fileSha256(target).catch(() => "") === sha256) return target;
     await unlink(target).catch(() => {});
     discarded = true;
+  }
+  const requireManaged = options.requireManagedAsset === true
+    || (typeof options.shouldRequireManagedAsset === "function" && options.shouldRequireManagedAsset());
+  if (requireManaged) {
+    const archLabel = `${platform === "windows" ? "Windows" : "Linux"} ${arch === "arm64" ? "ARM64" : "x64"}`;
+    const sizeText = asset.bytes ? `（约 ${Math.max(1, Math.round(asset.bytes / 1048576))} MB）` : "";
+    throw Object.assign(
+      new Error(`检测到远程服务器架构为 ${archLabel}，需先下载对应的远程工作区引擎${sizeText}后再连接。`),
+      {
+        code: "REMOTE_ENGINE_REQUIRED",
+        transport: false,
+        missingEngine: {
+          assetId: `remote-engine-${key}`,
+          targetPlatform: key,
+          label: archLabel,
+          asset: asset.name,
+          bytes: asset.bytes || 0,
+        },
+      },
+    );
   }
   // Every caller waiting on the same file sees its progress; the download
   // itself runs once.
@@ -298,7 +337,8 @@ export async function remoteExecAsset(platform, arch, options = {}) {
         code: "REMOTE_ASSET_DOWNLOAD", transport: false, asset: asset.name, cacheDir: cache, unwritable: true,
       });
     }
-    const url = `https://github.com/openai/codex/releases/download/${manifest.version}/${asset.name}`;
+    const downloadBase = (manifest.downloadBaseUrl || `https://github.com/umeiko/umeko-desktop/releases/download/${manifest.releaseTag || "remote-engine"}`).replace(/\/+$/, "");
+    const url = `${downloadBase}/${asset.name}`;
     const fetchAsset = options.downloadAsset ?? downloadReleaseAsset;
     const delays = options.assetRetryDelaysMs ?? ASSET_DOWNLOAD_RETRY_DELAYS_MS;
     const stallMs = options.assetStallTimeoutMs ?? ASSET_STALL_TIMEOUT_MS;
@@ -527,6 +567,15 @@ export class RemoteConnection {
       ...(state === "connected" && this.networkStatus ? { networkStatus: this.networkStatus } : {}) });
   }
 
+  _progress(phase, percent, extra = {}) {
+    const details = this.outageStartedAt === undefined ? {} : this._outageDetails();
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    this._state(this.state === "reconnecting" ? "reconnecting" : "connecting", {
+      ...details,
+      progress: { phase, percent: clamped, ...extra },
+    });
+  }
+
   commandProxyPort() {
     return this.networkStatus?.port;
   }
@@ -592,7 +641,7 @@ export class RemoteConnection {
   }
 
   _spawn(args, binaryStdout = false) {
-    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host), ...args], this.sshEnv, binaryStdout);
+    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host, { identityFile: this.config.identityFile }), ...args], this.sshEnv, binaryStdout);
   }
 
   _spawnClient(executable, args, env, binaryStdout = false) {
@@ -604,15 +653,15 @@ export class RemoteConnection {
     return child;
   }
 
-  async _ssh(script, { inputFile, timeout = 30_000 } = {}) {
+  async _ssh(script, { inputFile, timeout = 30_000, onBytes } = {}) {
     if (this.closed) throw abortError();
     const streamScript = !inputFile && process.platform !== "win32" && this.config.platform === "linux";
     const child = this._spawn([...(inputFile || streamScript ? [] : ["-n"]), this.config.host,
       streamScript ? "sh -s" : remoteCommand(this.config.platform, script)]);
-    return this._readChild(child, { inputFile, inputText: streamScript ? `${script}\n` : undefined, timeout, label: "SSH command" });
+    return this._readChild(child, { inputFile, inputText: streamScript ? `${script}\n` : undefined, timeout, label: "SSH command", onBytes });
   }
 
-  async _readChild(child, { inputFile, inputText, timeout, label, sftp = false }) {
+  async _readChild(child, { inputFile, inputText, timeout, label, sftp = false, onBytes }) {
     let output = "", diagnostics = "";
     const result = new Promise((resolve, reject) => {
       const cleanup = () => { clearTimeout(timer); this.controller.signal.removeEventListener("abort", abort); };
@@ -643,7 +692,19 @@ export class RemoteConnection {
     // while streaming so a remote exit cannot become an unhandled rejection.
     result.catch(() => {});
     if (inputFile) {
-      try { await pipeline(createReadStream(inputFile), child.stdin); }
+      try {
+        const stream = createReadStream(inputFile);
+        if (typeof onBytes === "function") {
+          let sent = 0, lastAt = 0;
+          stream.on("data", chunk => {
+            sent += chunk.length;
+            const now = Date.now();
+            if (now - lastAt >= 200) { lastAt = now; onBytes(sent); }
+          });
+          stream.on("end", () => { onBytes(sent); });
+        }
+        await pipeline(stream, child.stdin);
+      }
       catch { child.kill(); const error = await result.then(() => null, failure => failure); throw error || new Error("Unable to upload the official remote executor"); }
     } else child.stdin.end(inputText);
     return result;
@@ -658,7 +719,7 @@ export class RemoteConnection {
     try {
       const put = resume ? "put -a" : "put";
       await writeFile(batch, `${put} ${sftpPath(inputFile, windowsClient)} ${sftpPath(destination, this.config.platform === "windows", true)}\n`, { mode: 0o600 });
-      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host).slice(1), this.config.host], this.sshEnv);
+      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host, { identityFile: this.config.identityFile }).slice(1), this.config.host], this.sshEnv);
       await this._readChild(child, { timeout, label: "OpenSSH SFTP upload", sftp: true });
     } finally {
       await unlink(batch).catch(() => {});
@@ -722,12 +783,14 @@ export class RemoteConnection {
       }
     }
     this.sftpUploadId = undefined;
+    this._progress("start", 84);
     const listener = await this._ssh(withBootstrapLock(this.config.platform, info.root,
       listenerScript(this.config.platform, info.root, info.binary)), { timeout: 120_000 });
     let result;
     if (this.config.platform === "windows") result = JSON.parse(listener);
     else { const [port, token] = listener.split(/\r?\n/); result = { port: Number(port), token }; }
     if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535 || !/^[A-Za-z0-9+/=_-]{32,128}$/.test(result.token)) throw Object.assign(new Error("Invalid private executor listener"), { fatal: true });
+    this._progress("tunnel", 92);
     return result;
   }
 
@@ -757,10 +820,26 @@ export class RemoteConnection {
     // First deployment can take minutes over a jump host. This is a single
     // scoped transfer, not a background retry or a server-wide operation.
     const timeout = 30 * 60_000;
+    const totalBytes = await stat(asset).then(infoStat => infoStat.size, () => 0);
     if (sftp) {
       const upload = await this._stagedUpload(asset, temporary, info);
-      if (upload !== "complete") await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
-    } else await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, { inputFile: asset, timeout });
+      if (upload !== "complete") {
+        this._progress("upload", 35, { sent: 0, total: totalBytes });
+        await this._sftpUpload(asset, temporary, { timeout, resume: upload === "resume" });
+        this._progress("upload", 72, { sent: totalBytes, total: totalBytes });
+      }
+    } else {
+      this._progress("upload", 20, { sent: 0, total: totalBytes });
+      await this._ssh(`umask 077; cat > ${quoteSh(temporary)}`, {
+        inputFile: asset,
+        timeout,
+        onBytes: sent => {
+          const ratio = totalBytes > 0 ? Math.min(1, sent / totalBytes) : 0.5;
+          this._progress("upload", 20 + Math.round(52 * ratio), { sent, total: totalBytes });
+        },
+      });
+    }
+    this._progress("install", 76);
     const install = this.config.platform === "windows"
       ? `$ErrorActionPreference='Stop';if (Test-Path -LiteralPath ${quotePs(info.binary)} -PathType Leaf) { Remove-Item -LiteralPath ${quotePs(temporary)} -Force } else { Move-Item -LiteralPath ${quotePs(temporary)} -Destination ${quotePs(info.binary)} };${releaseLeaseScript("windows", info.root, owner)}`
       : `set -eu
@@ -949,7 +1028,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
         if (this.closed) throw abortError();
       }
       this.nextRetryAt = undefined;
-      if (this.outageStartedAt === undefined) this._state("connecting");
+      if (this.outageStartedAt === undefined) this._state("connecting", { progress: { phase: "discover", percent: 12 } });
       else this._state(this._retryState(), this._outageDetails());
       try {
         this._drop();
@@ -1010,7 +1089,11 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
         error.sshClient = this.sshClient;
         if (error.fatal || !error.transport) {
           this._clearOutage();
-          this._state("error", { message: error.message, sshError: error.sshError });
+          this._state("error", {
+            message: error.message,
+            sshError: error.sshError,
+            ...(error.missingEngine ? { missingEngine: error.missingEngine } : {}),
+          });
           throw error;
         }
         if (error.sshError) this.reconnectSshError = error.sshError;
@@ -1141,27 +1224,153 @@ function runOneShotSsh(command, args, env, signal, timeoutMs = 15_000) {
   });
 }
 
-/** Detect whether an OpenSSH alias runs Linux or Windows without reading keys. */
-export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper, sshCommand, signal } = {}) {
-  sshArguments(host);
-  const env = await getSshEnvironment?.() ?? process.env;
-  let command;
-  let sshClient;
-  let sshEnv = env;
-  if (sshCommand !== undefined) {
-    command = checkedSshCommand(sshCommand);
-    sshClient = command[0];
-  } else {
-    const wrapper = sshWrapper === undefined ? null : checkedSshCommand(sshWrapper);
-    sshClient = await selectSshClient(host, { env });
-    command = wrapper || [sshClient];
-    sshEnv = wrapper ? { ...env, UMEKO_REAL_SSH: sshClient, UMEKO_SSH_TEST_CONTROL: process.env.UMEKO_SSH_TEST_CONTROL } : env;
+const authRequiredSsh = /permission denied|authentication failed|too many authentication failures|sign_and_send_pubkey|no more authentication methods|agent refused operation|enter passphrase/i;
+const hostKeyChangedSsh = /remote host identification has changed|offending .* key/i;
+const passphraseRequiredSsh = /passphrase|incorrect passphrase|load key .* invalid format|sign_and_send_pubkey|permission denied/i;
+
+function parseSshAuthMethods(stderr) {
+  const match = String(stderr || "").match(/permission denied\s*\(([^)]+)\)/i);
+  if (!match) return ["password", "publickey"];
+  const methods = match[1].split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+  return methods.length ? methods : ["password", "publickey"];
+}
+
+async function withEphemeralAskpass(secret, baseEnv, fn) {
+  const dir = await mkdtemp(join(tmpdir(), "umeko-askpass-"));
+  const isWin = process.platform === "win32";
+  const scriptPath = join(dir, isWin ? "askpass.cmd" : "askpass.sh");
+  try {
+    if (isWin) {
+      const nodeBin = process.execPath.replaceAll('"', '""');
+      await writeFile(scriptPath, `@echo off\r\n"${nodeBin}" -e "process.stdout.write((process.env.UMEKO_SSH_SECRET||'')+'\\n')"\r\n`, "utf8");
+    } else {
+      await chmod(dir, 0o700).catch(() => {});
+      await writeFile(scriptPath, "#!/bin/sh\nprintf '%s\\n' \"$UMEKO_SSH_SECRET\"\n", { mode: 0o700 });
+      await chmod(scriptPath, 0o700).catch(() => {});
+    }
+    const askEnv = {
+      ...baseEnv,
+      SSH_ASKPASS: scriptPath,
+      SSH_ASKPASS_REQUIRE: "force",
+      DISPLAY: baseEnv?.DISPLAY || "umeko:0",
+      UMEKO_SSH_SECRET: String(secret ?? ""),
+    };
+    return await fn(askEnv);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
-  const baseArgs = [...sshArguments(host), "-n", host];
-  const first = await runOneShotSsh(command, [...baseArgs, "uname -s"], sshEnv, signal);
+}
+
+async function ensureLocalSshKeypair(sshClient, env, signal) {
+  const sshDir = join(homedir(), ".ssh");
+  for (const name of ["id_ed25519", "id_rsa", "id_ed25519_umeko"]) {
+    const priv = join(sshDir, name);
+    const pub = `${priv}.pub`;
+    if (await exists(priv) && await exists(pub)) {
+      const publicKey = (await readFile(pub, "utf8")).trim();
+      if (publicKey) return { privateKeyPath: priv, publicKey };
+    }
+  }
+  await mkdir(sshDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(sshDir, 0o700).catch(() => {});
+  const target = join(sshDir, "id_ed25519_umeko");
+  const keygenBin = join(dirname(sshClient || "ssh"), process.platform === "win32" ? "ssh-keygen.exe" : "ssh-keygen");
+  const executable = await exists(keygenBin) ? keygenBin : "ssh-keygen";
+  const gen = await runOneShotSsh([executable], ["-t", "ed25519", "-N", "", "-C", "umeko-desktop", "-f", target], env, signal, 15_000);
+  if (gen.code !== 0) {
+    throw new Error(`无法生成本机 SSH 密钥对：${sshDiagnostic(gen.stderr) || gen.stdout || "ssh-keygen failed"}`);
+  }
+  if (process.platform !== "win32") await chmod(target, 0o600).catch(() => {});
+  const publicKey = (await readFile(`${target}.pub`, "utf8")).trim();
+  if (!publicKey) throw new Error("生成的 SSH 公钥为空");
+  return { privateKeyPath: target, publicKey };
+}
+
+function normalizeLocalFilePath(rawPath) {
+  const text = String(rawPath || "").trim();
+  if (!text) return "";
+  if (text.startsWith("file://")) {
+    try { return fileURLToPath(text); } catch { /* fall through */ }
+  }
+  return text.startsWith("~/") ? join(homedir(), text.slice(2)) : text;
+}
+
+async function stagePrivateKeyFile(rawPath, keyStoreDir) {
+  const source = normalizeLocalFilePath(rawPath);
+  if (!source) throw Object.assign(new Error("请选择或拖入 SSH 私钥文件"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  if (/\.pub$/i.test(source)) {
+    throw Object.assign(new Error("您选择的是公钥文件（.pub），请拖入或选择对应的私钥文件。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  let info;
+  try { info = await stat(source); } catch {
+    throw Object.assign(new Error(`找不到私钥文件：${source}`), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  if (!info.isFile()) {
+    throw Object.assign(new Error("请拖入单个 SSH 私钥文件，而非文件夹。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  if (info.size === 0 || info.size > 256 * 1024) {
+    throw Object.assign(new Error("私钥文件大小异常，请确认拖入的是有效的 SSH 私钥。"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true });
+  }
+  const resolvedSource = resolve(source);
+  const sshDir = resolve(join(homedir(), ".ssh"));
+  const inSshDir = resolvedSource.startsWith(sshDir + "/") || resolvedSource.startsWith(sshDir + "\\");
+  if (inSshDir && (process.platform === "win32" || (info.mode & 0o077) === 0)) {
+    return resolvedSource;
+  }
+  if (!keyStoreDir) return resolvedSource;
+  await mkdir(keyStoreDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(keyStoreDir, 0o700).catch(() => {});
+  const rawBytes = await readFile(resolvedSource);
+  const hash = createHash("sha256").update(rawBytes).digest("hex").slice(0, 10);
+  const safeBase = basename(resolvedSource).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 48) || "id_key";
+  const dest = join(keyStoreDir, `${hash}-${safeBase}`);
+  await writeFile(dest, rawBytes, { mode: 0o600 });
+  if (process.platform !== "win32") await chmod(dest, 0o600).catch(() => {});
+  return dest;
+}
+
+function posixInstallKeyAndDetectCommand(publicKey) {
+  const b64 = Buffer.from(String(publicKey).trim(), "utf8").toString("base64");
+  return `sh -c 'set -e; pub=$(printf %s "$1" | base64 -d 2>/dev/null || printf %s "$1" | base64 -D); [ -n "$pub" ]; umask 077; mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; touch "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"; grep -qxF "$pub" "$HOME/.ssh/authorized_keys" 2>/dev/null || printf "%s\\n" "$pub" >> "$HOME/.ssh/authorized_keys"; uname -s' -- ${quoteSh(b64)}`;
+}
+
+function windowsInstallKeyAndDetectCommand(publicKey) {
+  const pubPs = quotePs(publicKey);
+  const script = `$ErrorActionPreference='Stop';` +
+    `$pub=${pubPs};` +
+    `$sshDir=Join-Path $HOME '.ssh'; New-Item -ItemType Directory -Force -Path $sshDir | Out-Null;` +
+    `$ak=Join-Path $sshDir 'authorized_keys';` +
+    `if(!(Test-Path -LiteralPath $ak) -or -not ((Get-Content -LiteralPath $ak -ErrorAction SilentlyContinue) -contains $pub)){Add-Content -LiteralPath $ak -Value $pub -Encoding utf8};` +
+    `$isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);` +
+    `if($isAdmin){$adminAk=Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'; New-Item -ItemType Directory -Force -Path (Split-Path $adminAk) | Out-Null; if(!(Test-Path -LiteralPath $adminAk) -or -not ((Get-Content -LiteralPath $adminAk -ErrorAction SilentlyContinue) -contains $pub)){Add-Content -LiteralPath $adminAk -Value $pub -Encoding utf8}};` +
+    `Write-Output 'Windows_NT'`;
+  return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`;
+}
+
+async function resolveSshClientCommand(host, { getSshEnvironment, sshWrapper, sshCommand } = {}) {
+  const env = await getSshEnvironment?.() ?? process.env;
+  if (sshCommand !== undefined) {
+    const command = checkedSshCommand(sshCommand);
+    return { command, sshClient: command[0], sshEnv: env };
+  }
+  const wrapper = sshWrapper === undefined ? null : checkedSshCommand(sshWrapper);
+  const sshClient = await selectSshClient(host, { env });
+  const command = wrapper || [sshClient];
+  const sshEnv = wrapper ? { ...env, UMEKO_REAL_SSH: sshClient, UMEKO_SSH_TEST_CONTROL: process.env.UMEKO_SSH_TEST_CONTROL } : env;
+  return { command, sshClient, sshEnv };
+}
+
+async function probePlatformWithArgs(command, baseArgs, host, sshEnv, sshClient, signal) {
+  const first = await runOneShotSsh(command, [...baseArgs, "-n", host, "uname -s"], sshEnv, signal);
   if (first.code === 255) {
     const error = sshFailure(`Unable to connect to ${host}`, first.stderr, true, false);
     error.sshClient = sshClient;
+    if (hostKeyChangedSsh.test(first.stderr)) {
+      error.code = "REMOTE_HOST_KEY_CHANGED";
+    } else if (authRequiredSsh.test(first.stderr)) {
+      error.code = "REMOTE_AUTH_REQUIRED";
+      error.authMethods = parseSshAuthMethods(first.stderr);
+    }
     throw error;
   }
   if (first.code === 0) {
@@ -1169,9 +1378,117 @@ export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper
     if (/mingw|msys|cygwin|windows/i.test(first.stdout)) return { platform: "windows", sshClient };
     throw Object.assign(new Error(`Unsupported remote system: ${first.stdout || "unknown"}`), { sshClient, fatal: true });
   }
-  const second = await runOneShotSsh(command, [...baseArgs, "cmd /c echo %OS%"], sshEnv, signal);
+  const second = await runOneShotSsh(command, [...baseArgs, "-n", host, "cmd /c echo %OS%"], sshEnv, signal);
   if (second.code === 0 && /windows_nt/i.test(second.stdout)) return { platform: "windows", sshClient };
   const error = sshFailure(`Unable to detect operating system on ${host}`, second.stderr || first.stderr, second.code === 255, second.code !== 255);
   error.sshClient = sshClient;
   throw error;
+}
+
+/** Detect whether an OpenSSH alias runs Linux or Windows; optionally authenticate via password or dragged SSH private key. */
+export async function detectRemotePlatform(host, { getSshEnvironment, sshWrapper, sshCommand, signal, acceptNewHostKey = false, identityFile = "", auth = null, keyStoreDir = "" } = {}) {
+  sshArguments(host);
+  const { command, sshClient, sshEnv } = await resolveSshClientCommand(host, { getSshEnvironment, sshWrapper, sshCommand });
+
+  if (auth && typeof auth === "object" && auth.mode === "password") {
+    const password = String(auth.password ?? "");
+    if (!password) {
+      throw Object.assign(new Error("请输入 SSH 登录密码"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true, sshClient });
+    }
+    const { privateKeyPath, publicKey } = await ensureLocalSshKeypair(sshClient, sshEnv, signal);
+    const pwArgs = [
+      "-T", "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new",
+      "-o", "PreferredAuthentications=password,keyboard-interactive",
+      "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1",
+      "-o", "ConnectTimeout=15", host,
+    ];
+    let detectedPlatform = "";
+    await withEphemeralAskpass(password, sshEnv, async askEnv => {
+      const first = await runOneShotSsh(command, [...pwArgs, posixInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+      if (first.code === 255) {
+        const error = sshFailure(`Unable to connect to ${host}`, first.stderr, true, false);
+        error.sshClient = sshClient;
+        if (hostKeyChangedSsh.test(first.stderr)) {
+          error.code = "REMOTE_HOST_KEY_CHANGED";
+        } else {
+          error.code = "REMOTE_AUTH_REQUIRED";
+          error.authFailed = true;
+          error.authMethods = parseSshAuthMethods(first.stderr);
+        }
+        throw error;
+      }
+      if (first.code === 0 && /linux/i.test(first.stdout)) {
+        detectedPlatform = "linux";
+        return;
+      }
+      if (first.code === 0 && /mingw|msys|cygwin|windows/i.test(first.stdout)) {
+        detectedPlatform = "windows";
+        return;
+      }
+      const second = await runOneShotSsh(command, [...pwArgs, windowsInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+      if (second.code === 0 && /windows_nt/i.test(second.stdout)) {
+        detectedPlatform = "windows";
+        return;
+      }
+      const error = sshFailure(`Unable to configure SSH key on ${host}`, second.stderr || first.stderr, second.code === 255, second.code !== 255);
+      error.sshClient = sshClient;
+      if (authRequiredSsh.test(second.stderr || first.stderr)) {
+        error.code = "REMOTE_AUTH_REQUIRED";
+        error.authFailed = true;
+      }
+      throw error;
+    });
+    // Verify the installed key works cleanly under BatchMode=yes.
+    const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: privateKeyPath }), host, sshEnv, sshClient, signal);
+    return { platform: verified.platform || detectedPlatform, identityFile: privateKeyPath, keyInstalled: true, sshClient };
+  }
+
+  if (auth && typeof auth === "object" && auth.mode === "key") {
+    const stagedKey = await stagePrivateKeyFile(auth.keyPath, keyStoreDir);
+    const passphrase = String(auth.passphrase ?? "");
+    if (passphrase) {
+      // Load encrypted key into ssh-agent when available so future BatchMode=yes calls work.
+      const addBin = join(dirname(sshClient || "ssh"), process.platform === "win32" ? "ssh-add.exe" : "ssh-add");
+      const addExec = await exists(addBin) ? addBin : "ssh-add";
+      await withEphemeralAskpass(passphrase, sshEnv, async askEnv => {
+        await runOneShotSsh([addExec], [stagedKey], askEnv, signal, 10_000).catch(() => {});
+      });
+    }
+    try {
+      const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: stagedKey }), host, sshEnv, sshClient, signal);
+      return { ...verified, identityFile: stagedKey };
+    } catch (error) {
+      if (passphrase && error.code === "REMOTE_AUTH_REQUIRED") {
+        // Fallback when ssh-agent is unavailable: authenticate once with passphrase and authorize a local passwordless key.
+        const { privateKeyPath, publicKey } = await ensureLocalSshKeypair(sshClient, sshEnv, signal);
+        const keyArgs = [
+          "-T", "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new",
+          "-i", stagedKey, "-o", "IdentitiesOnly=yes", "-o", "PasswordAuthentication=no",
+          "-o", "ConnectTimeout=15", host,
+        ];
+        await withEphemeralAskpass(passphrase, sshEnv, async askEnv => {
+          const first = await runOneShotSsh(command, [...keyArgs, posixInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+          if (first.code === 0) return;
+          if (first.code !== 255) {
+            const second = await runOneShotSsh(command, [...keyArgs, windowsInstallKeyAndDetectCommand(publicKey)], askEnv, signal, 25_000);
+            if (second.code === 0) return;
+          }
+          error.authFailed = true;
+          error.passphraseRequired = passphraseRequiredSsh.test(first.stderr || error.message);
+          throw error;
+        });
+        const verified = await probePlatformWithArgs(command, sshArguments(host, { acceptNewHostKey: true, identityFile: privateKeyPath }), host, sshEnv, sshClient, signal);
+        return { ...verified, identityFile: privateKeyPath, keyInstalled: true };
+      }
+      if (error.code === "REMOTE_AUTH_REQUIRED") {
+        error.authFailed = true;
+        error.passphraseRequired = !passphrase && passphraseRequiredSsh.test(error.sshError || error.message);
+      }
+      throw error;
+    }
+  }
+
+  const baseArgs = sshArguments(host, { acceptNewHostKey, identityFile });
+  const result = await probePlatformWithArgs(command, baseArgs, host, sshEnv, sshClient, signal);
+  return identityFile ? { ...result, identityFile } : result;
 }

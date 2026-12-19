@@ -46,7 +46,7 @@ class LocalProviderDeployment:
 
     def legacy_account(self, capability, managed):
         spec = PROVIDERS[capability]
-        if spec.kind == 'image' and managed:
+        if spec.kind in ('image', 'speech') and managed:
             return None
         active = self.b.store.data['multimodal'][spec.kind]['providerId']
         accounts = [row for row in self.b.store.data['providers']
@@ -58,7 +58,7 @@ class LocalProviderDeployment:
 
     @staticmethod
     def can_upgrade(capability, account, version):
-        if capability not in ('image-q8', 'image-bf16') or not account or not version:
+        if capability not in ('image-q8', 'image-bf16', 'speech-output') or not account or not version:
             return False
         try:
             return _version(account.get('pluginVersion')) < _version(version)
@@ -200,7 +200,7 @@ class LocalProviderDeployment:
         if self.b._models_busy():
             raise ValueError('请等待当前任务结束后启用供应商')
         account = self.account(capability)
-        previous = account or (self.legacy_account(capability, None) if spec.kind == 'image' else None)
+        previous = account or (self.legacy_account(capability, None) if spec.kind in ('image', 'speech') else None)
         upgrade = self.can_upgrade(capability, previous, deployment['version'])
         if upgrade or not account:
             identifier = self.plugins._import_zip(

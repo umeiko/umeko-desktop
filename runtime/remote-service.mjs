@@ -40,6 +40,12 @@ async function handle(message) {
   if (params.remoteTestSshCommand !== undefined) {
     serviceConfig = { ...serviceConfig, remoteTestSshCommand: params.remoteTestSshCommand };
   }
+  if (params.remoteExecAssets && typeof params.remoteExecAssets === "object") {
+    serviceConfig = { ...serviceConfig, remoteExecAssets: params.remoteExecAssets };
+  }
+  if (typeof params.localCapabilitiesRoot === "string") {
+    serviceConfig = { ...serviceConfig, localCapabilitiesRoot: params.localCapabilitiesRoot };
+  }
   if (params.remoteNetwork && typeof params.remoteNetwork === "object") {
     const { enabled, proxy } = params.remoteNetwork;
     const previous = serviceConfig.remoteNetwork;
@@ -63,7 +69,13 @@ async function handle(message) {
     } else if (method === "sshHosts") {
       result = remote.sshHosts(params.file ? { file: params.file } : {});
     } else if (method === "detectPlatform") {
-      result = await remote.detectPlatform(params.host, controller.signal);
+      result = await remote.detectPlatform(params.host, {
+        acceptNewHostKey: params.acceptNewHostKey === true,
+        identityFile: typeof params.identityFile === "string" ? params.identityFile : "",
+        auth: params.auth && typeof params.auth === "object" ? params.auth : null,
+        keyStoreDir: typeof params.keyStoreDir === "string" ? params.keyStoreDir : "",
+        signal: controller.signal,
+      });
     } else if (method === "test") {
       result = await remote.test({ name: params.name }, controller.signal);
     } else if (method === "home") {

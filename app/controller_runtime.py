@@ -19,7 +19,7 @@ from .message_attachments import attachment_prompt, split_attachments
 from .model_reasoning import reconcile_effort
 
 log = logging.getLogger(__name__)
-STOP_RECEIPT_DEADLINE_MS = 2750
+STOP_RECEIPT_DEADLINE_MS = 6500
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
 
 
@@ -327,6 +327,8 @@ class PiControllerMixin:
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
+            remoteExecAssets=self.localCapabilities.remote_engine_paths(),
+            localCapabilitiesRoot=self.localCapabilities.root,
             mcpEnv=self._mcp_environment(record.workspace),
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},

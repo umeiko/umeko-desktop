@@ -157,6 +157,7 @@ ApplicationWindow {
     // session transfer, so it uses plain pointer tracking and one write on drop.
     property string draggingProjectId: ""
     property bool draggingProjectPinned: false
+    property bool draggingProjectRemote: false
     property string projectDropBeforeId: ""
     property real projectDropLine: -1
     property bool projectDropValid: false
@@ -168,10 +169,10 @@ ApplicationWindow {
         for (let i = 0; i < rows.length; ++i) {
             const row = rows[i], height = sessionList.rowHeight(row)
             if (row.kind === "project") {
-                // A folder of the other pinned group after the matched ones
-                // closes the insertion range for this drag.
+                // A folder of the other pinned or local/remote group after the
+                // matched ones closes the insertion range for this drag.
                 if (matched && groupEnd < 0) groupEnd = top
-                if ((row.pinned === true) === draggingProjectPinned) {
+                if ((row.pinned === true) === draggingProjectPinned && (row.isRemote === true) === draggingProjectRemote) {
                     if (y < top + height / 2) return { before: row.id, y: top }
                     matched = true
                     groupEnd = -1
@@ -198,6 +199,7 @@ ApplicationWindow {
     function endProjectDrag() {
         draggingProjectId = ""
         draggingProjectPinned = false
+        draggingProjectRemote = false
         projectDropBeforeId = ""
         projectDropLine = -1
         projectDropValid = false
@@ -1074,8 +1076,9 @@ ApplicationWindow {
                 readonly property int selectedRow: sidebarRows.findIndex(row => currentMode && window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 readonly property string selectedRowId: sidebarRows[selectedRow]?.id || ""
                 function rowHeight(row) {
-                    if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
+                    if (row.kind === "project") return row.isRemote === true ? Math.max(44, sidebarContent.rowActionSize + 10) : Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
+                    if (row.kind === "label") return 30
                     if (row.studyLabel || row.instanceLabel) return Theme.control(45)
                     return 34
                 }
@@ -1172,8 +1175,10 @@ ApplicationWindow {
                     // "host:path" of a remote project, shared by the badge, hover tip and
                     // screen reader text. Built by concatenation: a "%2" in a server
                     // path must stay as typed.
+                    readonly property string remoteHostLabel: project && modelData.isRemote === true
+                        ? (modelData.remoteHost || modelData.remoteEnvironment || "") : ""
                     readonly property string remoteLabel: project && modelData.isRemote === true
-                        ? (modelData.remoteHost || modelData.remoteEnvironment || "") + ":" + (modelData.remotePath || "") : ""
+                        ? remoteHostLabel + ":" + (modelData.remotePath || "") : ""
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
                     readonly property int actionCount: project ? (backend.showArchived ? 1 : 2)
                         : coworkType ? (featureActive ? (backend.showArchived ? 2 : 3) : 1) : 0
@@ -1201,14 +1206,21 @@ ApplicationWindow {
                                  : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
                                  : (rowMouse.containsMouse || rowHover.hovered) && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
                         }
+                        Rectangle {
+                            visible: modelData.kind === "label" && modelData.id === "remote-projects"
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 12; anchors.rightMargin: 12
+                            anchors.top: parent.top; anchors.topMargin: 2
+                            height: 1; color: Theme.line; opacity: 0.7
+                        }
                         Glyph {
                             id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
                             visible: !sidebarItem.coworkGrouped && !sidebarItem.coworkMore && !sidebarItem.letterIcon
                                      && (sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork)
-                            name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
+                            name: modelData.glyph || (modelData.cowork ? "chat" : sidebarItem.project && modelData.isRemote === true ? "server" : "folder")
                             sourceName: !visible ? "" : modelData.cowork ? CoworkTone.artwork(modelData.typeId)
-                                        : sidebarItem.project ? "sidebar-folder" : ""
-                            color: modelData.cowork ? (sourceName ? "transparent" : sidebarItem.tone.fg) : Theme.muted
+                                        : sidebarItem.project ? (modelData.isRemote === true ? "sidebar-remote-folder" : "sidebar-folder") : ""
+                            color: modelData.cowork ? (sourceName ? "transparent" : sidebarItem.tone.fg) : (sidebarItem.project && modelData.isRemote === true ? Theme.accent : Theme.muted)
                             opacity: sidebarItem.coworkType && modelData.empty ? 0.45 : 1
                             x: 15; anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(Theme.icon(sourceName && (modelData.cowork || !Theme.lineIcons) ? 18 : 16), 24); height: width
@@ -1240,7 +1252,9 @@ ApplicationWindow {
                                     : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20
                                     : draftMark.visible ? draftMark.implicitWidth + 20 : 16))
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: modelData.studyLabel || modelData.instanceLabel ? Theme.control(7) : 0
+                            anchors.verticalCenterOffset: modelData.studyLabel || modelData.instanceLabel ? Theme.control(7)
+                                : sidebarItem.remoteHostLabel ? -Theme.control(6)
+                                : modelData.kind === "label" ? 3 : 0
                             text: modelData.kind === "label" ? I18n.t(modelData.title)
                                   : sidebarItem.coworkMore ? (modelData.expanded ? I18n.t("收起") : I18n.t("查看全部（%1）").replace("%1", modelData.count))
                                   : modelData.displayTitle || modelData.title
@@ -1249,6 +1263,16 @@ ApplicationWindow {
                             font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
                             color: modelData.kind === "label" || sidebarItem.coworkType && modelData.empty ? Theme.muted
                                  : sidebarItem.coworkMore ? Theme.accent : Theme.ink
+                        }
+                        Text {
+                            id: sidebarRemoteHostLabel
+                            objectName: "sidebarRemoteHost_" + modelData.id
+                            visible: sidebarItem.remoteHostLabel !== ""
+                            anchors.left: sidebarRowTitle.left; anchors.right: sidebarRowTitle.right
+                            anchors.top: sidebarRowTitle.bottom; anchors.topMargin: 1
+                            text: sidebarItem.remoteHostLabel; elide: Text.ElideRight; textFormat: Text.PlainText
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(9.5, visible)
+                            color: Theme.muted
                         }
                         Loader {
                             id: extraFeatures
@@ -1436,6 +1460,7 @@ ApplicationWindow {
                                 draggingProject = true
                                 window.draggingProjectId = modelData.id
                                 window.draggingProjectPinned = modelData.pinned === true
+                                window.draggingProjectRemote = modelData.isRemote === true
                                 window.projectDragStartScroll = sessionList.contentY
                             }
                             if (draggingProject) {

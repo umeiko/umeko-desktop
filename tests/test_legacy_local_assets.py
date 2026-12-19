@@ -495,3 +495,56 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 self.assertNotIn('legacyPaths', rescanned['asr-engine'])
                 self.assertEqual(rescanned['asr-weights']['legacyPaths'], {'models': str(asr_weights)})
             host._closing = True
+
+    def test_remove_legacy_asset_only_deletes_owned_files_and_tts_can_upgrade(self):
+        from app.legacy_local_assets import TTS_SHARED_FILES, remove_legacy_asset
+
+        with TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            legacy_dir = profile / 'provider-plugins' / 'state' / TTS / 'runtime-v0.1.0'
+            for rel in TTS_SHARED_FILES:
+                p = legacy_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'shared')
+            engine = legacy_dir / 'umeko-local'
+            engine.write_bytes(b'old-engine')
+            voice = legacy_dir / 'voices' / 'narrator_female.refpack'
+            voice.write_bytes(b'voice-data')
+
+            removed_engine = remove_legacy_asset('tts-engine', {'engine': str(engine)}, profile=profile)
+            self.assertEqual(removed_engine, 1)
+            self.assertFalse(engine.exists())
+            self.assertTrue(voice.is_file())
+
+            removed_shared = remove_legacy_asset('tts-shared', {'models': str(legacy_dir)}, profile=profile)
+            self.assertEqual(removed_shared, len(TTS_SHARED_FILES))
+            for rel in TTS_SHARED_FILES:
+                self.assertFalse((legacy_dir / rel).exists())
+            # Sibling unmigrated voice must stay intact
+            self.assertTrue(voice.is_file())
+
+            removed_voice = remove_legacy_asset('tts-narrator-female', {'voice': str(voice)}, profile=profile)
+            self.assertEqual(removed_voice, 1)
+            self.assertFalse(voice.exists())
+
+            # Legacy TTS 0.1.0 can upgrade when catalog has provider-tts 0.2.0
+            self.assertTrue(LocalProviderDeployment.can_upgrade(
+                'speech-output', {'pluginId': TTS, 'pluginVersion': '0.1.0'}, '0.2.0'))
+            self.assertFalse(LocalProviderDeployment.can_upgrade(
+                'speech-output', {'pluginId': TTS, 'pluginVersion': '0.2.0'}, '0.2.0'))
+
+    def test_remote_engine_paths_reports_installed_platforms(self):
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = True
+
+        with TemporaryDirectory() as directory:
+            host = Host()
+            host.store = SimpleNamespace(directory=Path(directory), data={'providers': []})
+            manager = LocalCapabilities(host)
+            manager._rows = {
+                'remote-engine-linux-x64': {'id': 'remote-engine-linux-x64', 'state': 'installed',
+                                            'paths': {'asset': '/lib/linux.tar.gz'}},
+                'remote-engine-windows-x64': {'id': 'remote-engine-windows-x64', 'state': 'missing'},
+            }
+            self.assertEqual(manager.remote_engine_paths(), {'linux-x64': '/lib/linux.tar.gz'})

@@ -163,18 +163,22 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       throw new Error(`Unknown remote environment "${name}". Add it with umeko_desktop first.`);
     }
     const current = live.get(name);
-    if (current && current.host === settings.host && current.platform === settings.platform) return current;
+    const identityFile = typeof settings.identityFile === "string" ? settings.identityFile.trim() : "";
+    if (current && current.host === settings.host && current.platform === settings.platform && current.identityFile === identityFile) return current;
     close(name);
     const { host, platform } = settings;
     const status = {}, listeners = new Set();
-    const connection = new RemoteConnection({ host, platform }, {
+    const connection = new RemoteConnection({ host, platform, ...(identityFile ? { identityFile } : {}) }, {
       sshWrapper: getConfig()?.remoteTestSshCommand,
+      getManagedAssetPaths: () => getConfig()?.remoteExecAssets,
+      getLocalCapabilitiesRoot: () => getConfig()?.localCapabilitiesRoot || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT || "",
+      shouldRequireManagedAsset: () => Boolean(getConfig()?.localCapabilitiesRoot || process.env.UMEKO_LOCAL_CAPABILITIES_ROOT),
       getSshEnvironment,
       getNetworkConfig,
       onState(state, detail = {}) {
         for (const key of Object.keys(status)) if (key !== "sshClient") delete status[key];
         status.state = state;
-        for (const key of ["sshClient", "message", "sshError", "attempt", "retryAfterMs", "nextRetryAt", "outageStartedAt", "outageNoticeAt", "recovered", "resumed", "networkStatus", "download"]) {
+        for (const key of ["sshClient", "message", "sshError", "attempt", "retryAfterMs", "nextRetryAt", "outageStartedAt", "outageNoticeAt", "recovered", "resumed", "networkStatus", "download", "progress", "missingEngine"]) {
           if (detail[key] !== undefined) status[key] = detail[key];
         }
         emit({ type: "remote_environment_state", name, host, platform, state, ...status });
@@ -182,7 +186,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       },
     });
     const entry = {
-      name, host, platform, connection, status, listeners,
+      name, host, platform, identityFile, connection, status, listeners,
       commands: createRemoteCommands(connection),
       files: createRemoteFiles(connection),
       windowsBashPath: undefined,
@@ -338,6 +342,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
           windows ? `$env:${key} = ${quotePs(value)}` : `export ${key}=${quoteSh(value)}`);
         if (port) variables.push(commandProxySetup(windows, shell));
         return { ok: true, name: args.name, host: entry.host, platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
+          ...(entry.identityFile ? { identityFile: entry.identityFile } : {}),
           ...(getConfig()?.remoteTestSshCommand ? { sshCommand: getConfig().remoteTestSshCommand } : {}) };
       }
       const { home: homePath, cwd, tempDir } = await resolveHome(entry);
@@ -520,16 +525,32 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     sshHosts(opts) {
       return { ok: true, hosts: listSshConfigHosts(opts) };
     },
-    async detectPlatform(host, signal) {
+    async detectPlatform(host, optionsOrSignal, maybeSignal) {
+      const isSignal = optionsOrSignal && typeof optionsOrSignal === "object" && "aborted" in optionsOrSignal;
+      const options = isSignal ? {} : (optionsOrSignal && typeof optionsOrSignal === "object" ? optionsOrSignal : {});
+      const signal = isSignal ? optionsOrSignal : (maybeSignal || options.signal);
       try {
         const result = await detectRemotePlatform(host, {
           getSshEnvironment,
           sshWrapper: getConfig()?.remoteTestSshCommand,
+          acceptNewHostKey: options.acceptNewHostKey === true,
+          identityFile: options.identityFile || "",
+          auth: options.auth || null,
+          keyStoreDir: options.keyStoreDir || "",
           signal,
         });
         return { ok: true, host, ...result };
       } catch (error) {
-        return { ok: false, error: error.message, sshClient: error.sshClient, sshError: error.sshError };
+        return {
+          ok: false,
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(Array.isArray(error.authMethods) ? { authMethods: error.authMethods } : {}),
+          ...(error.authFailed ? { authFailed: true } : {}),
+          ...(error.passphraseRequired ? { passphraseRequired: true } : {}),
+          sshClient: error.sshClient,
+          sshError: error.sshError,
+        };
       }
     },
     async test(args, signal, onUpdate) {

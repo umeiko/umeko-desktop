@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
+import "remoteConnectionStatus.js" as RemoteStatus
 
 Column {
     id: root
@@ -442,7 +443,7 @@ Column {
                 }
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: I18n.t("安装和校验 Cowork、语音及生图使用的本地引擎与权重。")
+                    text: I18n.t("安装和校验 Cowork、语音、生图及远程工作区使用的本地引擎与权重。")
                     color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
                 }
             }
@@ -519,6 +520,12 @@ Column {
                 font.pixelSize: Theme.font(14)
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
+            }
+            ActionButton {
+                objectName: "openRemoteEngineCapabilities"
+                visible: root.remoteWorkspaceEnabled
+                text: I18n.t("管理远程引擎")
+                onClicked: root.Window.window.openLocalCapabilities("remote-engine")
             }
             Toggle {
                 objectName: "desktopRemoteWorkspaceEnabled"
@@ -932,6 +939,66 @@ Column {
                             ToolTip.visible: sshClientHover.hovered
                             ToolTip.text: sshClientLabel.executable
                         }
+                        ColumnLayout {
+                            id: envProgressBox
+                            objectName: "remoteEnvironmentProgress_" + modelData.name
+                            readonly property var connStatus: RemoteStatus.describe(modelData, false)
+                            Layout.fillWidth: true
+                            visible: modelData.state === "connecting" || (modelData.state === "reconnecting" && (connStatus.progress >= 0 || connStatus.phaseText.length > 0))
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: I18n.t(envProgressBox.connStatus.phaseText || envProgressBox.connStatus.text)
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(11.5)
+                                }
+                                Text {
+                                    visible: envProgressBox.connStatus.percent >= 0
+                                    text: envProgressBox.connStatus.percent + "%"
+                                    color: Theme.accent
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(11.5)
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 5
+                                radius: 2.5
+                                color: Theme.line
+                                clip: true
+                                Rectangle {
+                                    visible: envProgressBox.connStatus.progress >= 0
+                                    height: parent.height
+                                    radius: 2.5
+                                    color: Theme.accent
+                                    width: Math.max(parent.height, parent.width * Math.max(0, Math.min(1, envProgressBox.connStatus.progress)))
+                                    Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                }
+                                Rectangle {
+                                    id: envIndeterminate
+                                    visible: envProgressBox.connStatus.progress < 0
+                                    width: Math.max(36, parent.width * 0.3)
+                                    height: parent.height
+                                    radius: 2.5
+                                    color: Theme.accent
+                                    property real phase: 0
+                                    x: (parent.width + width) * phase - width
+                                    NumberAnimation on phase {
+                                        running: envIndeterminate.visible && envProgressBox.visible
+                                        from: 0; to: 1; duration: 1200; loops: Animation.Infinite
+                                        easing.type: Easing.InOutQuad
+                                    }
+                                }
+                            }
+                        }
                         Text {
                             objectName: "remoteEnvironmentRetry_" + modelData.name
                             Layout.fillWidth: true
@@ -964,6 +1031,26 @@ Column {
                             textFormat: Text.PlainText
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
+                        }
+                        RowLayout {
+                            visible: modelData.state === "error" && !!(modelData.missingEngine && modelData.missingEngine.assetId)
+                            spacing: 8
+                            ActionButton {
+                                objectName: "remoteEnvironmentDownloadEngine_" + modelData.name
+                                height: Theme.control(28)
+                                primary: true
+                                text: I18n.t("立即下载引擎")
+                                onClicked: {
+                                    if (backend.localCapabilities && modelData.missingEngine && modelData.missingEngine.assetId)
+                                        backend.localCapabilities.perform("download", modelData.missingEngine.assetId, "")
+                                }
+                            }
+                            ActionButton {
+                                height: Theme.control(28)
+                                quiet: true
+                                text: I18n.t("本地能力管理")
+                                onClicked: root.Window.window.openLocalCapabilities("remote-engine")
+                            }
                         }
                     }
                     BusyIndicator {

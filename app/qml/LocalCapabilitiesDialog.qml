@@ -24,7 +24,8 @@ PidPopup {
         "speech-output": "Umeko Local TTS · GPT-SoVITS",
         "speech-qwen3": "Haidass Qwen3-TTS",
         "image-q8": I18n.t("Haidass 生图 0.2.0 · 轻量版"),
-        "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16")
+        "image-bf16": I18n.t("Haidass 生图 0.2.0 · BF16"),
+        "remote-engine": I18n.t("远程工作区引擎")
     })
     readonly property var packages: {
         const groups = new Map()
@@ -72,6 +73,7 @@ PidPopup {
             import: "正在导入 %1，完成后可操作。",
             migrate: "正在迁移 %1 的旧版文件，完成后可操作。",
             remove: "正在删除 %1 的组件，请稍后操作。",
+            removeLegacy: "正在删除 %1 的旧版文件，请稍后操作。",
             uninstallProvider: "正在卸载 %1 供应商，请稍后操作。"
         })[manager.activeOperation] || "正在切换队列任务，请稍后操作。"
         return I18n.t(reason).replace("%1", name)
@@ -164,6 +166,12 @@ PidPopup {
         if (!group?.required) return ""
         const transfer = packageTransfer(group)
         if (transfer) return transferLabel(transfer, false)
+        if (group.id === "remote-engine") {
+            const installed = group.required.filter(root.ready).length
+            if (installed === 0) return I18n.t("未安装")
+            if (installed === group.required.length) return I18n.t("就绪")
+            return I18n.t("已安装 %1/%2").arg(installed).arg(group.required.length)
+        }
         if (group.required.some(asset => asset.state === "unsupported")) return I18n.t("当前平台不支持")
         if (group.required.every(root.ready)) return I18n.t("就绪")
         if (group.required.every(asset => root.ready(asset) || !!asset.legacyPaths)) return I18n.t("发现旧版文件")
@@ -411,13 +419,14 @@ PidPopup {
         height: removalContent.implicitHeight + padding * 2
         property var asset: null
         property string assetRoot: ""
+        property bool legacyOnly: false
 
         contentItem: ColumnLayout {
             id: removalContent
             spacing: 12
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("删除本地组件？")
+                text: I18n.t(confirmRemoval.legacyOnly ? "删除旧版文件？" : "删除本地组件？")
                 color: Theme.ink
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.font(15)
@@ -434,7 +443,19 @@ PidPopup {
             }
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("将删除此组件在资产库中的安装文件。使用该组件的能力可能需要重新下载。")
+                visible: confirmRemoval.legacyOnly && !!confirmRemoval.asset?.legacyPaths
+                text: confirmRemoval.asset?.legacyPaths ? Object.values(confirmRemoval.asset.legacyPaths).join("\n") : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(11)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t(confirmRemoval.legacyOnly
+                    ? "将删除旧版路径中的该组件文件并释放空间；不会影响当前资产库中已安装的新版文件。"
+                    : "将删除此组件在资产库中的安装文件。使用该组件的能力可能需要重新下载。")
                 wrapMode: Text.Wrap
                 color: Theme.muted
                 font.family: Theme.fontFamily
@@ -447,14 +468,14 @@ PidPopup {
                 ActionButton {
                     id: confirmDelete
                     objectName: "confirmDeleteLocalAsset"
-                    text: I18n.t("删除")
+                    text: I18n.t(confirmRemoval.legacyOnly ? "删除旧版" : "删除")
                     destructive: true
-                    hint: confirmRemoval.assetRoot !== root.manager.root
+                    hint: !confirmRemoval.legacyOnly && confirmRemoval.assetRoot !== root.manager.root
                         ? I18n.t("存储位置已改变，请取消并重新选择组件。") : root.removalReason
                     Accessible.description: hint
                     enabled: !hint
                     onClicked: {
-                        root.manager.perform("remove", confirmRemoval.asset.id, "")
+                        root.manager.perform(confirmRemoval.legacyOnly ? "removeLegacy" : "remove", confirmRemoval.asset.id, "")
                         confirmRemoval.close()
                     }
                 }
@@ -619,7 +640,8 @@ PidPopup {
             }
             ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
-                text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载" : "下载必需组件")
+                text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
+                    : root.packageId === "remote-engine" ? "下载全部组件" : "下载必需组件")
                 visible: !!root.currentPackage
                     && root.currentPackage.required.some(asset => !!asset.source && !root.ready(asset))
                     && !root.currentPackage.required.some(asset => asset.state === "unsupported")
@@ -741,7 +763,8 @@ PidPopup {
             Text {
                 visible: componentEntry.index === 0 || (componentEntry.index === root.currentPackage?.required.length
                     && componentEntry.modelData.optional)
-                text: I18n.t(componentEntry.modelData.optional ? "可选音色" : "必需组件")
+                text: I18n.t(componentEntry.modelData.optional ? "可选音色"
+                    : root.packageId === "remote-engine" ? "目标服务器平台组件（按需下载）" : "必需组件")
                 color: Theme.muted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.font(12)
@@ -846,18 +869,36 @@ PidPopup {
                         }
                         ActionButton {
                             objectName: "downloadAsset_" + row.asset.id
-                            text: I18n.t(row.asset.partialBytes > 0 ? "继续下载" : "下载")
-                            visible: row.asset.optional && !!row.asset.source && !row.ready
+                            text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
+                                : row.asset.legacyPaths ? "下载新版" : "下载")
+                            visible: (row.asset.optional || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
+                                && !!row.asset.source && !row.ready
                             enabled: !root.downloadPending(row.asset.id)
                             onClicked: root.manager.perform("download", row.asset.id, "")
                         }
                         ActionButton {
                             objectName: "migrateLocalAsset_" + row.asset.id
                             text: I18n.t("迁移")
-                            hint: I18n.t("复制旧版文件到当前资产库")
+                            hint: I18n.t("复制并校验旧版文件到当前资产库，完成后自动清理旧版文件")
                             visible: !!row.asset.legacyPaths && !!row.asset.source && !row.ready
                             enabled: !root.manager.busy
                             onClicked: root.manager.perform("migrate", row.asset.id, "")
+                        }
+                        ActionButton {
+                            id: deleteLegacyAsset
+                            objectName: "deleteLegacyAsset_" + row.asset.id
+                            text: I18n.t("删除旧版")
+                            destructive: true
+                            visible: !!row.asset.legacyPaths
+                            hint: root.removalReason
+                            Accessible.description: hint
+                            enabled: !hint
+                            onClicked: {
+                                confirmRemoval.legacyOnly = true
+                                confirmRemoval.asset = row.asset
+                                confirmRemoval.assetRoot = root.manager.root
+                                confirmRemoval.open()
+                            }
                         }
                         ActionButton {
                             objectName: "openAssetDirectory_" + row.asset.id
@@ -881,6 +922,7 @@ PidPopup {
                             Accessible.description: hint
                             enabled: !hint
                             onClicked: {
+                                confirmRemoval.legacyOnly = false
                                 confirmRemoval.asset = row.asset
                                 confirmRemoval.assetRoot = root.manager.root
                                 confirmRemoval.open()

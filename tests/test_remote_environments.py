@@ -54,6 +54,14 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.registry.add('build', 'build-b', 'windows')
 
+    def test_accepts_user_at_host_and_persists_identity_file(self):
+        row = self.registry.add('lan-box', 'umeko@192.168.10.46', 'linux', identity_file='/tmp/ssh-keys/id_ed25519')
+        self.assertEqual(row['host'], 'umeko@192.168.10.46')
+        self.assertEqual(row['identityFile'], '/tmp/ssh-keys/id_ed25519')
+        self.assertEqual(self.registry.configured()[0]['identityFile'], '/tmp/ssh-keys/id_ed25519')
+        updated = self.registry.add('lan-box', 'umeko@192.168.10.46', 'linux', identity_file='/tmp/ssh-keys/custom.pem')
+        self.assertEqual(updated['identityFile'], '/tmp/ssh-keys/custom.pem')
+
     def test_ssh_diagnostics_follow_the_selected_connection_and_clear_on_recovery(self):
         environment = self.registry.add('build', 'ssh-build', 'linux')
         client = str(Path('ssh-client-for-test').absolute())

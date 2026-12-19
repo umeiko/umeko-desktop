@@ -18,14 +18,16 @@ def _remote_posix_cd(remote_path):
     return 'cd ' + shlex.quote(raw)
 
 
-def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup=''):
+def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file=''):
     args = [
         *(ssh_client if isinstance(ssh_client, list) else [ssh_client]), '-tt',
         '-o', 'StrictHostKeyChecking=yes',
         '-o', 'ServerAliveInterval=15',
         '-o', 'ServerAliveCountMax=2',
-        host,
     ]
+    if identity_file:
+        args.extend(['-i', str(identity_file), '-o', 'IdentitiesOnly=yes'])
+    args.append(host)
     if platform == 'windows':
         escaped = str(remote_path or '').replace("'", "''")
         ps = (
@@ -86,7 +88,7 @@ class Terminals(Plugin):
             ssh_command=ssh_info.get('sshCommand')
             if ssh_command:
                 env['UMEKO_REAL_SSH']=ssh_client
-            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''))
+            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''))
             cwd=Path(target.get('workspace') or Path.home()).resolve()
             cwd.mkdir(parents=True,exist_ok=True)
             name=host;profile_id='remote-ssh';display_cwd=f'{host}:{remote_path}'

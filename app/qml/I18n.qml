@@ -49,6 +49,7 @@ QtObject {
             [/^服务器上的目录不存在：([\s\S]+)$/, English.strings["服务器上的目录不存在：{path}"].replace("{path}", "$1")],
             [/^无法连接服务器：([\s\S]+)$/, English.strings["无法连接服务器：{error}"].replace("{error}", "$1")],
             [/^已下载 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/, English.strings["已下载 {progress}"].replace("{progress}", "$1")],
+            [/^正在上传远程引擎：(\d+\.\d MB \/ \d+\.\d MB)$/, "Uploading remote engine: $1"],
             [/^正在连接服务器：(\S+)，已下载远程组件 (\d+\.\d MB(?: \/ \d+\.\d MB)?)$/,
              English.strings["正在连接服务器：{host}，已下载远程组件 {progress}"].replace("{host}", "$1").replace("{progress}", "$2")],
             [/^本机缓存目录 ([\s\S]+) 中的 (\S+) 校验值与发布版本不一致，已删除并重新下载。$/,

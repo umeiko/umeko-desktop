@@ -107,7 +107,7 @@ var ITEMS = [
 
     // --- 本地能力与环境 (tab 11) ---
     { id: "local-capabilities", title: "本地能力管理 (引擎与权重)", titleEn: "Local capabilities", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "本地模型 引擎 权重 asr tts 生图 cowork 下载",
+      keywords: "本地模型 引擎 权重 asr tts 生图 cowork 远程引擎 remote engine 下载",
       tab: 11, target: "openLocalCapabilities" },
     { id: "cowork", title: "Cowork 协作模式 (实验性)", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "cowork 角色 目录 侧栏 实验性",
@@ -116,7 +116,7 @@ var ITEMS = [
       keywords: "代理 proxy 联网 搜索 网络",
       tab: 11, target: "openCoworkWebNetwork" },
     { id: "remote-workspace", title: "远程工作区与 SSH 环境", titleEn: "Remote workspace & SSH", category: "本地能力与环境", categoryEn: "Local & Environment",
-      keywords: "ssh 远程 服务器 linux 主机",
+      keywords: "ssh 远程 服务器 linux 主机 远程引擎 remote engine",
       tab: 11, target: "desktopRemoteWorkspaceEnabled" },
     { id: "subagent-concurrency", title: "限制子智能体并发", titleEn: "Subagent concurrency limit", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "并发 子智能体 subagent 排队 上限",

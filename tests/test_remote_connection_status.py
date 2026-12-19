@@ -122,6 +122,23 @@ class RemoteConnectionStatusTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(translate(source), english)
 
+    def test_connecting_progress_phases_and_upload_percent(self):
+        discover = self.describe({'state': 'connecting', 'progress': {'phase': 'discover', 'percent': 12}})
+        self.assertEqual(discover['text'], '正在连接并准备远程组件…')
+        self.assertEqual(discover['percent'], 12)
+        self.assertAlmostEqual(discover['progress'], 0.12)
+        self.assertEqual(discover['phaseText'], '正在检查远程环境与架构…')
+        self.assertEqual(translate(discover['phaseText']), 'Checking remote system and architecture…')
+
+        upload = self.describe({'state': 'connecting', 'progress': {'phase': 'upload', 'percent': 54, 'sent': 15 * 1048576, 'total': 28 * 1048576}})
+        self.assertEqual(upload['percent'], 54)
+        self.assertEqual(upload['phaseText'], '正在上传远程引擎：15.0 MB / 28.0 MB')
+        self.assertEqual(translate(upload['phaseText']), 'Uploading remote engine: 15.0 MB / 28.0 MB')
+
+        indeterminate = self.describe({'state': 'connecting'})
+        self.assertEqual(indeterminate['progress'], -1)
+        self.assertEqual(indeterminate['percent'], -1)
+
     def test_picker_uses_the_status_texts(self):
         picker = (ROOT / 'app/qml/WorkspacePicker.qml').read_text(encoding='utf-8')
         self.assertIn('RemoteStatus.describe(selectedEnvRow, ensuringHost)', picker)

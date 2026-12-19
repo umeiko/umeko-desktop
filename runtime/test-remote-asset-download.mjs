@@ -40,7 +40,7 @@ test("an unreachable release server ends after one retry with the asset and cach
     }).then(() => null, failure => failure);
     assert.ok(error, "the download must fail");
     assert.equal(calls.length, 2);
-    assert.match(calls[0], new RegExp(`/releases/download/${manifest.version}/${linuxAsset.name}$`));
+    assert.match(calls[0], new RegExp(`/releases/download/${manifest.releaseTag}/${linuxAsset.name}$`));
     assert.deepEqual(sleeps, [2_000]);
     assert.equal(error.code, "REMOTE_ASSET_DOWNLOAD");
     assert.equal(error.transport, false);

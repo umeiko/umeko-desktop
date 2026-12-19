@@ -491,8 +491,14 @@ impl Store<'_> {
         let payload = staging.path().join("payload");
         fs::create_dir(&payload)?;
         let mut download_route = None;
+        let mut migrated_sources: Vec<PathBuf> = Vec::new();
+        let mut migrated_base: Option<PathBuf> = None;
         let files = if migrating && request.anchor != "archive" {
-            migrate_files(source, &request.path, &request.anchor, &payload)?
+            let (files, sources, base) =
+                migrate_files(source, &request.path, &request.anchor, &payload)?;
+            migrated_sources = sources;
+            migrated_base = Some(base);
+            files
         } else {
             let found = if downloading {
                 checked_path(self.root, &archive)?;
@@ -540,14 +546,19 @@ impl Store<'_> {
                 return self.row(asset);
             }
             progress("installing", source.bytes, 0, "");
-            archive::extract(
+            let extracted = archive::extract(
                 &archive,
                 &payload,
                 &source.format,
                 &source.prefix,
                 source.filename(),
                 &source.member,
-            )?
+            )?;
+            if migrating {
+                migrated_sources.push(request.path.clone());
+                migrated_base = request.path.parent().map(Path::to_path_buf);
+            }
+            extracted
         };
         for (name, path) in path_map(&payload, &source.paths)? {
             if !path.exists() {
@@ -602,6 +613,9 @@ impl Store<'_> {
         if downloading {
             // Installation already succeeded even if the platform temporarily locks the download.
             let _ = fs::remove_file(&archive);
+        }
+        if migrating && !migrated_sources.is_empty() {
+            cleanup_migrated_sources(&migrated_sources, migrated_base.as_deref(), &target);
         }
         drop(lock);
         let mut row = self.row(asset)?;
@@ -745,12 +759,40 @@ impl Store<'_> {
     }
 }
 
+fn cleanup_migrated_sources(sources: &[PathBuf], base: Option<&Path>, target: &Path) {
+    for path in sources {
+        if path.starts_with(target) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && !is_redirected(&meta)
+            && meta.is_file()
+        {
+            let _ = fs::remove_file(path);
+        }
+        let Some(stop) = base else { continue };
+        let mut current = path.parent();
+        while let Some(dir) = current {
+            if !dir.starts_with(stop) {
+                break;
+            }
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            if dir == stop {
+                break;
+            }
+            current = dir.parent();
+        }
+    }
+}
+
 fn migrate_files(
     source: &Source,
     input: &Path,
     anchor: &str,
     payload: &Path,
-) -> Result<BTreeMap<String, FileInfo>> {
+) -> Result<(BTreeMap<String, FileInfo>, Vec<PathBuf>, PathBuf)> {
     if !input.is_absolute()
         || input.to_string_lossy().starts_with(r"\\")
         || source.legacy_files.is_empty()
@@ -769,6 +811,7 @@ fn migrate_files(
         bail!("找不到旧版文件，请刷新后重试");
     };
     let mut files = BTreeMap::new();
+    let mut migrated = Vec::new();
     for (name, expected) in &source.legacy_files {
         let relative = portable_path(name)?;
         let candidate = if name == anchor_path {
@@ -792,16 +835,17 @@ fn migrate_files(
         let destination = payload.join(relative);
         fs::create_dir_all(destination.parent().unwrap())?;
         let actual = copy_hashed(
-            File::open(candidate)?,
+            File::open(&candidate)?,
             File::create(destination)?,
             expected.bytes,
         )?;
         if actual.sha256 != expected.sha256 || actual.bytes != expected.bytes {
             bail!("旧版文件与当前版本不匹配，请下载新版本");
         }
+        migrated.push(candidate);
         files.insert(name.clone(), actual);
     }
-    Ok(files)
+    Ok((files, migrated, base.to_path_buf()))
 }
 
 fn link_weights(source: &Path, relative: &Path, destination: &Path) -> Result<()> {
@@ -1235,7 +1279,7 @@ mod tests {
         fs::write(&old, b"valid model")?;
         assert_eq!(store.install(&asset, &request)?["state"], "installed");
         assert_eq!(store.verify(&asset)?["state"], "installed");
-        assert_eq!(fs::read(&old)?, b"valid model");
+        assert!(!old.exists());
         assert_eq!(store.remove(&catalog, &asset)?["state"], "missing");
         let unrelated = store.folder(&asset, "all");
         fs::create_dir(&unrelated)?;
