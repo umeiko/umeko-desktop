@@ -1,6 +1,8 @@
 .pragma library
 
 var ITEMS = [
+    { id: "quotemem", title: "长期记忆（QuoteMem）", titleEn: "Long-term memory (QuoteMem)", category: "模型与能力", categoryEn: "Models & capabilities",
+      keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 embedding haidass quotemem memory", tab: 14, target: "quoteMemSettings" },
     // --- 模型与供应商 (tab 0) ---
     { id: "common-providers", title: "常见供应商", titleEn: "Common providers", category: "模型与供应商", categoryEn: "Models & Providers",
       keywords: "kimi claude codex openai deepseek glm api key 密钥 添加 供应商 预设 preset",

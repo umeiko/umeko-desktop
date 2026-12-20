@@ -677,6 +677,9 @@ class LocalCapabilities(QObject):
             return self._start(identifier, remove_legacy, operation=operation, pause=pause)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
+        memory = getattr(self.b, 'quoteMem', None)
+        if operation in ('import', 'remove') and memory and memory.occupies(identifier):
+            raise ValueError('请先在设置中关闭长期记忆，再更换或删除此组件')
         if operation == 'download':
             return self._start(identifier, lambda root, report: self.prepare(
                 identifier, root, publish=False, report=report), operation=operation)
@@ -782,7 +785,13 @@ class LocalCapabilities(QObject):
         finally:
             staged.unlink(missing_ok=True)
 
+    def _check_memory_move(self):
+        memory = getattr(self.b, 'quoteMem', None)
+        if memory and memory.occupies('quotemem-service'):
+            raise ValueError('请先在设置中关闭长期记忆，再迁移本地能力目录')
+
     def change_root(self, path):
+        self._check_memory_move()
         if self.busy or self._migration.get('state') == 'waiting':
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
         target = local_path(path) if path else self.default_root
@@ -808,6 +817,7 @@ class LocalCapabilities(QObject):
     @Slot(str, bool)
     def moveRoot(self, path, interrupt=False):
         try:
+            self._check_memory_move()
             if self._migration.get('state') == 'waiting' or (self.busy and not self._download_active):
                 raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
             target = local_path(path)

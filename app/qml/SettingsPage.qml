@@ -430,6 +430,7 @@ Item {
                                 { header: true, title: I18n.t("模型与能力") },
                                 { id: 0,  title: I18n.t("模型与供应商") },
                                 { id: 13, title: I18n.t("多模态能力") },
+                                { id: 14, title: I18n.t("长期记忆（QuoteMem）") },
                                 { id: 11, title: I18n.t("本地能力与环境") },
                                 { id: 1,  title: I18n.t("API 代理服务") },
                                 { id: 3,  title: I18n.t("权限与工具") },
@@ -764,6 +765,17 @@ Item {
                         width: parent ? parent.width : 0
                         section: "general"
                         onRequestHeadersRequested: root.openRequestHeaders()
+                    }
+                }
+
+                Loader {
+                    objectName: "quoteMemTabLoader"
+                    width: parent.width
+                    active: root.tab === 14
+                    visible: active
+                    sourceComponent: QuoteMemSettings {
+                        width: parent ? parent.width : 0
+                        onOpenEmbeddingSettings: root.openMultimodalCategory("embedding")
                     }
                 }
 

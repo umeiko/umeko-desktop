@@ -583,6 +583,8 @@ def verify_runtime(release: Path, bridge_source: Path):
         if sandbox_adapter.is_file():
             copy_runtime_file(sandbox_adapter, release / name)
     copy_runtime_file(bridge_source.parent / 'generation.mjs', release / 'generation.mjs')
+    if (bridge_source.parent / 'quotemem.mjs').is_file():
+        copy_runtime_file(bridge_source.parent / 'quotemem.mjs', release / 'quotemem.mjs')
     if (bridge_source.parent / 'multimodal-tools.mjs').is_file():
         copy_runtime_file(bridge_source.parent / 'multimodal-tools.mjs', release / 'multimodal-tools.mjs')
     for name in ('cowork-tools.mjs', 'cowork-local.mjs', 'quick-ocr.mjs', 'cowork-subagents.mjs', 'study-pdf.mjs', 'pi-web-network.mjs'):

@@ -8,12 +8,14 @@ PidPopup {
     objectName: "localCapabilitiesDialog"
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(820, parent.width - 32)
-    height: Math.min(680, parent.height - 32)
+    width: Math.min(Math.max(920, Theme.control(700)), parent.width - 64)
+    height: Math.min(Math.max(706, Theme.control(560)), parent.height - 54)
 
     readonly property var manager: backend.localCapabilities
     property string packageId: ""
     readonly property var packageNames: ({
+        "quotemem": I18n.t("QuoteMem 长期记忆服务"),
+        "quotemem-embedding": I18n.t("Haidass 本地向量"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -97,8 +99,16 @@ PidPopup {
     }
 
     onOpened: if (manager.rows.length === 0) manager.refresh()
-    onClosed: packageId = ""
-    onPackageIdChanged: Qt.callLater(listing.positionViewAtBeginning)
+    onClosed: {
+        packageId = ""
+        search.clear()
+        browser.select("all")
+    }
+    onPackageIdChanged: {
+        // A shortcut opened from settings returns to the matching section.
+        if (packageId && !visible) browser.select(browser.sectionFor(packageId).id)
+        if (packageId) Qt.callLater(listing.positionViewAtBeginning)
+    }
 
     function ready(asset) { return asset.state === "installed" || asset.state === "bundled" }
 
@@ -505,6 +515,39 @@ PidPopup {
                 font.pixelSize: Theme.font(17)
                 font.weight: Font.DemiBold
             }
+            InputField {
+                id: search
+                objectName: "localCapabilitySearch"
+                visible: !root.packageId
+                Layout.preferredWidth: Math.min(root.width * .40, 310)
+                placeholderText: Theme.fontScale > 1.4 ? I18n.t("搜索") : I18n.t("搜索能力或组件")
+                Accessible.name: placeholderText
+                leftPadding: Theme.control(37)
+                rightPadding: clearSearch.visible ? clearSearch.width + 8 : 10
+                onTextEdited: if (text && browser.category !== "all") browser.select("all")
+                Glyph {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "search"
+                    width: Theme.icon(16)
+                    height: width
+                }
+                ActionButton {
+                    id: clearSearch
+                    objectName: "clearLocalCapabilitySearch"
+                    visible: search.text.length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.control(30)
+                    height: width
+                    quiet: true
+                    glyph: "x"
+                    hint: I18n.t("清空搜索")
+                    onClicked: { search.clear(); search.forceActiveFocus() }
+                }
+            }
             ActionButton {
                 glyph: "refresh"
                 hint: I18n.t("刷新")
@@ -514,115 +557,17 @@ PidPopup {
             }
             ActionButton { glyph: "x"; hint: I18n.t("关闭"); quiet: true; onClicked: root.close() }
         }
-        SectionCard {
-            visible: !root.packageId || root.moving
+        Rectangle { visible: !root.packageId; Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+        LocalCapabilityBrowser {
+            id: browser
+            objectName: "localCapabilityBrowser"
+            visible: !root.packageId
             Layout.fillWidth: true
-            padding: 14
-            contentItem: ColumnLayout {
-                spacing: 8
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    Glyph {
-                        name: "folder"; color: Theme.muted
-                        Layout.preferredWidth: Theme.icon(17); Layout.preferredHeight: width
-                    }
-                    Text {
-                        text: I18n.t("存储位置")
-                        color: Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(14)
-                        font.weight: Font.DemiBold
-                    }
-                    Item { Layout.fillWidth: true }
-                    ActionButton {
-                        objectName: "chooseLocalCapabilitiesRoot"
-                        text: I18n.t("切换已有目录")
-                        hint: I18n.t("使用其他目录中的资产，保留当前目录的文件")
-                        quiet: true
-                        visible: !root.moving
-                        enabled: !root.manager.busy
-                        onClicked: { folderDialog.relocating = false; folderDialog.open() }
-                    }
-                    ActionButton {
-                        text: I18n.t("恢复默认")
-                        quiet: true
-                        visible: !root.moving && !root.manager.defaultLocation
-                        enabled: !root.manager.busy
-                        onClicked: root.manager.chooseRoot("")
-                    }
-                    ActionButton {
-                        objectName: "moveLocalCapabilitiesRoot"
-                        text: I18n.t("迁移目录")
-                        primary: true
-                        visible: !root.moving
-                        enabled: !root.manager.busy || !!root.manager.downloads.active
-                        onClicked: { folderDialog.relocating = true; folderDialog.open() }
-                    }
-                    ActionButton {
-                        text: I18n.t("取消")
-                        visible: root.move.state === "waiting"
-                        onClicked: root.manager.cancelPendingMove()
-                    }
-                }
-                Text {
-                    objectName: "localCapabilitiesRoot"
-                    Layout.fillWidth: true
-                    text: root.moving ? root.move.target : root.manager.root
-                    textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
-                    color: Theme.muted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
-                    HoverHandler { id: pathHover }
-                    HoverTip { active: pathHover.hovered; text: parent.text }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.moving || ["done", "incomplete"].includes(root.move.state)
-                    Text {
-                        objectName: "localLibraryMoveStatus"
-                        Layout.fillWidth: true
-                        text: I18n.t(({
-                            waiting: "等待下载和当前任务结束…", scanning: "正在统计资产…",
-                            copying: "正在复制并校验文件…", verifying: "正在检查新目录…",
-                            activating: "正在切换存储位置…", "waiting-cleanup": "等待当前任务结束后清理旧文件…",
-                            cleaning: "正在清理旧文件…", done: "迁移完成",
-                            incomplete: "已切换到新目录，部分旧文件被占用或已更改，请检查原目录。"
-                        })[root.move.state] || "") + (root.move.state === "incomplete" ? " " + root.move.source : "")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        color: root.move.state === "incomplete" ? Theme.danger : Theme.accent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
-                    }
-                    Text {
-                        visible: root.move.state !== "incomplete"
-                        text: Math.floor(100 * (root.move.fraction || 0)) + "%"
-                        color: Theme.muted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
-                    }
-                }
-                ProgressBar {
-                    objectName: "localLibraryMoveProgress"
-                    Layout.fillWidth: true
-                    visible: root.moving || root.move.state === "done"
-                    value: root.move.fraction || 0
-                    padding: 0
-                    background: Rectangle { implicitHeight: 5; radius: 3; color: Theme.accentBg }
-                    contentItem: Item {
-                        implicitHeight: 5
-                        Rectangle {
-                            width: parent.width * (root.move.fraction || 0)
-                            height: parent.height
-                            radius: 3
-                            color: Theme.accent
-                            Behavior on width { NumberAnimation { duration: 100 } }
-                        }
-                    }
-                }
-            }
+            Layout.fillHeight: true
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 1
+            library: root
+            query: search.text
         }
         RowLayout {
             visible: !!root.currentPackage
@@ -682,8 +627,9 @@ PidPopup {
             Layout.fillHeight: true
             clip: true
             spacing: 8
-            model: root.packageId ? root.components : root.packages
-            delegate: root.packageId ? componentRow : packageRow
+            visible: !!root.packageId
+            model: root.components
+            delegate: componentRow
             ScrollBar.vertical: ScrollBar { }
         }
         Text {
@@ -706,47 +652,121 @@ PidPopup {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.font(12)
         }
-    }
-
-    Component {
-        id: packageRow
-        ItemDelegate {
-            id: entry
-            required property var modelData
-            objectName: "localCapabilityPackage_" + modelData.id
-            width: listing.width - 12
-            padding: 12
-            hoverEnabled: true
-            text: root.packageNames[modelData.id] || modelData.id
-            Accessible.name: text
-            onClicked: root.packageId = modelData.id
-            background: Rectangle {
-                radius: 8
-                color: entry.hovered || entry.visualFocus ? Theme.hover : Theme.surface
-                border.color: Theme.line
-            }
-            contentItem: RowLayout {
-                Text {
-                    Layout.fillWidth: true
-                    text: entry.text
-                    color: Theme.ink
-                    elide: Text.ElideRight
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14)
-                    font.weight: Font.DemiBold
+        Rectangle {
+            visible: storage.visible
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Theme.line
+        }
+        ColumnLayout {
+            id: storage
+            visible: !root.packageId || root.moving
+            Layout.fillWidth: true
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Glyph {
+                    name: "folder"
+                    Layout.preferredWidth: Theme.icon(19)
+                    Layout.preferredHeight: width
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: I18n.t("存储位置")
+                        color: Theme.ink
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(13)
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        objectName: "localCapabilitiesRoot"
+                        Layout.fillWidth: true
+                        text: root.moving ? root.move.target : root.manager.root
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        HoverHandler { id: pathHover }
+                        HoverTip { active: pathHover.hovered; text: parent.text }
+                    }
+                }
+                ActionButton {
+                    objectName: "chooseLocalCapabilitiesRoot"
+                    text: I18n.t("切换已有目录")
+                    hint: I18n.t("使用其他目录中的资产，保留当前目录的文件")
+                    quiet: true
+                    visible: !root.moving
+                    enabled: !root.manager.busy
+                    onClicked: { folderDialog.relocating = false; folderDialog.open() }
+                }
+                ActionButton {
+                    text: I18n.t("恢复默认")
+                    quiet: true
+                    visible: !root.moving && !root.manager.defaultLocation
+                    enabled: !root.manager.busy
+                    onClicked: root.manager.chooseRoot("")
+                }
+                ActionButton {
+                    objectName: "moveLocalCapabilitiesRoot"
+                    text: I18n.t("迁移目录")
+                    primary: true
+                    visible: !root.moving
+                    enabled: !root.manager.busy || !!root.manager.downloads.active
+                    onClicked: { folderDialog.relocating = true; folderDialog.open() }
+                }
+                ActionButton {
+                    text: I18n.t("取消")
+                    visible: root.move.state === "waiting"
+                    onClicked: root.manager.cancelPendingMove()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.moving || ["done", "incomplete"].includes(root.move.state)
                 Text {
-                    objectName: "localCapabilityStatus_" + entry.modelData.id
-                    text: root.packageStatus(entry.modelData)
-                    color: root.packageTransfer(entry.modelData) ? Theme.accent : Theme.muted
+                    objectName: "localLibraryMoveStatus"
+                    Layout.fillWidth: true
+                    text: I18n.t(({
+                        waiting: "等待下载和当前任务结束…", scanning: "正在统计资产…",
+                        copying: "正在复制并校验文件…", verifying: "正在检查新目录…",
+                        activating: "正在切换存储位置…", "waiting-cleanup": "等待当前任务结束后清理旧文件…",
+                        cleaning: "正在清理旧文件…", done: "迁移完成",
+                        incomplete: "已切换到新目录，部分旧文件被占用或已更改，请检查原目录。"
+                    })[root.move.state] || "") + (root.move.state === "incomplete" ? " " + root.move.source : "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: root.move.state === "incomplete" ? Theme.danger : Theme.accent
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12)
                 }
-                Glyph {
-                    name: "chevron-right"
+                Text {
+                    visible: root.move.state !== "incomplete"
+                    text: Math.floor(100 * (root.move.fraction || 0)) + "%"
                     color: Theme.muted
-                    Layout.preferredWidth: Theme.icon(14)
-                    Layout.preferredHeight: width
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12)
+                }
+            }
+            ProgressBar {
+                objectName: "localLibraryMoveProgress"
+                Layout.fillWidth: true
+                visible: root.moving || root.move.state === "done"
+                value: root.move.fraction || 0
+                padding: 0
+                background: Rectangle { implicitHeight: 5; radius: 3; color: Theme.accentBg }
+                contentItem: Item {
+                    implicitHeight: 5
+                    Rectangle {
+                        width: parent.width * (root.move.fraction || 0)
+                        height: parent.height
+                        radius: 3
+                        color: Theme.accent
+                        Behavior on width { NumberAnimation { duration: 100 } }
+                    }
                 }
             }
         }

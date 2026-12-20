@@ -1,0 +1,119 @@
+"""Exercise QuoteMem settings and per-turn inspection in an isolated window, offline."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+work = tempfile.TemporaryDirectory(prefix='umeko-memory-ui-')
+os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name) / 'agent'),
+                  UMEKO_LANGUAGE='zh', QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from main import create_application
+
+app, engine, backend = create_application()
+window = engine.rootObjects()[0]
+
+
+def find(name):
+    stack = [window.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name or item.objectName() == 'quoteMem-' + name:
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(name)
+
+
+def click(name):
+    item = find(name)
+    assert item.isVisible() and item.isEnabled(), name
+    position = item.mapToScene(item.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, position)
+    QTest.qWait(150)
+
+
+def next_provider(role):
+    click(role + '-source')
+    QTest.keyClick(window, Qt.Key_Down)
+    QTest.keyClick(window, Qt.Key_Return)
+    QTest.qWait(120)
+
+
+def choose(role, count, query, expected):
+    click(role + '-modelId')
+    results = find(role + '-results')
+    assert results.property('count') == count
+    search = find(role + '-search')
+    search.setProperty('text', query)
+    QTest.qWait(120)
+    assert results.property('count') == 1
+    QTest.keyClick(window, Qt.Key_Return)
+    QTest.qWait(120)
+    assert find(role + '-modelId').property('displayText') == expected
+
+
+original = backend.store.data['providers']
+try:
+    window.resize(1340, 900)
+    window.setProperty('page', 'settings')
+    window.setProperty('settingsTab', 14)
+    QTest.qWait(650)
+    console = find('quoteMemServiceAction')
+    assert console.isVisible() and not console.isEnabled()
+    assert console.property('text') == '打开 QuoteMem 管理页'
+    assert find('chat-source').property('currentIndex') == -1
+    assert find('chat-source').property('displayText') == '选择供应商'
+    assert not find('chat-modelId').isEnabled()
+    # Change the accounts after loading the tab. Lists must be scoped to one account.
+    backend.store.data['providers'] = [
+        dict(api='openai', id='a', name='First', models=[
+            dict(alias=f'chat-{i}', upstream=f'chat-{i}') for i in range(10000)]),
+        dict(api='openai', id='b', name='Second', models=[dict(alias='chat-9999', upstream='other')]),
+        dict(api='embedding', id='e', name='Vectors', models=[], generationModels=['v1', 'v2'])]
+    next_provider('chat')
+    assert find('chat-source').property('count') == 3  # Two accounts and the custom API form.
+    assert find('chat-source').property('currentText') == 'First'
+    choose('chat', 10000, 'CHAT-9999', 'chat-9999')
+    next_provider('chat')
+    assert find('chat-modelId').property('displayText') == '选择模型 ID'
+    choose('chat', 1, 'chat', 'chat-9999')
+    next_provider('embed')
+    choose('embed', 2, 'v2', 'v2')
+    assert find('embed-source').property('currentText') == 'Vectors'
+    assert not backend.quoteMem.settings['enabled']
+
+    backend.dismissProviderWelcome()
+    window.setProperty('page', 'chat')
+    record = backend._view
+    record.id = 'local-fixture'
+    record.messages = [
+        dict(role='user', text='问题', timestamp=1792559520000, entryId='a', error=False),
+        dict(role='assistant', text='回答', timestamp=1792559580000, entryId='b', error=False)]
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    QTest.qWait(400)
+    memory = backend.quoteMem
+    assert memory.save(dict(enabled=True, chatSource='provider', chatProviderId='b',
+                            chatModelId='chat-9999', embedSource='provider', embedProviderId='e', embedModelId='v2'))
+    memory._client = {'url': 'http://127.0.0.1:8181'}
+    context = 'instructions\n<said-recently>\n杭州 &amp; &lt;上海&gt;\n</said-recently>'
+    backend._handle_pi_event(record, dict(type='quotemem_injected', sessionId=record.id,
+        timestamp=record.messages[0]['timestamp'], context=context, url=memory._client['url']))
+    QTest.qWait(100)
+    assert find('quoteMemInjection_0').property('glyph') == 'memory-thought'
+    click('quoteMemInjection_0')
+    assert find('quoteMemContext_0').property('text') == '杭州 & <上海>'
+    click('quoteMemOriginal_0')
+    assert find('quoteMemContext_0').property('text') == context
+    assert memory.save(dict(enabled=False))
+    QTest.qWait(150)
+    assert not memory.injectionKeys
+    assert not find('chatMessage_0').property('memoryKey')
+    print('QUOTEMEM_UI_OK provider switching, model search, memory preview, exact context and disable')
+finally:
+    backend.store.data['providers'] = original
+    backend.close()
+    window.hide()

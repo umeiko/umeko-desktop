@@ -148,6 +148,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
 
     @Property(QObject, constant=True)
+    def quoteMem(self):
+        return self._quote_mem
+
+    @Property(QObject, constant=True)
     def localCapabilities(self):
         return self._local_capabilities
 
@@ -501,6 +505,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
+        from .quotemem import QuoteMem
+        self._quote_mem = QuoteMem(self)
         self.private_token = secrets.token_urlsafe(40)
         self.private_server = LocalServer(self.gateway, 0, self.private_token, private=True)
         self.public_server = None
@@ -4110,6 +4116,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
+        self._quote_mem.close()
         if getattr(self, '_remote_project_config', None) is not None:
             self._remote_project_config.close()
         self._remote_service.close()

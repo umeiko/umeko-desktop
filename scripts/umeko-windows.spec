@@ -38,6 +38,7 @@ runtime_files = (
     'auxiliary-vision.mjs',
     'generation.mjs',
     'multimodal-tools.mjs',
+    'quotemem.mjs',
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
     'side-chat.mjs',

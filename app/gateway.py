@@ -242,7 +242,7 @@ class Gateway:
                 rows.append({"id": emb_sel["model"], "object": "model", "owned_by": provider["name"]})
         return rows
 
-    def embeddings(self, body):
+    def embeddings(self, body, *, provider_id=None):
         if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
             raise ValueError("An embedding model ID is required")
         inputs = body.get("input")
@@ -267,7 +267,15 @@ class Gateway:
             raise ValueError("encoding_format must be float or base64")
         parameters = {key: body[key] for key in ("dimensions", "encoding_format") if key in body}
         alias = body["model"]
-        for provider in self.store.data["providers"]:
+        emb_sel = (self.store.data.get("multimodal") or {}).get("embedding") or {}
+        # A host integration can bind a request to the account selected in the
+        # embedding hub. Never honor a provider override from an HTTP body.
+        providers = self.store.data["providers"]
+        if provider_id is not None:
+            providers = [provider for provider in providers if provider["id"] == provider_id]
+            if not providers:
+                raise ValueError("Embedding provider is unavailable")
+        for provider in providers:
             if is_embedding_plugin(provider):
                 for model in provider["models"]:
                     if model["alias"] != alias:
@@ -280,11 +288,11 @@ class Gateway:
                         raise ProviderError("供应商返回了无效的向量嵌入响应")
                     return {**result, "model": alias}
         from .multimodal_understanding import openai_embeddings_request
-        for provider in self.store.data["providers"]:
-            if provider.get("api") == "embedding" and alias in provider.get("generationModels", []):
+        for provider in providers:
+            if provider.get("api") == "embedding" and (alias in provider.get("generationModels", [])
+                    or (provider_id is not None and provider_id == emb_sel.get("providerId") and alias == emb_sel.get("model"))):
                 return openai_embeddings_request(self, provider, alias, inputs, parameters)
-        emb_sel = (self.store.data.get("multimodal") or {}).get("embedding") or {}
-        if emb_sel.get("providerId"):
+        if emb_sel.get("providerId") and provider_id in (None, emb_sel["providerId"]):
             provider = self.provider(emb_sel["providerId"])
             if provider and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider)):
                 if alias == emb_sel.get("model") or alias in provider_models(provider, "embedding"):
@@ -294,7 +302,7 @@ class Gateway:
                         except ValueError:
                             pass
                     return openai_embeddings_request(self, provider, alias, inputs, parameters)
-        for provider in self.store.data["providers"]:
+        for provider in providers:
             if (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider)) and alias in provider_models(provider, "embedding"):
                 return openai_embeddings_request(self, provider, alias, inputs, parameters)
         raise ValueError("Embedding model ID does not exist")

@@ -850,7 +850,8 @@ ApplicationWindow {
                             I18n.t("常规"),
                             I18n.t("本地能力与环境"),
                             I18n.t("快捷键设置"),
-                            I18n.t("多模态能力")
+                            I18n.t("多模态能力"),
+                            I18n.t("长期记忆（QuoteMem）")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")

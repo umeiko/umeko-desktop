@@ -27,6 +27,11 @@ Item {
     property string toolStatus: ""
     readonly property var reviewCards: controller === backend && viewKey === backend.conversationToken && !officeMode
         ? backend.desktopPlugins.reviewCards : ({})
+    readonly property var memoryKeys: controller === backend && !messagePrefix && !officeMode
+        && viewKey === backend.conversationToken ? backend.quoteMem.injectionKeys : null
+    readonly property string memorySession: memoryKeys ? backend.activeSession : ""
+    property string expandedMemory: ""
+    onMemoryKeysChanged: if (expandedMemory && !memoryKeys?.[expandedMemory]) expandedMemory = ""
     property var turnStatus: ({})
     property var turnStatusOverride: null
     property alias view: conversation
@@ -1206,7 +1211,18 @@ Item {
                     readonly property bool hovered: chatSelection.hovering && hoverPoint.x >= 0 && hoverPoint.x <= width && hoverPoint.y >= 0 && hoverPoint.y <= height
                     width: conversation.width - 16
                     spacing: 10
-                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded
+                    readonly property string memoryKey: {
+                        if (!pane.memoryKeys || modelData.role !== "user" || !modelData.timestamp || modelData.segmentLast === false)
+                            return "";
+                        const key = pane.memorySession + "/" + modelData.timestamp;
+                        return pane.memoryKeys[key] ? key : "";
+                    }
+                    function toggleMemory() {
+                        conversation.resetScrollDemand();
+                        conversation.beginBrowsing();
+                        pane.expandedMemory = memoryDetails.active ? "" : memoryKey;
+                    }
+                    readonly property bool expandedLayout: activityHistory.layoutExpanded || backgroundJobExpanded || memoryDetails.active
                         || !!(userBody.item && userBody.item.expanded) || !!(reviewLoader.item && reviewLoader.item.expanded)
                         || !!(compactionLoader.item && compactionLoader.item.expanded)
                     onExpandedLayoutChanged: if (rowShell.laidOut)
@@ -1621,16 +1637,19 @@ Item {
                         }
                     }
                     Item {
+                        id: messageActions
                         objectName: "messageActions_" + messageRow.index
                         visible: !modelData._loading && !messageRow.statusNotice && modelData.segmentLast !== false
                         width: parent.width
                         height: 18
-                        opacity: messageRow.hovered || actionHover.hovered ? 1 : 0
+                        readonly property bool showActions: messageRow.hovered || actionHover.hovered || memoryDetails.active
+                        opacity: showActions || memoryButton.active ? 1 : 0
                         HoverHandler {
                             id: actionHover
                         }
                         Row {
-                            x: modelData?.role === "user" ? parent.width - width : 33
+                            x: modelData?.role === "user" ? parent.width - width - (memoryButton.active ? memoryButton.width + spacing : 0) : 33
+                            opacity: messageActions.showActions ? 1 : 0
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1655,7 +1674,7 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: parent.parent.opacity > 0
+                                enabled: messageActions.showActions
                                 hint: I18n.t("复制消息")
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
                             }
@@ -1669,7 +1688,7 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: parent.parent.opacity > 0 && !backend.busy
+                                enabled: messageActions.showActions && !backend.busy
                                 hint: I18n.t("从这条消息分叉")
                                 Accessible.name: hint
                                 onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.entryId)
@@ -1682,10 +1701,40 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: parent.parent.opacity > 0
+                                enabled: messageActions.showActions
                                 hint: I18n.t("插入主输入框")
                                 onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
+                        }
+                        Loader {
+                            id: memoryButton
+                            anchors.right: parent.right
+                            active: !!messageRow.memoryKey
+                            sourceComponent: ActionButton {
+                                objectName: "quoteMemInjection_" + messageRow.index
+                                selectionController: chatSelection
+                                glyph: "memory-thought"
+                                glyphColor: memoryDetails.active || interactionHovered ? Theme.accent : Theme.muted
+                                width: Theme.control(22)
+                                height: Theme.control(18)
+                                quiet: true
+                                hint: memoryDetails.active ? I18n.t("收起本轮记忆") : I18n.t("查看本轮注入的记忆")
+                                Accessible.name: hint
+                                onClicked: messageRow.toggleMemory()
+                            }
+                        }
+                    }
+                    Loader {
+                        id: memoryDetails
+                        width: Math.min(parent.width, Theme.control(600))
+                        x: parent.width - width
+                        active: !!messageRow.memoryKey && pane.expandedMemory === messageRow.memoryKey
+                        visible: active
+                        sourceComponent: QuoteMemInjection {
+                            memoryKey: messageRow.memoryKey
+                            messageIndex: messageRow.index
+                            selectionController: chatSelection
+                            onToggling: messageRow.toggleMemory()
                         }
                     }
                     Loader {

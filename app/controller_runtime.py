@@ -486,6 +486,8 @@ class PiControllerMixin:
             self._reasoning_discovery.update_activity()
         record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
         payload = self._pi_command_payload(record, action, **values)
+        if plugin_policy:
+            payload.pop("quoteMem", None)
         try:
             if record.process:
                 if record.prewarming:
@@ -644,6 +646,11 @@ class PiControllerMixin:
         self._index_record(record)
         self.store.data["sessionMeta"].setdefault(record.id, {})["unread"] = False
         tracking = {"trackTask": True} if record.task_attempt else {}
+        memory = getattr(self, "quoteMem", None)
+        if (memory and targeted is None and use_composer and not record.task_attempt
+                and user_text and not user_text.startswith(("/", "!"))):
+            if client := memory.client(record):
+                tracking["quoteMem"] = {**client, "text": user_text}
         if text.startswith("/") and (targeted is not None or "/" in text.split(maxsplit=1)[0][1:]):
             tracking["literalSlash"] = True
         if first:
@@ -761,6 +768,9 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == "quotemem_injected":
+            self._quote_mem.record_injection(record, event)
+            return
         if kind == "done" and hasattr(self, "_titles"):
             self._titles.discard_unstarted(record)
         if kind == "auto-title":
