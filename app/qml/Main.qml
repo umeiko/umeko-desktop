@@ -359,7 +359,8 @@ ApplicationWindow {
         settingsTab = tab === 2 ? 1 : tab
         page = "settings"
     }
-    function openVoiceInputSettings() { settings(0); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    function openVoiceInputSettings() { settings(13); Qt.callLater(settingsPage.openTranscriptionSettings) }
+    function openSpeechSettings() { settings(13); Qt.callLater(settingsPage.openSpeechSettings) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
     function openLocalCapabilities(packageId) {
         capabilitiesDialog.packageId = packageId
@@ -805,7 +806,8 @@ ApplicationWindow {
                             I18n.t("消息接入"),
                             I18n.t("常规"),
                             I18n.t("本地能力与环境"),
-                            I18n.t("快捷键设置")
+                            I18n.t("快捷键设置"),
+                            I18n.t("多模态能力")
                         ][window.settingsTab]
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")

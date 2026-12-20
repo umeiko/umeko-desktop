@@ -123,9 +123,7 @@ def run():
 
             def open_video_settings():
                 window.setProperty('page', 'settings')
-                window.setProperty('settingsTab', 0)
-                if not find(window, 'multimodalSettings').isVisible():
-                    assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+                window.setProperty('settingsTab', 13)
                 until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
                 category = find(window, 'multimodalCategory_video')
                 if category.isVisible():

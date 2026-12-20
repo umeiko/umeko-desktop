@@ -4,10 +4,8 @@ import QtQuick.Layouts
 
 Column {
     id: root
-    property bool expanded: false
+    property bool expanded: true
     property string kind: ""
-    signal openRequested()
-    signal backRequested()
     signal routeChanged()
     readonly property var categories: [
         {id: "vision", label: I18n.t("图像理解"), glyph: "settings-vision"},
@@ -45,13 +43,6 @@ Column {
         }
     }
 
-    MenuRow {
-        objectName: "multimodalSettingsEntry"
-        visible: !root.expanded; width: parent.width
-        label: I18n.t("多模态模型选项"); glyph: "settings-multimodal"
-        onClicked: root.openRequested()
-    }
-
     Column {
         objectName: "multimodalSettings"
         visible: root.expanded; width: parent.width; spacing: 16
@@ -59,16 +50,14 @@ Column {
             width: parent.width; spacing: 8
             ActionButton {
                 objectName: "backMultimodalSettings"
+                visible: root.kind !== ""
                 glyph: "arrow-left"; quiet: true; hint: I18n.t("返回")
                 Accessible.name: hint
-                onClicked: {
-                    if (root.kind) root.kind = ""
-                    else root.backRequested()
-                }
+                onClicked: root.kind = ""
             }
             Text {
                 Layout.fillWidth: true
-                text: root.category ? root.category.label : I18n.t("多模态模型选项")
+                text: root.category ? root.category.label : I18n.t("多模态能力")
                 color: Theme.ink; font.family: Theme.fontFamily
                 font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold
                 wrapMode: Text.Wrap

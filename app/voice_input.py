@@ -708,7 +708,7 @@ class VoiceInputController(QObject):
         if self._permission_token is not None:
             return
         if not self.enabled:
-            message = "请先在「多模态模型选项 → 语音转写」中选择模型并开启语音输入"
+            message = "请先在「多模态能力 → 语音转写」中选择模型并开启语音输入"
             self._error = message
             self.stateChanged.emit()
             self.c.toast.emit(message)

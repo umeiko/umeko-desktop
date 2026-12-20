@@ -195,9 +195,7 @@ def main():
 
             # 1. Open Multimodal -> Transcription settings, select model & toggle voice input ON
             window.setProperty("page", "settings")
-            window.setProperty("settingsTab", 0)
-            until(lambda: find(window, "multimodalSettingsEntry").isVisible())
-            assert QMetaObject.invokeMethod(find(window, "multimodalSettingsEntry"), "clicked")
+            window.setProperty("settingsTab", 13)
             until(lambda: find(window, "multimodalCategory_transcription").isVisible())
             assert QMetaObject.invokeMethod(find(window, "multimodalCategory_transcription"), "clicked")
             until(lambda: transcription_visible(window))

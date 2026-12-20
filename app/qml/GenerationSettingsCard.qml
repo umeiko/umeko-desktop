@@ -127,43 +127,168 @@ SectionCard {
             }
             Item { Layout.fillWidth: true }
         }
-        RowLayout {
+        ColumnLayout {
             id: engines
             visible: root.kind === "speech"
             Layout.fillWidth: true
+            spacing: 8
             readonly property var manager: backend.localCapabilities
             readonly property var ids: ["speech-output", "speech-qwen3"]
-            readonly property var providers: visible ? manager.providerRows : []
+            readonly property string currentId: ids[enginePicker.currentIndex] || ids[0]
+            readonly property var providers: visible && manager ? manager.providerRows : []
             readonly property int selected: ids.indexOf(providers.find(p => p.providerId && p.providerId === root.providerId)?.id)
-            readonly property var provider: providers.find(p => p.id === ids[enginePicker.currentIndex])
-            onVisibleChanged: if (visible && manager && !manager.rows.length && !manager.busy) manager.refresh()
+            readonly property var provider: providers.find(p => p.id === currentId)
+            readonly property var assetIds: visible && manager ? manager.rows.filter(r => r.capability === currentId).map(r => r.id) : []
+            readonly property var downloads: visible && manager ? manager.downloads : ({ active: "", queued: [], waiting: [], deploying: "", progress: ({}), failed: ({}) })
+            readonly property bool isCurrentActive: !!manager && manager.busy
+                && (manager.activeAsset === currentId || assetIds.includes(manager.activeAsset)
+                    || downloads.active === currentId || assetIds.includes(downloads.active))
+            readonly property bool isCurrentQueued: (downloads.queued || []).includes(currentId)
+                || (downloads.queued || []).some(id => assetIds.includes(id))
+            readonly property bool isCurrentWaiting: (downloads.waiting || []).includes(currentId)
+            readonly property bool isCurrentDeploying: downloads.deploying === currentId || assetIds.includes(downloads.deploying)
+            readonly property var activeTransfer: {
+                const progress = downloads.progress || ({})
+                for (const id of assetIds) {
+                    const item = progress[id]
+                    if (item && item.state && item.state !== "done" && item.state !== "queued")
+                        return item
+                }
+                return null
+            }
+            readonly property real progressFraction: activeTransfer && activeTransfer.total
+                ? Math.min(1, (activeTransfer.bytes || 0) / activeTransfer.total) : 0
+            readonly property int progressPercent: Math.floor(progressFraction * 100)
+            readonly property string failedMessage: {
+                const failed = downloads.failed || ({})
+                if (failed[currentId]) return failed[currentId]
+                for (const id of assetIds) {
+                    if (failed[id]) return failed[id]
+                }
+                return manager && manager.error ? manager.error : ""
+            }
+            readonly property bool hasError: !isCurrentActive && !isCurrentQueued && !isCurrentDeploying && failedMessage.length > 0
+            readonly property string statusText: {
+                if (activeTransfer) {
+                    const state = activeTransfer.state
+                    const route = activeTransfer.route === "direct" ? I18n.t("直连") : I18n.t("系统代理")
+                    const label = state === "switching-route" ? I18n.t("正在切换到%1…").replace("%1", route) : I18n.t(({
+                        preparing: "正在准备下载…", connecting: "正在连接…", downloading: "下载中",
+                        retrying: "正在重新连接…", checking: "正在校验 SHA-256…", installing: "正在解压安装…",
+                        deploying: "正在部署…", interrupted: "下载中断", failed: "下载失败"
+                    })[state] || "正在准备资源…")
+                    if (!activeTransfer.total) return label
+                    const rate = activeTransfer.rate || 0
+                    const speed = rate >= 1000000 ? (rate / 1000000).toFixed(1) + " MB/s"
+                        : rate >= 1000 ? Math.round(rate / 1000) + " KB/s" : rate + " B/s"
+                    return label + " · " + progressPercent + "%" + (state === "downloading" ? " · " + speed : "")
+                }
+                if (isCurrentDeploying) return I18n.t("正在部署…")
+                if (isCurrentActive) return I18n.t("正在准备本地引擎与权重…")
+                if (isCurrentQueued) return I18n.t("已加入下载队列，等待当前任务完成…")
+                if (isCurrentWaiting) return I18n.t("等待当前任务结束后部署")
+                if (failedMessage) return I18n.t(failedMessage)
+                return ""
+            }
+            function refreshIfNeeded() {
+                if (visible && manager && !manager.rows.length && !manager.busy) manager.refresh()
+            }
+            function openManager() {
+                if (root.Window.window && root.Window.window.openLocalCapabilities)
+                    root.Window.window.openLocalCapabilities(currentId)
+            }
+            Component.onCompleted: refreshIfNeeded()
+            onVisibleChanged: refreshIfNeeded()
             onSelectedChanged: if (selected >= 0 && enginePicker) enginePicker.currentIndex = selected
-            Text {
-                text: I18n.t("本地引擎"); font.family: Theme.fontFamily; color: Theme.muted
-                font.pixelSize: Theme.font(12, visible)
-            }
-            Picker {
-                id: enginePicker
-                objectName: root.kind === "speech" ? "speechLocalEngine" : ""
+
+            GridLayout {
                 Layout.fillWidth: true
-                model: ["GPT-SoVITS", "Qwen3-TTS"]
-                currentIndex: Math.max(0, engines.selected)
+                readonly property real actionRowWidth: speechEngineActionBtn.implicitWidth
+                    + speechCapBtn.implicitWidth + speechCloneBtn.implicitWidth + 16
+                columns: root.availableWidth >= 220 + actionRowWidth + 12 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 8
+                RowLayout {
+                    id: enginePickerRow
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 180
+                    spacing: 8
+                    Text {
+                        text: I18n.t("本地引擎"); font.family: Theme.fontFamily; color: Theme.muted
+                        font.pixelSize: Theme.font(12, visible)
+                    }
+                    Picker {
+                        id: enginePicker
+                        objectName: root.kind === "speech" ? "speechLocalEngine" : ""
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 120
+                        model: ["GPT-SoVITS", "Qwen3-TTS"]
+                        currentIndex: Math.max(0, engines.selected)
+                    }
+                }
+                Flow {
+                    id: engineActionFlow
+                    Layout.fillWidth: parent.columns === 1
+                    Layout.preferredWidth: parent.columns === 1 ? -1 : parent.actionRowWidth
+                    spacing: 8
+                    ActionButton {
+                        id: speechEngineActionBtn
+                        objectName: root.kind === "speech" ? "speechLocalEngineAction" : ""
+                        text: !engines.provider?.available ? I18n.t("暂不可用")
+                            : engines.isCurrentActive ? (engines.progressPercent > 0 ? I18n.t("安装中 ") + engines.progressPercent + "%" : I18n.t("安装中…"))
+                            : engines.isCurrentQueued ? I18n.t("排队中…")
+                            : engines.provider.state === "enabled" ? I18n.t("已启用")
+                            : engines.provider.state === "upgrade" ? I18n.t("升级并启用")
+                            : engines.provider.state === "installed" ? I18n.t("启用") : I18n.t("安装并启用")
+                        enabled: !!engines.provider?.available && engines.provider.state !== "enabled"
+                            && !engines.isCurrentActive && !engines.isCurrentQueued
+                            && (!engines.manager.busy || !!engines.downloads.active)
+                        onClicked: {
+                            const needsDownload = engines.provider.state === "missing" || engines.provider.state === "upgrade" || (engines.provider.downloadBytes || 0) > 0
+                            engines.manager.perform("installProvider", engines.provider.id, "")
+                            if (needsDownload) engines.openManager()
+                        }
+                    }
+                    ActionButton {
+                        id: speechCapBtn
+                        objectName: root.kind === "speech" ? "openSpeechLocalCapabilities" : ""
+                        text: I18n.t("本地能力管理")
+                        quiet: true
+                        onClicked: engines.openManager()
+                    }
+                    ActionButton {
+                        id: speechCloneBtn
+                        text: I18n.t("克隆音色"); objectName: root.kind === "speech" ? "openVoiceClone" : ""
+                        onClicked: cloneLoader.active = true
+                    }
+                }
             }
-            ActionButton {
-                text: !engines.provider?.available ? I18n.t("暂不可用") : engines.provider.state === "enabled" ? I18n.t("已启用")
-                    : engines.provider.state === "installed" ? I18n.t("启用") : I18n.t("安装并启用")
-                enabled: !!engines.provider?.available && engines.provider.state !== "enabled" && !engines.manager.busy
-                onClicked: engines.manager.perform("installProvider", engines.provider.id, "")
-            }
-            ActionButton {
-                text: I18n.t("克隆音色"); objectName: root.kind === "speech" ? "openVoiceClone" : ""
-                onClicked: cloneLoader.active = true
+            ColumnLayout {
+                visible: engines.statusText.length > 0
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    objectName: root.kind === "speech" ? "speechLocalEngineStatus" : ""
+                    Layout.fillWidth: true
+                    text: engines.statusText
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: engines.hasError ? Theme.danger : (engines.isCurrentActive || engines.isCurrentDeploying) ? Theme.accent : Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(11, visible)
+                }
+                ProgressBar {
+                    Layout.fillWidth: true
+                    visible: engines.isCurrentActive || engines.isCurrentDeploying || engines.isCurrentQueued
+                    value: engines.progressFraction
+                    indeterminate: visible && !engines.progressFraction
+                }
             }
             Loader {
                 id: cloneLoader
                 active: false
                 sourceComponent: VoiceCloneDialog { onClosed: cloneLoader.active = false }
-                onLoaded: item.start(engines.ids[enginePicker.currentIndex])
+                onLoaded: item.start(engines.currentId)
             }
         }
         Picker {

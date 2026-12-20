@@ -99,10 +99,8 @@ try:
         QTest.qWait(80); window.grabWindow()
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(item.boundingRect().center()).toPoint()); QTest.qWait(80)
     def open_image_settings():
-        window.setProperty('page', 'settings'); window.setProperty('settingsTab', 0); QTest.qWait(100)
-        wait(lambda: find('multimodalSettingsEntry') is not None, 'Settings did not load')
-        if not find('multimodalSettings').isVisible():
-            click('multimodalSettingsEntry')
+        window.setProperty('page', 'settings'); window.setProperty('settingsTab', 13); QTest.qWait(100)
+        wait(lambda: find('multimodalSettings') is not None and find('multimodalSettings').isVisible(), 'Multimodal settings did not load')
         detail = find('imageGenerationSettings')
         if detail is None or not detail.isVisible():
             click('multimodalCategory_image')

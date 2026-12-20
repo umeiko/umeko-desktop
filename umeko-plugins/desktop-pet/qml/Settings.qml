@@ -260,10 +260,19 @@ ColumnLayout {
         PetButton {text:root.sdk.t("导入 ZIP…");onClicked:speechFile.open()}
         PetButton {text:root.sdk.t("移除");visible:root.engines[engine.currentIndex]?.builtin===false;onClicked:root.call("removeSpeechPlugin",{})}
     }
-    Label {
+    RowLayout {
         visible:!!root.cfg.speechSoundEnabled && root.cfg.speechEngine==="umeko"
-        Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
-        text:root.sdk.t("使用多模态设置中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。")
+        Layout.fillWidth:true;spacing:10
+        Label {
+            Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
+            text:root.sdk.t("使用「多模态能力 → 语音生成」中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。")
+        }
+        PetButton {
+            objectName:"desktopPetOpenSpeechSettings"
+            visible:typeof root.sdk.openSpeechSettings === "function"
+            text:root.sdk.t("前往语音生成")
+            onClicked:root.sdk.openSpeechSettings()
+        }
     }
     RowLayout {
         Layout.fillWidth:true

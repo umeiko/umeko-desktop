@@ -128,7 +128,7 @@ class SpeechPlugins:
                     p['id'] == identifier and p.get('api') == 'plugin'
                     and (p.get('localCapability'), p.get('pluginId')) in LOCAL_SPEECH
                     for p in data['providers']):
-                raise ValueError('请先在多模态设置的语音合成中启用本地 GPT-SoVITS 或 Qwen3-TTS')
+                raise ValueError('请先在「多模态能力 → 语音生成」中启用本地 GPT-SoVITS 或 Qwen3-TTS')
             with request_scope(cancelled):
                 items = self.b.providerPlugins.generate(
                     identifier, 'speech', speech['model'], content,

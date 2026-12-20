@@ -26,6 +26,10 @@ Column {
         function t(text) { return I18n.t(text) }
         function call(method, args) { return root.manager.settingsCall("desktop-pet", method, JSON.stringify(args || {})) }
         function saveConfig(value) { return root.manager.saveConfig("desktop-pet", JSON.stringify(value)) }
+        function openSpeechSettings() {
+            if (root.Window.window && root.Window.window.openSpeechSettings)
+                root.Window.window.openSpeechSettings()
+        }
     }
 
     Connections {

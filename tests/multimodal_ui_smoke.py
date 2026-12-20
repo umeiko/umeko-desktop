@@ -200,8 +200,7 @@ def run():
             backend._view.workspace = str(workspace)
             backend.changed.emit()
             window.setProperty('page', 'settings')
-            window.setProperty('settingsTab', 0)
-            assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+            window.setProperty('settingsTab', 13)
             until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
 
             def click(name):
@@ -253,10 +252,10 @@ def run():
             assert manager.importZip(url)
             generation_id = backend.multimodalProviders[0]['id']
             generation_package = 'uninstallPlugin_fixture-image_' + manifest['version']
-            click('backMultimodalSettings')
+            click('settingsTab_0')
             assert visible(language_package) and not visible(generation_package)
             assert not visible('mappingProvider_' + generation_id)
-            click('multimodalSettingsEntry')
+            click('settingsTab_13')
             category('speech')
             assert not visible(generation_package)
             click('backMultimodalSettings')
@@ -497,8 +496,7 @@ def run():
                 backend.setLanguage(language)
                 backend.setToolPermissionMode(permission)
                 window.setProperty('page', 'settings')
-                if not find(window, 'multimodalSettings').isVisible():
-                    assert QMetaObject.invokeMethod(find(window, 'multimodalSettingsEntry'), 'clicked')
+                window.setProperty('settingsTab', 13)
                 until(lambda: find(window, 'multimodalSettings').isVisible(), lambda: str(warnings))
                 QCoreApplication.processEvents()
                 for kind in ('image', 'speech'):
