@@ -16,6 +16,7 @@ Window {
     property bool assistantCaption: false
     onAssistantCaptionChanged: if (pet) pet.setAssistantCaptionActive(assistantCaption)
     property bool modelFailureCaption: false
+    property bool liveAudioCaption: false
     property var captionBoundaries: []
     property var speechTimeline: []
     property int revealedGlyphs: 0
@@ -45,7 +46,7 @@ Window {
     readonly property rect bubbleRect: bubble.visible ? Qt.rect(bubble.x, bubble.y, bubble.width, bubble.height) : Qt.rect(0, 0, 0, 0)
     readonly property rect reminderRect: reminder.visible ? Qt.rect(reminder.x, reminder.y, reminder.width, reminder.height) : Qt.rect(0, 0, 0, 0)
     readonly property bool replySoundEnabled: assistantCaption && config.speechSoundEnabled && config.speechVoiceMode !== "off"
-    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused
+    readonly property bool speechBounceEnabled: replySoundEnabled && !config.paused && config.speechEngine === "bibibobo"
     property rect menuScreen: Qt.rect(0, 0, 0, 0)
     function updateInputMask() {
         if (visible) pet.inputMask.update(root, spriteSource, artRect, tilt, bubbleRect, reminderRect)
@@ -59,9 +60,12 @@ Window {
     onTiltChanged: Qt.callLater(updateInputMask)
     onSpeechBounceEnabledChanged: if (!speechBounceEnabled && bounce) stopSpeechBounce()
     onReplySoundEnabledChanged: {
-        if (!replySoundEnabled && speechTimeline.length) {
-            speechTimeline = []
-            typing.interval = config.speechIntervalMs
+        if (!replySoundEnabled) {
+            liveAudioCaption = false
+            if (speechTimeline.length) {
+                speechTimeline = []
+                typing.interval = config.speechIntervalMs
+            }
         }
     }
     Connections {
@@ -87,17 +91,39 @@ Window {
         caption = ""
         assistantCaption = false
         modelFailureCaption = false
+        liveAudioCaption = false
         if (stopAudio) pet.stopSpeechSound()
     }
     function stopSpeechBounce() {
         bounce.stop()
         speechLift = 0
     }
+    function showPreparedCaption(text, boundaries, timeline, durationMs, hasAudio) {
+        clearCaption(false)
+        if (!text) return
+        assistantCaption = true
+        modelFailureCaption = false
+        liveAudioCaption = !!hasAudio
+        captionBoundaries = boundaries
+        speechTimeline = timeline || []
+        caption = text
+        typing.interval = speechTimeline.length ? 16 : config.speechIntervalMs
+        speech.audioMs = hasAudio ? durationMs : 0
+        revealGlyphs()
+        if (revealedGlyphs < captionBoundaries.length) typing.start()
+        speech.restart()
+    }
     function showCaption(text, assistant, modelFailure = false) {
+        if (assistant && !modelFailure && text && config.speechSoundEnabled
+                && config.speechVoiceMode !== "off" && pet.usesAsyncTts()) {
+            pet.enqueue_assistant_speech(text)
+            return
+        }
         clearCaption()
         if (!text) return
         assistantCaption = assistant
         modelFailureCaption = modelFailure
+        liveAudioCaption = false
         captionBoundaries = pet.speechBoundaries(text)
         speechTimeline = replySoundEnabled ? pet.speakReply(text, captionBoundaries) : []
         caption = text
@@ -215,10 +241,29 @@ Window {
     Connections {
         target: root.pet
         function onSpeechPlaybackAborted() {
+            root.liveAudioCaption = false
             if (root.speechTimeline.length) {
                 root.speechTimeline = []
                 typing.interval = root.config.speechIntervalMs
             }
+        }
+        function onSpeechAudioFinished(hasMore) {
+            if (!root.assistantCaption) return
+            root.liveAudioCaption = false
+            if (root.revealedGlyphs < root.captionBoundaries.length) {
+                root.revealedGlyphs = root.captionBoundaries.length
+                typing.stop()
+            }
+            if (!hasMore) {
+                speech.audioMs = 0
+                speech.waitedForTyping = true
+                speech.restart()
+            }
+        }
+        function onAssistantSpeechPrepared(text, boundaries, timeline, durationMs, hasAudio) {
+            if (!text) { root.clearCaption(); return }
+            if (root.reminderCard.length) return
+            root.showPreparedCaption(text.slice(0, 1024), boundaries, timeline, durationMs, hasAudio)
         }
         function onSpeechClipStarted(text, duration) {
             if (text === root.caption) {
@@ -283,10 +328,16 @@ Window {
             return Math.max(clipDuration, root.pet.speechDuration(root.caption), root.state.rareIdle ? 4200 : 2600, 900 + root.captionBoundaries.length * 68)
         }
         onTriggered: {
-            if (root.pet.awaitingSpeech()) { restart(); return }
-            if (typing.running) waitedForTyping = true
+            if (typing.running) { waitedForTyping = true; return }
+            if (root.pet.hasQueuedSpeech()) {
+                const prev = root.caption
+                root.pet.notifyCaptionFinished()
+                if (root.caption === prev) restart()
+                return
+            }
             // A recorded reaction may outlast its short caption.
-            else root.clearCaption(false)
+            root.clearCaption(false)
+            root.pet.notifyCaptionFinished()
         }
     }
     Timer {
@@ -465,6 +516,7 @@ Window {
                         soulState: root.soulState
                         reply: root.assistantCaption ? root.caption : ""
                         spokenText: root.assistantCaption ? root.revealedCaption : ""
+                        hasLiveAudio: root.liveAudioCaption
                         failedReply: root.modelFailureCaption
                         onFailed: Qt.callLater(() => { root.rigFailed = true })
                     }

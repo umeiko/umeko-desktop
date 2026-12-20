@@ -696,8 +696,8 @@ class PetAssistant(QObject):
         if not text or count > 80:
             return {'ok': False, 'status': 'invalid_text', 'error': '单个气泡请控制在 1–80 个可见字符（建议 10–30 字），内容较多时请分多次调用 send_to_user 分气泡发送'}
         if self.pet._reminder_card: return {'ok': False, 'status': 'unavailable'}
-        self.pet.assistantSpeech.emit(text)
-        return {'ok': True, 'status': 'shown', 'reading_ms': self.pet.speechDuration(text)}
+        status = self.pet.enqueue_assistant_speech(text)
+        return {'ok': True, 'status': status, 'reading_ms': self.pet.speechDuration(text)}
 
     def completed(self, record, status):
         if not self.enabled or record.cancelled:

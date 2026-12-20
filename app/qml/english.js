@@ -68,6 +68,7 @@ var strings = {
   "使用多模态设置中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。": "Uses the active local GPT-SoVITS or Qwen3-TTS engine and voice in multimodal settings.",
   "使用「多模态能力 → 语音生成」中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。": "Uses the active local GPT-SoVITS or Qwen3-TTS engine and voice in Multimodal capabilities → Speech generation.",
   "前往语音生成": "Open speech settings",
+  "请先在「多模态能力 → 语音生成」中启用语音合成供应商（支持本地引擎、第三方插件及 API）。": "Enable a speech provider (local engine, third-party plugin, or API) in Multimodal capabilities → Speech generation first.",
   "叽叽喳喳": "Chirps",
   "Umeko 语音合成": "Umeko speech",
   "早上好，今天的阳光很温暖，我们一起出去走走吧。": "Good morning. The sun feels warm today. Shall we take a walk together?",

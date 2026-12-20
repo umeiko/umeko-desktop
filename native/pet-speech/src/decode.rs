@@ -50,7 +50,7 @@ fn opus(data: &[u8]) -> Option<Vec<f32>> {
     None
 }
 
-fn decode(data: &[u8], rate: usize) -> Option<Vec<f32>> {
+pub(super) fn decode(data: &[u8], rate: usize) -> Option<Vec<f32>> {
     let (samples, source) = if data.starts_with(b"OggS") {
         (opus(data)?, 48000)
     } else {

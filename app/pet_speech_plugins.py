@@ -1,4 +1,5 @@
 """Desktop pet speech engines. Only the settings UI may install executable ZIPs."""
+import base64
 import io
 import json
 import os
@@ -39,20 +40,53 @@ def inspect_zip(path):
     return data, code
 
 
-def audio_info(wav):
-    if not isinstance(wav, bytes) or len(wav) > 16 * 1024**2:
-        raise ValueError('返回的 WAV 数据无效或超过 16 MB')
-    try:
-        with wave.open(io.BytesIO(wav)) as f:
-            rate, channels, frames = f.getframerate(), f.getnchannels(), f.getnframes()
-            if f.getsampwidth() != 2 or channels not in (1, 2) or not 8000 <= rate <= 96000 or not 0 < frames <= rate * 120:
-                raise ValueError('请返回不超过 120 秒的 PCM 16 位单声道或双声道 WAV')
-            pcm = f.readframes(frames)
-            if len(pcm) != frames * channels * 2:
-                raise ValueError('WAV 数据不完整')
-    except (wave.Error, EOFError) as exc:
-        raise ValueError('无法读取插件返回的 WAV 音频') from exc
-    return wav, round(frames * 1000 / rate), _build_envelope(pcm, rate, channels, 0, 2)
+def is_speech_provider(provider):
+    if not isinstance(provider, dict):
+        return False
+    if provider.get('api') == 'speech':
+        return True
+    if provider.get('api') != 'plugin':
+        return False
+    return ('speech' in (provider.get('generationCapabilities') or [])
+            or (provider.get('localCapability'), provider.get('pluginId')) in LOCAL_SPEECH)
+
+
+def _sniff_audio_ext(data: bytes, hint: str = '') -> str:
+    if data[:4] == b'RIFF' and data[8:12] == b'WAVE':
+        return 'wav'
+    if data[:4] == b'OggS':
+        return 'ogg'
+    if data[:4] == b'fLaC':
+        return 'flac'
+    if data[:3] == b'ID3' or (len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+        return 'mp3'
+    if hint in ('mp3', 'opus', 'aac', 'flac', 'wav', 'ogg', 'm4a'):
+        return hint
+    return ''
+
+
+def audio_info(wav, ext=''):
+    if not isinstance(wav, bytes) or not wav or len(wav) > 16 * 1024**2:
+        raise ValueError('返回的音频数据无效或超过 16 MB')
+    detected = _sniff_audio_ext(wav, ext)
+    if detected == 'wav':
+        try:
+            with wave.open(io.BytesIO(wav)) as f:
+                rate, channels, frames = f.getframerate(), f.getnchannels(), f.getnframes()
+                if f.getsampwidth() != 2 or channels not in (1, 2) or not 8000 <= rate <= 96000 or not 0 < frames <= rate * 120:
+                    raise ValueError('请返回不超过 120 秒的 PCM 16 位单声道或双声道 WAV')
+                pcm = f.readframes(frames)
+                if len(pcm) != frames * channels * 2:
+                    raise ValueError('WAV 数据不完整')
+        except (wave.Error, EOFError) as exc:
+            raise ValueError('无法读取插件返回的 WAV 音频') from exc
+        return wav, round(frames * 1000 / rate), _build_envelope(pcm, rate, channels, 0, 2)
+    if detected in ('ogg', 'mp3', 'opus', 'aac', 'flac', 'm4a'):
+        # Compressed audio (e.g. Ogg Opus decoded natively by Rust, or MP3/AAC played via Qt FFmpeg fallback).
+        # Provide a safe fallback duration estimate when container duration isn't pre-parsed.
+        est_ms = max(800, min(120_000, round(len(wav) * 8 / 64)))
+        return wav, est_ms, []
+    raise ValueError('无法读取供应商返回的音频数据')
 
 
 def run_plugin(code, content, options, cancelled):
@@ -123,19 +157,43 @@ class SpeechPlugins:
         if engine == 'umeko':
             data = self.b.store.data
             speech = data['multimodal']['speech']
-            identifier = speech['providerId']
-            if not speech['toolEnabled'] or not any(
-                    p['id'] == identifier and p.get('api') == 'plugin'
-                    and (p.get('localCapability'), p.get('pluginId')) in LOCAL_SPEECH
-                    for p in data['providers']):
-                raise ValueError('请先在「多模态能力 → 语音生成」中启用本地 GPT-SoVITS 或 Qwen3-TTS')
+            identifier = speech.get('providerId') or ''
+            provider = next(
+                (p for p in data.get('providers', []) if p.get('id') == identifier and is_speech_provider(p)),
+                None,
+            )
+            if not speech.get('toolEnabled') or provider is None:
+                raise ValueError('请先在「多模态能力 → 语音生成」中启用语音合成供应商')
             with request_scope(cancelled):
-                items = self.b.providerPlugins.generate(
-                    identifier, 'speech', speech['model'], content,
-                    dict(voice=speech['voice'], speed=speech['speed'], format='wav'))
-            if not items or not isinstance(items[0], dict):
-                raise ValueError('语音供应商没有返回音频')
-            return audio_info(items[0].get('data'))
+                if provider.get('api') == 'plugin':
+                    items = self.b.providerPlugins.generate(
+                        identifier, 'speech', speech['model'], content,
+                        dict(voice=speech.get('voice', ''), speed=speech.get('speed', 1.0), format='wav'))
+                    if not items or not isinstance(items[0], dict):
+                        raise ValueError('语音供应商没有返回音频')
+                    return audio_info(items[0].get('data'), str(items[0].get('extension') or 'wav'))
+                # OpenAI-compatible / third-party HTTP speech API provider via unified generation pipeline.
+                from .generation import generate as run_generation
+                saved_fmt = str(speech.get('format') or 'mp3').strip() or 'mp3'
+                body = {
+                    'kind': 'speech',
+                    'text': content,
+                    'voice': speech.get('voice', ''),
+                    'speed': speech.get('speed', 1.0),
+                    'format': 'wav',
+                }
+                try:
+                    result = run_generation(self.b.gateway, body)
+                except ValueError:
+                    if saved_fmt == 'wav':
+                        raise
+                    body['format'] = saved_fmt
+                    result = run_generation(self.b.gateway, body)
+                items = (result or {}).get('items') if isinstance(result, dict) else None
+                if not items or not isinstance(items[0], dict) or not items[0].get('data'):
+                    raise ValueError('语音供应商没有返回音频')
+                raw = base64.b64decode(items[0]['data'])
+                return audio_info(raw, str(items[0].get('extension') or body['format']))
         if engine not in self.names or engine in BUILTINS:
             raise ValueError('未知的语音插件')
         _, code = inspect_zip(self.directory / (engine + '.zip'))

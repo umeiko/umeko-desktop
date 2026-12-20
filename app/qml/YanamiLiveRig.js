@@ -491,7 +491,7 @@ function step(st, dt, inputs) {
     let rawMouth = 0
     if (speaking) {
         const amp = clamp(inputs.speechAmp || 0, 0, 1)
-        rawMouth = amp > 0.02 ? amp : st.textPulse
+        rawMouth = inputs.hasLiveAudio ? amp : (amp > 0.02 ? amp : st.textPulse)
         if (rawMouth > 0.05) {
             // Subtle speaking head-nod liveliness!
             st.angleY = clamp(st.angleY + rawMouth * 0.05, -1, 1)

@@ -18,6 +18,7 @@ Item {
     required property string selectedFace
     required property string reply
     required property string spokenText
+    property bool hasLiveAudio: false
     required property bool failedReply
     // Optional hooks from DesktopPetWindow for global gentle gaze & acoustic lip-sync
     property var cursorSampler: null
@@ -1017,8 +1018,9 @@ Item {
             action: puppet.action,
             dragging: puppet.dragging,
             reply: puppet.reply,
-            speaking: amp > 0.01 || (!!puppet.reply && !!puppet.spokenText),
+            speaking: amp > 0.01 || (!puppet.hasLiveAudio && !!puppet.reply && !!puppet.spokenText),
             speechAmp: amp,
+            hasLiveAudio: puppet.hasLiveAudio,
             energyScale: Live.soulEnergyScale(puppet.soulState)
         })
     }

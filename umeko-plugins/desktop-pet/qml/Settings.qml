@@ -13,6 +13,8 @@ ColumnLayout {
     property bool personaDirty:false
     property var pending: ({})
     readonly property var engines:snapshot.speechEngines || []
+    readonly property var umekoSpeech:snapshot.umekoSpeech || ({ready:false,configured:false,capability:"",model:"",voice:"",voices:[]})
+    readonly property var umekoVoices:umekoSpeech.voices || []
     readonly property bool chirps:!cfg.speechEngine || cfg.speechEngine==="bibibobo"
     readonly property var cfg:snapshot.config || ({})
     readonly property var packs:snapshot.appearances || []
@@ -221,7 +223,11 @@ ColumnLayout {
             objectName:"desktopPetSpeechSoundSwitch"
             checked:!!root.cfg.speechSoundEnabled
             enabled:root.sdk.active && root.cfg.speechSoundEnabled !== undefined
-            onToggled:root.call("configure",{speechSoundEnabled:checked})
+            onToggled:{
+                const patch = {speechSoundEnabled:checked}
+                if (checked && root.cfg.speechVoiceMode === "off") patch.speechVoiceMode = "default_beep"
+                root.call("configure", patch)
+            }
         }
     }
     FileDialog {
@@ -255,17 +261,44 @@ ColumnLayout {
             textRole:"name";valueRole:"id"
             currentIndex:Math.max(0,root.engines.findIndex(row=>row.id===root.cfg.speechEngine))
             enabled:root.sdk.active
-            onActivated:root.call("configure",{speechEngine:currentValue})
+            onActivated:{
+                const patch = {speechEngine:currentValue}
+                if (root.cfg.speechVoiceMode === "off") patch.speechVoiceMode = "default_beep"
+                root.call("configure", patch)
+            }
         }
         PetButton {text:root.sdk.t("导入 ZIP…");onClicked:speechFile.open()}
         PetButton {text:root.sdk.t("移除");visible:root.engines[engine.currentIndex]?.builtin===false;onClicked:root.call("removeSpeechPlugin",{})}
     }
     RowLayout {
         visible:!!root.cfg.speechSoundEnabled && root.cfg.speechEngine==="umeko"
-        Layout.fillWidth:true;spacing:10
+        Layout.fillWidth:true;spacing:8
+        Label {text:root.sdk.t("音色");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+        PetComboBox {
+            id:umekoVoicePicker
+            objectName:"desktopPetUmekoVoice"
+            Layout.fillWidth:true
+            visible:root.umekoVoices.length > 0
+            readonly property bool isEn: (root.sdk.t("音色") === "Voice")
+            model:root.umekoVoices.map(row => ({
+                label: isEn ? (row.name || row.id) : (row.nameZh || row.name || row.id),
+                id: row.id,
+                model: row.model || ""
+            }))
+            textRole:"label";valueRole:"id"
+            currentIndex:Math.max(0, root.umekoVoices.findIndex(row => row.id === root.umekoSpeech.voice && (!root.umekoSpeech.model || row.model === root.umekoSpeech.model)))
+            enabled:root.sdk.active
+            Accessible.name:root.sdk.t("音色")
+            onActivated:index => {
+                const chosen = root.umekoVoices[index]
+                if (!chosen) return
+                root.call("selectUmekoVoice", {voice: chosen.id, model: chosen.model})
+            }
+        }
         Label {
+            visible:root.umekoVoices.length === 0
             Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale
-            text:root.sdk.t("使用「多模态能力 → 语音生成」中启用的本地 GPT-SoVITS 或 Qwen3-TTS 和当前音色。")
+            text:root.sdk.t("请先在「多模态能力 → 语音生成」中启用语音合成供应商（支持本地引擎、第三方插件及 API）。")
         }
         PetButton {
             objectName:"desktopPetOpenSpeechSettings"
@@ -276,28 +309,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled
-        Label {text:root.sdk.t("语音模式");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
-        PetComboBox {
-            id:voiceMode
-            objectName:"desktopPetSpeechVoiceMode"
-            Layout.fillWidth:true
-            model:[
-                {label:root.sdk.t("跟随角色语音包"),value:"follow_pack"},
-                {label:root.sdk.t("仅默认拟声"),value:"default_beep"},
-                {label:root.sdk.t("关闭语音"),value:"off"}
-            ]
-            textRole:"label"
-            valueRole:"value"
-            currentIndex:root.cfg.speechVoiceMode==="off"?2:root.cfg.speechVoiceMode==="default_beep"?1:0
-            enabled:root.sdk.active
-            Accessible.name:root.sdk.t("语音模式")
-            onActivated:root.call("configure",{speechVoiceMode:currentValue})
-        }
-    }
-    RowLayout {
-        Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
+        visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("声线");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetComboBox {
             id:voice
@@ -317,7 +329,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
+        visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("音高");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetSlider {
             id:speechPitch
@@ -344,7 +356,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        visible:!!root.cfg.speechSoundEnabled && root.chirps && root.cfg.speechVoiceMode!=="off"
+        visible:!!root.cfg.speechSoundEnabled && root.chirps
         Label {text:root.sdk.t("语速");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
         PetSlider {
             id:speechInterval

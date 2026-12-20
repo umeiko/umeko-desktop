@@ -17,6 +17,7 @@ import threading
 import tempfile
 import uuid
 import shutil
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import suppress
 from pathlib import Path
@@ -31,8 +32,9 @@ from .pet_catalog import Catalog, safe_reason
 from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
-from .pet_voice import PetVoice
-from .pet_speech_plugins import SpeechPlugins, BUILTINS
+from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
+from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, is_speech_provider, _sniff_audio_ext
+from .multimodal_settings import provider_models, speech_voices
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
@@ -80,6 +82,8 @@ class DesktopPet(QObject):
     changed = Signal()
     reaction = Signal(str)
     assistantSpeech = Signal(str)
+    assistantSpeechPrepared = Signal(str, 'QVariantList', 'QVariantList', int, bool)
+    speechAudioFinished = Signal(bool)
     speechPlaybackAborted = Signal()
     speechClipStarted = Signal(str, int)
     assistantModelUnavailable = Signal(bool)
@@ -96,7 +100,7 @@ class DesktopPet(QObject):
     catalogUpdated = Signal(object)
     repoOpFinished = Signal(object)
     imported = Signal(str, object)
-    _speechDone = Signal(object, str, object, str)
+    _speechDone = Signal(int, object, str)
     speechReady = Signal(int)
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
@@ -128,6 +132,7 @@ class DesktopPet(QObject):
         self._sync_voice_volume()
         self._voice.aborted.connect(self.speechPlaybackAborted)
         self._voice.started.connect(self.speechClipStarted)
+        self._voice.finished.connect(self._on_voice_finished)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
         self._terminal = None
@@ -141,7 +146,13 @@ class DesktopPet(QObject):
         self._engines = SpeechPlugins(self.directory / 'voices', self.b)
         self._speechDone.connect(self._finish_speech, Qt.QueuedConnection)
         self._speech_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-voice')
-        self._speech_token = self._speech_future = None
+        self._speech_queue = deque()
+        self._speech_next_id = 0
+        self._speech_synth_active = None
+        self._speech_playing = None
+        self._speech_audio_done = False
+        self._speech_advance_timer = QTimer(self, singleShot=True, interval=320)
+        self._speech_advance_timer.timeout.connect(self._advance_speech_queue)
         self._git_staging_parent = self.directory / 'git-staging'
         self._sweep_git_staging()
         self._reminder_card = []
@@ -469,6 +480,8 @@ class DesktopPet(QObject):
         if not self.assistant:
             return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
         urls = [item['url'] for item in self._task_attachments]
+        # Interrupt any stale speech from a previous turn when the user starts a new request.
+        self.clear_speech_queue()
         result = self.assistant.submit(text, identifier, attachments=urls)
         if result.get('ok') and self._task_attachments:
             self._task_attachments = []
@@ -495,6 +508,191 @@ class DesktopPet(QObject):
             boundaries.append(offset)
         return boundaries
 
+    def _uses_async_tts(self):
+        return (self.visible
+                and bool(self._config['speechSoundEnabled'])
+                and self._config['speechVoiceMode'] != 'off'
+                and self.active_voice_pack() is None
+                and self._config['speechEngine'] != 'bibibobo')
+
+    @Slot(result=bool)
+    def usesAsyncTts(self):
+        return self._uses_async_tts()
+
+    @staticmethod
+    def _cleanup_audio_payload(audio):
+        if isinstance(audio, tuple) and audio and audio[0] == 'wav' and audio[1] is not None:
+            with suppress(Exception):
+                audio[1].cleanup()
+
+    @Slot(str, result=str)
+    def enqueue_assistant_speech(self, text):
+        """Queue assistant speech with lookahead pre-synthesis for neural TTS, or show immediately for sync engines."""
+        if not text:
+            self.clear_speech_queue()
+            self.assistantSpeech.emit('')
+            return 'shown'
+        if not self._uses_async_tts():
+            self.clear_speech_queue()
+            self.assistantSpeech.emit(text)
+            return 'shown'
+        # Bound backlog so bursty turns stay responsive and never leak memory.
+        while len(self._speech_queue) >= 12:
+            dropped = next((row for row in self._speech_queue if row['status'] == 'pending'), None)
+            if dropped is None:
+                break
+            self._speech_queue.remove(dropped)
+        self._speech_next_id += 1
+        item = {
+            'id': self._speech_next_id,
+            'text': text[:1024],
+            'status': 'pending',
+            'audio': None,
+            'error': '',
+            'token': threading.Event(),
+            'future': None,
+        }
+        self._speech_queue.append(item)
+        self._pump_speech_pipeline()
+        return 'queued'
+
+    def _start_synthesis(self, item):
+        cfg = self._config
+        options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
+                       intervalMs=cfg['speechIntervalMs'])
+        target_format = self._voice.target_format()
+        item['status'] = 'synthesizing'
+        self._speech_synth_active = item
+        token = item['token']
+        item_id = item['id']
+        text = item['text']
+
+        def render():
+            if token.is_set() or self.closed:
+                return
+            audio = None
+            error = ''
+            try:
+                wav, length, envelope = self._engines.gen_voice(text, options, token)
+                if not token.is_set():
+                    pcm, trimmed_ms, trimmed_env = prepare_wav_for_sink(wav, target_format)
+                    if pcm:
+                        audio = ('pcm', pcm, trimmed_ms, trimmed_env)
+                    else:
+                        ext = _sniff_audio_ext(wav) or 'wav'
+                        filename = f'reply.{ext}'
+                        folder = tempfile.TemporaryDirectory(prefix='umeko-pet-play-', ignore_cleanup_errors=True)
+                        (Path(folder.name) / filename).write_bytes(wav)
+                        audio = ('wav', folder, length, envelope, filename)
+            except Exception as exc:
+                error = str(exc)[:240]
+            if not token.is_set() and not self.closed:
+                try:
+                    self._speechDone.emit(item_id, audio, error)
+                except RuntimeError:
+                    self._cleanup_audio_payload(audio)
+            else:
+                self._cleanup_audio_payload(audio)
+
+        item['future'] = self._speech_pool.submit(render)
+
+    def _pump_speech_pipeline(self):
+        if self.closed:
+            return
+        # Consumer: show the next ready utterance as soon as nothing is actively speaking
+        # (including replacing a finished bubble still idling in its reading tail).
+        if ((self._speech_playing is None or self._speech_audio_done)
+                and not self._speech_advance_timer.isActive()
+                and self._speech_queue):
+            head = self._speech_queue[0]
+            if head['status'] in ('ready', 'failed'):
+                self._speech_queue.popleft()
+                self._present_synthesized_utterance(head)
+        # Producer: lookahead pre-synthesize up to 3 utterances ahead while current audio plays.
+        if self._speech_synth_active is None:
+            ready_count = sum(1 for row in self._speech_queue if row['status'] in ('ready', 'failed'))
+            if ready_count < 3:
+                nxt = next((row for row in self._speech_queue if row['status'] == 'pending'), None)
+                if nxt is not None:
+                    self._start_synthesis(nxt)
+
+    def _present_synthesized_utterance(self, item):
+        text = item['text']
+        audio = item['audio']
+        error = item['error']
+        item['audio'] = None
+        boundaries = self.speechBoundaries(text)
+        can_play = (bool(audio) and self.visible
+                    and bool(self._config['speechSoundEnabled'])
+                    and self._config['speechVoiceMode'] != 'off')
+        if error:
+            self.last_error = error
+            self.changed.emit()
+            self.b.toast.emit(error)
+        if can_play:
+            try:
+                self._sync_voice_volume()
+                kind = audio[0]
+                if kind == 'pcm':
+                    _, pcm, duration_ms, envelope = audio
+                    started = self._voice.play_pcm(text, pcm, duration_ms, envelope)
+                    if not started:
+                        raise RuntimeError('Audio output unavailable')
+                else:
+                    _, folder, duration_ms, envelope = audio[:4]
+                    filename = audio[4] if len(audio) > 4 else 'reply.wav'
+                    self._voice.play_wav(text, (folder, duration_ms, envelope), filename=filename)
+                    audio = None  # Ownership transferred to PetVoice.
+                timeline = envelope_reveal_times(text, boundaries, duration_ms, envelope)
+                self._speech_playing = {'id': item['id'], 'text': text, 'duration_ms': duration_ms}
+                self._speech_audio_done = False
+                self.assistantSpeechPrepared.emit(text, boundaries, timeline, duration_ms, True)
+                self.speechReady.emit(duration_ms)
+                return
+            except Exception as exc:
+                self._cleanup_audio_payload(audio)
+                error = str(exc)[:240]
+                self.last_error = error
+                self.changed.emit()
+                self.b.toast.emit(error)
+        else:
+            self._cleanup_audio_payload(audio)
+        fallback_ms = self.speechDuration(text)
+        self._speech_playing = {'id': item['id'], 'text': text, 'duration_ms': fallback_ms}
+        self._speech_audio_done = True
+        self.assistantSpeechPrepared.emit(text, boundaries, [], fallback_ms, False)
+        self.speechReady.emit(0)
+
+    def _on_voice_finished(self):
+        if self._speech_playing is None:
+            return
+        self._speech_audio_done = True
+        has_more = bool(self._speech_queue)
+        self.speechAudioFinished.emit(has_more)
+        if has_more:
+            self._speech_advance_timer.start(320)
+
+    def _advance_speech_queue(self):
+        self._speech_playing = None
+        self._speech_audio_done = False
+        self._pump_speech_pipeline()
+
+    def clear_speech_queue(self):
+        self._speech_advance_timer.stop()
+        if self._speech_synth_active is not None:
+            self._speech_synth_active['token'].set()
+            fut = self._speech_synth_active.get('future')
+            if fut is not None:
+                fut.cancel()
+            self._cleanup_audio_payload(self._speech_synth_active.get('audio'))
+            self._speech_synth_active = None
+        while self._speech_queue:
+            row = self._speech_queue.popleft()
+            row['token'].set()
+            self._cleanup_audio_payload(row.get('audio'))
+        self._speech_playing = None
+        self._speech_audio_done = False
+
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
         if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
@@ -510,48 +708,40 @@ class DesktopPet(QObject):
             if options['engine'] == 'bibibobo':
                 self._sync_voice_volume()
                 return self._voice.gen_voice(text, options, boundaries)
-            token = self._speech_token = threading.Event()
-
-            def render():
-                if token.is_set():
-                    return
-                try:
-                    wav, length, envelope = self._engines.gen_voice(text, options, token)
-                    folder = tempfile.TemporaryDirectory(prefix='umeko-pet-play-', ignore_cleanup_errors=True)
-                    (Path(folder.name) / 'reply.wav').write_bytes(wav)
-                    audio = (folder, length, envelope)
-                    error = ''
-                except Exception as exc:
-                    error, audio = str(exc)[:240], None
-                if not token.is_set():
-                    self._speechDone.emit(token, text, audio, error)
-                elif audio:
-                    audio[0].cleanup()
-            self._speech_future = self._speech_pool.submit(render)
+            # Async engine triggered via direct assistantSpeech.emit: enqueue cleanly.
+            self.enqueue_assistant_speech(text)
         return []
 
-    @Slot(object, str, object, str)
-    def _finish_speech(self, token, text, audio, error):
-        if self._speech_token is not token:
-            if audio:
-                audio[0].cleanup()
+    @Slot(int, object, str)
+    def _finish_speech(self, item_id, audio, error):
+        active = self._speech_synth_active
+        if active is None or active['id'] != item_id:
+            self._cleanup_audio_payload(audio)
             return
-        self._speech_future = self._speech_token = None
-        if audio:
-            try:
-                self._sync_voice_volume()
-                self._voice.play_wav(text, audio)
-            except Exception as exc:
-                error = str(exc)
-        if error:
-            self.last_error = error
-            self.changed.emit()
-            self.b.toast.emit(error)
-        self.speechReady.emit(self._voice.reading_ms(text))
+        self._speech_synth_active = None
+        if active['token'].is_set() or active not in self._speech_queue:
+            self._cleanup_audio_payload(audio)
+            self._pump_speech_pipeline()
+            return
+        active['audio'] = audio
+        active['error'] = error
+        active['status'] = 'ready' if audio else 'failed'
+        self._pump_speech_pipeline()
 
     @Slot(result=bool)
     def awaitingSpeech(self):
-        return self._speech_token is not None
+        return self._speech_synth_active is not None or bool(self._speech_queue)
+
+    @Slot(result=bool)
+    def hasQueuedSpeech(self):
+        return bool(self._speech_queue)
+
+    @Slot()
+    def notifyCaptionFinished(self):
+        self._speech_advance_timer.stop()
+        self._speech_playing = None
+        self._speech_audio_done = True
+        self._pump_speech_pipeline()
 
     def _sync_voice_volume(self):
         desktop = getattr(getattr(self.b, 'store', None), 'data', {}).get('desktop', {})
@@ -568,10 +758,7 @@ class DesktopPet(QObject):
 
     @Slot()
     def stopSpeechSound(self):
-        if self._speech_token:
-            self._speech_token.set()
-            self._speech_future.cancel()
-            self._speech_future = self._speech_token = None
+        self.clear_speech_queue()
         self._voice.stop()
 
     @Property('QVariantList', notify=changed)
@@ -655,6 +842,7 @@ class DesktopPet(QObject):
             self.catalog.sweep()
         if self.assistant: self.assistant.close()
         self._input_mask.close()
+        self.clear_speech_queue()
         self._voice.close()
         self._cleanup.stop()
         self._clean_removed()
@@ -783,9 +971,114 @@ class DesktopPet(QObject):
         if changed:
             self.changed.emit()
 
+    def _umeko_speech_info(self):
+        data = getattr(getattr(self.b, 'store', None), 'data', {})
+        if not isinstance(data, dict):
+            return {'ready': False, 'configured': False, 'capability': '', 'providerId': '', 'model': '', 'voice': '', 'voices': []}
+        speech = data.get('multimodal', {}).get('speech') or {}
+        provider_id = speech.get('providerId') or ''
+        providers = data.get('providers') or []
+        provider = next(
+            (p for p in providers if p.get('id') == provider_id and is_speech_provider(p)),
+            None,
+        )
+        if not provider:
+            provider = next((p for p in providers if is_speech_provider(p)), None)
+        if not provider:
+            return {'ready': False, 'configured': False, 'capability': '', 'providerId': '', 'model': '', 'voice': '', 'voices': []}
+
+        capability = provider.get('localCapability') or ''
+        active_selected = (provider.get('id') == provider_id and bool(speech.get('toolEnabled')))
+        current_model = speech.get('model') or ''
+        current_voice = speech.get('voice') or ''
+        models = list(provider_models(provider, 'speech'))
+        if current_model not in models and models:
+            current_model = models[0]
+
+        lc = getattr(self.b, 'localCapabilities', None)
+        lc_rows = {row.get('id'): row for row in (getattr(lc, 'rows', None) or [])}
+
+        voices = []
+        seen = set()
+
+        def add_voice(vid, name, name_zh, model, *, installed=True, asset_id=''):
+            key = (model, vid)
+            if not vid or key in seen:
+                return
+            seen.add(key)
+            voices.append({
+                'id': vid,
+                'name': name or vid,
+                'nameZh': name_zh or name or vid,
+                'model': model,
+                'installed': bool(installed),
+                'assetId': asset_id,
+            })
+
+        if capability == 'speech-output':
+            model = current_model or 'umeko-local-tts'
+            installed_list = (provider.get('speechVoiceLists') or {}).get(model) or []
+            catalog_list = (provider.get('speechVoices') or {}).get(model) or []
+            for row in installed_list:
+                vid = row.get('id', '')
+                if not vid:
+                    continue
+                asset_id = '' if vid.startswith('clone_') else 'tts-' + vid.replace('_', '-')
+                is_ready = vid.startswith('clone_') or not lc_rows or lc_rows.get(asset_id, {}).get('state') in ('installed', 'bundled')
+                add_voice(vid, row.get('name', vid), row.get('nameZh', row.get('name', vid)), model,
+                          installed=is_ready, asset_id='' if is_ready else asset_id)
+            for row in catalog_list:
+                vid = row.get('id', '')
+                if not vid:
+                    continue
+                asset_id = '' if vid.startswith('clone_') else 'tts-' + vid.replace('_', '-')
+                is_ready = vid.startswith('clone_') or (bool(lc_rows) and lc_rows.get(asset_id, {}).get('state') in ('installed', 'bundled'))
+                add_voice(vid, row.get('name', vid), row.get('nameZh', row.get('name', vid)), model,
+                          installed=is_ready, asset_id='' if is_ready else asset_id)
+            for aid, arow in lc_rows.items():
+                if arow.get('capability') == 'speech-output' and arow.get('kind') == 'weights' and aid.startswith('tts-') and aid != 'tts-shared':
+                    vid = aid.removeprefix('tts-').replace('-', '_')
+                    names = arow.get('names') or [vid, vid]
+                    is_ready = arow.get('state') in ('installed', 'bundled')
+                    add_voice(vid, names[1] if len(names) > 1 else names[0], names[0], model,
+                              installed=is_ready, asset_id='' if is_ready else aid)
+        elif capability == 'speech-qwen3':
+            all_voices = speech_voices(provider)
+            custom_ready = not lc_rows or lc_rows.get('qwen3-tts-custom', {}).get('state') in ('installed', 'bundled')
+            for row in all_voices.get('qwen3-tts-0.6b-customvoice', []):
+                add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''),
+                          'qwen3-tts-0.6b-customvoice', installed=custom_ready,
+                          asset_id='' if custom_ready else 'qwen3-tts-custom')
+            base_ready = not lc_rows or lc_rows.get('qwen3-tts-base', {}).get('state') in ('installed', 'bundled')
+            for row in all_voices.get('qwen3-tts-0.6b-base', []):
+                add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''),
+                          'qwen3-tts-0.6b-base', installed=base_ready,
+                          asset_id='' if base_ready else 'qwen3-tts-base')
+        else:
+            # Any third-party speech Provider plugin or OpenAI-compatible speech API provider.
+            all_voices = speech_voices(provider)
+            target_models = [current_model] if current_model else list(all_voices)
+            for m in target_models:
+                for row in all_voices.get(m, []):
+                    add_voice(row.get('id', ''), row.get('name', ''), row.get('nameZh', ''), m, installed=True)
+            if current_voice:
+                add_voice(current_voice, current_voice, current_voice, current_model, installed=True)
+
+        voices = [v for v in voices if v['installed']]
+        return {
+            'ready': active_selected and bool(voices),
+            'configured': bool(provider),
+            'capability': capability,
+            'providerId': provider.get('id', ''),
+            'model': current_model,
+            'voice': current_voice,
+            'voices': voices,
+        }
+
     def status(self):
         return {**self.recommendations(),
                 'speechEngines': [{'id': k, 'name': v, 'builtin': k in BUILTINS} for k, v in self._engines.names.items()],
+                'umekoSpeech': self._umeko_speech_info(),
                 'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
                 'soulPresets': persona_presets_meta(),
@@ -961,11 +1254,28 @@ class DesktopPet(QObject):
                 self.configure({'speechEngine': 'bibibobo'})
                 self._engines.remove(key)
             return self.status()
+        if method == 'selectUmekoVoice':
+            info = self._umeko_speech_info()
+            voice_id = str((args or {}).get('voice') or '').strip()
+            model_id = str((args or {}).get('model') or info.get('model') or '').strip()
+            chosen = next((v for v in info['voices'] if v['id'] == voice_id and (not model_id or v['model'] == model_id)), None)
+            if not chosen:
+                raise ValueError('所选音色不可用')
+            if not self.b.saveMultimodalSettings(json.dumps({'speech': {
+                'providerId': info['providerId'],
+                'model': chosen['model'],
+                'voice': chosen['id'],
+                'toolEnabled': True,
+            }})):
+                raise ValueError('音色切换失败')
+            if self._config.get('speechVoiceMode') == 'off':
+                self.configure({'speechVoiceMode': 'default_beep'})
+            return self.status()
         if method == 'previewSpeech':
             if self.active_voice_pack():
                 self.play_event('boot', caption=True)
             elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
-                self.assistantSpeech.emit('你好，我是桌面伴侣。')
+                self.enqueue_assistant_speech('你好，我是桌面伴侣。')
             return self.status()
         if method == 'exportPetSkill':
             return self.export_pet_skill(args.get('path', ''))

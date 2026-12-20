@@ -30,6 +30,10 @@ Column {
             if (root.Window.window && root.Window.window.openSpeechSettings)
                 root.Window.window.openSpeechSettings()
         }
+        function openLocalCapabilities(packageId) {
+            if (root.Window.window && root.Window.window.openLocalCapabilities)
+                root.Window.window.openLocalCapabilities(packageId || "")
+        }
     }
 
     Connections {
