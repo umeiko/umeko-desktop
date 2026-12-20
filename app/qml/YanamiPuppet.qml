@@ -52,8 +52,9 @@ Item {
         : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[0] + layerInfo("sclera_r").rect[2] * 0.48 : 693)
     readonly property real tearRimRY: (rig && rig.pivots && rig.pivots.tearR) ? rig.pivots.tearR[1]
         : (appearanceId && appearanceId !== "yanami" && hasLayer("sclera_r") ? layerInfo("sclera_r").rect[1] + layerInfo("sclera_r").rect[3] * 0.86 : 648)
-    readonly property bool useAtlasOpenMouth: (rig && rig.useAtlasOpenMouth === true)
-        || (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
+    readonly property bool useAtlasOpenMouth: (rig && rig.useAtlasOpenMouth !== undefined)
+        ? (rig.useAtlasOpenMouth === true)
+        : (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
     readonly property bool ready: rig !== null && atlasImg.status === Image.Ready
     property var rig: null
     property var byId: ({})
