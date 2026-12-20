@@ -195,7 +195,8 @@ def test():
             assert 'path' not in cowork.rows[0] and cowork.rows[1]['path'] == str(workspace)
             assert 'instanceLabel' not in cowork.rows[1] and 'displayTitle' not in cowork.rows[1]
             assert cowork.rows[1]['kind'] == 'session' and not cowork.rows[1].get('draft')
-            assert not find('newProjectSession_' + identifier).isVisible()
+            assert not find('newProjectSession_' + backend._view.id).isVisible()
+            assert not find('newProjectSession_cowork-type:study').isVisible()
             assert not find('openWorkspacePickerButton').isVisible() and not find('createCoworkerButton')
             assert cowork.sidebarView == 'feature' and not find('coworkGroupRolesButton')
             context('cowork-type:study', 'coworkTypeConfigure')

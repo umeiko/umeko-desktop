@@ -409,53 +409,62 @@ try:
     QTest.qWait(60)
     assert window.property('usePuppet') and not pet.state['rareIdle']
     pet._rare_idle=False;pet.changed.emit()
+    live_state_faces = [('idle', 'smile'), ('thinking', 'thinking'), ('working', 'focused'),
+                        ('waiting', 'expect'), ('done', 'amazed'), ('error', 'nervous')]
+    def wait_live_appearance(identifier):
+        wait(lambda: window.property('usePuppet')
+             and pet.state['appearance'] == identifier
+             and pet.state['liveVersion'] == 2
+             and window.findChild(QObject, 'desktopPetAnimation') is not None,
+             f'{identifier} live puppet did not activate')
+        anim = window.findChild(QObject, 'desktopPetAnimation')
+        wait(lambda: shiboken6.isValid(anim)
+             and anim.property('ready')
+             and anim.property('appearanceId') == identifier
+             and str(anim.property('resolvedAtlas')).endswith(f'/{identifier}/live/atlas.png'),
+             f'{identifier} live rig did not decode')
+        assert anim.property('loaded') == menu_object(anim, 'rig.layers.length')
+        assert menu_object(anim, 'rig.layers.length') >= 40
+        return anim
     pet.ui('selectAppearance',{'id':'whale-girl'})
     pet.ui('configure',{'paused':False})
-    wait(lambda:not window.property('usePuppet') and window.findChild(QObject,'desktopPetAnimation') is not None,'Whale animation loader missing')
-    animation=window.findChild(QObject,'desktopPetAnimation')
-    wait(lambda:shiboken6.isValid(animation) and animation.property('ready') and '/whale-girl/idle.webp' in str(animation.property('source')),'Whale animation did not decode')
+    animation=wait_live_appearance('whale-girl')
     reminder_card_smoke()
     pet.ui('selectAppearance',{'id':'komari'})
-    wait(lambda:pet.state['appearance']=='komari' and 'assets/komari/' in str(animation.property('source')),'Komari did not replace the active animation')
-    wait(lambda:animation.property('ready') and animation.property('frameCount')>1,'Komari animation did not decode')
-    first=animation.property('currentFrame')
-    wait(lambda:animation.property('currentFrame')!=first,'Komari animation is static')
+    animation=wait_live_appearance('komari')
+    first_head_y=menu_object(animation,'pose.headY')
+    wait(lambda:abs(menu_object(animation,'pose.headY')-first_head_y)>0.01,'Komari live rig is static')
     pet.ui('configure',{'paused':True})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/komari/'+state+'.gif'),'Komari state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Komari state did not react: '+state)
         window.grabWindow().save(str(out/('komari-'+state+'.png')))
     pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/komari/idle-rare.gif'),'Komari rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'komari-idle-rare.png'))
+    QTest.qWait(40)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
     pet._rare_idle=False;pet.changed.emit()
     pet.ui('selectAppearance',{'id':'whale-girl'})
-    wait(lambda:animation.property('ready') and 'assets/whale-girl/' in str(animation.property('source')),'Whale did not replace Komari')
-    assert '/whale-girl/idle.webp' in str(animation.property('source'))
+    animation=wait_live_appearance('whale-girl')
     pet.ui('configure',{'paused':True})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('source').toString().endswith('/'+state+'.webp') and animation.property('ready'),'Whale state did not decode: '+state)
-        assert animation.property('frameCount')>1
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Whale state did not react: '+state)
         window.grabWindow().save(str(out/('whale-'+state+'.png')))
     pet.ui('selectAppearance',{'id':'tiara'})
-    for state in ('idle','thinking','working','waiting','done','error'):
+    animation=wait_live_appearance('tiara')
+    for state,face in live_state_faces:
         pet.motion.state=state;pet.changed.emit()
-        wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/tiara/'+state+'.gif'),'Tiara state did not decode: '+state)
-        assert animation.property('frameCount')==(39 if state=='idle' else 56)
+        wait(lambda expected=face:animation.property('ready') and animation.property('face')==expected,'Tiara state did not react: '+state)
         window.grabWindow().save(str(out/('tiara-'+state+'.png')))
     pet.motion.state='idle';pet._rare_idle=True;pet.changed.emit()
-    wait(lambda:animation.property('ready') and animation.property('source').toString().endswith('/tiara/idle-rare.gif'),'Tiara rare idle did not decode')
-    assert animation.property('frameCount')==107
-    window.grabWindow().save(str(out/'tiara-idle-rare.png'))
+    QTest.qWait(40)
+    assert window.property('usePuppet') and not pet.state['rareIdle']
     pet._rare_idle=False;pet.changed.emit()
     pet.ui('configure',{'paused':False})
     window.grabWindow().save(str(out/'pet.png'))
     pet.ui('configure',{'paused':True});QTest.qWait(100)
-    frame=animation.property('currentFrame');QTest.qWait(200)
-    assert animation.property('currentFrame')==frame,'Pause did not stop playback'
+    frozen_head_y=menu_object(animation,'pose.headY');QTest.qWait(200)
+    assert menu_object(animation,'pose.headY')==frozen_head_y,'Pause did not stop playback'
     pet.ui('configure',{'paused':False})
     pointer=window.findChild(QObject,'desktopPetPointer')
     point=pointer.mapToScene(pointer.boundingRect().center()).toPoint()
