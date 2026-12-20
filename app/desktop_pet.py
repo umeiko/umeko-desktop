@@ -553,12 +553,12 @@ class DesktopPet(QObject):
     def awaitingSpeech(self):
         return self._speech_token is not None
 
-    @Slot(result=int)
     def _sync_voice_volume(self):
         desktop = getattr(getattr(self.b, 'store', None), 'data', {}).get('desktop', {})
         vol = desktop.get('soundVolume', 70) if isinstance(desktop, dict) else 70
         self._voice.set_volume((vol if isinstance(vol, (int, float)) else 70) / 100.0)
 
+    @Slot(result=int)
     def speechElapsedMs(self):
         return self._voice.elapsed()
 

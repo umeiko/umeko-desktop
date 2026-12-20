@@ -334,10 +334,12 @@ def test():
             click('coworkInstanceConfirm')
             other = cowork.activeRole
             assert other != identifier and cowork.role['name'] == '学习助手'
-            # No placeholder row for the first instance; the new one shows its draft
-            # with the folder as instance label, since both use the feature name.
-            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', other, 'cowork-type:office']
-            assert cowork.rows[1]['instanceLabel'] == 'folder-b'
+            # Both instances materialize initial persisted sessions; since both use
+            # the feature name, their folder names appear as instance labels.
+            assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', backend._view.id]
+            assert cowork.rows[1]['instanceId'] == other and cowork.rows[1]['instanceLabel'] == 'folder-b'
+            assert cowork.rows[2]['instanceId'] == identifier and cowork.rows[2]['instanceLabel'] == 'folder-a'
+            assert cowork.rows[3]['id'] == 'cowork-type:office'
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             click('toggleCoworkType_study')
             assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', 'cowork-type:office']

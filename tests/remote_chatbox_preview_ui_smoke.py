@@ -72,13 +72,14 @@ with tempfile.TemporaryDirectory(prefix='umeko-remote-chatbox-ui-') as temporary
     assert shown == 'dev-host:/home/umeko-dev/app/docs/设计 说明.md', shown
     assert remote_cache.in_use(doc), 'the copy shown in the pane is kept out of the cache cleanup'
     # "Open the full file" fetches the server file instead of opening the cache copy.
+    from app.remote_open import service as remote_open_service
     files = controller._remote_chat_files(); opened = []; local_opens = []
-    with patch.object(files, 'open', side_effect=lambda row, mode: opened.append((dict(row), mode)) or 'request'), \
+    with patch.object(remote_open_service(controller), 'open', side_effect=lambda remote_info, server_path, mode='default': opened.append((dict(remote_info), server_path, mode)) or 'request'), \
          patch.object(controller, 'openChatboxPath', side_effect=lambda *args: local_opens.append(args)):
         click('openDocumentFileButton')
     assert local_opens == [], local_opens
-    assert [(row['serverPath'], row['environment'], row['source'], mode) for row, mode in opened] == [
-        ('/home/umeko-dev/app/docs/设计 说明.md', 'dev-linux', 'remote', 'external')], opened
+    assert [(server_path, remote_info['environment'], mode) for remote_info, server_path, mode in opened] == [
+        ('/home/umeko-dev/app/docs/设计 说明.md', 'dev-linux', 'default')], opened
     click('closeWebPaneButton'); wait(lambda: not pane.property('opened'))
     assert not remote_cache.in_use(doc), 'closing the pane lets the cleanup remove the copy again'
 
