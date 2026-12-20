@@ -1040,6 +1040,33 @@
       }
     },
     {
+      "id": "tts-yanami-anna",
+      "capability": "speech-output",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "八奈见杏菜",
+        "Yanami Anna"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/umeko-tts-voice-yanami-anna-v0.1.0.zip",
+          "sha256": "84267c82f0ede4f576e4c5d575bca3fc2294ec63da991f258a280b9002a303c6",
+          "bytes": 264335834,
+          "format": "zip",
+          "paths": {
+            "voice": "voices/yanami_anna.gsvpack"
+          },
+          "legacyFiles": {
+            "voices/yanami_anna.gsvpack": {
+              "bytes": 323268031,
+              "sha256": "3c37ac59d41de059295dbb4970711de8b482692cb3413d8d84edf8c64e482b3f"
+            }
+          }
+        }
+      }
+    },
+    {
       "id": "image-q8-engine",
       "capability": "image-q8",
       "version": "0.5.0",

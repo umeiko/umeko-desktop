@@ -109,6 +109,28 @@ class VoiceTests(unittest.TestCase):
         self.anna = self.manager._deployment.voice_entry(row)
         return [r for r in rows if r['capability'] == 'speech-qwen3']
 
+    def test_sovits_yanami_is_optional_and_separate_from_qwen(self):
+        catalog = Path(__file__).parents[1] / 'native/local-capabilities/catalog.json'
+        assets = {row['id']: row for row in json.loads(catalog.read_text(encoding='utf-8'))['assets']}
+        deploy = self.manager._deployment
+        voice = assets['tts-yanami-anna']
+        self.assertEqual(voice['capability'], 'speech-output')
+        self.assertTrue(deploy.optional(voice))
+        self.assertFalse(deploy.optional(assets[QWEN_DEFAULT_ASSET]))
+        variant = voice['variants']['all']
+        self.assertEqual(variant['paths']['voice'], 'voices/yanami_anna.gsvpack')
+        self.assertIn(variant['paths']['voice'], variant['legacyFiles'])
+        voice.update(state='installed', paths=variant['paths'])
+        self.manager.prepare = Mock(side_effect=[
+            {'assets': [dict(id='provider-tts', version='0.1.0', paths={'package': 'tts.zip'})]},
+            {'assets': [voice]},
+        ])
+        self.manager._request = Mock()
+        result = deploy.prepare('speech-output', self.path, weight_id=voice['id'])['deployment']
+        self.assertEqual(result['voice'], 'yanami_anna')
+        self.assertEqual(deploy.voice_entry(voice)['nameZh'], '八奈见杏菜')
+        self.manager._request.assert_called_once_with(self.path, 'tts-view', id='tts-yanami-anna')
+
     def test_optional_assets_and_qwen_deployment(self):
         deploy = self.manager._deployment
         rows = self.install_qwen_base()

@@ -85,6 +85,7 @@
 
 - `speech-input` 对应内置 Haidass ASR，模型 ID 为 `haidass-asr-zh-en`。可在语音转写的供应商列表或用 `plugins.installBundled`（`{"plugin":"haidass-asr"}`）安装插件。账号的引擎和权重字段留空时使用已准备的资产。
 - `speech-output` 对应 Umeko Local TTS，模型 ID 为 `umeko-local-tts`。按需下载共享权重和用户选定的音色。
+  - 八奈见杏菜可通过 `localCapabilities.deploy` 部署资产 `tts-yanami-anna`。在 `umeko-local-tts` 中使用音色 ID `yanami_anna`。
 - `speech-qwen3` 对应 Haidass Qwen3-TTS。默认使用 `qwen3-tts-0.6b-base` 和八奈见杏菜（`yanami-anna`）。福建小哥（`fujian-xiaoge`）和私人克隆音色也使用 Base。另可部署 `qwen3-tts-0.6b-customvoice` 或 `qwen3-tts-1.7b-bangdream`。输出 WAV，语速 1。两个本地合成引擎均可在语音合成页面切换。
 - 需要新音色时，引导用户在「账号与供应商 → 多模态 → 语音合成 → 克隆音色」录音或选择自己拥有或已获授权的本地音频。GPT-SoVITS 使用 3–10 秒样本和准确原文，Qwen3-TTS 使用 3–15 秒样本，原文可选。用户试听并保存后，通过 `generation.get` 查询实际音色 ID。不要上传样本或猜测克隆音色 ID。
 - Haidass 生图 0.2.0 有轻量版（`image-q8`，模型 ID `haidass-image-q8`）和 BF16 版（`image-bf16`，模型 ID `haidass-image-bf16`）。可按需安装，均使用 0.5.0 引擎和 `weights-v0.3.0` 的对应权重。两版都安装后，可在生图设置切换供应商。使用英文提示词。
