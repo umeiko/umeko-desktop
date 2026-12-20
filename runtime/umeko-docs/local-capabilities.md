@@ -54,7 +54,10 @@
 | `html-slides` | 读取随包的 `frontend-slides` Skill，使用本机 Node 和模板 |
 | `speech-input` | 安装 Haidass ASR 引擎和权重，使用内置 ASR Provider |
 | `speech-output` | 安装 Umeko Local TTS（GPT-SoVITS）和共享权重，再按用户选择准备音色。`sovits-clone` 是可选的克隆编码器 |
-| `speech-qwen3` | 安装 Haidass Qwen3-TTS，含 0.6B CustomVoice 九种预设音色和 12Hz 编解码器。克隆时另下载 `qwen3-tts-base`。保留语音转写的 `speech-input` 配置 |
+| `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（`yanami-anna`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna`，约 921 MB。保留已有的音色选择和语音转写配置 |
+| `qwen3-tts-voice-fujian-xiaoge` | 可选音色「福建小哥」（`fujian-xiaoge`），与八奈见杏菜共用 `qwen3-tts-0.6b-base` 模型和编解码器 |
+| `qwen3-tts-custom` | 可选的 0.6B CustomVoice Q4_K_M 主模型（约 605 MB）。部署后可在 `qwen3-tts-0.6b-customvoice` 中选择 Vivian 等九种官方音色 |
+| `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |
 | `image-q8` | 安装 Haidass 生图 0.2.0 轻量版 |
 | `image-bf16` | 安装 Haidass 生图 0.2.0 BF16 版，管理器会自动合并两卷主模型 |
 

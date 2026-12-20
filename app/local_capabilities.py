@@ -16,6 +16,7 @@ from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
+from .voice_models import QWEN_DEFAULT_ASSET
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
@@ -305,7 +306,7 @@ class LocalCapabilities(QObject):
     @Property('QVariantList', notify=changed)
     def displayAssets(self):
         return [{**row, 'optional': self._deployment.optional(row),
-                 'defaultVoice': row['id'] == DEFAULT_VOICE,
+                 'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package']
 

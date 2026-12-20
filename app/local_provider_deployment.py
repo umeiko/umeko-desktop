@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
+from . import qwen_bangdream as bangdream
 from .bundled_providers import _version
 from .local_generation_assets import ASR, IMAGE, IMAGE_BF16, TTS
 from .multimodal_settings import QWEN_TTS, QWEN_CUSTOM, QWEN_BASE, QWEN_VOICES, provider_models, speech_voices
+from .voice_models import QWEN_DEFAULT_ASSET, QWEN_DEFAULT_VOICE, QWEN_VOICE_PREFIX
 
 
 class ProviderSpec(NamedTuple):
@@ -19,7 +21,7 @@ class ProviderSpec(NamedTuple):
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
     'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
-    'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_CUSTOM, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
+    'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_BASE, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
@@ -113,7 +115,7 @@ class LocalProviderDeployment:
             legacy = self.legacy_account(capability, managed)
             record = legacy or managed
             upgrade = self.can_upgrade(capability, record, package.get('version'))
-            models = (QWEN_CUSTOM, QWEN_BASE) if spec.plugin == QWEN_TTS else (spec.model,)
+            models = (QWEN_CUSTOM, QWEN_BASE, bangdream.MODEL) if spec.plugin == QWEN_TTS else (spec.model,)
             enabled = bool(record and active['providerId'] == record['id']
                            and active['model'] in models and active['toolEnabled']
                            and (spec.kind != 'transcription' or active['voiceInputEnabled']))
@@ -121,14 +123,25 @@ class LocalProviderDeployment:
                 row['capability'] == capability and row['state'] == 'unsupported' for row in rows.values())
             required = [row for row in rows.values() if row['capability'] == capability and not self.optional(row)
                         and row['id'] != DEFAULT_VOICE]
-            enabled = enabled and all(row['state'] == 'installed' for row in required)
+            # An existing preset or band installation can still run independently
+            # of the Base assets that a new installation downloads by default.
+            enabled = enabled and all(row['state'] == 'installed' for row in required
+                                      if row['id'] not in ('qwen3-tts-base', QWEN_DEFAULT_ASSET))
             if capability == 'image-bf16':
                 enabled = enabled and bool(rows.get('image-bf16-part2', {}).get('paths', {}).get('model'))
             if spec.plugin == QWEN_TTS and enabled and active['model'] == QWEN_BASE:
-                enabled = rows.get('qwen3-tts-base', {}).get('state') == 'installed' and bool(active.get('voice'))
+                voice = active.get('voice', '')
+                enabled = (rows.get('qwen3-tts-base', {}).get('state') == 'installed'
+                           and (voice.startswith('clone_') or
+                                rows.get(QWEN_VOICE_PREFIX + voice, {}).get('state') == 'installed'))
+            if spec.plugin == QWEN_TTS and enabled and active['model'] == bangdream.MODEL:
+                enabled = (rows.get(bangdream.ASSET, {}).get('state') == 'installed'
+                           and active.get('voice') in bangdream.VOICES)
+            if spec.plugin == QWEN_TTS and enabled and active['model'] == QWEN_CUSTOM:
+                enabled = rows.get('qwen3-tts-custom', {}).get('state') == 'installed'
             if spec.plugin == TTS and enabled:
                 voice = active.get('voice') or 'narrator_female'
-                enabled = (voice.startswith('clone_') or any(self.is_voice(row) and row['state'] == 'installed' and
+                enabled = (voice.startswith('clone_') or any(row['capability'] == capability and self.is_voice(row) and row['state'] == 'installed' and
                               self.voice_entry(row)['id'] == voice for row in rows.values()))
             if package and package not in required:
                 required.append(package)
@@ -148,11 +161,16 @@ class LocalProviderDeployment:
 
     @staticmethod
     def is_voice(row):
-        return row['capability'] == 'speech-output' and row['kind'] == 'weights' and row['id'].startswith('tts-') and row['id'] != 'tts-shared'
+        return row['kind'] == 'weights' and (
+            (row['capability'] == 'speech-output' and row['id'].startswith('tts-') and row['id'] != 'tts-shared')
+            or (row['capability'] == 'speech-qwen3' and row['id'].startswith(QWEN_VOICE_PREFIX)))
 
     @classmethod
     def optional(cls, row):
-        return row['id'] in ('sovits-clone', 'qwen3-tts-base') or (cls.is_voice(row) and row['id'] != DEFAULT_VOICE)
+        if row['id'] in ('qwen3-tts-base', QWEN_DEFAULT_ASSET):
+            return False
+        return row['id'] in ('sovits-clone', 'qwen3-tts-custom', bangdream.ASSET) or (
+            cls.is_voice(row) and row['id'] != DEFAULT_VOICE)
 
     @staticmethod
     def voice_entry(row):
@@ -172,10 +190,16 @@ class LocalProviderDeployment:
             assets._request(root, 'image-bf16-view')
             if report:
                 report({'image-bf16-part2': {'state': 'done'}})
-        if weight_id in ('sovits-clone', 'qwen3-tts-base'):
+        if weight_id == 'sovits-clone':
             assets.prepare(weight_id, root, publish=False, **options)
         if spec.plugin == QWEN_TTS:
-            voice = 'vivian'
+            voice = QWEN_DEFAULT_VOICE
+            if weight_id in (bangdream.ASSET, 'qwen3-tts-custom'):
+                assets.prepare(weight_id, root, publish=False, **options)
+                voice = bangdream.DEFAULT_VOICE if weight_id == bangdream.ASSET else 'vivian'
+            elif weight_id.startswith(QWEN_VOICE_PREFIX) and weight_id != QWEN_DEFAULT_ASSET:
+                voice_row = assets.prepare(weight_id, root, publish=False, **options)['assets'][0]
+                voice = self.voice_entry(voice_row)['id']
         elif spec.kind == 'speech':
             if weight_id == 'sovits-clone':
                 weight_id = ''
@@ -223,40 +247,85 @@ class LocalProviderDeployment:
             raise ValueError('本地供应商登录或模型刷新无法启动')
         return identifier
 
+    def _qwen_voices(self, account, requested):
+        # generationModelLists is the last user-visible subset. A newly deployed
+        # model must be checked against the Provider's full list instead.
+        configured = provider_models(account, 'speech')
+        offered = account.get('generationModels', configured)
+        previous = speech_voices(account)
+        default = self.manager._rows.get(QWEN_DEFAULT_ASSET, {})
+        if (QWEN_BASE not in offered or not self.manager.paths('qwen3-tts-base').get('talker')
+                or default.get('state') != 'installed'):
+            raise ValueError('请先安装 Qwen3-TTS Base 和默认音色八奈见杏菜')
+        base = {QWEN_DEFAULT_VOICE: self.voice_entry(default)}
+        for entry in previous.get(QWEN_BASE, []):
+            base.setdefault(entry['id'], entry)
+        selected = QWEN_BASE
+        if requested in QWEN_VOICES:
+            selected = QWEN_CUSTOM
+        elif requested in bangdream.VOICES:
+            selected = bangdream.MODEL
+        elif requested != QWEN_DEFAULT_VOICE:
+            row = self.manager._rows.get(QWEN_VOICE_PREFIX + requested, {})
+            if row.get('state') != 'installed':
+                raise ValueError('请先部署所选 Qwen3-TTS 音色')
+            base[requested] = self.voice_entry(row)
+
+        lists = {QWEN_BASE: list(base.values())}
+        for model, asset in ((QWEN_CUSTOM, 'qwen3-tts-custom'), (bangdream.MODEL, bangdream.ASSET)):
+            if model != selected and (model not in configured or not previous.get(model)):
+                continue
+            if model not in offered or not self.manager.paths(asset).get('talker'):
+                if model == selected:
+                    raise ValueError('请先安装对应的 Qwen3-TTS 权重和供应商：' + asset)
+                continue
+            if model == QWEN_CUSTOM:
+                lists[model] = [{'id': key, 'name': key.replace('_', ' ').title()} for key in QWEN_VOICES]
+            else:
+                lists[model] = [{'id': key, 'name': name, 'nameZh': zh}
+                                for key, (name, zh) in bangdream.VOICES.items()]
+        return selected, lists
+
     def finish(self, identifier, deployment, *, automatic=False):
         capability = deployment['capability']
         spec = PROVIDERS[capability]
         account = self.plugins._record(identifier)
         models = list(provider_models(account, spec.kind))
-        if spec.plugin == QWEN_TTS:
-            models = [model for model in models if model in (QWEN_CUSTOM, QWEN_BASE)]
-        if spec.model not in models:
+        if spec.plugin != QWEN_TTS and spec.model not in models:
             raise ValueError('本地供应商未返回预期的模型 ID')
         current = self.b.store.data['multimodal'][spec.kind]
         settings = {'providerId': identifier, 'model': spec.model, 'toolEnabled': True}
         if spec.kind == 'transcription':
             settings['voiceInputEnabled'] = True
         if spec.kind == 'speech':
-            voices = ([{'id': key, 'name': key.replace('_', ' ').title()} for key in QWEN_VOICES]
-                      if spec.plugin == QWEN_TTS else [self.voice_entry(row) for row in self.manager.rows
-                      if self.is_voice(row) and row['state'] == 'installed'])
-            if not any(row['id'] == deployment['voice'] for row in voices):
-                raise ValueError('请选择已部署的音色')
-            entries = {voice['id']: voice for voice in voices}
-            entries.update({voice['id']: voice for voice in speech_voices(account).get(spec.model, [])
-                            if automatic or voice['id'].startswith('clone_')})
-            voices = list(entries.values())
-            choices = {'models': models, 'speechVoiceLists': {**account.get('speechVoiceLists', {}), spec.model: voices}}
+            requested = deployment['voice']
+            if spec.plugin == QWEN_TTS:
+                requested_model, lists = self._qwen_voices(account, requested)
+                models = list(lists)
+                voices = [v for group in lists.values() for v in group]
+            else:
+                requested_model = spec.model
+                voices = [self.voice_entry(row) for row in self.manager.rows
+                          if row['capability'] == capability and self.is_voice(row) and row['state'] == 'installed']
+                if not any(row['id'] == requested for row in voices):
+                    raise ValueError('请选择已部署的音色')
+                entries = {voice['id']: voice for voice in voices}
+                entries.update({voice['id']: voice for voice in speech_voices(account).get(spec.model, [])
+                                if automatic or voice['id'].startswith('clone_')})
+                voices = list(entries.values())
+                lists = {**account.get('speechVoiceLists', {}), spec.model: voices}
+            choices = {'models': models, 'speechVoiceLists': lists}
             if not self.plugins.saveGenerationModels(identifier, spec.kind, json.dumps(choices), background=automatic):
                 raise ValueError('无法登记已部署音色')
-            selected = current['voice'] if current['providerId'] == identifier else ''
-            settings.update(format='wav', voice=selected if selected in {row['id'] for row in voices} else deployment['voice'])
-            if spec.plugin == QWEN_TTS and selected.startswith('clone_') and self.manager.paths('qwen3-tts-base'):
-                settings.update(model=QWEN_BASE, voice=selected)
+            settings.update(format='wav', model=requested_model, voice=requested)
+            active_model = current.get('model') or spec.model
+            if (current['providerId'] == identifier
+                    and any(v['id'] == current['voice'] for v in lists.get(active_model, []))):
+                settings.update(model=active_model, voice=current['voice'])
         if (not automatic or not current['providerId']) and not self.b.saveMultimodalSettings(
                 json.dumps({spec.kind: settings}), background=automatic):
             raise ValueError('无法启用本地供应商，请在当前任务结束后重新安装')
-        return {'providerId': identifier, 'capability': capability, 'model': spec.model,
+        return {'providerId': identifier, 'capability': capability, 'model': settings['model'],
                 **({'voice': settings['voice'], 'registeredVoices': [row['id'] for row in voices]} if spec.kind == 'speech' else {})}
 
     def uninstall(self, capability):
@@ -275,20 +344,48 @@ class LocalProviderDeployment:
         return {'capability': capability, 'providerId': identifier}
 
     def unregister_removed_voice(self, row):
-        if not self.is_voice(row) or row.get('legacyPaths'):
+        removed_model = {bangdream.ASSET: bangdream.MODEL, 'qwen3-tts-custom': QWEN_CUSTOM}.get(row['id'])
+        if row.get('legacyPaths') or (not removed_model and not self.is_voice(row)):
             return
-        account = self.account('speech-output')
+        capability = row['capability']
+        account = self.account(capability)
         if not account:
             return
-        voice = row['id'].removeprefix('tts-').replace('-', '_')
-        model = PROVIDERS['speech-output'].model
-        registered = speech_voices(account).get(model, [])
-        remaining = [entry for entry in registered if entry['id'] != voice]
-        if len(remaining) == len(registered):
-            return
-        settings = {'models': list(provider_models(account, 'speech')), 'speechVoiceLists': {model: remaining}}
+        selected = self.b.store.data['multimodal']['speech']
+        models = list(provider_models(account, 'speech'))
+        if removed_model:
+            model = removed_model
+            if model not in models:
+                return
+            # Dropping the model also drops its entire managed voice list.
+            models.remove(model)
+            settings = {'models': models}
+            need_fallback = True
+        else:
+            if capability == 'speech-qwen3':
+                voice = row['id'].removeprefix(QWEN_VOICE_PREFIX)
+                model = QWEN_BASE
+            else:
+                voice = row['id'].removeprefix('tts-').replace('-', '_')
+                model = PROVIDERS[capability].model
+            registered = speech_voices(account).get(model, [])
+            remaining = [entry for entry in registered if entry['id'] != voice]
+            if len(remaining) == len(registered):
+                return
+            settings = {'models': models, 'speechVoiceLists': {model: remaining}}
+            need_fallback = model == QWEN_BASE and not remaining and selected.get('voice') == voice
         if not self.plugins.saveGenerationModels(account['id'], 'speech', json.dumps(settings)):
             raise ValueError('组件已删除，但供应商的音色列表未能更新')
+        if need_fallback and selected.get('providerId') == account['id'] and selected.get('model') == model:
+            if (model != QWEN_BASE and QWEN_BASE in models and self.manager.paths('qwen3-tts-base')
+                    and self.manager.paths(QWEN_DEFAULT_ASSET)):
+                fallback = {**selected, 'model': QWEN_BASE, 'voice': QWEN_DEFAULT_VOICE}
+            elif QWEN_CUSTOM in models and self.manager.paths('qwen3-tts-custom'):
+                fallback = {**selected, 'model': QWEN_CUSTOM, 'voice': 'vivian'}
+            else:
+                return
+            if not self.b.saveMultimodalSettings(json.dumps({'speech': fallback})):
+                raise ValueError('音色已删除，请重新选择语音合成模型和音色')
 
     def weight_deployed(self, row):
         capability = row['capability']
@@ -300,8 +397,16 @@ class LocalProviderDeployment:
         package = self.manager._rows.get(PROVIDERS[capability].package, {})
         if self.can_upgrade(capability, account, package.get('version')):
             return False
+        if row['id'] == bangdream.ASSET:
+            return (bangdream.MODEL in provider_models(account, 'speech')
+                    and {v['id'] for v in speech_voices(account).get(bangdream.MODEL, [])} == bangdream.VOICES.keys())
+        if row['id'] == 'qwen3-tts-custom':
+            return (QWEN_CUSTOM in provider_models(account, 'speech')
+                    and bool(speech_voices(account).get(QWEN_CUSTOM)))
         if self.is_voice(row):
-            model = PROVIDERS[capability].model
+            model = QWEN_BASE if capability == 'speech-qwen3' else PROVIDERS[capability].model
+            if model == QWEN_BASE and not self.manager.paths('qwen3-tts-base'):
+                return False
             voice = self.voice_entry(row)['id']
             return any(entry['id'] == voice for entry in speech_voices(account).get(model, ()))
         configured = self.b.store.data['multimodal'][PROVIDERS[capability].kind]

@@ -774,7 +774,8 @@ PidPopup {
                 id: row
                 readonly property var asset: componentEntry.modelData
                 readonly property bool ready: asset.state === "installed"
-                readonly property bool providerSupported: asset.optional && !!root.currentProvider?.available
+                readonly property bool voiceAction: asset.optional || (asset.defaultVoice && asset.capability === "speech-qwen3")
+                readonly property bool providerSupported: voiceAction && !!root.currentProvider?.available
                                                            && root.currentProvider.state !== "legacy"
                 readonly property bool active: root.manager.busy && root.manager.activeAsset === asset.id
                 readonly property var transfer: root.componentTransfer(asset)
@@ -871,7 +872,7 @@ PidPopup {
                             objectName: "downloadAsset_" + row.asset.id
                             text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
-                            visible: (row.asset.optional || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
+                            visible: (row.voiceAction || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
                                 && !!row.asset.source && !row.ready
                             enabled: !root.downloadPending(row.asset.id)
                             onClicked: root.manager.perform("download", row.asset.id, "")

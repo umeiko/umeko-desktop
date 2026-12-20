@@ -1,4 +1,4 @@
-"""Per-call views of verified weights and private, account-specific voice packs."""
+"""Per-call views of verified weights, catalog voices and private voice packs."""
 import hashlib
 import os
 import re
@@ -7,9 +7,28 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .multimodal_settings import QWEN_TTS
+from . import qwen_bangdream as bangdream
+from .multimodal_settings import QWEN_TTS, QWEN_VOICES
 
 CLONE_ASSETS = {'speech-output': 'sovits-clone', 'speech-qwen3': 'qwen3-tts-base'}
+QWEN_VOICE_PREFIX = 'qwen3-tts-voice-'
+QWEN_DEFAULT_VOICE = 'yanami-anna'
+QWEN_DEFAULT_ASSET = QWEN_VOICE_PREFIX + QWEN_DEFAULT_VOICE
+
+
+def qwen_voice_pack(manager, voice):
+    """Resolve only known catalog IDs and localized names, never arbitrary paths."""
+    if not voice or voice in QWEN_VOICES:
+        return None
+    for row in manager.rows:
+        if not row['id'].startswith(QWEN_VOICE_PREFIX):
+            continue
+        if voice in (row['id'].removeprefix(QWEN_VOICE_PREFIX), *row['names']):
+            path = manager.paths(row['id']).get('voice')
+            if not path or not Path(path).is_file():
+                raise ValueError('请在本地能力管理中安装音色 ' + row['names'][0])
+            return Path(path)
+    return None
 
 
 def voices_dir(profile, identifier):
@@ -45,15 +64,24 @@ def speech_view(manager, plugin, account_id, voice):
     with TemporaryDirectory(prefix='voice-', dir=root) as name:
         view = Path(name)
         if plugin == QWEN_TTS:
-            for asset, key in [('qwen3-tts-tokenizer','tokenizer'),
-                               ('qwen3-tts-base' if cloned else 'qwen3-tts-custom','talker')]:
+            band = voice in bangdream.VOICES
+            pack = None if cloned or band else qwen_voice_pack(manager, voice)
+            talker = 'qwen3-tts-base' if cloned or pack else 'qwen3-tts-custom'
+            if band:
+                talker = bangdream.ASSET
+            for asset, key in [('qwen3-tts-tokenizer', 'tokenizer'), (talker, 'talker')]:
                 file = manager.paths(asset).get(key)
                 if not file:
                     raise ValueError('请在本地能力管理中安装 ' + asset)
                 _link(file, view / Path(file).name)
             if cloned and not (private / (voice + '.qvoice')).is_file():
                 raise ValueError('未找到克隆音色，请重新创建')
-            yield {'model_directory': name, 'voices_directory': str(private)}
+            directory = view if band else private
+            if pack:
+                # The Provider resolves <voice>.qvoice. Never copy a public pack into a user's private library.
+                directory = view / 'voices'
+                _link(pack, directory / (voice + '.qvoice'))
+            yield {'model_directory': name, 'voices_directory': str(directory)}
         else:
             shared = manager.paths('tts-shared').get('models')
             if not shared or not cloned:
