@@ -27,6 +27,7 @@ ColumnLayout {
         else cancelled()
     }
     function keyHint() {
+        if (effectivePreset && effectivePreset.keyHint) return I18n.t(effectivePreset.keyHint)
         if (!selected || !selected.subscription) return I18n.t("填写官方 API Key，即可添加使用。")
         return useInternational ? I18n.t("填写国际站订阅 Key，即可添加使用。") : I18n.t("填写国内站订阅 Key，即可添加使用。")
     }
@@ -99,6 +100,20 @@ ColumnLayout {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 onClicked: Qt.openUrlExternally(targetUrl)
             }
+            Button {
+                id: benefitLink
+                objectName: "commonProviderBenefitLink"
+                readonly property string targetUrl: root.effectivePreset && root.effectivePreset.benefitUrl ? root.effectivePreset.benefitUrl : ""
+                visible: targetUrl.length > 0
+                text: I18n.t(root.effectivePreset && root.effectivePreset.benefitLabel ? root.effectivePreset.benefitLabel : "领取订阅赠金") + " ↗"
+                enabled: targetUrl.length > 0
+                padding: 0; implicitWidth: benefitLinkLabel.implicitWidth; implicitHeight: benefitLinkLabel.implicitHeight
+                Accessible.role: Accessible.Link
+                background: Rectangle { color: "transparent"; radius: 2; border.color: benefitLink.activeFocus ? Theme.accent : "transparent" }
+                contentItem: Text { font.family: Theme.fontFamily; id: benefitLinkLabel; text: benefitLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                onClicked: Qt.openUrlExternally(targetUrl)
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true; spacing: 7
@@ -112,6 +127,16 @@ ColumnLayout {
         }
         Text { font.family: Theme.fontFamily; objectName: "commonProviderNamePreview"; visible: accountAlias.text.trim().length > 0; Layout.fillWidth: true; text: root.effectivePreset ? root.effectivePreset.name + (accountAlias.text.trim() ? "(" + accountAlias.text.trim() + ")" : "") : ""; color: Theme.muted; font.pixelSize: Theme.font(11, visible); elide: Text.ElideRight }
         RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            CheckBox {
+                id: syncModelsCheckbox
+                objectName: "commonProviderSyncModels"
+                checked: true
+                text: I18n.t("自动从官方接口同步可用模型（失败时使用预置）")
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+            }
+        }
+        RowLayout {
             Layout.fillWidth: true; Layout.topMargin: 4
             Item { Layout.fillWidth: true }
             ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.cancelled() }
@@ -121,7 +146,12 @@ ColumnLayout {
                 onClicked: {
                     if (root.submitting) return
                     root.submitting = true
-                    try { if (backend.addCommonProvider(root.selected.id, apiKey.text, accountAlias.text, root.useInternational ? "international" : "cn")) root.added() }
+                    try {
+                        if (backend.addCommonProvider(root.selected.id, apiKey.text, accountAlias.text, root.useInternational ? "international" : "cn")) {
+                            if (syncModelsCheckbox.checked) backend.syncCommonProviderModelsAsync(backend.config.selectedProvider)
+                            root.added()
+                        }
+                    }
                     finally { root.submitting = false }
                 }
             }

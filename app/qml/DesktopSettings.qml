@@ -17,19 +17,24 @@ Column {
     signal requestHeadersRequested()
     property bool startupSettingsReady: false
     readonly property bool coworkEnabled: backend.desktopSettings.coworkEnabled === true
+    readonly property bool externalPiEnabled: backend.desktopSettings.externalPiEnabled === true
+    readonly property var externalPiStatus: backend.externalPiStatus || ({})
     readonly property var webNetwork: backend.cowork ? backend.cowork.webNetwork : null
     readonly property bool remoteWorkspaceEnabled: backend.desktopSettings.remoteWorkspaceEnabled === true
     onRemoteWorkspaceEnabledChanged: if (startupSettingsReady && visible && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
+    onExternalPiEnabledChanged: if (startupSettingsReady && visible && externalPiEnabled) backend.refreshExternalPi()
     Component.onCompleted: {
         startupSettingsReady = true
         if (visible) {
             if (root.showGeneral) backend.loginStartup.refresh()
             if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
+            if (root.showEnvironment && externalPiEnabled) backend.refreshExternalPi()
         }
     }
     onVisibleChanged: if (startupSettingsReady && visible) {
         if (root.showGeneral) backend.loginStartup.refresh()
         if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
+        if (root.showEnvironment && externalPiEnabled) backend.refreshExternalPi()
     }
     component GroupHeading: Text {
         property bool first: false
@@ -465,6 +470,120 @@ Column {
                     backend.saveDesktopSettings(JSON.stringify({coworkEnabled:value}))
                 }
             }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        Component.onCompleted: backend.refreshExternalPi()
+        ColumnLayout {
+            width: parent.width; spacing: 10
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                Image {
+                    Layout.preferredWidth: Theme.icon(24)
+                    Layout.preferredHeight: Theme.icon(24)
+                    source: "../icons/pi.svg"
+                    sourceSize.width: 48
+                    sourceSize.height: 48
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    RowLayout {
+                        spacing: 8
+                        Text { text: I18n.t("外部 Pi 运行时"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                        ExperimentalBadge {}
+                        Rectangle {
+                            visible: !root.externalPiStatus.checking
+                            implicitHeight: Theme.control(20)
+                            implicitWidth: healthLabel.implicitWidth + 12
+                            radius: 6
+                            color: !!root.externalPiStatus.healthy ? "#10b9811f" : Theme.bg
+                            border.color: !!root.externalPiStatus.healthy ? "#10b98166" : Theme.line
+                            Text {
+                                id: healthLabel
+                                anchors.centerIn: parent
+                                text: !!root.externalPiStatus.healthy ? I18n.t("健康正常") : I18n.t("未就绪")
+                                color: !!root.externalPiStatus.healthy ? "#059669" : Theme.muted
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: I18n.t("允许新建与 Umeko 原生共存的外部 Pi 会话，复用本机已安装的 pi（及 ~/.pi 中的 /login 认证与模型），并尽量桥接 Umeko 工具、预览、会话间通信与子智能体。")
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
+                }
+                Toggle {
+                    objectName: "desktopExternalPiEnabled"
+                    enabled: !!root.externalPiStatus.healthy || root.externalPiEnabled
+                    checked: root.externalPiEnabled && !!root.externalPiStatus.healthy
+                    Accessible.name: I18n.t("外部 Pi 运行时")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.externalPiEnabled && !!root.externalPiStatus.healthy)
+                        if (value && !root.externalPiStatus.healthy) {
+                            backend.toast.emit(I18n.t("请先完成外部 Pi 配置并确认健康检测通过后再启用"))
+                            return
+                        }
+                        backend.saveDesktopSettings(JSON.stringify({externalPiEnabled: value}))
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 8
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    Text {
+                        objectName: "externalPiDetectionStatus"
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        color: root.externalPiStatus.healthy ? Theme.ink : Theme.muted
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                        text: root.externalPiStatus.checking
+                            ? I18n.t("正在检测本机外部 Pi…")
+                            : root.externalPiStatus.healthy
+                                ? I18n.t("已检测到：%1").replace("%1", (root.externalPiStatus.version ? "v" + root.externalPiStatus.version + " · " : "") + root.externalPiStatus.path)
+                                : I18n.t("未检测到本机外部 Pi（可运行 npm i -g @earendil-works/pi-coding-agent 安装，或在下方指定路径）")
+                    }
+                    ActionButton {
+                        objectName: "externalPiRefreshButton"
+                        text: I18n.t("检测")
+                        enabled: !root.externalPiStatus.checking
+                        onClicked: backend.refreshExternalPi()
+                    }
+                    ActionButton {
+                        objectName: "externalPiLoginButton"
+                        text: I18n.t("终端登录 /login")
+                        enabled: !!root.externalPiStatus.healthy
+                        onClicked: backend.openExternalPiLogin()
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    InputField {
+                        id: externalPiPathField
+                        objectName: "desktopExternalPiPath"
+                        Layout.fillWidth: true
+                        text: backend.desktopSettings.externalPiPath || ""
+                        placeholderText: I18n.t("可执行文件路径（留空自动检测 PATH 中的 pi，也可填写 omp 等兼容 RPC 路径）")
+                        onAccepted: backend.saveDesktopSettings(JSON.stringify({externalPiPath: text.trim()}))
+                    }
+                    ActionButton {
+                        objectName: "desktopExternalPiPathSave"
+                        text: I18n.t("保存")
+                        onClicked: backend.saveDesktopSettings(JSON.stringify({externalPiPath: externalPiPathField.text.trim()}))
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    visible: !!root.externalPiStatus.error && !root.externalPiStatus.healthy
+                    text: root.externalPiStatus.error || ""
+                    color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                }
             }
         }
     }

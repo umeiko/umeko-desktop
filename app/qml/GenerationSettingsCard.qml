@@ -11,9 +11,12 @@ SectionCard {
     readonly property string providerId: saved.providerId || ""
     readonly property string modelId: saved.model || ""
     readonly property string voiceValue: saved.voice || ""
-    readonly property string modelLabel: kind === "transcription" ? I18n.t("语音转文字") : I18n.t("默认模型")
+    readonly property string modelLabel: kind === "transcription" ? I18n.t("语音转文字")
+        : kind === "decision" ? I18n.t("默认决策模型")
+        : kind === "embedding" ? I18n.t("默认嵌入模型")
+        : I18n.t("默认模型")
     readonly property string toolName: ({image: "image_gen", speech: "voice_gen", video: "video_gen",
-                                         transcription: "audio_recognition"})[kind] || ""
+                                         transcription: "audio_recognition", decision: "fast_decision"})[kind] || ""
     readonly property var offeredVoices: {
         const voices = kind === "speech" ? account?.speechVoices?.[modelId] : null
         return voices && typeof voices.length === "number" ? voices : []
@@ -31,13 +34,14 @@ SectionCard {
     property bool loaded: false
     property var accounts: backend.multimodalProviders.filter(p => p.kinds.includes(root.kind))
     readonly property var imagePresets: backend.imageProviderPresets
+    readonly property var allPresets: imagePresets.concat(backend.decisionProviderPresets || [], backend.embeddingProviderPresets || [])
     readonly property var account: accounts.find(p => p.id === providerId) || null
     readonly property string savedImagePromptInstructions: account?.imagePromptInstructions || ""
     readonly property string imagePromptSource: JSON.stringify([providerId, savedImagePromptInstructions])
     readonly property bool toolReady: !!account && !!modelId && (kind !== "speech" || account.api === "plugin" || !!voiceValue)
     readonly property var imagePreset: account && account.api === "image" ? imagePresets.find(p => p.id === account.presetId && !p.custom) || null : null
     readonly property var imageLimits: imagePreset ? imagePreset.modelDetails.find(m => m.id === modelId) || null : null
-    readonly property var choices: defaultChoices(accounts, kind, imagePresets)
+    readonly property var choices: defaultChoices(accounts, kind, allPresets)
     function defaultChoices(providers, type, presets) {
         const rows = [{providerId: "", model: "", label: I18n.t("未配置")}]
         for (const provider of providers) {
@@ -71,6 +75,7 @@ SectionCard {
         quality.text = kind === "image" ? value.quality || "" : ""
         count.text = kind === "image" ? String(value.count) : "1"
         speed.text = kind === "speech" ? String(value.speed) : "1"
+        embeddingDims.text = kind === "embedding" ? (value.dimensions || "") : ""
         Qt.callLater(syncPickers)
     }
     function save(changes) {
@@ -104,13 +109,16 @@ SectionCard {
             }
         }
         RowLayout {
+            visible: root.toolName !== ""
             Layout.fillWidth: true
             spacing: 8
             Switch {
                 objectName: root.kind + "ToolEnabled"
                 text: root.kind === "image" ? I18n.t("启用图像生成工具")
                     : root.kind === "speech" ? I18n.t("启用语音生成工具")
-                    : root.kind === "video" ? I18n.t("启用视频生成工具") : I18n.t("启用音频识别工具")
+                    : root.kind === "video" ? I18n.t("启用视频生成工具")
+                    : root.kind === "decision" ? I18n.t("启用快速决策工具")
+                    : I18n.t("启用音频识别工具")
                 enabled: root.toolReady
                 checked: root.toolReady && root.saved.toolEnabled === true
                 onClicked: {
@@ -413,6 +421,22 @@ SectionCard {
             }
             Text { text: I18n.t("参数支持因模型而异，留空使用供应商默认值。"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
         }
+        RowLayout {
+            visible: root.kind === "embedding" && !!root.account
+            Layout.fillWidth: true; spacing: 14
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 6
+                Text { text: I18n.t("默认向量维度（可选）"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+                InputField {
+                    id: embeddingDims
+                    objectName: root.kind === "embedding" ? "embeddingDimensions" : ""
+                    Layout.fillWidth: true
+                    placeholderText: I18n.t("供应商默认，例如 1536")
+                    validator: RegularExpressionValidator { regularExpression: /[0-9]+/ }
+                    onEditingFinished: root.saveField("dimensions", embeddingDims, false)
+                }
+            }
+        }
         Text {
             visible: root.kind === "video" && !!root.account
             text: I18n.t("参数支持因模型而异，留空使用供应商默认值。")
@@ -422,6 +446,8 @@ SectionCard {
             visible: root.kind !== "transcription" && !!root.account
             text: root.kind === "image" ? I18n.t("图片提示词会发送给所选供应商。「询问」模式下，生成前会确认。")
                 : root.kind === "video" ? I18n.t("视频提示词会发送给所选供应商，生成前逐次确认。")
+                : root.kind === "decision" ? I18n.t("支持 Gemini Decisions API（gemini-decision-2 / 1），主模型可调用 fast_decision 进行毫秒级封闭集合判定、分类与打分。")
+                : root.kind === "embedding" ? I18n.t("配置后自动通过本地 OpenAI 兼容网关 /v1/embeddings 暴露所选嵌入模型；已添加的 OpenAI / Gemini 账号可直接复用。")
                 : I18n.t("朗读文本会发送给所选供应商。「询问」模式下，生成前会确认。")
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap
         }

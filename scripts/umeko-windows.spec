@@ -37,6 +37,7 @@ runtime_files = (
     'recent-images.mjs',
     'auxiliary-vision.mjs',
     'generation.mjs',
+    'multimodal-tools.mjs',
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
     'side-chat.mjs',
@@ -61,6 +62,8 @@ runtime_files = (
     'umeko-operations.json',
     'webview-component.mjs',
     'webview-component.json',
+    'external-pi-bridge.mjs',
+    'external-pi-extension.mjs',
 )
 data_files = (
     ('bundled-skills', 'bundled-skills'),

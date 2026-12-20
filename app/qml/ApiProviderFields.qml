@@ -80,6 +80,8 @@ ColumnLayout {
         providerId: root.providerId
         compact: root.compact
         api: providerProtocol.currentIndex === 0 ? "openai" : "anthropic"
+        baseUrl: providerUrl.text
+        apiKey: providerKey.text
         onAddingModel: root.addingModel()
     }
 }

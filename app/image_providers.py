@@ -13,11 +13,26 @@ import uuid
 from PySide6.QtCore import Slot
 
 from .multimodal_settings import (
-    DEFAULTS, MULTIMODAL_APIS, image_prompt_instructions, model_ids, provider_models,
+    DEFAULTS, GEMINI_DECISION_MODEL_IDS, GEMINI_EMBEDDING_MODEL_IDS, MULTIMODAL_APIS,
+    OPENAI_EMBEDDING_MODEL_IDS, OPENAI_IMAGE_MODEL_IDS, image_prompt_instructions,
+    is_gemini_chat_provider, is_openai_chat_provider, model_ids, provider_models,
     repair_edited_voice, speech_output_limits, speech_voices, update_speech_voices, validate_image_prompt_instructions,
 )
 
 
+OPENAI_IMAGE_MODELS = [
+    {'id': identifier, 'name': name, 'maxCount': 10, 'formats': ['png', 'jpeg', 'webp'],
+     'sizeTiers': [], 'minPixels': 65536, 'maxPixels': 16777216, 'maxRatio': 8}
+    for identifier, name in (
+        ('gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst'),
+        ('gpt-image-2.6-flare', 'GPT Image 2.6 Flare'),
+        ('gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'),
+        ('gpt-image-2.5-flare', 'GPT Image 2.5 Flare'),
+        ('gpt-image-1.5', 'GPT Image 1.5'),
+        ('gpt-image-1', 'GPT Image 1'),
+        ('dall-e-3', 'DALL·E 3'),
+    )
+]
 ARK_MODELS = [
     {'id': identifier, 'name': name, 'maxCount': count, 'formats': formats,
      'sizeTiers': sizes, 'minPixels': minimum, 'maxPixels': maximum, 'maxRatio': 16}
@@ -39,6 +54,10 @@ QWEN_MODELS = [
     )
 ]
 PRESETS = (
+    {'id': 'openai-official-image', 'name': 'OpenAI', 'label': 'OpenAI', 'icon': 'codex.png',
+     'baseUrl': 'https://api.openai.com/v1', 'protocol': 'openai',
+     'keyUrl': 'https://platform.openai.com/api-keys',
+     'models': [m['id'] for m in OPENAI_IMAGE_MODELS], 'modelDetails': OPENAI_IMAGE_MODELS},
     {'id': 'volcengine-image', 'name': '火山方舟', 'label': '火山方舟', 'icon': 'volcengine.svg',
      'baseUrl': 'https://ark.cn-beijing.volces.com/api/v3', 'protocol': 'ark',
      'keyUrl': 'https://ark.volcengine.com/region:cn-beijing/apiKey',
@@ -48,6 +67,33 @@ PRESETS = (
      'keyUrl': 'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key',
      'models': [m['id'] for m in QWEN_MODELS], 'modelDetails': QWEN_MODELS},
 )
+DECISION_PRESETS = (
+    {'id': 'gemini-decision', 'name': 'Gemini Decisions', 'label': 'Gemini Decisions', 'icon': 'gemini.svg',
+     'baseUrl': 'https://generativelanguage.googleapis.com/v1beta', 'protocol': 'gemini-decisions',
+     'keyUrl': 'https://aistudio.google.com/api-keys',
+     'models': list(GEMINI_DECISION_MODEL_IDS),
+     'modelDetails': [
+         {'id': 'gemini-decision-2', 'name': 'Gemini Decision 2'},
+         {'id': 'gemini-decision-1', 'name': 'Gemini Decision 1'},
+     ]},
+)
+EMBEDDING_PRESETS = (
+    {'id': 'openai-embedding', 'name': 'OpenAI Embedding', 'label': 'OpenAI Embedding', 'icon': 'codex.png',
+     'baseUrl': 'https://api.openai.com/v1', 'protocol': 'openai',
+     'keyUrl': 'https://platform.openai.com/api-keys',
+     'models': list(OPENAI_EMBEDDING_MODEL_IDS),
+     'modelDetails': [
+         {'id': 'text-embedding-3-large', 'name': 'text-embedding-3-large'},
+         {'id': 'text-embedding-3-small', 'name': 'text-embedding-3-small'},
+     ]},
+    {'id': 'gemini-embedding', 'name': 'Gemini Embedding', 'label': 'Gemini Embedding', 'icon': 'gemini.svg',
+     'baseUrl': 'https://generativelanguage.googleapis.com/v1beta/openai', 'protocol': 'openai',
+     'keyUrl': 'https://aistudio.google.com/api-keys',
+     'models': list(GEMINI_EMBEDDING_MODEL_IDS),
+     'modelDetails': [
+         {'id': 'gemini-embedding-001', 'name': 'gemini-embedding-001'},
+     ]},
+)
 CUSTOM_PRESET = {'id': 'openai-image', 'name': '自定义（OpenAI 兼容）', 'label': '自定义（OpenAI 兼容）',
                  'protocol': 'openai', 'icon': '', 'keyUrl': '', 'custom': True,
                  'maxCount': 10, 'formats': ['png', 'jpeg', 'webp']}
@@ -56,13 +102,24 @@ SPEECH_CUSTOM_PRESET = {'id': 'openai-speech', 'name': '自定义（OpenAI 兼�
 VIDEO_CUSTOM_PRESET = {'id': 'openai-video', 'name': '自定义（OpenAI 兼容）', 'label': '自定义（OpenAI 兼容）',
                        'protocol': 'openai', 'icon': '', 'keyUrl': '', 'custom': True}
 TRANSCRIPTION_CUSTOM_PRESET = {**SPEECH_CUSTOM_PRESET, 'id': 'openai-transcription'}
+DECISION_CUSTOM_PRESET = {'id': 'custom-decision', 'name': '自定义（Decisions 兼容）', 'label': '自定义（Decisions 兼容）',
+                          'protocol': 'gemini-decisions', 'icon': '', 'keyUrl': '', 'custom': True}
+EMBEDDING_CUSTOM_PRESET = {'id': 'openai-embedding-custom', 'name': '自定义（OpenAI 兼容）', 'label': '自定义（OpenAI 兼容）',
+                           'protocol': 'openai', 'icon': '', 'keyUrl': '', 'custom': True}
 MULTIMODAL_CUSTOM_PRESETS = {
     'image': CUSTOM_PRESET, 'speech': SPEECH_CUSTOM_PRESET, 'video': VIDEO_CUSTOM_PRESET,
     'transcription': TRANSCRIPTION_CUSTOM_PRESET,
+    'decision': DECISION_CUSTOM_PRESET, 'embedding': EMBEDDING_CUSTOM_PRESET,
+}
+MULTIMODAL_PRESETS_BY_KIND = {
+    'image': PRESETS,
+    'decision': DECISION_PRESETS,
+    'embedding': EMBEDDING_PRESETS,
 }
 MULTIMODAL_SAVED_TOAST = {
     'image': '图片供应商已保存', 'speech': '语音供应商已保存', 'video': '视频供应商已保存',
     'transcription': '语音转写供应商已保存',
+    'decision': '决策供应商已保存', 'embedding': '嵌入供应商已保存',
 }
 
 
@@ -74,6 +131,10 @@ def _text(value, limit, label):
 
 def profile(provider, model=None):
     if provider.get('api') != 'image':
+        if is_openai_chat_provider(provider):
+            if model is not None:
+                _text(model, 200, '模型 ID')
+            return CUSTOM_PRESET
         return None
     if provider.get('presetId') == CUSTOM_PRESET['id'] and provider.get('imageProtocol') == 'openai':
         if model is not None:
@@ -82,11 +143,12 @@ def profile(provider, model=None):
     preset = next((row for row in PRESETS if row['id'] == provider.get('presetId')), None)
     if not preset or provider.get('imageProtocol') != preset['protocol']:
         raise ValueError('图片供应商协议无效 / Invalid image provider protocol')
-    if model is not None and model not in preset['models']:
+    if model is not None and preset['protocol'] != 'openai' and model not in preset['models']:
         raise ValueError('请选择该供应商支持的生图模型 / Select a supported image model')
     if model is None:
         return preset
-    return {**preset, **next(row for row in preset['modelDetails'] if row['id'] == model)}
+    detail = next((row for row in preset['modelDetails'] if row['id'] == model), None)
+    return {**preset, **detail} if detail else {**CUSTOM_PRESET, **preset}
 
 
 def parameters(provider, model, options):
@@ -195,9 +257,11 @@ class ImageProvidersMixin:
                     # Keep manually configured defaults from older profiles selectable.
                     models[kind].append(selection['model'])
             formats, speed_range = speech_output_limits(provider)
+            reused_from_chat = provider.get('api') == 'openai' and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider))
             rows.append({'id': identifier, 'api': provider['api'], 'presetId': provider.get('presetId', ''),
                          'pluginId': provider.get('pluginId', ''),
                          'name': provider['name'], 'accountLabel': provider.get('accountLabel', ''),
+                         'reusedFromChat': reused_from_chat,
                          'hasKey': bool(provider.get('key')), 'baseUrl': provider.get('baseUrl', ''),
                          'kinds': kinds, 'models': models, 'model': (models[kinds[0]] or [''])[0],
                          'speechVoices': speech_voices(provider) if 'speech' in kinds else {},
@@ -282,7 +346,7 @@ class ImageProvidersMixin:
             value = json.loads(raw)
             if kind not in MULTIMODAL_CUSTOM_PRESETS or not isinstance(value, dict):
                 raise ValueError('多模态供应商配置无效 / Invalid multimodal provider settings')
-            presets = [MULTIMODAL_CUSTOM_PRESETS[kind], *(PRESETS if kind == 'image' else ())]
+            presets = [MULTIMODAL_CUSTOM_PRESETS[kind], *MULTIMODAL_PRESETS_BY_KIND.get(kind, ())]
             preset = next((row for row in presets if row['id'] == value.get('presetId')), None)
             if not preset:
                 raise ValueError('多模态供应商类型无效 / Invalid multimodal provider kind')
@@ -298,7 +362,7 @@ class ImageProvidersMixin:
                 base = validate_base_url(_text(value.get('baseUrl'), 2048, 'Base URL'))
                 name = _text(value.get('name'), 60, '供应商名称')
             else:
-                if any(model not in preset['models'] for model in models):
+                if kind == 'image' and preset['protocol'] != 'openai' and any(model not in preset['models'] for model in models):
                     raise ValueError('请选择该供应商支持的生图模型 / Select a supported image model')
                 name, base = preset['name'], preset['baseUrl']
             instructions = (validate_image_prompt_instructions(value['imagePromptInstructions'])
@@ -345,12 +409,13 @@ class ImageProvidersMixin:
                 settings[kind]['providerId'] = identifier
                 if settings[kind]['model'] not in models:
                     settings[kind].update(model=models[0] if select else '', providerId=identifier if select else '')
-            elif select and kind == 'transcription':
+            elif select and kind in ('transcription', 'embedding'):
                 settings[kind].update(providerId=identifier, model=models[0])
             elif select:
                 preserved = {'voice': settings[kind]['voice']} if kind == 'speech' and settings[kind].get('voice') else {}
+                tool_enabled = settings[kind].get('toolEnabled', DEFAULTS[kind].get('toolEnabled'))
                 settings[kind] = {**DEFAULTS[kind], **preserved, 'providerId': provider['id'], 'model': models[0],
-                                  'toolEnabled': settings[kind]['toolEnabled']}
+                                  **({'toolEnabled': tool_enabled} if 'toolEnabled' in DEFAULTS[kind] else {})}
             if speech_voice_edits:
                 settings[kind] = repair_edited_voice(settings[kind], provider, speech_voice_edits)
             if existing == provider and settings == previous_settings:

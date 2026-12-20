@@ -35,6 +35,7 @@ Popup {
         autocompleteTimer.stop()
     }
     property bool newConversation: false
+    property bool useExternalPi: false
     property string localProjectStatus: ""
     property string pendingLocalProjectPath: ""
     property var hostChoices: []
@@ -118,6 +119,7 @@ Popup {
 
     function openForWorkspace(initialTab, newConversation) {
         root.newConversation = newConversation === true
+        root.useExternalPi = false
         activeTab = allowRemote ? (initialTab || (backend.activeRemoteWorkspace && backend.activeRemoteWorkspace.environment ? "remote" : "local")) : "local"
         mkdirOpen = false
         mkdirName = ""
@@ -158,7 +160,11 @@ Popup {
     }
 
     function chooseLocalUrl(url) {
-        if (backend.setWorkspace(url)) finishSelection()
+        if (backend.setWorkspace(url)) {
+            if (root.newConversation && root.useExternalPi && backend.externalPiReady)
+                backend.newExternalPiSession()
+            finishSelection()
+        }
     }
 
     function localProjectText(code) {
@@ -183,6 +189,9 @@ Popup {
         if (create && value !== pendingLocalProjectPath) return
         const result = backend.selectLocalProjectDirectory(value, create, root.newConversation)
         if (result === "selected") {
+            if (root.newConversation && root.useExternalPi && backend.externalPiReady) {
+                backend.newExternalPiSessionIn(value)
+            }
             root.finishSelection()
             return
         }
@@ -996,7 +1005,11 @@ Popup {
                         currentIndex = 0
                         if (!project) return
                         root.close()
-                        root.projectSessionRequested(project)
+                        if (root.useExternalPi && backend.externalPiReady) {
+                            if (backend.newExternalPiSessionIn(project.path || "")) root.workspaceSelected()
+                        } else {
+                            root.projectSessionRequested(project)
+                        }
                     }
                 }
 
@@ -1082,6 +1095,76 @@ Popup {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     spacing: 10
+                    Rectangle {
+                        id: runtimeSwitch
+                        objectName: "workspaceRuntimeSwitch"
+                        visible: root.newConversation && backend.externalPiReady
+                        implicitHeight: Theme.control(32)
+                        implicitWidth: runtimeSwitchRow.implicitWidth + 6
+                        radius: 8
+                        color: Theme.bg
+                        border.color: Theme.line
+                        RowLayout {
+                            id: runtimeSwitchRow
+                            anchors.centerIn: parent
+                            spacing: 2
+                            Button {
+                                objectName: "workspaceRuntimeBuiltin"
+                                implicitHeight: Theme.control(26)
+                                leftPadding: 10; rightPadding: 10
+                                hoverEnabled: true
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: !root.useExternalPi ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                    border.color: !root.useExternalPi ? Theme.line : "transparent"
+                                }
+                                contentItem: Text {
+                                    text: I18n.t("Umeko 原生")
+                                    color: !root.useExternalPi ? Theme.ink : Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12)
+                                    font.weight: !root.useExternalPi ? Font.DemiBold : Font.Normal
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: root.useExternalPi = false
+                            }
+                            Button {
+                                objectName: "workspaceRuntimeExternal"
+                                implicitHeight: Theme.control(26)
+                                leftPadding: 10; rightPadding: 10
+                                hoverEnabled: true
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.useExternalPi ? "#10b9811f" : (parent.hovered ? Theme.hover : "transparent")
+                                    border.color: root.useExternalPi ? "#10b98166" : "transparent"
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 5
+                                    Image {
+                                        Layout.preferredWidth: Theme.icon(13)
+                                        Layout.preferredHeight: Theme.icon(13)
+                                        source: "../icons/pi.svg"
+                                        sourceSize.width: 28
+                                        sourceSize.height: 28
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                    }
+                                    Text {
+                                        text: I18n.t("外部 Pi")
+                                        color: root.useExternalPi ? "#059669" : Theme.muted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font(12)
+                                        font.weight: root.useExternalPi ? Font.DemiBold : Font.Normal
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                                onClicked: root.useExternalPi = true
+                            }
+                        }
+                    }
                     Item { Layout.fillWidth: true }
                     ActionButton {
                         objectName: "localCancelCreateButton"

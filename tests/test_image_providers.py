@@ -56,7 +56,7 @@ class ImageProviderAccountTests(unittest.TestCase):
             self.assertNotIn('fixture-image-secret', self.b.store.path.read_text())
             self.assertEqual(Store(Path(self.temp.name)).data['providers'][-1]['key'], 'fixture-image-secret')
             self.assertTrue(preset['keyUrl'].startswith('https://'))
-        self.assertEqual(len(self.b.imageProviders), 2)
+        self.assertEqual(len(self.b.imageProviders), len(PRESETS))
 
     def test_edits_keep_the_account_and_blank_key_and_do_not_write_unchanged_credentials(self):
         self.assertTrue(self.b.saveImageProvider('qwen-image', 'fixture-key'))

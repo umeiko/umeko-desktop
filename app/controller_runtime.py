@@ -238,6 +238,8 @@ class PiControllerMixin:
         self.store.data["sessionMeta"].setdefault(record.id, {})["skillModes"] = record.skill_modes
         self.store.data["sessionMeta"].setdefault(record.id, {})["blockedTools"] = record.blocked_tools
         self.store.data["sessionMeta"][record.id]["piCapabilities"] = record.pi_capabilities
+        if record.external_pi:
+            self.store.data["sessionMeta"][record.id]["runtime"] = "external-pi"
         record.file = info.get("file") or record.file
         record.title = info.get("title") or record.title
         workspace = info.get('workspace')
@@ -261,6 +263,8 @@ class PiControllerMixin:
             "model": record.model, "provider": record.provider}
         if record.cowork:
             values["cowork"] = record.cowork
+        if record.external_pi:
+            values["runtime"] = "external-pi"
         if row is None:
             self._sessions.insert(0, values)
         else:
@@ -297,6 +301,44 @@ class PiControllerMixin:
                 "widgetPrompts": self._desktop_plugins.prompt_sources(record)}
 
     def _start_pi(self, record, payload, plugin_policy=None):
+        if record.external_pi:
+            ext_bridge = self.root / "runtime/external-pi-bridge.mjs"
+            if not ext_bridge.is_file():
+                ext_bridge = self._release / "external-pi-bridge.mjs"
+            if not ext_bridge.is_file():
+                raise RuntimeError("外部 Pi 桥接脚本缺失")
+            desktop = self.store.data.get("desktop", {})
+            custom_path = desktop.get("externalPiPath", "")
+            status = getattr(self, "_external_pi_status", None) or {}
+            if not status.get("installed") or status.get("customPath", "") != custom_path:
+                from .external_pi import detect_external_pi
+                status = detect_external_pi(custom_path)
+                self._external_pi_status = {**status, "checking": False}
+                if hasattr(self, "externalPiChanged"):
+                    self.externalPiChanged.emit()
+            if not status.get("installed") or not status.get("path"):
+                raise RuntimeError(status.get("error") or "未检测到本机外部 Pi，请先安装或在「设置 → 本地能力与环境」中配置路径")
+            default_cwd = self.store.default_workspace
+            default_cwd.mkdir(exist_ok=True)
+            agent = self.store.data["agent"]
+            payload.update(
+                externalPiPath=status["path"],
+                externalPiVersion=status.get("version", ""),
+                externalProvider=payload.get("externalProvider") or record.provider,
+                externalModel=payload.get("externalModel") or record.model,
+                workspace=record.workspace or str(default_cwd),
+                defaultCwd=str(default_cwd),
+                sessionDir=str(self.store.directory / "pi/sessions"),
+                sessionFile=record.file,
+                permissionMode=agent.get("toolPermissionMode", "auto"),
+                language=self.language,
+                dataDir=str(self.store.directory),
+            )
+            if record.initial_title and not record.file:
+                payload["initialSessionTitle"] = record.initial_title
+            self._pool.start(record, node_executable(), ext_bridge, payload,
+                             spool_events=ext_bridge.with_name("desktop-output.mjs").is_file())
+            return
         bridge = self._release / "bridge.mjs"
         if not bridge.is_file():
             raise RuntimeError("Pi 内核未安装")
@@ -304,7 +346,7 @@ class PiControllerMixin:
         default_cwd.mkdir(exist_ok=True)
         agent = self.store.data["agent"]
         sandbox = getattr(self, 'windowsSandbox', None)
-        from .generation import generation_config
+        from .generation import generation_config, multimodal_tools_config
         from .remote_environments import network_config
         from .compaction_policy import routes
         action = payload["type"]
@@ -326,7 +368,9 @@ class PiControllerMixin:
             dangerousAllowed=action not in ("warm", "fork", "navigate", "new") and self._dangerous_allowed(record),
             dataDir=str(self.store.directory),
             systemPromptStateDir=str(self.store.directory / 'system-prompts'),
-            generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
+            generation=generation_config(self.store.data),
+            multimodalTools=multimodal_tools_config(self.store.data),
+            remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             remoteExecAssets=remote_engine_paths() if callable(remote_engine_paths) else {},
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
@@ -534,7 +578,11 @@ class PiControllerMixin:
             for item in attachments if item["kind"] == "image"
         ]
         self._repair_model_group_selection(record)
-        if targeted is not None:
+        if record.external_pi:
+            provider, model = record.pending_selection or (record.provider, record.model)
+            active_meta = next((m for m in record.external_models if m.get("provider") == provider and m.get("id") == model), None)
+            vision_enabled = bool(images) and (not active_meta or "image" in (active_meta.get("input") or ["text", "image"]))
+        elif targeted is not None:
             provider, model = record.pending_selection or (record.provider, record.model)
             vision_enabled = False
         elif record.provider == GROUP_PROVIDER:
@@ -605,6 +653,9 @@ class PiControllerMixin:
             # A background report run can start before the desktop sees it;
             # the bridge then delivers this prompt the way Enter would.
             tracking["runningDelivery"] = delivery
+        if record.external_pi:
+            tracking["externalProvider"] = provider
+            tracking["externalModel"] = model
         if self._command_pi("prompt", record=record, text=text, images=images, **ocr_input, **tracking):
             if first:
                 self._titles.start(record, user_text)
@@ -885,6 +936,29 @@ class PiControllerMixin:
                 record.pet_activity = 'thinking'
                 record.prompt_started = time.monotonic()
                 record.phase, record.tool_status = 'running', '正在生成'
+        elif kind == "external_pi_info":
+            if isinstance(event.get("models"), list):
+                record.external_models = event["models"]
+            if isinstance(event.get("thinkingLevels"), list) and event["thinkingLevels"]:
+                record.external_thinking_levels = [str(v) for v in event["thinkingLevels"]]
+            if event.get("version"):
+                record.external_version = str(event["version"])
+            active_model = event.get("activeModel")
+            if isinstance(active_model, dict) and active_model.get("id") and not record.pending_selection:
+                record.provider = str(active_model.get("provider") or record.provider)
+                record.model = str(active_model.get("id") or record.model)
+                if record.id:
+                    self._index_record(record)
+            if isinstance(event.get("thinkingLevel"), str) and event["thinkingLevel"]:
+                record.reasoning_effort = event["thinkingLevel"]
+            if visible:
+                if hasattr(self, "externalPiChanged"):
+                    self.externalPiChanged.emit()
+                self.modelSelectionChanged.emit()
+                self.reasoningDetectionChanged.emit()
+                self.reasoningChanged.emit()
+                self.chatChanged.emit()
+            return
         elif kind == "ready":
             record.ready = True
             self._subagents.process_ready(record)

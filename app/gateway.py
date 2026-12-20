@@ -25,7 +25,7 @@ from pathlib import Path
 from socketserver import TCPServer
 
 from .integration import Completion, IntegrationRequired
-from .model_capabilities import normalize_model, normalize_vision
+from .model_capabilities import normalize_audio_input, normalize_model, normalize_video_input, normalize_vision
 from .protocols import response_events, collect_openai, anthropic_events_to_openai, openai_events_to_anthropic, chat_completion_messages
 from .openai_responses import responses_request, responses_events
 from .request_diagnostics import RequestDiagnostics, RequestFailure
@@ -34,7 +34,10 @@ from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor, routing
-from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_generation_plugin
+from .multimodal_settings import (
+    MULTIMODAL_APIS, is_embedding_plugin, is_gemini_chat_provider, is_generation_plugin,
+    is_openai_chat_provider, provider_models,
+)
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
@@ -220,11 +223,24 @@ class Gateway:
         return generate(self, body, on_progress, poll_interval=poll_interval)
 
     def embedding_models(self):
-        return [
+        rows = [
             {"id": model["alias"], "object": "model", "owned_by": provider["name"]}
             for provider in self.store.data["providers"] if is_embedding_plugin(provider)
             for model in provider["models"] if model.get("hidden") is not True
         ]
+        seen = {row["id"] for row in rows}
+        for provider in self.store.data["providers"]:
+            if provider.get("api") == "embedding":
+                for model_id in provider.get("generationModels", []):
+                    if model_id and model_id not in seen:
+                        rows.append({"id": model_id, "object": "model", "owned_by": provider["name"]})
+                        seen.add(model_id)
+        emb_sel = (self.store.data.get("multimodal") or {}).get("embedding") or {}
+        if emb_sel.get("providerId") and emb_sel.get("model") and emb_sel["model"] not in seen:
+            provider = self.provider(emb_sel["providerId"])
+            if provider and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider)):
+                rows.append({"id": emb_sel["model"], "object": "model", "owned_by": provider["name"]})
+        return rows
 
     def embeddings(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
@@ -252,18 +268,35 @@ class Gateway:
         parameters = {key: body[key] for key in ("dimensions", "encoding_format") if key in body}
         alias = body["model"]
         for provider in self.store.data["providers"]:
-            if not is_embedding_plugin(provider):
-                continue
-            for model in provider["models"]:
-                if model["alias"] != alias:
-                    continue
-                if self.plugins is None:
-                    raise ProviderError("向量嵌入供应商当前不可用")
-                with network_scope(provider.get("proxy"), []):
-                    result = self.plugins.embeddings(provider["id"], model["upstream"], inputs, parameters)
-                if not isinstance(result, dict) or result.get("object") != "list" or not isinstance(result.get("data"), list):
-                    raise ProviderError("供应商返回了无效的向量嵌入响应")
-                return {**result, "model": alias}
+            if is_embedding_plugin(provider):
+                for model in provider["models"]:
+                    if model["alias"] != alias:
+                        continue
+                    if self.plugins is None:
+                        raise ProviderError("向量嵌入供应商当前不可用")
+                    with network_scope(provider.get("proxy"), []):
+                        result = self.plugins.embeddings(provider["id"], model["upstream"], inputs, parameters)
+                    if not isinstance(result, dict) or result.get("object") != "list" or not isinstance(result.get("data"), list):
+                        raise ProviderError("供应商返回了无效的向量嵌入响应")
+                    return {**result, "model": alias}
+        from .multimodal_understanding import openai_embeddings_request
+        for provider in self.store.data["providers"]:
+            if provider.get("api") == "embedding" and alias in provider.get("generationModels", []):
+                return openai_embeddings_request(self, provider, alias, inputs, parameters)
+        emb_sel = (self.store.data.get("multimodal") or {}).get("embedding") or {}
+        if emb_sel.get("providerId"):
+            provider = self.provider(emb_sel["providerId"])
+            if provider and (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider)):
+                if alias == emb_sel.get("model") or alias in provider_models(provider, "embedding"):
+                    if "dimensions" not in parameters and emb_sel.get("dimensions"):
+                        try:
+                            parameters["dimensions"] = int(emb_sel["dimensions"])
+                        except ValueError:
+                            pass
+                    return openai_embeddings_request(self, provider, alias, inputs, parameters)
+        for provider in self.store.data["providers"]:
+            if (is_openai_chat_provider(provider) or is_gemini_chat_provider(provider)) and alias in provider_models(provider, "embedding"):
+                return openai_embeddings_request(self, provider, alias, inputs, parameters)
         raise ValueError("Embedding model ID does not exist")
 
     def models(self, *, include_hidden=False):
@@ -277,10 +310,17 @@ class Gateway:
                 if not include_hidden and model.get("hidden") is True:
                     continue
                 metadata = normalize_model(model)
+                input_modalities = ["text"]
+                if metadata["vision"]:
+                    input_modalities.append("image")
+                if normalize_audio_input(model)["audioInput"]:
+                    input_modalities.append("audio")
+                if normalize_video_input(model)["videoInput"]:
+                    input_modalities.append("video")
                 rows.append({"id": model["alias"], "object": "model", "owned_by": p["name"], "providerID": p.get("id", ""),
                              "contextWindow": metadata["contextWindow"],
                              **{key: metadata[key] for key in ("providerContextWindow",) if key in metadata},
-                             "input": ["text", "image"] if metadata["vision"] else ["text"],
+                             "input": input_modalities,
                              "streamMaxRetries": provider_stream_max_retries(p),
                               **({'applyPatch': True} if metadata.get('applyPatch') else {}),
                              "reasoningLevels": reasoning_levels(model),
@@ -848,6 +888,21 @@ class LocalServer:
                         if not isinstance(body, dict):
                             raise ValueError('无效的音频识别请求')
                         return self.respond(200, self.request_call(lambda: recognize_request(owner.gateway, body)))
+                    if self.path == '/umeko/analyze-video' and owner.private:
+                        from .multimodal_understanding import analyze_video_request
+                        if not isinstance(body, dict):
+                            raise ValueError('无效的视频理解请求')
+                        return self.respond(200, self.request_call(lambda: analyze_video_request(owner.gateway, body)))
+                    if self.path == '/umeko/analyze-audio' and owner.private:
+                        from .multimodal_understanding import analyze_audio_request
+                        if not isinstance(body, dict):
+                            raise ValueError('无效的音频理解请求')
+                        return self.respond(200, self.request_call(lambda: analyze_audio_request(owner.gateway, body)))
+                    if self.path == '/umeko/fast-decision' and owner.private:
+                        from .multimodal_understanding import fast_decision_request
+                        if not isinstance(body, dict):
+                            raise ValueError('无效的快速决策请求')
+                        return self.respond(200, self.request_call(lambda: fast_decision_request(owner.gateway, body)))
                     if embedding_route:
                         if not owner.protocols["openai"]:
                             return self.respond(404, {"error": {"message": "Protocol disabled"}})

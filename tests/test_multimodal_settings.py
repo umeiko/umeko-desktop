@@ -70,7 +70,7 @@ class MultimodalSettingsTests(unittest.TestCase):
                     'model': 'test-voice-model', 'key': 'fixture-speech-key'})))
                 image_provider = copy.deepcopy(controller.store.data['providers'][0])
                 speech_provider = copy.deepcopy(controller.store.data['providers'][1])
-                selection = {'video': DEFAULTS['video'].copy(), 'transcription': DEFAULTS['transcription'].copy(),
+                selection = {**copy.deepcopy(DEFAULTS),
                              'image': {**DEFAULTS['image'], 'providerId': image_provider['id'], 'model': 'manual-image'},
                              'speech': {**DEFAULTS['speech'], 'providerId': speech_provider['id'],
                                         'model': 'test-voice-model', 'voice': 'test-voice'}}
@@ -167,5 +167,55 @@ class MultimodalSettingsTests(unittest.TestCase):
                 self.assertTrue(controller.saveMultimodalSettings(json.dumps({'speech': {'providerId': speech_id, 'model': 'test-voice-model'}})))
                 self.assertIsNone(generation_config(controller.store.data)['speech'])
                 self.assertFalse(controller.saveMultimodalSettings(json.dumps({'image': {'providerId': speech_id, 'model': 'test-voice-model'}})))
+            finally:
+                controller.close()
+
+    def test_omni_modal_audio_video_decision_embedding_and_key_reuse(self):
+        from app.generation import multimodal_tools_config
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}), \
+                patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            controller = Controller(ROOT)
+            try:
+                self.assertTrue(controller.addCommonProvider('codex', 'fixture-oai-key', ''))
+                self.assertTrue(controller.addCommonProvider('gemini', 'fixture-gem-key', ''))
+                oai = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'codex')
+                gem = next(p for p in controller.store.data['providers'] if p.get('presetId') == 'gemini')
+                self.assertEqual(oai['name'], 'OpenAI')
+                # Reused OpenAI account powers image & embedding; Gemini powers decision & embedding.
+                mm_rows = {row['id']: row for row in controller.multimodalProviders}
+                self.assertIn('image', mm_rows[oai['id']]['kinds'])
+                self.assertIn('embedding', mm_rows[oai['id']]['kinds'])
+                self.assertTrue(mm_rows[oai['id']]['reusedFromChat'])
+                self.assertIn('decision', mm_rows[gem['id']]['kinds'])
+                self.assertIn('embedding', mm_rows[gem['id']]['kinds'])
+                self.assertTrue(mm_rows[gem['id']]['reusedFromChat'])
+
+                # Select reused OpenAI for image + embedding, Gemini for decision, and omni models for audio/video.
+                self.assertTrue(controller.saveMultimodalSettings(json.dumps({
+                    'image': {'providerId': oai['id'], 'model': 'gpt-image-2.6-sunburst'},
+                    'decision': {'providerId': gem['id'], 'model': 'gemini-decision-2', 'toolEnabled': True},
+                    'embedding': {'providerId': oai['id'], 'model': 'text-embedding-3-large', 'dimensions': '1536'},
+                    'audioUnderstanding': {'providerId': gem['id'], 'model': 'gemini-4-neon', 'toolEnabled': True},
+                })))
+                self.assertTrue(controller.saveAuxiliaryVision(json.dumps({
+                    'videoProviderId': oai['id'], 'videoModel': 'gpt-6.3-astra', 'videoToolEnabled': True,
+                })))
+
+                gen_cfg = generation_config(controller.store.data)
+                self.assertEqual(gen_cfg['image']['model'], 'gpt-image-2.6-sunburst')
+                tools_cfg = multimodal_tools_config(controller.store.data)
+                self.assertEqual(tools_cfg['video']['model'], 'gpt-6.3-astra')
+                self.assertEqual(tools_cfg['audioUnderstanding']['model'], 'gemini-4-neon')
+                self.assertEqual(tools_cfg['decision']['model'], 'gemini-decision-2')
+                self.assertEqual(tools_cfg['embedding']['model'], 'text-embedding-3-large')
+                self.assertEqual(tools_cfg['embedding']['dimensions'], '1536')
+
+                # Embedding gateway exposes the reused OpenAI embedding model.
+                emb_ids = [row['id'] for row in controller.gateway.embedding_models()]
+                self.assertIn('text-embedding-3-large', emb_ids)
+                # Chat gateway models expose omni input modalities.
+                chat_by_id = {row['id']: row for row in controller.gateway.models()}
+                self.assertEqual(set(chat_by_id['gpt-6.3-astra']['input']), {'text', 'image', 'audio', 'video'})
+                self.assertEqual(set(chat_by_id['gemini-4-neon']['input']), {'text', 'image', 'audio', 'video'})
             finally:
                 controller.close()

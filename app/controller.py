@@ -46,7 +46,10 @@ from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SEL
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
 from .thinking_formats import FORMAT_OPTIONS
-from .model_capabilities import normalize_model, vision_suggestion
+from .model_capabilities import (
+    audio_input_suggestion, normalize_audio_input, normalize_model, normalize_video_input,
+    video_input_suggestion, vision_suggestion,
+)
 from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
@@ -59,7 +62,10 @@ from .session_files import SessionFiles
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
-from .image_providers import ImageProvidersMixin, PRESETS as IMAGE_PROVIDER_PRESETS, CUSTOM_PRESET as CUSTOM_IMAGE_PROVIDER
+from .image_providers import (
+    ImageProvidersMixin, PRESETS as IMAGE_PROVIDER_PRESETS, CUSTOM_PRESET as CUSTOM_IMAGE_PROVIDER,
+    DECISION_PRESETS, DECISION_CUSTOM_PRESET, EMBEDDING_PRESETS, EMBEDDING_CUSTOM_PRESET,
+)
 from .chatbox import media_view
 from .subagents import Subagents
 from .characters import CharactersMixin
@@ -104,10 +110,19 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
     modelSelectionChanged = Signal()
+    externalPiChanged = Signal()
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
         return copy.deepcopy([*IMAGE_PROVIDER_PRESETS, CUSTOM_IMAGE_PROVIDER])
+
+    @Property('QVariantList', constant=True)
+    def decisionProviderPresets(self):
+        return copy.deepcopy([*DECISION_PRESETS, DECISION_CUSTOM_PRESET])
+
+    @Property('QVariantList', constant=True)
+    def embeddingProviderPresets(self):
+        return copy.deepcopy([*EMBEDDING_PRESETS, EMBEDDING_CUSTOM_PRESET])
 
     @Property('QVariantList', notify=changed)
     def imageProviders(self):
@@ -365,6 +380,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._auxiliaryVisionModels()
 
     @Property('QVariantList', notify=changed)
+    def auxiliaryVideoModels(self):
+        return self._auxiliaryVideoModels()
+
+    @Property('QVariantList', notify=changed)
+    def auxiliaryAudioModels(self):
+        return self._auxiliaryAudioModels()
+
+    @Property('QVariantList', notify=changed)
     def pluginSessionProfiles(self):
         from .plugin_sessions import profile_rows
         return profile_rows(self)
@@ -576,6 +599,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_send_error = ""
         self._latest = ""
         self._kernel_status = "就绪"
+        self._external_pi_status = {
+            "installed": False, "healthy": False, "path": "", "version": "", "customPath": "",
+            "agentDir": "", "authExists": False, "error": "", "checking": False,
+        }
+        self._external_pi_check_serial = 0
+        if self.store.data.get("desktop", {}).get("externalPiEnabled"):
+            QTimer.singleShot(300, self.refreshExternalPi)
         self._view.approval = {}
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
@@ -746,24 +776,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.store.data.update(workspace="", activeProject="")
         # The index can name a deleted supplier or a retired pre-plugin model.
         # Keep a valid historical selection; otherwise use the current selection.
-        available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
-                     if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                     for m in p["models"] if m.get("hidden") is not True]
-        if self.modelGroupReady:
-            available.append(GROUP_SELECTION)
-        historical = record.pending_selection or (record.provider, record.model)
-        current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
-        selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
-        if not record.busy and historical != selected:
-            if record.process and historical == GROUP_SELECTION:
-                record.stale = True
-            record.provider, record.model = selected
-            record.context_usage = {}
-        if record.pending_selection and record.pending_selection != selected:
-            record.pending_selection = selected if selected != (record.provider, record.model) else None
-        self._remember_model_selection(*selected)
-        self._reconcile_reasoning(record)
-        self._reasoning_discovery.sync_active()
+        if not record.external_pi:
+            available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
+                         if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
+                         for m in p["models"] if m.get("hidden") is not True]
+            if self.modelGroupReady:
+                available.append(GROUP_SELECTION)
+            historical = record.pending_selection or (record.provider, record.model)
+            current = (self.store.data["selectedProvider"], self.store.data["selectedModel"])
+            selected = historical if historical in available else current if current in available else next(iter(available), ("", ""))
+            if not record.busy and historical != selected:
+                if record.process and historical == GROUP_SELECTION:
+                    record.stale = True
+                record.provider, record.model = selected
+                record.context_usage = {}
+            if record.pending_selection and record.pending_selection != selected:
+                record.pending_selection = selected if selected != (record.provider, record.model) else None
+            self._remember_model_selection(*selected)
+            self._reconcile_reasoning(record)
+            self._reasoning_discovery.sync_active()
         self._mark_read(record)
         self._viewport_save.start()
         self._cowork.view_changed(previous)
@@ -789,6 +820,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.backgroundJobsChanged.emit()
         self.viewChanged.emit()
         self.agentResourcesChanged.emit()
+        if previous.external_pi != record.external_pi or record.external_pi:
+            self.externalPiChanged.emit()
+            self.modelSelectionChanged.emit()
+            self.reasoningDetectionChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
 
@@ -968,6 +1003,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         provider.update(self.gateway.diagnostics.latest_compatibility(provider['id'], self.store.data.get('language', 'zh')))
         for model in provider["models"]:
             model.update(normalize_model(model))
+            model.update(normalize_audio_input(model))
+            model.update(normalize_video_input(model))
         return provider
 
     @Property("QVariantList", notify=changed)
@@ -1038,6 +1075,45 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, result="QVariantMap")
     def visionSuggestion(self, model_name):
         return vision_suggestion(model_name)
+
+    @Slot(str, result="QVariantMap")
+    def audioInputSuggestion(self, model_name):
+        return audio_input_suggestion(model_name)
+
+    @Slot(str, result="QVariantMap")
+    def videoInputSuggestion(self, model_name):
+        return video_input_suggestion(model_name)
+
+    @Slot(str, str, str, str, result=str)
+    @Slot(str, str, str, str, str, result=str)
+    def fetchProviderModels(self, provider_id, api, base_url, api_key, kind="chat"):
+        from .provider_models import fetch_available_models
+        try:
+            existing = self.gateway.provider(provider_id) if provider_id else None
+            key = (api_key or "").strip() or (existing or {}).get("key", "")
+            if not key:
+                raise ValueError("请先填写或保存 API Key")
+            url = (base_url or "").strip() or (existing or {}).get("baseUrl", "")
+            if not url:
+                raise ValueError("请先填写 Base URL")
+            protocol = (api or "").strip() or (existing or {}).get("api", "openai")
+            if protocol not in ("openai", "anthropic"):
+                protocol = "openai"
+            temp_provider = {
+                "api": protocol,
+                "baseUrl": url,
+                "key": key,
+                "proxy": (existing or {}).get("proxy", {"mode": "system", "url": ""}),
+            }
+            models = fetch_available_models(
+                temp_provider,
+                kind=kind or "chat",
+                request_headers=self.store.data.get("requestHeaders"),
+                timeout=12,
+            )
+            return json.dumps({"ok": True, "models": models}, ensure_ascii=False)
+        except Exception as exc:
+            return json.dumps({"ok": False, "models": [], "error": str(exc)}, ensure_ascii=False)
 
     @Property("QVariantList", notify=chatChanged)
     def messages(self):
@@ -1471,7 +1547,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 for session in children:
                     grouped.add(session["id"])
                     if not collapsed:
-                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], **self._session_flags(session["id"])})
+                        is_ext = session.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(session["id"], {}).get("runtime") == "external-pi"
+                        rows.append({"id": session["id"], "title": session["title"], "historyOnly": is_history_only(session), "draggable": bool(session.get("file") and session.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": project['id'], "pinned": session["pinned"], "archived": session["archived"], "selected": self._view.id == session["id"], "externalPi": is_ext, **self._session_flags(session["id"])})
 
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
@@ -1485,7 +1562,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
-            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], **self._session_flags(s["id"])} for s in ungrouped)
+            rows.extend({"id": s["id"], "title": s["title"], "historyOnly": is_history_only(s), "draggable": bool(s.get("file") and s.get("backend", "pi") in ("pi", "")), "kind": "session", "projectId": s.get('projectId', ''), "pinned": s["pinned"], "archived": s["archived"], "selected": self._view.id == s["id"], "externalPi": s.get("runtime") == "external-pi" or self.store.data["sessionMeta"].get(s["id"], {}).get("runtime") == "external-pi", **self._session_flags(s["id"])} for s in ungrouped)
         return rows
 
     @Property(bool, notify=chatChanged)
@@ -1994,6 +2071,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QStringList", notify=reasoningDetectionChanged)
     def reasoningLevels(self):
+        if self._view.external_pi:
+            levels = self._view.external_thinking_levels or ["minimal", "low", "medium", "high"]
+            return [level for level in levels if level != "off"]
         return self._reasoning_levels(self._view)
 
     @Property(str, notify=reasoningChanged)
@@ -2094,11 +2174,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if value != "off" and value not in self.reasoningLevels: return False
         record = self._view
         record.reasoning_effort = value
-        self.store.data["ui"]["reasoningEffort"] = value
+        if not record.external_pi:
+            self.store.data["ui"]["reasoningEffort"] = value
         if record.id:
             self.store.data["sessionMeta"].setdefault(record.id, {})["reasoningEffort"] = value
         self.store.save()
-        self._pool.write(record, {"type": "reasoning_effort", "value": value})
+        if record.external_pi:
+            if record.process:
+                self._pool.write(record, {"type": "set_reasoning", "level": value})
+        else:
+            self._pool.write(record, {"type": "reasoning_effort", "value": value})
         self.reasoningChanged.emit()
         return True
 
@@ -3127,6 +3212,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(bool, notify=modelSelectionChanged)
     def modelGroupSelected(self):
+        if self._view.external_pi:
+            return False
         return self._view.provider == GROUP_PROVIDER
 
     @Property("QVariantMap", notify=modelSelectionChanged)
@@ -3135,10 +3222,97 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         A model switch notifies only this view: re-reading `config` copies and
         normalizes every provider and model once per QML binding."""
+        if self._view.external_pi:
+            provider, model = self._view.pending_selection or (self._view.provider, self._view.model)
+            return {"provider": provider, "model": model}
         provider, model = self.store.data["selectedProvider"], self.store.data["selectedModel"]
         if provider == "internal" and isinstance(self.adapter, UnconfiguredAdapter):
             provider = model = ""
         return {"provider": provider, "model": model}
+
+    @Property("QVariantMap", notify=externalPiChanged)
+    def externalPiStatus(self):
+        return dict(self._external_pi_status)
+
+    @Property(bool, notify=externalPiChanged)
+    def externalPiReady(self):
+        return bool(self.store.data.get("desktop", {}).get("externalPiEnabled")) and bool(self._external_pi_status.get("healthy"))
+
+    @Property(bool, notify=chatChanged)
+    def activeExternalPi(self):
+        return bool(self._view.external_pi)
+
+    @Property(str, notify=externalPiChanged)
+    def activeExternalPiVersion(self):
+        return self._view.external_version or self._external_pi_status.get("version", "")
+
+    @Property("QVariantList", notify=externalPiChanged)
+    def activeExternalPiModels(self):
+        grouped = {}
+        for item in self._view.external_models:
+            provider = str(item.get("provider") or "external-pi")
+            model_id = str(item.get("id") or "")
+            if not model_id:
+                continue
+            bucket = grouped.setdefault(provider, {"id": provider, "name": provider, "models": []})
+            bucket["models"].append({
+                "alias": model_id,
+                "upstream": str(item.get("name") or model_id),
+                "contextWindow": int(item.get("contextWindow") or 0),
+                "vision": "image" in (item.get("input") or []),
+            })
+        return list(grouped.values())
+
+    @Slot()
+    def refreshExternalPi(self):
+        from .external_pi import detect_external_pi
+        custom_path = self.store.data.get("desktop", {}).get("externalPiPath", "")
+        self._external_pi_check_serial += 1
+        serial = self._external_pi_check_serial
+        self._external_pi_status = {**self._external_pi_status, "customPath": custom_path, "checking": True}
+        self.externalPiChanged.emit()
+        self._job(f"external-pi-check:{serial}", lambda: detect_external_pi(custom_path))
+
+    @Slot()
+    def openExternalPiLogin(self):
+        from .external_pi import detect_external_pi, open_external_pi_login
+        custom_path = self.store.data.get("desktop", {}).get("externalPiPath", "")
+        status = self._external_pi_status
+        if not status.get("installed") or status.get("customPath", "") != custom_path:
+            status = detect_external_pi(custom_path)
+            self._external_pi_status = {**status, "checking": False}
+            self.externalPiChanged.emit()
+        ok, message = open_external_pi_login(status.get("path", ""))
+        self.toast.emit(message)
+        if ok and self._view.external_pi and self._view.process:
+            QTimer.singleShot(1500, self.refreshActiveExternalPiModels)
+
+    @Slot()
+    def refreshActiveExternalPiModels(self):
+        record = self._view
+        if not record.external_pi:
+            return
+        if record.process and record.ready:
+            self._pool.write(record, {"type": "refresh_external_models"})
+        elif not record.process and not record.busy:
+            self._command_pi("warm", record=record)
+
+    @Slot()
+    def newExternalPiSession(self):
+        self.newExternalPiSessionIn(self._view.workspace or self.store.data.get("workspace", ""))
+
+    @Slot(str)
+    def newExternalPiSessionIn(self, workspace):
+        if not self.store.data.get("desktop", {}).get("externalPiEnabled", False):
+            self.toast.emit("请先在「设置 → 本地能力与环境」中开启外部 Pi 运行时（实验性）")
+            return
+        record = self._new_view(workspace or None)
+        record.external_pi = True
+        record.provider = ""
+        record.model = ""
+        record.reasoning_effort = "off"
+        self._activate(record)
+        self._command_pi("warm", record=record)
 
     @Property("QVariantMap", notify=changed)
     def providerNames(self):
@@ -3233,6 +3407,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str, str)
     def selectModel(self, provider, model):
         record = self._view
+        if record.external_pi:
+            if record.busy:
+                record.pending_selection = (provider, model) if (provider, model) != (record.provider, record.model) else None
+            else:
+                if (model, provider) != (record.model, record.provider):
+                    record.context_usage = {}
+                record.provider, record.model = provider, model
+                record.pending_selection = None
+                if record.process:
+                    self._pool.write(record, {"type": "set_external_model", "provider": provider, "modelId": model})
+                if record.id:
+                    self._index_record(record)
+                    self.store.save_sessions(self._sessions)
+            self.externalPiChanged.emit()
+            self.modelSelectionChanged.emit()
+            self.chatChanged.emit()
+            self.contextUsageChanged.emit()
+            return
         group = provider == GROUP_PROVIDER
         changes_group = group != self.modelGroupSelected
         if changes_group and (record.busy or record.subagents_active):
@@ -3560,6 +3752,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session_id = session["id"]
         record = self._new_view(session.get("workspace", ""))
         record.cowork = session.get("cowork", "")
+        record.external_pi = (
+            session.get("runtime") == "external-pi"
+            or self.store.data["sessionMeta"].get(session_id, {}).get("runtime") == "external-pi"
+        )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
         record.extension_modes = clean_extension_modes(self.store.data["sessionMeta"].get(session_id, {}).get("extensionModes"))
@@ -3696,6 +3892,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if name.startswith('desktop-git-bash-check:'):
             result_map = result['value'] if result['ok'] else {'status': 'unusable'}
             self.gitBashChecked.emit(int(name.rsplit(':', 1)[1]), result_map)
+            return
+        if name.startswith('external-pi-check:'):
+            serial = int(name.rsplit(':', 1)[1])
+            if serial == self._external_pi_check_serial:
+                if result['ok'] and isinstance(result['value'], dict):
+                    self._external_pi_status = {**result['value'], 'checking': False}
+                else:
+                    self._external_pi_status = {**self._external_pi_status, 'installed': False, 'healthy': False, 'error': str(result.get('value', '')), 'checking': False}
+                self.externalPiChanged.emit()
             return
         if name.startswith('group-chat:'):
             # GroupChat delivers its own results without changing desktop settings.

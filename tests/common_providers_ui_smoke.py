@@ -115,6 +115,13 @@ try:
         assert find('commonProviderKeyLink').property('targetUrl') == preset['keyUrl']
         click('commonProviderKeyLink')
         assert opened_urls[-1] == preset['keyUrl']
+        benefit_link = find('commonProviderBenefitLink')
+        if preset.get('benefitUrl'):
+            assert benefit_link.isVisible() and benefit_link.property('targetUrl') == preset['benefitUrl']
+            click('commonProviderBenefitLink')
+            assert opened_urls[-1] == preset['benefitUrl']
+        else:
+            assert not benefit_link.isVisible()
         click('commonProviderBack')
     click('commonProvider_kimi')
     assert not find('confirmCommonProvider').property('enabled')
@@ -128,7 +135,7 @@ try:
     click('confirmCommonProvider')
     assert not dialog.property('visible')
     provider = backend.store.data['providers'][-1]
-    assert (provider['name'], provider['wireApi']) == ('Codex', 'responses')
+    assert (provider['name'], provider['wireApi']) == ('OpenAI', 'responses')
     assert backend.config['selectedProvider'] == provider['id']
     assert within(find('editProvider_' + provider['id']), find('commonProvidersSection'))
     assert not within(find('editProvider_' + provider['id']), find('apiProvidersSection'))
@@ -137,11 +144,11 @@ try:
     assert editor_popup.property('visible')
     assert within(find('providerEditor'), editor_popup.property('contentItem'))
     assert find('providerKey').property('text') == ''
-    assert find('providerName').property('text') == 'Codex'
+    assert find('providerName').property('text') == 'OpenAI'
     click('closeProviderEditorButton'); QTest.qWait(350)
     click('addCommonProviderButton'); click('commonProvider_codex')
     find('commonProviderKey').setProperty('text', 'fixture-key-2'); click('confirmCommonProvider')
-    assert backend.store.data['providers'][-1]['name'] == 'Codex(2)'
+    assert backend.store.data['providers'][-1]['name'] == 'OpenAI(2)'
     for preset_id, region, name in [('glm', 'cn', 'GLM'), ('glm', 'international', 'Z.ai'),
                                     ('minimax', 'cn', 'MiniMax'), ('minimax', 'international', 'MiniMax')]:
         click('addCommonProviderButton'); click('commonProvider_' + preset_id)
@@ -180,7 +187,7 @@ try:
         find('commonProviderKey').setProperty('text', 'fixture-subscription-key-2')
         click('confirmCommonProvider')
         assert backend.store.data['providers'][-1]['name'] == name + ('(3)' if preset_id == 'minimax' and international else '(2)')
-    assert len(backend.commonProviders) == 6
+    assert len(backend.commonProviders) == 7
     click('addCommonProviderButton'); click('commonProvider_kimi')
     assert not find('commonProviderRegion').isVisible()
     click('commonProviderBack'); click('commonProvider_glm')

@@ -192,7 +192,7 @@ class PreferencesMixin:
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw, *, background=False):
         from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
-        from .generation import capabilities, generation_config
+        from .generation import capabilities, generation_config, multimodal_tools_config
         old = self.store.data['multimodal']
         try:
             if self._models_busy():
@@ -218,6 +218,11 @@ class PreferencesMixin:
                     if kind == 'speech':
                         row['voice'] = ''
                     continue
+                if kind == 'audioUnderstanding':
+                    if not any((m['providerId'], m['model']) == (row['providerId'], row['model'])
+                               for m in self.auxiliaryAudioModels):
+                        raise ValueError('请选择已配置且支持音频输入的模型')
+                    continue
                 provider = self.gateway.provider(row['providerId'])
                 if not provider or kind not in capabilities(provider):
                     raise ValueError('请选择支持语音转写的供应商' if kind == 'transcription' else '请选择支持该生成功能的供应商')
@@ -225,7 +230,7 @@ class PreferencesMixin:
                     raise ValueError('请输入模型 ID')
                 if kind == 'transcription' and row['model'] not in provider_models(provider, kind):
                     raise ValueError('请选择已配置的语音转写模型')
-                if provider.get('api') == 'image':
+                if kind == 'image' and provider.get('api') == 'image':
                     from .image_providers import parameters
                     try:
                         parameters(provider, row['model'], row)
@@ -240,7 +245,7 @@ class PreferencesMixin:
                     value[kind] = speech_options(provider, row)
             if value == old:
                 return True
-            tools = generation_config(self.store.data)
+            tools = (generation_config(self.store.data), multimodal_tools_config(self.store.data))
             self.store.data['multimodal'] = value
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
@@ -249,7 +254,7 @@ class PreferencesMixin:
                 raise
             self.toast.emit(str(error))
             return False
-        if generation_config(self.store.data) != tools:
+        if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
             self._restart_pi()
         if hasattr(self, '_voice_input') and self._voice_input is not None:
             self._voice_input.settings_changed()
@@ -307,6 +312,13 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
+        if (old.get('externalPiEnabled') != value.get('externalPiEnabled')
+                or old.get('externalPiPath') != value.get('externalPiPath')):
+            if hasattr(self, 'refreshExternalPi') and (
+                    old.get('externalPiPath') != value.get('externalPiPath') or value.get('externalPiEnabled')):
+                self.refreshExternalPi()
+            elif hasattr(self, 'externalPiChanged'):
+                self.externalPiChanged.emit()
         if (old.get('taskCompletionSoundEnabled') and not value['taskCompletionSoundEnabled']
                 and (sound := getattr(self, '_task_completion_sound', None)) is not None and not sound.selecting):
             sound.stop()

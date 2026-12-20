@@ -14,6 +14,7 @@ COMPLETION_SOUND_CHOICES = (*COMPLETION_SOUND_PRESETS, 'custom')
 RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
+            'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24, 'composerSuggestions': True,
             'runningInputDelivery': 'afterTask',
@@ -47,6 +48,8 @@ def normalize(value):
             'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
             'coworkEnabled': value.get('coworkEnabled') is not False,
             'remoteWorkspaceEnabled': value.get('remoteWorkspaceEnabled') is not False,
+            'externalPiEnabled': value.get('externalPiEnabled') is True,
+            'externalPiPath': value['externalPiPath'].strip() if isinstance(value.get('externalPiPath'), str) else '',
             'powerShellEnabled': value.get('powerShellEnabled') is not False,
             'preferGitBash': value.get('preferGitBash') is True,
             'gitBashPath': value['gitBashPath'].strip() if isinstance(value.get('gitBashPath'), str) else '',
@@ -66,7 +69,7 @@ def validate_patch(value):
         raise ValueError('autoOpenSubmissions must be boolean')
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
-    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'powerShellEnabled',
+    for key in ('coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled'):
         if key in value and type(value[key]) is not bool:
@@ -83,6 +86,8 @@ def validate_patch(value):
             raise ValueError('soundVolume must be an integer between 0 and 100')
     if 'gitBashPath' in value and (not isinstance(value['gitBashPath'], str) or '\0' in value['gitBashPath']):
         raise ValueError('Invalid Git Bash path')
+    if 'externalPiPath' in value and (not isinstance(value['externalPiPath'], str) or '\0' in value['externalPiPath']):
+        raise ValueError('Invalid External Pi path')
     if 'subagentConcurrency' in value and not valid_subagent_limit(value['subagentConcurrency']):
         raise ValueError('子智能体并发上限须为可精确表示的正整数，或设为不限 / Subagent concurrency must be a positive safe integer or unlimited')
     if 'backgroundJobLogRetentionHours' in value:

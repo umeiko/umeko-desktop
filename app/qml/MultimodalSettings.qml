@@ -8,7 +8,10 @@ Column {
     property string kind: ""
     signal routeChanged()
     readonly property var categories: [
-        {id: "vision", label: I18n.t("图像理解"), glyph: "settings-vision"},
+        {id: "vision", label: I18n.t("图像与视频理解"), glyph: "settings-vision"},
+        {id: "audioUnderstanding", label: I18n.t("音频理解"), glyph: "settings-transcription"},
+        {id: "decision", label: I18n.t("快速决策"), glyph: "settings-model-group"},
+        {id: "embedding", label: I18n.t("嵌入模型"), glyph: "settings-provider"},
         {id: "image", label: I18n.t("图像生成"), glyph: "settings-image"},
         {id: "speech", label: I18n.t("语音生成"), glyph: "settings-speech"},
         {id: "transcription", label: I18n.t("语音转写"), glyph: "settings-transcription"},
@@ -79,10 +82,13 @@ Column {
         }
         Loader {
             width: parent.width; active: root.expanded && root.kind !== ""
-            sourceComponent: root.kind === "vision" ? visionPage : root.kind ? generationPage : null
+            sourceComponent: root.kind === "vision" ? visionPage
+                : root.kind === "audioUnderstanding" ? audioUnderstandingPage
+                : root.kind ? generationPage : null
         }
     }
     Component { id: visionPage; AuxiliaryVisionSettings {} }
+    Component { id: audioUnderstandingPage; AudioUnderstandingSettings {} }
     Component { id: voiceInputSettingsComponent; VoiceInputSettingsCard {} }
     Component {
         id: generationPage

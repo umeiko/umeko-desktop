@@ -25,9 +25,15 @@ class CommonProviderTests(unittest.TestCase):
         self.environment.stop()
         self.temp.cleanup()
 
-    def test_six_presets_are_ready_and_repeated_accounts_have_unique_routes(self):
+    def test_seven_presets_are_ready_and_repeated_accounts_have_unique_routes(self):
         self.assertEqual({p['id'] for p in self.controller.commonProviders},
-                         {'claude', 'codex', 'kimi', 'deepseek', 'glm', 'minimax'})
+                         {'claude', 'codex', 'gemini', 'kimi', 'deepseek', 'glm', 'minimax'})
+        presets = {p['id']: p for p in self.controller.commonProviders}
+        self.assertEqual(presets['gemini']['baseUrl'], 'https://generativelanguage.googleapis.com/v1beta/openai')
+        self.assertEqual(presets['gemini']['api'], 'openai')
+        self.assertEqual(presets['gemini']['keyUrl'], 'https://aistudio.google.com/api-keys')
+        self.assertNotIn('benefitUrl', presets['gemini'])
+        self.assertEqual(presets['codex']['benefitUrl'], 'https://platform.openai.com/settings/organization/billing/overview')
         for preset in self.controller.commonProviders:
             self.assertTrue(self.controller.addCommonProvider(preset['id'], 'fixture-key', ''))
             self.assertTrue(self.controller.addCommonProvider(preset['id'], 'fixture-key-2', ''))
@@ -112,3 +118,97 @@ class CommonProviderTests(unittest.TestCase):
         self.assertTrue(c.saveProvider(provider['id'], 'Codex(Updated)', 'openai', provider['baseUrl'], '', json.dumps(provider['models'])))
         saved = c.gateway.provider(provider['id'])
         self.assertEqual((saved['wireApi'], saved['presetId'], saved['key']), ('responses', 'codex', 'fixture'))
+
+    def test_updated_codex_gemini_kimi_presets(self):
+        presets = {p['id']: p for p in self.controller.commonProviders}
+        codex_models = presets['codex']['models']
+        self.assertEqual([m['upstream'] for m in codex_models],
+                         ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'])
+        self.assertTrue(codex_models[0]['audioInput'])
+        self.assertFalse(codex_models[0]['audioInputAuto'])
+        self.assertTrue(codex_models[0]['videoInput'])
+        self.assertFalse(codex_models[0]['videoInputAuto'])
+        for m in codex_models:
+            self.assertEqual(m['contextWindow'], 1050000)
+            self.assertFalse(m['contextWindowAuto'])
+            self.assertTrue(m['vision'])
+            self.assertFalse(m['visionAuto'])
+
+        gemini_models = presets['gemini']['models']
+        self.assertEqual([m['upstream'] for m in gemini_models], [
+            'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen',
+            'gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite',
+        ])
+        for m in gemini_models:
+            self.assertTrue(m['audioInput'])
+            self.assertFalse(m['audioInputAuto'])
+            self.assertTrue(m['videoInput'])
+            self.assertFalse(m['videoInputAuto'])
+
+        kimi_models = presets['kimi']['models']
+        self.assertEqual([m['upstream'] for m in kimi_models], [
+            'k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'k3-256k',
+            'kimi-for-coding', 'kimi-for-coding-highspeed',
+        ])
+
+    def test_add_common_provider_sync_models_merges_and_falls_back(self):
+        c = self.controller
+        discovered = [
+            {
+                'upstream': 'gpt-6.3-astra',
+                'contextWindow': 200000,
+                'contextWindowAuto': True,
+                'vision': True,
+                'visionAuto': True,
+                'audioInput': True,
+                'audioInputAuto': True,
+                'videoInput': True,
+                'videoInputAuto': True,
+            },
+            {
+                'upstream': 'gpt-6.4-live-new',
+                'contextWindow': 512000,
+                'contextWindowAuto': False,
+                'vision': True,
+                'visionAuto': True,
+                'audioInput': False,
+                'audioInputAuto': True,
+                'videoInput': False,
+                'videoInputAuto': True,
+            },
+        ]
+        with patch('app.common_providers.fetch_available_models', return_value=discovered) as mock_fetch:
+            self.assertTrue(c.addCommonProvider('codex', 'fixture-key', 'Synced', 'cn', True))
+            mock_fetch.assert_called_once()
+        synced = c.store.data['providers'][-1]
+        self.assertEqual([m['upstream'] for m in synced['models']], ['gpt-6.3-astra', 'gpt-6.4-live-new'])
+        # Preset explicit metadata wins for known IDs.
+        self.assertEqual(synced['models'][0]['contextWindow'], 1050000)
+        self.assertFalse(synced['models'][0]['contextWindowAuto'])
+        self.assertTrue(synced['models'][0]['audioInput'])
+        self.assertFalse(synced['models'][0]['audioInputAuto'])
+        self.assertEqual(synced['models'][1]['contextWindow'], 512000)
+
+        # Cap at 40 discovered models.
+        many = [{
+            'upstream': f'gpt-new-{i}',
+            'contextWindow': 128000,
+            'contextWindowAuto': True,
+            'vision': False,
+            'visionAuto': True,
+            'audioInput': False,
+            'audioInputAuto': True,
+            'videoInput': False,
+            'videoInputAuto': True,
+        } for i in range(50)]
+        with patch('app.common_providers.fetch_available_models', return_value=many):
+            self.assertTrue(c.addCommonProvider('codex', 'fixture-key', 'Capped', 'cn', True))
+        self.assertEqual(len(c.store.data['providers'][-1]['models']), 40)
+
+        # Network failure silently falls back to preset models.
+        with patch('app.common_providers.fetch_available_models', side_effect=RuntimeError('offline')):
+            self.assertTrue(c.addCommonProvider('codex', 'fixture-key', 'Fallback', 'cn', True))
+        fallback = c.store.data['providers'][-1]
+        presets = {p['id']: p for p in c.commonProviders}
+        self.assertEqual([m['upstream'] for m in fallback['models']],
+                         [m['upstream'] for m in presets['codex']['models']])

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Item {
     id: root
     property bool launchMode: false
-    readonly property bool modelConfigured: !!backend.modelSelection.model || backend.modelGroupSelected
+    readonly property bool modelConfigured: !!backend.modelSelection.model || backend.modelGroupSelected || backend.activeExternalPi === true
     readonly property bool backgroundJobDetailsVisible: backgroundJobs.detailsVisible
     signal configureProvider()
     signal chooseCapability()

@@ -469,6 +469,11 @@ ApplicationWindow {
         if (backend.openProject(row.id, true)) showOpenedProject(true)
         else showProjectRecovery(row, true)
     }
+    function startExternalProjectChat(row) {
+        cancelSidebarSelection()
+        if (!row) return
+        if (backend.newExternalPiSessionIn(row.path || "")) showOpenedProject(true)
+    }
     function showProjectRecovery(row, newSession) {
         if (row.isRemote) {
             window.notification = I18n.t("工作目录不存在")
@@ -683,6 +688,29 @@ ApplicationWindow {
             Qt.callLater(composer.focusInput)
         }
     }
+    FloatingMenu {
+        id: projectRuntimeMenu
+        objectName: "projectRuntimeMenu"
+        property var targetRow: null
+        function openFor(row, anchorItem) {
+            targetRow = row
+            const pt = anchorItem.mapToItem(window.contentItem, 0, anchorItem.height + 2)
+            parent = window.contentItem
+            openAt(pt)
+        }
+        ContextAction {
+            objectName: "projectRuntimeBuiltin"
+            text: I18n.t("Umeko 原生（默认）")
+            glyph: "plus"
+            onTriggered: if (projectRuntimeMenu.targetRow) window.startProjectChat(projectRuntimeMenu.targetRow)
+        }
+        ContextAction {
+            objectName: "projectRuntimeExternal"
+            text: I18n.t("外部 Pi")
+            glyph: "tool-pi"
+            onTriggered: if (projectRuntimeMenu.targetRow) window.startExternalProjectChat(projectRuntimeMenu.targetRow)
+        }
+    }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
 
@@ -778,6 +806,21 @@ ApplicationWindow {
                 Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
             }
+            Rectangle {
+                id: externalPiHeaderBadge
+                objectName: "externalPiHeaderBadge"
+                visible: window.page === "chat" && !backend.cowork.active && backend.activeExternalPi
+                anchors.verticalCenter: parent.verticalCenter; width: extPiHeaderText.implicitWidth + 14
+                height: extPiHeaderText.implicitHeight + 6; radius: 5
+                color: Theme.dark ? "#16382f" : "#e6f7f1"
+                border.width: 1; border.color: Theme.dark ? "#226552" : "#9ae0c8"
+                Text {
+                    id: extPiHeaderText; anchors.centerIn: parent
+                    text: I18n.t("外部 Pi") + (backend.activeExternalPiVersion ? " · v" + backend.activeExternalPiVersion : "")
+                    color: Theme.dark ? "#6ee7b7" : "#047857"
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9.5, visible); font.weight: Font.DemiBold
+                }
+            }
             Text {
                 id: headerTitleDivider
                 visible: window.page !== "chat" || !window.coworkEmpty
@@ -818,6 +861,7 @@ ApplicationWindow {
                                                 : header.width - 16
                 readonly property real prefixWidth: headerSectionTitle.implicitWidth
                                                   + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
+                                                  + (externalPiHeaderBadge.visible ? externalPiHeaderBadge.width + headerTitleRow.spacing : 0)
                                                   + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
                 width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
                 elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
@@ -882,7 +926,8 @@ ApplicationWindow {
                 ActionButton {
                     id: newChatAction
                     objectName: "newChatButton"
-                    width: parent.width - sidebarSearchAction.width - parent.spacing; height: parent.height
+                    width: parent.width - sidebarSearchAction.width - parent.spacing
+                    height: parent.height
                     text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
                     glyph: backend.cowork.active ? "cowork-workspace" : "plus"; hint: text
                     onClicked: window.startChat()
@@ -1310,6 +1355,21 @@ ApplicationWindow {
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                             color: Theme.muted
                         }
+                        Rectangle {
+                            id: externalPiBadge; objectName: "externalPiRowBadge_" + modelData.id
+                            visible: modelData.kind === "session" && modelData.externalPi === true && !sidebarItem.actionsWidth && !sidebarStatus.visible
+                            anchors.right: parent.right; anchors.rightMargin: sidebarPin.visible ? sidebarPin.width + 14 : 10
+                            anchors.verticalCenter: sidebarRowTitle.verticalCenter
+                            width: externalPiBadgeText.implicitWidth + 10; height: externalPiBadgeText.implicitHeight + 4
+                            radius: 4; color: Theme.dark ? "#16382f" : "#e6f7f1"
+                            border.width: 1; border.color: Theme.dark ? "#226552" : "#9ae0c8"
+                            Text {
+                                id: externalPiBadgeText; anchors.centerIn: parent
+                                text: I18n.t("外 Pi"); textFormat: Text.PlainText
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible); font.weight: Font.DemiBold
+                                color: Theme.dark ? "#6ee7b7" : "#047857"
+                            }
+                        }
                         Item {
                             // A collapsed feature summarises its conversations: running,
                             // then failed, then unread; otherwise it shows their count.
@@ -1540,7 +1600,22 @@ ApplicationWindow {
                                        + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
                                        + (modelData.extraFeatures ? " · " + modelData.extraFeatures.join(" · ") : "")
                                        + (sidebarItem.coworkDraft ? " · " + I18n.t("草稿") : "")
-                    ActionButton { parent: sidebarItem.reordering ? rowVisual : sidebarItem; objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
+                    ActionButton {
+                        id: projectPlusButton
+                        parent: sidebarItem.reordering ? rowVisual : sidebarItem
+                        objectName: "newProjectSession_" + modelData.id
+                        anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
+                        width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"
+                        visible: sidebarItem.project && !backend.showArchived
+                        hint: I18n.t("新增会话")
+                        onClicked: {
+                            if (backend.externalPiReady && !modelData.isRemote) {
+                                projectRuntimeMenu.openFor(modelData, projectPlusButton)
+                            } else {
+                                window.startProjectChat(modelData)
+                            }
+                        }
+                    }
                     Loader {
                         id: featureActions
                         active: sidebarItem.coworkType
@@ -1911,6 +1986,27 @@ ApplicationWindow {
                 WelcomeMascot { id: welcomeMascot; anchors.horizontalCenter: parent.horizontalCenter; portraitIndex: backend.portrait }
                 Connections { target: backend; function onViewChanged() { welcomeMascot.reset() } }
                 Text { font.family: Theme.fontFamily; objectName: "welcomeGreeting"; anchors.horizontalCenter: parent.horizontalCenter; y: welcomeMascot.height + 21; width: parent.width; text: welcomeMascot.reactionText || welcomeMascot.rareGreeting || Character.greeting(I18n.t(backend.greeting), welcomeMascot.portraitIndex); color: Theme.yanami ? Theme.accent : Theme.muted; font.pixelSize: Theme.font(14, visible); horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; lineHeight: 1.35 }
+                Rectangle {
+                    id: externalPiWelcomeBanner
+                    objectName: "externalPiWelcomeBanner"
+                    visible: backend.activeExternalPi
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: welcomeMascot.height + 54
+                    width: Math.min(parent.width, extPiWelcomeText.implicitWidth + 24)
+                    height: extPiWelcomeText.implicitHeight + 12
+                    radius: 8
+                    color: Theme.dark ? "#132c25" : "#eefbf6"
+                    border.width: 1; border.color: Theme.dark ? "#226552" : "#a7e6cf"
+                    Text {
+                        id: extPiWelcomeText
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 20)
+                        text: I18n.t("外部 Pi 会话 · 认证与模型来自本机 ~/.pi，已桥接 Umeko 预览、桌面工具与会话间通信")
+                        color: Theme.dark ? "#6ee7b7" : "#047857"
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                    }
+                }
             }
 
             Item {

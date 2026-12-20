@@ -38,6 +38,7 @@ import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-vi
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
+import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
@@ -349,6 +350,10 @@ const generationExtension = createGenerationExtension({
   getConfig: () => config,
   requestVoiceConfig: (options, signal) => umekoControl.request("generation.speechVoice", {config: options}, signal),
   onDelivery: (id, items) => taskDelivery("generated", id, items),
+  getRemoteFs: () => remoteSessionFs(),
+});
+const multimodalToolsExtension = createMultimodalToolsExtension({
+  getConfig: () => config,
   getRemoteFs: () => remoteSessionFs(),
 });
 const remoteEnvironments = createRemoteEnvironments({
@@ -1195,8 +1200,8 @@ async function init(input) {
     }] : []),
     ...(profile.tools.includes("submit_to_chatbox") ? [{ name: "chatbox", builtin: true, replaceable: false,
       factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) }] : []),
-    ...(profile.tools.some(tool => ["image_gen", "voice_gen", "video_gen", "audio_recognition"].includes(tool)) ? [{ name: "generation", builtin: true, replaceable: false,
-      factory: generationExtension }] : []),
+    ...(profile.tools.some(tool => ["image_gen", "voice_gen", "video_gen", "audio_recognition", "analyze_video", "analyze_audio", "fast_decision"].includes(tool)) ? [{ name: "generation", builtin: true, replaceable: false,
+      factory: pi => { generationExtension(pi); multimodalToolsExtension(pi); } }] : []),
   ], webNetwork);
   globalThis[Symbol.for("umeko:auxiliary-vision")] = auxiliaryVision;
   globalThis[Symbol.for("umeko:recent-images-policy")] = { getLimit: () => config.agent?.maxContextImages };
@@ -1387,7 +1392,7 @@ async function init(input) {
               input.models.some(row => row.applyPatch === true) ? [{name:"apply-patch", hidden:true, replaceable:false,
                 factory:createApplyPatchExtension(applyPatchEnabled)}] : []),
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
-          { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
+          { name: "generation", builtin: true, replaceable: false, factory: pi => { generationExtension(pi); multimodalToolsExtension(pi); } },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
             umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
               manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
