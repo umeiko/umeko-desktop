@@ -105,6 +105,9 @@ try:
     QTest.qWait(100)
     assert find('quoteMemInjection_0').property('glyph') == 'memory-thought'
     click('quoteMemInjection_0')
+    fork, bubble = find('forkMessage_0'), find('quoteMemInjection_0')
+    assert fork.isVisible() and bubble.isVisible()
+    assert fork.mapToItem(bubble, fork.boundingRect().topRight()).x() < 0
     assert find('quoteMemContext_0').property('text') == '杭州 & <上海>'
     click('quoteMemOriginal_0')
     assert find('quoteMemContext_0').property('text') == context

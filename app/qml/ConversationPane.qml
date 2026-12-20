@@ -1212,7 +1212,7 @@ Item {
                     width: conversation.width - 16
                     spacing: 10
                     readonly property string memoryKey: {
-                        if (!pane.memoryKeys || modelData.role !== "user" || !modelData.timestamp || modelData.segmentLast === false)
+                        if (!pane.memoryKeys || modelData?.role !== "user" || !modelData.timestamp || modelData.segmentLast === false)
                             return "";
                         const key = pane.memorySession + "/" + modelData.timestamp;
                         return pane.memoryKeys[key] ? key : "";
@@ -1648,8 +1648,9 @@ Item {
                             id: actionHover
                         }
                         Row {
-                            x: modelData?.role === "user" ? parent.width - width - (memoryButton.active ? memoryButton.width + spacing : 0) : 33
-                            opacity: messageActions.showActions ? 1 : 0
+                            x: modelData?.role === "user" ? parent.width - width : 33
+                            rightPadding: memoryButton.active ? memoryButton.width + spacing : 0
+                            visible: !memoryButton.active || messageActions.showActions
                             height: parent.height
                             spacing: 7
                             Text {
@@ -1674,7 +1675,7 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: messageActions.showActions
+                                enabled: parent.parent.opacity > 0
                                 hint: I18n.t("复制消息")
                                 onClicked: pane.controller.copyDisplayMessage(messageRow.index)
                             }
@@ -1688,7 +1689,7 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: messageActions.showActions && !backend.busy
+                                enabled: parent.parent.opacity > 0 && !backend.busy
                                 hint: I18n.t("从这条消息分叉")
                                 Accessible.name: hint
                                 onClicked: backend.forkAtMessage(pane.viewKey, messageRow.index, modelData.entryId)
@@ -1701,7 +1702,7 @@ Item {
                                 width: Theme.control(22)
                                 height: Theme.control(18)
                                 quiet: true
-                                enabled: messageActions.showActions
+                                enabled: parent.parent.opacity > 0
                                 hint: I18n.t("插入主输入框")
                                 onClicked: backend.sideChat.insertToMain(messageRow.index)
                             }
