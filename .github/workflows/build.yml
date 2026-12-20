@@ -118,6 +118,7 @@ jobs:
       - name: Node tests
         run: |
           node --test \
+            tests/quotemem.test.mjs \
             tests/read-tool.test.mjs \
             tests/async-compaction.test.mjs \
             tests/apply-patch.test.mjs \

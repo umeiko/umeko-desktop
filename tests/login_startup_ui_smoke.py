@@ -146,6 +146,7 @@ Window {
         Text { text: I18n.t("\u8bbe\u7f6e") + " / Agent"; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: 13 }
         Text { text: "Umeko Desktop"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: 25; font.weight: Font.DemiBold }
         DesktopSettings {
+            section: "general"
             width: parent.width; visible: window.desktopActive
         }
     }

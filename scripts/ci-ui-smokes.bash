@@ -218,6 +218,8 @@ smokes=(
   tests/remote_chatbox_preview_ui_smoke.py
   tests/conversation_titles_ui_smoke.py
   tests/composer_running_ui_smoke.py
+  tests/quotemem_settings_ui_smoke.py
+  tests/local_capabilities_ui_smoke.py
 )
 
 selected=()

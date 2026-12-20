@@ -95,6 +95,14 @@ def run(output):
                     pending.extend(item.childItems())
             def click(name):
                 item=wait(lambda:find(name),name); window.grabWindow()
+                scroll = find('settingsScroll')
+                if scroll and name.startswith('desktopSubagent'):
+                    center = item.mapToItem(scroll, item.boundingRect().center()).y()
+                    if not 0 <= center < scroll.height():
+                        flick = scroll.property('contentItem')
+                        target = flick.property('contentY') + center - scroll.height() / 2
+                        flick.setProperty('contentY', max(0, min(target, flick.property('contentHeight') - flick.height())))
+                        QTest.qWait(100)
                 QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
             def screen(name):
                 if output:

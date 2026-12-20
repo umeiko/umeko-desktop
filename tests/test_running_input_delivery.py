@@ -67,7 +67,7 @@ import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 1100; height: 950; visible: true
     Umeko.Composer { width: parent.width; anchors.bottom: parent.bottom }
-    Umeko.DesktopSettings { width: parent.width }
+    Umeko.DesktopSettings { section: "general"; width: parent.width }
 }'''.replace('QML_DIRECTORY', QUrl.fromLocalFile(str(ROOT / 'app/qml')).toString())
         self.engine.loadData(source.encode('utf-8'))
         self.assertTrue(self.engine.rootObjects(), '\n'.join(self.warnings))

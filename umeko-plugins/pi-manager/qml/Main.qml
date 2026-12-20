@@ -10,6 +10,7 @@ Rectangle {
     required property var sdk
     color: sdk.colors.surface
     clip: true
+    property bool componentReady: false
     property bool initialized: false
     property string sessionKey: ""
     property bool inventoryRequested:false
@@ -94,13 +95,16 @@ Rectangle {
     function back() { selected=null;notice="";status(false) }
     function openLink(url) { if(/^https?:\/\//i.test(url)) Qt.openUrlExternally(url) }
     function initialize() {
+        // Initial session bindings can change while the async Loader is still
+        // creating Connections. A fast pi.status reply would be lost.
+        if (!componentReady) return
         const identity=[sdk.session.token,sdk.session.workspace]
         if(sdk.session.cowork) identity.push(sdk.session.coworkRevision || 0)
         const key=JSON.stringify(identity)
         if(sessionKey!==key){sessionKey=key;initialized=false;selected=null;rows=[];toolPages={};pending={};job="";hostBusy=false;inventoryRequested=false;inventoryLoading=false;expandedId="";mcpDeferred=false;if(mcpDialog.opened)mcpDialog.close()}
         if(sdk.active && !initialized){initialized=true;status(false)}
     }
-    Component.onCompleted: initialize()
+    Component.onCompleted: { componentReady = true; initialize() }
     component SmallButton: Button {
         id: button
         property string iconName: ""

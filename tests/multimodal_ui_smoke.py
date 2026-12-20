@@ -485,7 +485,8 @@ def run():
             assert backend.saveMultimodalSettings(json.dumps({'speech': speech}))
             manager.remove(voice_provider)
             click('backMultimodalSettings')
-            click('backMultimodalSettings')
+            assert visible('multimodalCategory_speech') and not visible('backMultimodalSettings')
+            click('settingsTab_0')
             assert find(window, 'apiProvidersSection').isVisible()
             screenshot_dir = ROOT / 'docs/images'
             capture = '--screenshots' in sys.argv

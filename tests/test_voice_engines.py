@@ -71,11 +71,13 @@ class VoiceTests(unittest.TestCase):
                 self.plugins.install(archive)
             self.assertFalse((self.path / 'voice.py').exists())
 
-    def test_remote_config_never_receives_pet_content(self):
+    def test_incomplete_remote_config_never_receives_pet_content(self):
+        self.b.gateway = SimpleNamespace(store=self.b.store)
         self.b.store.data['multimodal']['speech'].update(providerId='cloud', toolEnabled=True)
         self.b.store.data['providers'].append({'id': 'cloud', 'api': 'speech'})
-        with self.assertRaises(ValueError):
+        with patch('app.generation._Transport.request') as send, self.assertRaisesRegex(ValueError, '模型 ID'):
             self.plugins.gen_voice('private reply', {'engine': 'umeko'}, threading.Event())
+        send.assert_not_called()
         self.b.providerPlugins.generate.assert_not_called()
 
     def test_pet_uses_selected_local_voice_and_scoped_cancellation(self):
