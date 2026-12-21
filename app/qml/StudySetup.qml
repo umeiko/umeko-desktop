@@ -21,14 +21,19 @@ Popup {
     readonly property bool quiz: kind === "quiz"
     readonly property bool research: kind === "research"
     readonly property bool video: kind === "video"
-    readonly property bool briefingAction: ["daily_broadsheet", "deep_briefing", "quick_flash", "oss_radar"].includes(kind)
+    readonly property bool videoBriefing: kind === "video_briefing"
+    readonly property bool briefingAction: videoBriefing || ["daily_broadsheet", "deep_briefing", "quick_flash", "oss_radar"].includes(kind)
     readonly property bool deepBriefing: kind === "deep_briefing"
+    property var briefingVideo: ({})
+    readonly property var briefingVoices: (briefingVideo.voices || []).map(row => ({
+        value: row.key, label: (backend.language === "en" ? row.name : row.nameZh || row.name) + " · " + row.providerName
+    }))
     readonly property bool documentAction: ["word", "excel", "powerpoint", "html"].includes(kind)
     readonly property bool translation: kind === "translate"
     readonly property bool requiresSetup: translation && !study.translationReady
     readonly property bool acceptsAttachments: note || documentAction || translation || briefingAction
     readonly property var languages: [
-        {value: "auto", label: tr("跟随对话", "Same as chat")},
+        {value: "auto", label: videoBriefing ? tr("跟随界面", "Same as app") : tr("跟随对话", "Same as chat")},
         {value: "zh", label: tr("中文（简体）", "Simplified Chinese")},
         {value: "en", label: "English"},
         {value: "ja", label: "日本語"}
@@ -39,7 +44,7 @@ Popup {
     focus: true
     padding: 20
     width: Math.min(620, parent.width - 48)
-    height: Math.min(note ? 478 : quiz ? 605 : 470, parent.height - 50)
+    height: Math.min(note ? 478 : quiz ? 605 : videoBriefing ? 532 : 470, parent.height - 50)
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - height) / 2)
     closePolicy: Popup.CloseOnEscape
@@ -56,6 +61,10 @@ Popup {
         selected = note ? [] : sources.filter(row => row.selected).map(row => row.id)
         briefingFeeds = briefingAction ? (study.briefingSources || []).slice() : []
         briefingSelected = briefingFeeds.filter(row => row.enabled).map(row => row.id)
+        if (videoBriefing) {
+            briefingVideo = study.briefingVideoOptions()
+            briefingNarrator.currentIndex = 0
+        }
         questionTypes = ["single", "multiple"]
         attachmentUrls = []
         language.currentIndex = 0
@@ -112,7 +121,11 @@ Popup {
             settings.audience = second.currentValue
         } else if (briefingAction) {
             settings.briefingSourceIds = briefingSelected.slice()
-            if (kind === "daily_broadsheet") {
+            if (videoBriefing) {
+                settings.window = first.currentValue
+                settings.length = second.currentValue
+                settings.briefingVideoVoice = briefingNarrator.currentValue
+            } else if (kind === "daily_broadsheet") {
                 settings.window = first.currentValue
                 settings.density = second.currentValue
             } else if (kind === "deep_briefing") {
@@ -210,14 +223,19 @@ Popup {
                             id: second
                             objectName: "studySetupSecondary"
                             visible: !setup.video
-                            title: setup.research ? setup.tr("研究范围", "Research scope")
+                            title: setup.videoBriefing ? setup.tr("篇幅", "Length")
+                                 : setup.research ? setup.tr("研究范围", "Research scope")
                                  : setup.deepBriefing ? setup.tr("信息范围", "Source scope")
                                  : setup.kind === "daily_broadsheet" ? setup.tr("篇幅深度", "Edition density")
                                  : setup.kind === "quick_flash" ? setup.tr("速览条数", "Item count")
                                  : setup.kind === "oss_radar" ? setup.tr("图表风格", "Visual style")
                                  : setup.quiz ? setup.tr("难度", "Difficulty") : setup.kind === "slides" ? setup.tr("演示时长", "Duration")
                                  : setup.kind === "map" ? setup.tr("布局", "Layout") : setup.tr("读者", "Audience")
-                            model: setup.research ? [
+                            model: setup.videoBriefing ? [
+                                        {value: "brief", label: setup.tr("精简（约 30–60 秒）", "Brief (about 30–60 s)")},
+                                        {value: "standard", label: setup.tr("标准（约 1–2 分钟）", "Standard (about 1–2 min)")},
+                                        {value: "detailed", label: setup.tr("详细（约 2–4 分钟）", "Detailed (about 2–4 min)")}
+                                    ] : setup.research ? [
                                         {value: "web", label: setup.tr("网页与参考资料", "Web and references")},
                                         {value: "files", label: setup.tr("仅参考资料", "References only")}
                                     ] : setup.deepBriefing ? [
@@ -252,7 +270,7 @@ Popup {
                             Layout.columnSpan: parent.columns === 2 && !setup.video ? 2 : 1
                             id: language
                             objectName: "studySetupLanguage"
-                            title: setup.tr("语言", "Language")
+                            title: setup.videoBriefing ? setup.tr("播报语言", "Narration language") : setup.tr("语言", "Language")
                             model: setup.languages
                         }
                     }
@@ -284,6 +302,35 @@ Popup {
                                 }
                                 onClicked: setup.questionTypes = setup.setSelected(setup.questionTypes, modelData.value, checked)
                             }
+                        }
+                    }
+                    ColumnLayout {
+                        visible: setup.videoBriefing
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Setting {
+                            id: briefingNarrator
+                            objectName: "briefingNarrator"
+                            visible: setup.briefingVoices.length > 0
+                            title: setup.tr("播音员", "Narrator")
+                            model: setup.briefingVoices
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: Theme.muted
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                            text: !setup.briefingVideo.supported
+                                ? setup.tr("HyperFrames 视频早报目前支持 Windows x64。", "HyperFrames video briefings require Windows x64.")
+                                : !setup.briefingVoices.length
+                                ? setup.tr("请先在本地能力中部署 Umeko TTS 音色。", "Install an Umeko TTS voice in Local Capabilities first.")
+                                : !setup.briefingVideo.hasEncoder
+                                ? setup.tr("请将 FFmpeg 和 ffprobe 加入 PATH 后重新打开 Umeko。", "Add FFmpeg and ffprobe to your PATH and restart Umeko.")
+                                : !setup.briefingVideo.hasBrowser
+                                ? setup.tr("HyperFrames 需要本机安装 Chrome 或 Edge。", "HyperFrames requires a local Chrome or Edge installation.")
+                                : !setup.briefingVideo.installed
+                                ? setup.tr("首次制作会通过本地能力管理下载 HyperFrames，导出带配音和字幕的 MP4。", "Local Capabilities will download HyperFrames on first use to render an MP4 with narration and captions.")
+                                : setup.tr("使用本地 HyperFrames 渲染，带配音和字幕的 MP4 将保存到产物。", "HyperFrames renders locally and saves the narrated, captioned MP4 to Artifacts.")
                         }
                     }
                     CheckBox {
@@ -424,6 +471,7 @@ Popup {
                 ActionButton {
                     objectName: "studyConfirmGeneration"; primary: true
                     text: setup.research ? setup.tr("开始研究", "Start research")
+                          : setup.videoBriefing ? setup.tr("开始制作视频早报", "Create video briefing")
                           : setup.briefingAction ? setup.tr("开始制作早报", "Create briefing")
                           : setup.note ? setup.tr("生成参考资料", "Generate reference")
                           : setup.translation ? (setup.requiresSetup && !setup.selected.length && !setup.attachmentUrls.length
@@ -437,6 +485,8 @@ Popup {
                                  || setup.acceptsAttachments && setup.attachmentUrls.length > 0 || setup.requiresSetup)
                              && (!setup.research || topic.text.trim().length > 0)
                              && (!setup.deepBriefing || topic.text.trim().length > 0)
+                             && (!setup.videoBriefing || setup.briefingVideo.supported && setup.briefingVideo.hasEncoder
+                                 && setup.briefingVideo.hasBrowser && !!briefingNarrator.currentValue)
                              && (!setup.quiz || setup.questionTypes.length > 0)
                     onClicked: setup.submit()
                 }
@@ -500,7 +550,7 @@ Popup {
             }
             popup: Popup {
                 y: combo.height + 3; width: combo.width; padding: 4
-                implicitHeight: list.contentHeight + 8
+                implicitHeight: Math.min(264, list.contentHeight + 8)
                 background: Rectangle { radius: 8; color: Theme.surface; border.color: Theme.line }
                 contentItem: ListView {
                     id: list; clip: true

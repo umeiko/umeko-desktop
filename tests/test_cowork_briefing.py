@@ -4,17 +4,22 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
+import wave
 import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QCoreApplication
 
+from app.briefing_video import SAMPLE_RATE, _render_project, _write_project, render_video
 from app.controller import Controller
 from app.cowork_catalog import BUILTINS, SKILL_LABELS, STUDY_ONLY_TOOLS, WORKSPACE_ROLES
 from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / 'cowork-skills/morning-briefing/assets/video.html'
+TOOLS = {'ffmpeg': 'ffmpeg', 'ffprobe': 'ffprobe', 'browser': 'chrome'}
 
 
 class CoworkBriefingTests(unittest.TestCase):
@@ -36,6 +41,158 @@ class CoworkBriefingTests(unittest.TestCase):
         self.backend = Controller(ROOT)
         self.addCleanup(self.backend.close)
         self.cowork = self.backend.cowork
+
+    def test_video_uses_the_selected_local_voice_for_this_edition(self):
+        backend = self.backend
+        record = backend._view
+        record.cowork = 'briefing'
+        record.workspace = str(self.root)
+        self.cowork.profiles['briefing'] = self.cowork._instance('briefing', 'briefing', ('早报', 'Briefing'), record.workspace)
+        self.cowork._open_role = 'briefing'
+        backend.store.data['selectedModel'] = 'fixture-model'
+        voices = [{'id': 'narrator_female', 'name': 'Female narrator'}, {'id': 'narrator_male', 'name': 'Male narrator'}]
+        backend.store.data['providers'].append({
+            'id': 'fixture-tts', 'name': 'Haidass Qwen3-TTS', 'api': 'plugin', 'localCapability': 'speech-qwen3',
+            'pluginId': 'haidass-qwen3-tts', 'generationModelLists': {'speech': ['qwen3-tts-0.6b-base']},
+            'speechVoices': {'qwen3-tts-0.6b-base': voices},
+        })
+        study = self.cowork.study
+        choice = next(row for row in study.briefingVideoOptions()['voices'] if row['id'] == 'narrator_male')
+        preferences = dict(backend.store.data['multimodal']['speech'])
+
+        def render(script, destination, workspace, tools, synthesize, cancelled, *,
+                   max_seconds, language, prepare, template, progress):
+            self.assertEqual(language, 'ja')
+            self.assertEqual(template, TEMPLATE)
+            self.assertEqual(prepare()['launcher'], 'managed-launcher')
+            self.assertEqual(tools, TOOLS)
+            self.assertEqual(script.name, 'video-script.json')
+            self.assertTrue(script.is_relative_to(workspace / '.requests'))
+            self.assertEqual(destination.parent, workspace / 'output')
+            self.assertEqual(destination.suffix, '.mp4')
+            self.assertEqual(max_seconds, 60)
+            self.assertEqual(synthesize('本日のニュースです。'), b'audio')
+            return destination
+
+        paths = dict(launcher='managed-launcher', skill='skill', cliSkill='cli', registrySkill='registry')
+        with patch('app.cowork_study.local_video_tools', return_value=TOOLS), \
+             patch('app.cowork_study.hyperframes_supported', return_value=True), \
+             patch.object(backend.localCapabilities, 'prepare', return_value={'assets': [{'paths': paths}]}) as prepare, \
+             patch.object(backend, '_send', return_value=True) as send, \
+             patch.object(backend, '_job') as job, \
+             patch.object(study, '_refresh_after_turn') as refresh, \
+             patch.object(backend.providerPlugins, 'generate', return_value=[{'data': b'audio'}]) as speech, \
+             patch('app.cowork_study.render_video', side_effect=render):
+            self.assertFalse(study.generate('video_briefing', {}))
+            send.assert_not_called()
+            self.assertTrue(study.generate('video_briefing', {
+                'briefingVideoVoice': choice['key'], 'language': 'ja', 'length': 'brief',
+            }))
+            self.assertIn('视频早报', send.call_args.args[0])
+            request = next(self.root.rglob('早报制作要求.md')).read_text(encoding='utf-8')
+            self.assertIn('video-script.json', request)
+            self.assertIn('.mp4', request)
+            self.assertIn('language `ja`', request)
+            self.assertIn('30–60 seconds', request)
+            self.assertIn('HyperFrames', request)
+            self.assertNotIn('render_html.py', request)
+            self.assertNotIn('submit_to_chatbox', request)
+            study._on_agent_event(record, {'type': 'done', 'action': 'prompt'})
+            self.assertTrue(study.renderingBriefingVideo)
+            prepare.assert_not_called()
+            name, work = job.call_args.args
+            destination = work()
+            prepare.assert_called_once()
+            self.assertEqual(prepare.call_args.args, ('hyperframes',))
+            speech.assert_called_once_with('fixture-tts', 'speech', 'qwen3-tts-0.6b-base', '本日のニュースです。',
+                                           {'voice': 'narrator_male', 'format': 'wav', 'language': 'japanese'})
+            study._on_briefing_video(name, {'ok': True, 'value': destination})
+            self.assertFalse(study.renderingBriefingVideo)
+            self.assertEqual(refresh.call_count, 2)
+        self.assertEqual(backend.store.data['multimodal']['speech'], preferences)
+
+    def test_video_duration_limit_keeps_only_complete_narration_segments(self):
+        (self.root / 'output').mkdir()
+        destination = self.root / 'output' / 'briefing.mp4'
+        script = self.root / 'video-script.json'
+        script.write_text(json.dumps({'segments': [
+            {'headline': 'Headline one', 'caption': 'First sentence.'},
+            {'headline': 'Headline two', 'caption': 'Second sentence.'},
+        ]}), encoding='utf-8')
+
+        def run(args, directory, _cancelled, _timeout, *, env=None):
+            if args[0] == 'ffmpeg':
+                return b'\0' * (35 * SAMPLE_RATE * 2)
+            if args[0] == 'ffprobe':
+                return b'{"streams":[{"codec_type":"video","duration":"35"},{"codec_type":"audio","duration":"35"}]}'
+            self.assertEqual(args[:3], ['node', str(launcher), 'render'])
+            self.assertEqual(env['HYPERFRAMES_OFFLINE_CACHE_DIR'], str(self.root / 'cache'))
+            self.assertEqual(env['HYPERFRAMES_BROWSER_PATH'], 'chrome')
+            self.assertEqual(env['HYPERFRAMES_NO_TELEMETRY'], '1')
+            with wave.open(str(directory / 'assets/narration.wav')) as audio:
+                self.assertEqual(audio.getnframes(), 35 * SAMPLE_RATE)
+            page = (directory / 'index.html').read_text(encoding='utf-8')
+            self.assertIn('data-duration="35.00"', page)
+            self.assertIn('First sentence.', page)
+            self.assertNotIn('Second sentence.', page)
+            self.assertIn('assets/narration.wav', page)
+            (directory / 'briefing.mp4').write_bytes(b'test video')
+
+        launcher = self.root / 'scripts/plugin-cli.mjs'
+        (self.root / 'vendor').mkdir()
+        (self.root / 'vendor/gsap.min.js').write_bytes(b'gsap')
+        phases = []
+        with patch('app.briefing_video._run', side_effect=run), patch('app.briefing_video.node_executable', return_value='node'), \
+             patch('app.briefing_video.node_environment', return_value={}):
+            render_video(script, destination, self.root, TOOLS, lambda _caption: b'audio', Event(),
+                         max_seconds=60, language='en', template=TEMPLATE, progress=phases.append,
+                         prepare=lambda: {'launcher': str(launcher), 'cacheDir': str(self.root / 'cache')})
+            self.assertEqual(phases, ['speech', 'render'])
+            self.assertEqual(destination.read_bytes(), b'test video')
+            self.assertEqual(list((self.root / 'cache').glob('briefing-*')), [])
+
+    def test_video_rejects_a_silent_export(self):
+        package = {'launcher': 'launcher', 'cacheDir': str(self.root)}
+        with patch('app.briefing_video.node_executable', return_value='node'), \
+             patch('app.briefing_video.node_environment', return_value={}), \
+             patch('app.briefing_video._run', side_effect=[b'', b'{"streams":[{"codec_type":"video","duration":"8"}]}']):
+            with self.assertRaisesRegex(ValueError, 'audio'):
+                _render_project(self.root, package, TOOLS, 8, Event())
+
+    def test_video_escapes_source_text_and_uses_frame_aligned_local_media(self):
+        from PySide6.QtGui import QImage
+        (self.root / 'vendor').mkdir()
+        (self.root / 'vendor/gsap.min.js').write_bytes(b'gsap')
+        (self.root / 'assets').mkdir()
+        (self.root / 'briefing_media').mkdir()
+        image = QImage(40, 20, QImage.Format_RGB32)
+        image.fill(0)
+        self.assertTrue(image.save(str(self.root / 'briefing_media/news.png')))
+        self.assertTrue(image.save(str(self.root / 'private.png')))
+        scenes = [(('<script>invalid()</script>', 'Cats & dogs', 'briefing_media/news.png'), 26),
+                  (('Next', 'Another sentence', 'briefing_media/../private.png'), 50)]
+        duration = _write_project(self.root, TEMPLATE, self.root, scenes, 'en', self.root / 'scripts/plugin-cli.mjs')
+        self.assertEqual(duration, 3.04)
+        page = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('&lt;script&gt;invalid()&lt;/script&gt;', page)
+        self.assertIn('Cats &amp; dogs', page)
+        self.assertIn('data-start="1.04" data-duration="2.00"', page)
+        self.assertIn('src="assets/1.png"', page)
+        self.assertNotIn('assets/2.png', page)
+        self.assertNotIn('private.png', page)
+
+    def test_cancelled_or_invalid_script_does_not_download_the_renderer(self):
+        destination = self.root / 'output/briefing.mp4'
+        script = self.root / 'video-script.json'
+        stop = Event()
+        for segments in ([], [{'headline': 'Title', 'caption': 'Hello'}]):
+            if segments:
+                stop.set()
+            script.write_text(json.dumps({'segments': segments}), encoding='utf-8')
+            with self.assertRaises(InterruptedError if segments else ValueError):
+                render_video(script, destination, self.root, TOOLS, None, stop, max_seconds=60, language='en',
+                             template=TEMPLATE, progress=None, prepare=lambda: self.fail('Unexpected install'))
+            self.assertFalse(destination.exists())
 
     def runtime_for(self, role):
         record = self.backend._view
@@ -328,6 +485,7 @@ class CoworkBriefingTests(unittest.TestCase):
                 'language': 'zh',
                 'topic': '重点关注本地 Coding Agent',
                 'briefingSourceIds': ['prompt-ai-china', 'umeko-updates', 'ai-hn'],
+                'briefingVideoVoice': 'unused-by-the-html-action',
                 'sourceIds': [],
                 'attachmentUrls': [],
             })
@@ -342,6 +500,8 @@ class CoworkBriefingTests(unittest.TestCase):
             self.assertIn('Parallel Subagent Orchestration', req_text)
             self.assertIn('promptSources', req_text)
             self.assertIn('Umeko DAILY', req_text)
+            self.assertNotIn('video-script.json', req_text)
+            self.assertIn('render_html.py', req_text)
 
         # Scheduled tasks widget shortcut + scheduling prompt generation
         plugins = self.backend.desktopPlugins

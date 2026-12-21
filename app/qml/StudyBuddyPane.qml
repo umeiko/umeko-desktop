@@ -93,7 +93,8 @@ FocusScope {
         {id: "daily_broadsheet", label: tr("综合晨报", "Daily broadsheet"), icon: "study-html"},
         {id: "deep_briefing", label: tr("专题深挖", "Deep-dive"), icon: "study-research"},
         {id: "quick_flash", label: tr("极速速览", "Quick flash"), icon: "study-report"},
-        {id: "oss_radar", label: tr("开源雷达", "OSS radar"), icon: "study-map"}
+        {id: "oss_radar", label: tr("开源雷达", "OSS radar"), icon: "study-map"},
+        {id: "video_briefing", label: tr("视频早报", "Video briefing"), icon: "study-video"}
     ] : workspaceType === "study" ? [
         {id: "slides", label: tr("演示文稿", "Presentation"), icon: "study-slides"},
         {id: "map", label: tr("思维导图", "Mind map"), icon: "study-map"},
@@ -771,8 +772,22 @@ FocusScope {
                         BusyIndicator { visible: !!root.study.generating; running: visible; Layout.preferredWidth: 20; Layout.preferredHeight: 20 }
                         Text {
                             visible: !!root.study.generating
-                            text: root.tr("正在生成…", "Generating…"); color: Theme.muted
+                            Layout.maximumWidth: Math.max(0, actionsHeader.width - Theme.control(148))
+                            elide: Text.ElideRight
+                            text: !root.study.renderingBriefingVideo ? root.tr("正在生成…", "Generating…")
+                                : root.study.briefingVideoPhase === "prepare" ? root.tr("正在准备 HyperFrames…", "Preparing HyperFrames…")
+                                : root.study.briefingVideoPhase === "speech" ? root.tr("正在配音…", "Narrating…")
+                                : root.tr("HyperFrames 渲染中…", "Rendering with HyperFrames…")
+                            color: Theme.muted
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                        }
+                        ActionButton {
+                            visible: root.study.renderingBriefingVideo
+                            glyph: "x"; quiet: true
+                            Layout.preferredWidth: 28; Layout.preferredHeight: 28
+                            hint: root.tr("取消视频导出", "Cancel video export")
+                            Accessible.name: hint
+                            onClicked: root.study.cancelBriefingVideo()
                         }
                     }
                     GridLayout {
@@ -784,6 +799,7 @@ FocusScope {
                             delegate: ActionButton {
                                 required property var modelData
                                 objectName: "studyGenerate_" + modelData.id
+                                Layout.columnSpan: modelData.id === "video_briefing" ? 2 : 1
                                 Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 70
                                 Layout.preferredHeight: Theme.control(36)
                                 glyph: modelData.icon; glyphColor: "transparent"; text: modelData.label

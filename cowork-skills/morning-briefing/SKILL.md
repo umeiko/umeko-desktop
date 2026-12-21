@@ -1,6 +1,6 @@
 ---
 name: morning-briefing
-description: 聚合 AI 前沿、Umeko 近期更新与用户自定义信息源，在用户语言下编写可直接在站内全文阅读的经典大报风格单文件 HTML 早报，支持联动深度研究技能。
+description: 聚合 AI 前沿、Umeko 近期更新与用户自定义信息源，按用户选择编写图文早报或视频早报播报稿，支持联动深度研究技能。
 ---
 
 # Umeko DAILY（每日早报）
@@ -10,6 +10,10 @@ description: 聚合 AI 前沿、Umeko 近期更新与用户自定义信息源，
 脚本路径相对于本 Skill 目录：
 - `scripts/fetch_briefing.py`：管理 `sources.json` 并并发抓取多源数据。
 - `scripts/render_html.py`：将编排好的 `edition.json` 渲染为 100% 离线单文件经典报刊 HTML。
+
+## 视频早报
+
+从「视频早报」按钮启动时，沿用本技能的信息源和核实流程。按制作要求中指定的语言（中文、英文或日文）与篇幅写入 JSON 播报脚本，标题简短，字幕每段一句，优先使用来源中的相关配图。Umeko 会用所选音色配音，按音频时长同步字幕，并通过本地能力管理中的 HyperFrames 渲染 MP4。无需自行安装或运行渲染器。下文的报刊排版、双语规则和 HTML 交付流程仅适用于图文早报。
 
 ## 铁律（必须严格遵守）
 
