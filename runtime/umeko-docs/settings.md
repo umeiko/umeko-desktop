@@ -77,6 +77,8 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 | --- | --- | --- |
 | `speechSoundEnabled` | `true` | 开启后，桌宠回复会逐字出现，伴随音效和轻跳。鼠标互动、菜单和彩蛋消息保持安静。 |
 | `speechEngine` | `"bibibobo"` | 叽叽喳喳、`umeko`（跟随当前已启用的本地合成引擎和音色），或已信任的语音插件 ID。用 `status.speechEngines` 查询插件。导入 ZIP 需在桌面伴侣设置中完成。 |
+| `speechLanguage` | `""` | 仅桌宠使用 Haidass Qwen3-TTS 时生效。空值沿用供应商语言，`auto` 自动检测，中文用 `chinese`，其他可选值见桌宠 configure 枚举。 |
+| `speechInstruct` | `""` | 桌宠 Qwen3-TTS 的语气提示，最多 200 字，留空不传。八奈见等 0.6B 音色不保证遵循提示。 |
 | `speechVoice` | `"fish"` | `fish` 轻快、`lumo` 正常。 |
 | `speechPitch` | `0` | 音高，整数 −12 到 +12，单位为半音。 |
 | `speechIntervalMs` | `95` | 说话间隔，整数 50 到 140 毫秒。数值越大越慢。 |

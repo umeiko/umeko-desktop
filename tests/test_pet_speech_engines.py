@@ -115,6 +115,44 @@ class VoiceTests(unittest.TestCase):
         _, ms, _ = self.plugins.gen_voice('hello', {'engine': 'umeko'}, token)
         self.assertEqual(ms, 1000)
 
+    def test_speech_overrides_are_pet_and_qwen_only(self):
+        from app.multimodal_settings import QWEN_TTS, QWEN_BASE
+        provider = dict(id='local', api='plugin', pluginId=QWEN_TTS, generationCapabilities=['speech'])
+        self.b.store.data['providers'].append(provider)
+        speech = self.b.store.data['multimodal']['speech']
+        speech.update(providerId='local', toolEnabled=True, model=QWEN_BASE, voice='yanami-anna')
+        saved = dict(speech)
+        self.b.providerPlugins.generate.return_value = [{'data':wav_bytes_from_pcm16(bytes(32000))}]
+        def params(**options):
+            self.plugins.gen_voice('你好', {'engine':'umeko', **options}, threading.Event())
+            return self.b.providerPlugins.generate.call_args.args[-1]
+        base = dict(voice='yanami-anna', speed=1., format='wav')
+        self.assertEqual(params(), base)
+        self.assertEqual(params(language='auto', instruct=''), dict(base, language='auto'))
+        settings = dict(language='chinese', instruct='语气轻松')
+        self.assertEqual(params(**settings), {**base, **settings})
+        provider['pluginId'] = 'other'
+        self.assertEqual(params(**settings), base)
+        self.assertEqual(speech, saved)
+
+    def test_playback_finished_uses_sink_state_without_signal_arguments(self):
+        from app.pet_voice import PetVoice
+        voice = PetVoice(self.b)
+        self.addCleanup(voice.close)
+        voice._sink = Mock()
+        voice._buffer = Mock()
+        voice._playing_active = True
+        finished = Mock()
+        voice.finished.connect(finished)
+        voice._sink.state.return_value.name = 'IdleState'
+        voice._buffer.atEnd.return_value = False
+        voice._on_sink_state_changed()
+        finished.assert_not_called()
+        voice._buffer.atEnd.return_value = True
+        voice._on_sink_state_changed()
+        voice._on_sink_state_changed()
+        finished.assert_called_once()
+
     def test_pcm_silence_trimming_and_envelope_reveal_sync(self):
         import math, struct
         from app.pet_voice import envelope_reveal_times, prepare_wav_for_sink

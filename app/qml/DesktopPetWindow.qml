@@ -119,7 +119,8 @@ Window {
             pet.enqueue_assistant_speech(text)
             return
         }
-        clearCaption()
+        // The host owns the queue. Replacing a bubble must preserve later utterances.
+        clearCaption(!assistant || modelFailure)
         if (!text) return
         assistantCaption = assistant
         modelFailureCaption = modelFailure
@@ -272,8 +273,9 @@ Window {
             }
         }
         function onReaction(text) {
+            if (root.pet.awaitingSpeech() || root.assistantCaption && speech.running) return
             if(!text){root.clearCaption();return}
-            if(root.reminderCard.length || root.assistantCaption && speech.running)return
+            if(root.reminderCard.length)return
             root.showCaption(text, false)
         }
         function onSpeechReady(duration) {

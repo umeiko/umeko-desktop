@@ -86,6 +86,50 @@ def invoke(obj,method,*args):
 def click(name):
     invoke(find(name),'clicked')
 
+def advanced_speech_smoke():
+    from app.multimodal_settings import QWEN_BASE, QWEN_TTS
+    data = backend.store.data
+    original = data['providers'], data['multimodal']
+    settings = find('desktopPetSettings')
+    button = find('desktopPetAdvancedSpeechButton')
+    assert not button.isVisible()
+    try:
+        data['providers'] = [dict(id='test', api='plugin', pluginId=QWEN_TTS,
+            generationCapabilities=['speech'], generationModels=[QWEN_BASE],
+            speechVoiceLists={QWEN_BASE:[dict(id='yanami-anna', name='八奈见')]})]
+        data['multimodal'] = {**data['multimodal'], 'speech': dict(providerId='test', toolEnabled=True,
+            voice='yanami-anna', model=QWEN_BASE)}
+        pet.configure({'speechEngine':'umeko'})
+        invoke(settings, 'refresh')
+        wait(button.isVisible, 'Missing advanced Qwen speech options')
+        assert find('desktopPetSpeechEngine').property('currentValue') == 'umeko'
+        click('desktopPetAdvancedSpeechButton')
+        wait(lambda:find('desktopPetSpeechLanguage') is not None, 'No language chooser')
+        lang, hint = find('desktopPetSpeechLanguage'), find('desktopPetSpeechInstruct')
+        assert lang.property('count') == 12 and lang.property('currentIndex') == 0
+        lang.setProperty('currentIndex', 2)
+        hint.setProperty('text', '语气轻快')
+        assert lang.property('currentValue') == 'chinese'
+        QTest.keyClick(main, Qt.Key_Escape)
+        wait(lambda:not lang.isVisible(), 'Cancel did not close advanced options')
+        assert not pet.config['speechLanguage'] and not pet.config['speechInstruct']
+        click('desktopPetAdvancedSpeechButton')
+        wait(lang.isVisible, 'Advanced options did not reopen')
+        assert lang.property('currentIndex') == 0 and not hint.property('text')
+        lang.setProperty('currentIndex', 2)
+        hint.setProperty('text', '语气轻快')
+        click('desktopPetAdvancedSave')
+        wait(lambda:not lang.isVisible() and pet.config['speechLanguage']=='chinese', 'Saving failed')
+        assert pet.config['speechInstruct']=='语气轻快'
+        assert 'language' not in data['multimodal']['speech']
+        data['providers'][0]['pluginId']='other-tts'
+        invoke(settings, 'refresh')
+        wait(lambda:not button.isVisible(), 'Qwen speech options leaked to another plugin')
+    finally:
+        data['providers'], data['multimodal'] = original
+        pet.configure({'speechEngine':'bibibobo','speechLanguage':'','speechInstruct':''})
+        invoke(settings, 'refresh')
+
 def all_items():
     return pet.handle('listItems',{'status':'all'})['items']
 
@@ -292,6 +336,7 @@ try:
     page=find('desktopPluginsPage');page.setProperty('selectedId','desktop-pet')
     wait(lambda:find('desktopPetSettings') is not None,'Pet settings did not load')
     wait(lambda:find('desktopPetAppearancePicker').property('count')==len(pet.appearances),'Appearance list did not load')
+    advanced_speech_smoke()
     assert {'yanami','komari','tiara','whale-girl'} <= {row['id'] for row in pet.appearances}
     assert 'doubao' not in {row['id'] for row in pet.appearances}
     assert all(row['builtin'] for row in pet.appearances)

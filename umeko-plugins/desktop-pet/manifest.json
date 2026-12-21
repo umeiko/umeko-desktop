@@ -91,6 +91,8 @@
               "type": "string",
               "maxLength": 48
             },
+            "speechLanguage": {"type": "string", "enum": ["", "auto", "chinese", "english", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"]},
+            "speechInstruct": {"type": "string", "maxLength": 200},
             "speechVoiceMode": {"type": "string", "enum": ["follow_pack", "default_beep", "off"]},
             "speechVoice": {
               "type": "string",

@@ -129,18 +129,24 @@ class PetTests(unittest.TestCase):
             self.pet.configure({'speechIntervalMs': 49})
         with self.assertRaises(ValueError):
             self.pet.configure({'speechVoice': 'unknown'})
+        for patch in ({'speechLanguage': 'cn'}, {'speechInstruct': '字'*201}, {'speechInstruct': 42}):
+            with self.assertRaises(ValueError):
+                self.pet.configure(patch)
         control = self.control()
-        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120}
+        changes = {'speechSoundEnabled': True, 'speechPitch': -6, 'speechVoice': 'lumo', 'speechIntervalMs': 120,
+                   'speechLanguage': 'chinese', 'speechInstruct': '语气轻快'}
         self.assertTrue(self.rpc(control, 'configure', changes)['ok'])
         state = self.rpc(control, 'status')['result']['config']
         self.assertEqual({name: state[name] for name in changes}, changes)
 
     def test_explicitly_muted_pet_stays_muted_after_reopening(self):
-        self.pet.configure({'speechSoundEnabled': False})
+        self.pet.configure({'speechSoundEnabled': False, 'speechLanguage':'english', 'speechInstruct':' Calm '})
         self.manager.close()
         reopened = DesktopPlugins(self.host)
         self.addCleanup(reopened.close)
         self.assertFalse(reopened.pet.config['speechSoundEnabled'])
+        self.assertEqual(reopened.pet.config['speechLanguage'], 'english')
+        self.assertEqual(reopened.pet.config['speechInstruct'], 'Calm')
     def test_whale_builtin_has_live2d_rig_and_cannot_be_replaced(self):
         appearances = {row['id']: row for row in self.pet.appearances}
         self.assertTrue(appearances['yanami']['builtin'])

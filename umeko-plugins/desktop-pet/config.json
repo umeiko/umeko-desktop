@@ -1,6 +1,8 @@
 {
   "visible": true,
   "speechVoiceMode": "follow_pack",
+  "speechLanguage": "",
+  "speechInstruct": "",
   "appearance": "yanami",
   "size": 192,
   "alwaysOnTop": true,

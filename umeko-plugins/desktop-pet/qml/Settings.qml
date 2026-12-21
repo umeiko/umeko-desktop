@@ -15,6 +15,7 @@ ColumnLayout {
     readonly property var engines:snapshot.speechEngines || []
     readonly property var umekoSpeech:snapshot.umekoSpeech || ({ready:false,configured:false,capability:"",model:"",voice:"",voices:[]})
     readonly property var umekoVoices:umekoSpeech.voices || []
+    readonly property bool qwenSpeech:!!cfg.speechSoundEnabled && cfg.speechEngine==="umeko" && !!umekoSpeech.qwen3
     readonly property bool chirps:!cfg.speechEngine || cfg.speechEngine==="bibibobo"
     readonly property var cfg:snapshot.config || ({})
     readonly property var packs:snapshot.appearances || []
@@ -30,13 +31,14 @@ ColumnLayout {
     spacing:14
     component PetButton:Button {
         id:control
+        property bool primary:false
         hoverEnabled:true;opacity:enabled?1:0.45
         font.pixelSize:12*root.sdk.scale
         implicitHeight:38*root.sdk.scale
         leftPadding:14*root.sdk.scale;rightPadding:14*root.sdk.scale
         HoverHandler {cursorShape:control.enabled?Qt.PointingHandCursor:Qt.ArrowCursor}
-        background:Rectangle {radius:8;color:control.down?root.sdk.colors.accentBg:control.hovered?root.sdk.colors.hover:root.sdk.colors.surface;border.color:root.sdk.colors.line}
-        contentItem:Text {textFormat:Text.PlainText;text:control.text;font:control.font;color:root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
+        background:Rectangle {radius:8;color:control.primary?root.sdk.colors.accent:control.down?root.sdk.colors.accentBg:control.hovered?root.sdk.colors.hover:root.sdk.colors.surface;border.color:control.primary?color:root.sdk.colors.line}
+        contentItem:Text {textFormat:Text.PlainText;text:control.text;font:control.font;color:control.primary?"white":root.sdk.colors.ink;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter}
     }
     component PetSlider:Slider {
         id:slider
@@ -157,6 +159,11 @@ ColumnLayout {
         function onResponse(id,value) {
             if(!root.pending[id])return
             const method=root.pending[id];delete root.pending[id]
+            if(id===advanced.requestId){
+                advanced.requestId=""
+                advanced.error=value.ok?"":value.error
+                if(value.ok && method==="configure")advanced.close()
+            }
             if(!value.ok){
                 root.error=value.error || ""
                 if(method==="importAppearance")root.refresh()
@@ -259,7 +266,7 @@ ColumnLayout {
             Layout.fillWidth:true
             model:root.engines.map(row=>({name:row.builtin?root.sdk.t(row.name):row.name,id:row.id}))
             textRole:"name";valueRole:"id"
-            currentIndex:Math.max(0,root.engines.findIndex(row=>row.id===root.cfg.speechEngine))
+            currentIndex:Math.max(0,model.findIndex(row=>row.id===root.cfg.speechEngine))
             enabled:root.sdk.active
             onActivated:{
                 const patch = {speechEngine:currentValue}
@@ -286,7 +293,7 @@ ColumnLayout {
                 model: row.model || ""
             }))
             textRole:"label";valueRole:"id"
-            currentIndex:Math.max(0, root.umekoVoices.findIndex(row => row.id === root.umekoSpeech.voice && (!root.umekoSpeech.model || row.model === root.umekoSpeech.model)))
+            currentIndex:Math.max(0, model.findIndex(row => row.id === root.umekoSpeech.voice && (!root.umekoSpeech.model || row.model === root.umekoSpeech.model)))
             enabled:root.sdk.active
             Accessible.name:root.sdk.t("音色")
             onActivated:index => {
@@ -301,10 +308,106 @@ ColumnLayout {
             text:root.sdk.t("请先在「多模态能力 → 语音生成」中启用语音合成供应商（支持本地引擎、第三方插件及 API）。")
         }
         PetButton {
+            objectName:"desktopPetAdvancedSpeechButton"
+            visible:root.qwenSpeech
+            text:root.sdk.t("高级语音选项")
+            onClicked:advanced.open()
+        }
+        PetButton {
             objectName:"desktopPetOpenSpeechSettings"
             visible:typeof root.sdk.openSpeechSettings === "function"
             text:root.sdk.t("前往语音生成")
             onClicked:root.sdk.openSpeechSettings()
+        }
+    }
+    Popup {
+        id:advanced
+        objectName:"desktopPetAdvancedSpeech"
+        parent:Overlay.overlay
+        anchors.centerIn:parent
+        modal:true
+        focus:true
+        padding:22*root.sdk.scale
+        width:Math.min(436*root.sdk.scale,parent.width-32)
+        closePolicy:Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Overlay.modal:Rectangle {color:"#48000000"}
+        background:Rectangle {radius:14*root.sdk.scale;color:root.sdk.colors.surface;border.color:root.sdk.colors.line}
+        property var requestId:""
+        property string error:""
+        function submit(method){
+            error=""
+            requestId=root.call(method,{speechLanguage:language.currentValue,speechInstruct:hint.text.trim()})
+        }
+        onAboutToShow:{
+            error=""
+            language.currentIndex=Math.max(0,language.indexOfValue(root.cfg.speechLanguage || ""))
+            hint.text=root.cfg.speechInstruct || ""
+        }
+        contentItem:ColumnLayout {
+            spacing:10*root.sdk.scale
+            RowLayout {
+                Layout.fillWidth:true
+                Layout.bottomMargin:8*root.sdk.scale
+                Label {text:root.sdk.t("高级语音选项");font.pixelSize:17*root.sdk.scale;font.bold:true;color:root.sdk.colors.ink;Layout.fillWidth:true}
+                Label {text:"Qwen3-TTS";color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
+            }
+            Label {text:root.sdk.t("合成语言");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale}
+            PetComboBox {
+                id:language
+                objectName:"desktopPetSpeechLanguage"
+                Layout.fillWidth:true
+                textRole:"name";valueRole:"id"
+                Accessible.name:root.sdk.t("合成语言")
+                model:[
+                    {id:"",name:root.sdk.t("供应商默认")},{id:"auto",name:root.sdk.t("自动检测")},
+                    {id:"chinese",name:root.sdk.t("中文")},{id:"english",name:root.sdk.t("英语")},
+                    {id:"japanese",name:root.sdk.t("日语")},{id:"korean",name:root.sdk.t("韩语")},
+                    {id:"german",name:root.sdk.t("德语")},{id:"french",name:root.sdk.t("法语")},
+                    {id:"russian",name:root.sdk.t("俄语")},{id:"portuguese",name:root.sdk.t("葡萄牙语")},
+                    {id:"spanish",name:root.sdk.t("西班牙语")},{id:"italian",name:root.sdk.t("意大利语")}
+                ]
+            }
+            Label {text:root.sdk.t("语气提示（可选）");color:root.sdk.colors.ink;font.pixelSize:13*root.sdk.scale;Layout.topMargin:6*root.sdk.scale}
+            TextField {
+                id:hint
+                objectName:"desktopPetSpeechInstruct"
+                Layout.fillWidth:true
+                implicitHeight:38*root.sdk.scale
+                leftPadding:12;rightPadding:12
+                maximumLength:200
+                selectByMouse:true
+                font.pixelSize:12.5*root.sdk.scale
+                color:root.sdk.colors.ink;placeholderTextColor:root.sdk.colors.muted
+                Accessible.name:root.sdk.t("语气提示（可选）")
+                placeholderText:root.sdk.t("例如，语气轻快，语速稍慢")
+                background:Rectangle {radius:8;color:root.sdk.colors.surface;border.color:hint.activeFocus?root.sdk.colors.accent:root.sdk.colors.line}
+            }
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap
+                font.pixelSize:12*root.sdk.scale;color:root.sdk.colors.muted
+                text:root.sdk.t("仅影响桌宠。八奈见等 0.6B 音色可能忽略语气提示。")
+            }
+            Label {
+                Layout.fillWidth:true;visible:!!text;wrapMode:Text.Wrap;textFormat:Text.PlainText
+                text:advanced.error;color:root.sdk.colors.danger;font.pixelSize:12*root.sdk.scale
+            }
+            RowLayout {
+                Layout.fillWidth:true;Layout.topMargin:10*root.sdk.scale;spacing:8*root.sdk.scale
+                PetButton {
+                    objectName:"desktopPetAdvancedPreview"
+                    text:root.snapshot.speechPending?root.sdk.t("合成中…"):root.sdk.t("试听")
+                    enabled:root.qwenSpeech && !advanced.requestId && !root.snapshot.speechPending
+                    onClicked:advanced.submit("previewSpeech")
+                }
+                Item {Layout.fillWidth:true}
+                PetButton {text:root.sdk.t("取消");onClicked:advanced.close()}
+                PetButton {
+                    objectName:"desktopPetAdvancedSave"
+                    text:root.sdk.t("保存");primary:true
+                    enabled:root.qwenSpeech && !advanced.requestId
+                    onClicked:advanced.submit("configure")
+                }
+            }
         }
     }
     RowLayout {

@@ -13,7 +13,6 @@ import random
 import re
 import threading
 import time
-import threading
 import tempfile
 import uuid
 import shutil
@@ -33,8 +32,8 @@ from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, rela
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
-from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, is_speech_provider, _sniff_audio_ext
-from .multimodal_settings import provider_models, speech_voices
+from .pet_speech_plugins import SpeechPlugins, BUILTINS, LOCAL_SPEECH, QWEN_SAMPLES, is_speech_provider, _sniff_audio_ext
+from .multimodal_settings import QWEN_TTS, provider_models, speech_voices
 from .pet_voice_events import PetVoiceEventBridge
 from .pet_voice_pack import VoicePack
 
@@ -45,6 +44,7 @@ DEFAULTS = {'visible': True, 'appearance': 'yanami', 'size': 192, 'alwaysOnTop':
             'paused': False, 'performanceMode': 'balanced', 'sampleIntervalMs': 1500, 'minimumStateMs': 3000,
             'reminderNotificationsEnabled': True, 'speechSoundEnabled': True, 'speechPitch': 0,
             'speechIntervalMs': 95, 'speechVoice': 'fish', 'speechEngine': 'bibibobo', 'speechVoiceMode': 'follow_pack',
+            'speechLanguage': '', 'speechInstruct': '',
             'soulEnabled': False, 'soulPersona': DEFAULT_SOUL_PERSONA, 'soulDnd': False,
             'soulHooksEnabled': True, 'soulSleepEnabled': True, 'soulSleepTime': '03:00',
             'personas': {}}
@@ -151,7 +151,7 @@ class DesktopPet(QObject):
         self._speech_synth_active = None
         self._speech_playing = None
         self._speech_audio_done = False
-        self._speech_advance_timer = QTimer(self, singleShot=True, interval=320)
+        self._speech_advance_timer = QTimer(self, singleShot=True)
         self._speech_advance_timer.timeout.connect(self._advance_speech_queue)
         self._git_staging_parent = self.directory / 'git-staging'
         self._sweep_git_staging()
@@ -481,7 +481,7 @@ class DesktopPet(QObject):
             return {'ok': False, 'status': 'unavailable', 'error': '桌宠未绑定全局智能体'}
         urls = [item['url'] for item in self._task_attachments]
         # Interrupt any stale speech from a previous turn when the user starts a new request.
-        self.clear_speech_queue()
+        self.stopSpeechSound()
         result = self.assistant.submit(text, identifier, attachments=urls)
         if result.get('ok') and self._task_attachments:
             self._task_attachments = []
@@ -527,39 +527,34 @@ class DesktopPet(QObject):
 
     @Slot(str, result=str)
     def enqueue_assistant_speech(self, text):
-        """Queue assistant speech with lookahead pre-synthesis for neural TTS, or show immediately for sync engines."""
         if not text:
-            self.clear_speech_queue()
+            self.stopSpeechSound()
             self.assistantSpeech.emit('')
             return 'shown'
-        if not self._uses_async_tts():
-            self.clear_speech_queue()
-            self.assistantSpeech.emit(text)
-            return 'shown'
-        # Bound backlog so bursty turns stay responsive and never leak memory.
-        while len(self._speech_queue) >= 12:
-            dropped = next((row for row in self._speech_queue if row['status'] == 'pending'), None)
-            if dropped is None:
-                break
-            self._speech_queue.remove(dropped)
-        self._speech_next_id += 1
-        item = {
-            'id': self._speech_next_id,
-            'text': text[:1024],
-            'status': 'pending',
-            'audio': None,
-            'error': '',
-            'token': threading.Event(),
-            'future': None,
-        }
-        self._speech_queue.append(item)
+        return self.enqueue_assistant_bubbles([text])
+
+    def enqueue_assistant_bubbles(self, texts, preview=None):
+        # Accept a whole tool call or none of it. Never evict already acknowledged speech.
+        if len(self._speech_queue) + len(texts) > 12:
+            return 'queue_full'
+        async_tts = self._uses_async_tts()
+        for text in texts:
+            self._speech_next_id += 1
+            self._speech_queue.append({
+                'id': self._speech_next_id, 'text': text[:1024], 'preview': preview,
+                'status': 'pending' if async_tts else 'sync',
+                'audio': None, 'error': '', 'token': threading.Event(), 'future': None,
+            })
         self._pump_speech_pipeline()
-        return 'queued'
+        return 'queued' if async_tts or self._speech_queue else 'shown'
 
     def _start_synthesis(self, item):
         cfg = self._config
         options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                        intervalMs=cfg['speechIntervalMs'])
+        if options['engine'] == 'umeko':
+            settings = item['preview'] or cfg
+            options.update(language=settings['speechLanguage'], instruct=settings['speechInstruct'])
         target_format = self._voice.target_format()
         item['status'] = 'synthesizing'
         self._speech_synth_active = item
@@ -605,6 +600,12 @@ class DesktopPet(QObject):
                 and not self._speech_advance_timer.isActive()
                 and self._speech_queue):
             head = self._speech_queue[0]
+            if head['status'] == 'sync':
+                self._speech_queue.popleft()
+                self.assistantSpeech.emit(head['text'])
+                # Read duration is available after QML has started the clip or chirps.
+                self._time_caption(head['text'])
+                return
             if head['status'] in ('ready', 'failed'):
                 self._speech_queue.popleft()
                 self._present_synthesized_utterance(head)
@@ -658,19 +659,23 @@ class DesktopPet(QObject):
         else:
             self._cleanup_audio_payload(audio)
         fallback_ms = self.speechDuration(text)
-        self._speech_playing = {'id': item['id'], 'text': text, 'duration_ms': fallback_ms}
-        self._speech_audio_done = True
+        self._time_caption(text)
         self.assistantSpeechPrepared.emit(text, boundaries, [], fallback_ms, False)
         self.speechReady.emit(0)
 
+    def _time_caption(self, text):
+        self._speech_playing = {'text': text, 'timed': True}
+        self._speech_audio_done = False
+        self._speech_advance_timer.start(self.speechDuration(text))
+
     def _on_voice_finished(self):
-        if self._speech_playing is None:
+        if self._speech_playing is None or self._speech_playing.get('timed'):
             return
         self._speech_audio_done = True
         has_more = bool(self._speech_queue)
         self.speechAudioFinished.emit(has_more)
         if has_more:
-            self._speech_advance_timer.start(320)
+            self._speech_advance_timer.start(120)
 
     def _advance_speech_queue(self):
         self._speech_playing = None
@@ -696,7 +701,7 @@ class DesktopPet(QObject):
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
         if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
-            self.stopSpeechSound()
+            self._voice.stop()
             pack = self.active_voice_pack()
             if pack:
                 self._sync_voice_volume()
@@ -865,10 +870,20 @@ class DesktopPet(QObject):
         except OSError:
             pass
 
+    @staticmethod
+    def _speech_settings(value):
+        language, hint = value.get('speechLanguage', ''), value.get('speechInstruct', '')
+        if not isinstance(language, str) or (language not in ('', 'auto') and language not in QWEN_SAMPLES):
+            raise ValueError('不支持的 Qwen3 语音语言')
+        if not isinstance(hint, str) or len(hint) > 200 or '\x00' in hint:
+            raise ValueError('语气提示最多 200 个字符')
+        return {'speechLanguage': language, 'speechInstruct': hint.strip()}
+
     def configure(self, patch, persist=True):
         if not isinstance(patch, dict) or patch.keys() - DEFAULTS.keys():
             raise ValueError('未知的桌宠配置项')
         value = {**self._config, **patch}
+        value.update(self._speech_settings(value))
         for name in ('visible', 'alwaysOnTop', 'paused', 'reminderNotificationsEnabled', 'speechSoundEnabled',
                      'soulEnabled', 'soulDnd', 'soulHooksEnabled', 'soulSleepEnabled'):
             if type(value[name]) is not bool:
@@ -907,7 +922,7 @@ class DesktopPet(QObject):
         switched = value['appearance'] != self._config['appearance']
         if (switched or value['speechVoiceMode'] != self._config['speechVoiceMode']
                 or value['speechEngine'] != self._config['speechEngine']
-                or not value['visible'] or not value['speechSoundEnabled']):
+                or not value['visible'] or value['speechSoundEnabled'] != self._config['speechSoundEnabled']):
             self.stopSpeechSound()
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
@@ -1067,6 +1082,7 @@ class DesktopPet(QObject):
         voices = [v for v in voices if v['installed']]
         return {
             'ready': active_selected and bool(voices),
+            'qwen3': provider.get('pluginId') == QWEN_TTS and provider.get('api') == 'plugin' and active_selected,
             'configured': bool(provider),
             'capability': capability,
             'providerId': provider.get('id', ''),
@@ -1079,6 +1095,7 @@ class DesktopPet(QObject):
         return {**self.recommendations(),
                 'speechEngines': [{'id': k, 'name': v, 'builtin': k in BUILTINS} for k, v in self._engines.names.items()],
                 'umekoSpeech': self._umeko_speech_info(),
+                'speechPending': self._speech_synth_active is not None,
                 'config': self.config, 'state': self.state, 'appearances': self.appearances, 'visible': self.visible,
                 'persona': self._config['personas'].get(self._config['appearance'], self._packs.get(self._config['appearance'], {}).get('persona', '')),
                 'soulPresets': persona_presets_meta(),
@@ -1272,6 +1289,17 @@ class DesktopPet(QObject):
                 self.configure({'speechVoiceMode': 'default_beep'})
             return self.status()
         if method == 'previewSpeech':
+            if args:
+                settings = self._speech_settings(args)
+                if not self._umeko_speech_info().get('qwen3') or self._config['speechEngine'] != 'umeko':
+                    raise ValueError('请先启用 Qwen3 语音合成')
+                if not self._uses_async_tts():
+                    raise ValueError('请先显示桌宠并启用合成语音')
+                if self.awaitingSpeech() or (self._speech_playing and not self._speech_audio_done):
+                    raise ValueError('正在说话，请稍后再试听')
+                sample = QWEN_SAMPLES.get(settings['speechLanguage'], QWEN_SAMPLES['chinese'])
+                self.enqueue_assistant_bubbles([sample], preview=settings)
+                return self.status()
             if self.active_voice_pack():
                 self.play_event('boot', caption=True)
             elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':

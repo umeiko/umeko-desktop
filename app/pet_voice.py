@@ -13,7 +13,7 @@ from pathlib import Path
 import threading
 import wave
 
-from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl, Signal
+from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl, Signal, Slot
 
 from . import native_diagnostics
 
@@ -612,12 +612,12 @@ class PetVoice(QObject):
             self._open()
         return self._format
 
-    def _on_sink_state_changed(self, state):
-        try:
-            from PySide6.QtMultimedia import QAudio
-        except (ImportError, OSError):
-            return
-        if state == QAudio.State.IdleState and self._playing_active and self._buffer is not None:
+    @Slot()
+    def _on_sink_state_changed(self):
+        # PySide 6.10 cannot always marshal QAudio::State. Read it from the sink
+        # so the next bubble need not wait for the caption timeout.
+        if (self._playing_active and self._buffer is not None and self._sink is not None
+                and self._sink.state().name == 'IdleState' and self._buffer.atEnd()):
             self._playing_active = False
             self.finished.emit()
 

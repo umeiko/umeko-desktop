@@ -134,7 +134,7 @@ try:
             if messages[-1]['role'] == 'tool':
                 return Completion('验收链路已完成。')
             return Completion(tool_calls=[{'id':'pet-task-receipt', 'name':'send_to_user',
-                'arguments':{'text':'收到，派活链路已接通。'}}])
+                'arguments':{'text':'收到，派活链路已接通。','followups':['接下来验证连续播报。']}}])
     backend.store.data.update(selectedProvider='internal', selectedModel='pet-fixture', providers=[{
         'id':'internal', 'name':'Local fixture', 'api':'internal', 'baseUrl':'', 'key':'', 'streamMaxRetries':0,
         'models':[{'upstream':'pet-fixture', 'alias':'pet-fixture'}]}])
@@ -407,6 +407,8 @@ try:
     QTest.keyClick(native, Qt.Key_Return)
     wait(lambda: '收到，派活链路已接通。' in speech, 'Native Pi did not deliver the bound assistant reply')
     wait(lambda: not record.busy, 'Native Pi turn did not complete')
+    wait(lambda: '接下来验证连续播报。' in speech, 'Native Pi followup was lost')
+    assert [text for text in speech if text][:2] == ['收到，派活链路已接通。', '接下来验证连续播报。']
     assert record.file and Path(record.file).is_file(), 'No independent agent transcript was persisted'
     assert backend._view is before_view
     native = open_composer()

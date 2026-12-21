@@ -15,8 +15,16 @@ from umeko_provider_sdk import request_scope
 
 from .pet_voice import _build_envelope
 from .local_generation_assets import TTS
+from .multimodal_settings import QWEN_TTS
 
-LOCAL_SPEECH = {('speech-output', TTS), ('speech-qwen3', 'haidass-qwen3-tts')}
+LOCAL_SPEECH = {('speech-output', TTS), ('speech-qwen3', QWEN_TTS)}
+QWEN_SAMPLES = {
+    'chinese': '你好，今天过得怎么样？', 'english': 'Hi, how is your day going?',
+    'japanese': 'こんにちは、今日はどうだった？', 'korean': '안녕하세요, 오늘 하루 어땠어요?',
+    'german': 'Hallo, wie war dein Tag?', 'french': 'Bonjour, comment se passe ta journée ?',
+    'russian': 'Привет, как прошёл твой день?', 'portuguese': 'Olá, como foi o seu dia?',
+    'spanish': 'Hola, ¿qué tal tu día?', 'italian': 'Ciao, come è andata la giornata?',
+}
 BUILTINS = {'bibibobo': '叽叽喳喳', 'umeko': 'Umeko 语音合成'}
 
 
@@ -166,9 +174,12 @@ class SpeechPlugins:
                 raise ValueError('请先在「多模态能力 → 语音生成」中启用语音合成供应商')
             with request_scope(cancelled):
                 if provider.get('api') == 'plugin':
-                    items = self.b.providerPlugins.generate(
-                        identifier, 'speech', speech['model'], content,
-                        dict(voice=speech.get('voice', ''), speed=speech.get('speed', 1.0), format='wav'))
+                    params = dict(voice=speech.get('voice', ''), speed=speech.get('speed', 1.0), format='wav')
+                    if provider.get('pluginId') == QWEN_TTS:
+                        for key in ('language', 'instruct'):
+                            if options.get(key):
+                                params[key] = options[key]
+                    items = self.b.providerPlugins.generate(identifier, 'speech', speech['model'], content, params)
                     if not items or not isinstance(items[0], dict):
                         raise ValueError('语音供应商没有返回音频')
                     return audio_info(items[0].get('data'), str(items[0].get('extension') or 'wav'))

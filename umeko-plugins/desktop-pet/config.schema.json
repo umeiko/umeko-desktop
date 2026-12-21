@@ -1,6 +1,8 @@
 {
   "type": "object",
   "properties": {
+    "speechLanguage": {"type": "string", "enum": ["", "auto", "chinese", "english", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"], "default": ""},
+    "speechInstruct": {"type": "string", "maxLength": 200, "default": ""},
     "reminderNotificationsEnabled": {
       "type": "boolean"
     },
