@@ -113,14 +113,14 @@ Window {
         if (revealedGlyphs < captionBoundaries.length) typing.start()
         speech.restart()
     }
-    function showCaption(text, assistant, modelFailure = false) {
+    function showCaption(text, assistant, modelFailure = false, keepClip = false) {
         if (assistant && !modelFailure && text && config.speechSoundEnabled
                 && config.speechVoiceMode !== "off" && pet.usesAsyncTts()) {
             pet.enqueue_assistant_speech(text)
             return
         }
         // The host owns the queue. Replacing a bubble must preserve later utterances.
-        clearCaption(!assistant || modelFailure)
+        clearCaption(!keepClip && (!assistant || modelFailure))
         if (!text) return
         assistantCaption = assistant
         modelFailureCaption = modelFailure
@@ -210,6 +210,7 @@ Window {
     onVisibleChanged: {
         if (visible) { if (!placed) place(false); else constrain(); Qt.callLater(updateInputMask) }
         else {
+            hoverDwellTimer.stop()
             if (speech) clearCaption()
             if (taskComposer) taskComposer.close()
             if (expressions) expressions.close()
@@ -273,10 +274,12 @@ Window {
             }
         }
         function onReaction(text) {
+            // A pack reaction already scheduled its own clip. Clear only the old bubble.
+            const keepClip = root.pet.isClipReaction()
             if (root.pet.awaitingSpeech() || root.assistantCaption && speech.running) return
-            if(!text){root.clearCaption();return}
+            if(!text){root.clearCaption(!keepClip);return}
             if(root.reminderCard.length)return
-            root.showCaption(text, false)
+            root.showCaption(text, false, false, keepClip)
         }
         function onSpeechReady(duration) {
             if (!root.assistantCaption) return
@@ -545,8 +548,13 @@ Window {
     MouseArea {
         id:pointer;objectName:"desktopPetPointer";anchors.fill:art
         acceptedButtons:Qt.LeftButton | Qt.RightButton;hoverEnabled:true;cursorShape:pressed?Qt.ClosedHandCursor:Qt.PointingHandCursor
-        onEntered:root.pet.interact("hover")
+        onEntered: {
+            if (root.visible && !root.config.paused && !pointer.pressed && !menu.visible)
+                hoverDwellTimer.restart()
+        }
+        onExited: hoverDwellTimer.stop()
         onPressed:mouse => {
+            hoverDwellTimer.stop()
             root.dragged=false
             const cursor = root.pet.cursorPosition()
             root.pressX=cursor.x;root.pressY=cursor.y;root.startX=root.x;root.startY=root.y
@@ -576,7 +584,20 @@ Window {
         onDoubleClicked: mouse => {
             if (mouse.button === Qt.LeftButton && !root.dragged) root.openTaskComposer()
         }
-        onCanceled:if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+        onCanceled: {
+            hoverDwellTimer.stop()
+            if(root.dragged){root.shiftedForBubble=0;root.constrain();root.pet.savePosition(root.x,root.y+Math.round(root.extraBubbleHeight))}
+        }
+    }
+    Timer {
+        id: hoverDwellTimer
+        interval: 1200
+        repeat: false
+        onTriggered: {
+            if (pointer.containsMouse && !pointer.pressed && root.visible
+                    && !root.config.paused && !menu.visible)
+                root.pet.interact("hover")
+        }
     }
     DropArea {
         id: petDropArea
@@ -1005,6 +1026,7 @@ Window {
         Connections {
             target: petMenu
             function onAboutToShow() {
+                hoverDwellTimer.stop()
                 // Retain stacking after toggling the pet's always-on-top flag.
                 const popupWindow = petMenu.contentItem.Window.window
                 popupWindow.flags |= Qt.WindowStaysOnTopHint

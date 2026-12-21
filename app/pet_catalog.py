@@ -525,7 +525,8 @@ class Catalog:
     def _git_source_for(self, repo: dict) -> GitSource:
         return GitSource(repo['url'], repo.get('ref', ''), repo.get('subdir', ''))
 
-    def _fetch_from_repo(self, repo: dict, rel_path: str, destination: Path, limit: int, cancel, timeout=180):
+    def _fetch_from_repo(self, repo: dict, rel_path: str, destination: Path, limit: int, cancel,
+                         timeout=180, progress=None, progress_detail=None):
         if repo.get('transport') == 'git':
             self.staging.mkdir(parents=True, exist_ok=True)
             _, fetched = fetch_skin_repo_files(
@@ -534,6 +535,8 @@ class Catalog:
                 cancel=cancel,
                 parent=self.staging,
                 timeout=timeout,
+                progress=progress,
+                progress_detail=progress_detail,
             )
             if rel_path not in fetched or not destination.is_file():
                 raise OSError('Download failed (ENOENT)')
@@ -544,14 +547,15 @@ class Catalog:
         else:
             fetch(self.root, rel_path, destination, limit, cancel, timeout=timeout, base=base)
 
-    def add_repository(self, url: str, name: str, cancel) -> tuple[dict, dict]:
+    def add_repository(self, url: str, name: str, cancel, progress=None, progress_detail=None) -> tuple[dict, dict]:
         """Validate a custom skin repository by fetching & checking its catalog.json, then save & activate it."""
         spec = normalize_repository_spec(url, name)
         cache_dir = self._repo_cache_dir(spec['id'])
         cache_dir.mkdir(parents=True, exist_ok=True)
         with temporary_folder(cache_dir) as tmp:
             temp_catalog = Path(tmp) / 'catalog.json'
-            self._fetch_from_repo(spec, 'catalog.json', temp_catalog, LIMIT, cancel, timeout=90)
+            self._fetch_from_repo(spec, 'catalog.json', temp_catalog, LIMIT, cancel, timeout=90,
+                                  progress=progress, progress_detail=progress_detail)
             try:
                 parsed = parse_catalog_v2(temp_catalog)
             except (OSError, ValueError) as exc:
@@ -581,7 +585,7 @@ class Catalog:
                     for path in folder.glob('tmp-*'):
                         shutil.rmtree(path, ignore_errors=True)
 
-    def refresh(self, cancel):
+    def refresh(self, cancel, progress=None, progress_detail=None):
         """Legacy v1-compatible refresh returning ``(rows, categories, offline)``."""
         repo = self.active_repository()
         cache_dir = self._repo_cache_dir(repo['id'])
@@ -590,7 +594,8 @@ class Catalog:
         try:
             with temporary_folder(cache_dir) as tmp:
                 path = Path(tmp) / cache.name
-                self._fetch_from_repo(repo, cache.name, path, LIMIT, cancel)
+                self._fetch_from_repo(repo, cache.name, path, LIMIT, cancel,
+                                      progress=progress, progress_detail=progress_detail)
                 rows, categories = parse_catalog(path)
                 path.replace(cache)
                 return rows, categories, False
@@ -598,7 +603,7 @@ class Catalog:
             check_cancel(cancel)
             return (*parse_catalog(cache), True)
 
-    def refresh_unified(self, cancel, repo_id=None):
+    def refresh_unified(self, cancel, repo_id=None, progress=None, progress_detail=None):
         """Refresh the active or specified repository and return ``(parsed_v2, offline, repo)``."""
         repo = self.get_repository(repo_id)
         cache_dir = self._repo_cache_dir(repo['id'])
@@ -607,7 +612,8 @@ class Catalog:
         try:
             with temporary_folder(cache_dir) as tmp:
                 path = Path(tmp) / cache.name
-                self._fetch_from_repo(repo, cache.name, path, LIMIT, cancel)
+                self._fetch_from_repo(repo, cache.name, path, LIMIT, cancel,
+                                      progress=progress, progress_detail=progress_detail)
                 parsed = parse_catalog_v2(path)
                 path.replace(cache)
                 return parsed, False, repo
@@ -622,19 +628,20 @@ class Catalog:
         prefix = '' if kind == 'pet' else f'{kind}-'
         return folder / f"{prefix}{row['id']}-{row['sha256'][:16]}.png"
 
-    def preview(self, row, cancel, repo_id=None):
+    def preview(self, row, cancel, repo_id=None, progress=None, progress_detail=None):
         repo = self.get_repository(repo_id)
         path = self._preview_cache_path(repo['id'], row)
         if not valid_png(path):
             with temporary_folder(path.parent) as tmp:
                 image = Path(tmp) / 'preview.png'
-                self._fetch_from_repo(repo, row['preview'], image, LIMIT, cancel)
+                self._fetch_from_repo(repo, row['preview'], image, LIMIT, cancel,
+                                      progress=progress, progress_detail=progress_detail)
                 if not valid_png(image):
                     raise ValueError('Invalid preview')
                 image.replace(path)
         return path.resolve().as_uri()
 
-    def fetch_previews_batch(self, rows, cancel, repo_id=None) -> dict[str, str]:
+    def fetch_previews_batch(self, rows, cancel, repo_id=None, progress=None, progress_detail=None) -> dict[str, str]:
         """Batch-fetch missing previews for a Git skin repo in one sparse checkout."""
         repo = self.get_repository(repo_id)
         results: dict[str, str] = {}
@@ -653,7 +660,8 @@ class Catalog:
             for row, _ in missing:
                 check_cancel(cancel)
                 with suppress(ValueError, OSError, RuntimeError):
-                    results[f"{row.get('kind', 'pet')}:{row['id']}"] = self.preview(row, cancel, repo['id'])
+                    results[f"{row.get('kind', 'pet')}:{row['id']}"] = self.preview(
+                        row, cancel, repo['id'], progress=progress, progress_detail=progress_detail)
             return results
 
         self.staging.mkdir(parents=True, exist_ok=True)
@@ -668,7 +676,8 @@ class Catalog:
                 if rel not in req_map:
                     req_map[rel] = (Path(tmp) / f"{len(req_map)}.png", LIMIT)
             _, fetched = fetch_skin_repo_files(
-                self._git_source_for(repo), req_map, cancel=cancel, parent=self.staging, timeout=180
+                self._git_source_for(repo), req_map, cancel=cancel, parent=self.staging, timeout=180,
+                progress=progress, progress_detail=progress_detail
             )
             for rel in fetched:
                 temp_img = req_map[rel][0]
@@ -679,8 +688,10 @@ class Catalog:
                     results[f"{row.get('kind', 'pet')}:{row['id']}"] = target_path.resolve().as_uri()
         return results
 
-    def _download_and_verify_zip(self, repo: dict, row: dict, dest: Path, cancel):
-        self._fetch_from_repo(repo, row['download'], dest, row['bytes'], cancel, timeout=600)
+    def _download_and_verify_zip(self, repo: dict, row: dict, dest: Path, cancel,
+                                 progress=None, progress_detail=None):
+        self._fetch_from_repo(repo, row['download'], dest, row['bytes'], cancel, timeout=600,
+                              progress=progress, progress_detail=progress_detail)
         check_cancel(cancel)
         if dest.stat().st_size != row['bytes']:
             raise ValueError('Length mismatch')
@@ -692,7 +703,7 @@ class Catalog:
         if digest.hexdigest() != row['sha256'].lower():
             raise ValueError('Digest mismatch')
 
-    def install(self, row, cancel, repo_id=None):
+    def install(self, row, cancel, repo_id=None, progress=None, progress_detail=None):
         """Download, verify, and atomically install a desktop companion (pet) pack."""
         repo = self.get_repository(repo_id)
         stage = 'Commit failed'
@@ -711,11 +722,14 @@ class Catalog:
             self.staging.mkdir(parents=True, exist_ok=True)
             with temporary_folder(self.staging) as tmp:
                 path = Path(tmp) / 'pet.zip'
-                self._download_and_verify_zip(repo, row, path, cancel)
+                self._download_and_verify_zip(repo, row, path, cancel, progress, progress_detail)
                 # Keep the validated pack private until the catalog identity matches.
                 unpacked = Path(tmp) / 'verified'
                 stage = 'Import failed'
-                value = import_pack(path, unpacked)
+                verify_progress = progress_detail
+                if verify_progress is None and progress is not None:
+                    verify_progress = lambda text, percent: progress(text)
+                value = import_pack(path, unpacked, progress=verify_progress, cancel=cancel)
                 stage = 'Manifest mismatch'
                 verify(value)
                 stage = 'Commit failed'
@@ -735,13 +749,15 @@ class Catalog:
         except InterruptedError:
             raise
         except Exception as exc:
+            check_cancel(cancel)
             if isinstance(exc, ValueError) and str(exc) in _STAGES:
                 raise
             if stage == 'Download failed' and safe_reason(exc).startswith(stage):
                 raise OSError(safe_reason(exc)) from None
             raise OSError(stage) from None
 
-    def stage_character(self, row, cancel, characters_dir: Path, repo_id=None) -> Path:
+    def stage_character(self, row, cancel, characters_dir: Path, repo_id=None,
+                        progress=None, progress_detail=None) -> Path:
         """Download and fully validate a main character ZIP, returning a staged ZIP ready to commit."""
         repo = self.get_repository(repo_id)
         stage = 'Commit failed'
@@ -755,7 +771,7 @@ class Catalog:
             self.staging.mkdir(parents=True, exist_ok=True)
             staged_dir = Path(tempfile.mkdtemp(prefix='tmp-char-', dir=self.staging))
             zip_path = staged_dir / f'{identifier}.zip'
-            self._download_and_verify_zip(repo, row, zip_path, cancel)
+            self._download_and_verify_zip(repo, row, zip_path, cancel, progress, progress_detail)
             stage = 'Import failed'
             extracted = staged_dir / 'verified'
             extracted.mkdir()

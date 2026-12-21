@@ -79,6 +79,10 @@ class PetMotion:
 
 
 class DesktopPet(QObject):
+    AUTO_SPEECH_COOLDOWN_SEC = 20.0
+    HOVER_COOLDOWN_SEC = 15.0
+    TAP_COOLDOWN_SEC = 1.5
+    DRAG_RETURN_COOLDOWN_SEC = 5.0
     changed = Signal()
     reaction = Signal(str)
     assistantSpeech = Signal(str)
@@ -98,6 +102,7 @@ class DesktopPet(QObject):
     resetPositionRequested = Signal()
     catalogFinished = Signal(object)
     catalogUpdated = Signal(object)
+    catalogProgressUpdated = Signal()
     repoOpFinished = Signal(object)
     imported = Signal(str, object)
     _speechDone = Signal(int, object, str)
@@ -131,6 +136,10 @@ class DesktopPet(QObject):
         self._voice = PetVoice(self)
         self._sync_voice_volume()
         self._voice.aborted.connect(self.speechPlaybackAborted)
+        self._auto_clip_pending = False
+        self._emitting_clip_caption = False
+        self._voice.aborted.connect(self._forget_auto_clip)
+        self._voice.started.connect(self._clip_started)
         self._voice.started.connect(self.speechClipStarted)
         self._voice.finished.connect(self._on_voice_finished)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
@@ -138,6 +147,9 @@ class DesktopPet(QObject):
         self._terminal = None
         self._last_interaction = -10.0
         self._last_interaction_kind = ''
+        self._interaction_times = {}
+        self._last_auto_speech_at = None
+        self._last_play_event_reason = ''
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-import')
         self._input_mask = PetInputMask(self)
         self._future = None
@@ -167,6 +179,9 @@ class DesktopPet(QObject):
         self.timer.timeout.connect(self.sample)
         self.catalog = Catalog(self.b.root, manager.root.parent, self.directory)
         self._catalog_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-catalog')
+        self._catalog_progress_lock = threading.Lock()
+        self._catalog_progress_pending = None
+        self._catalog_progress_cancel = None
         self._refresh_cancel = Event()
         self._install_cancel = Event()
         self._repo_cancel = Event()
@@ -184,10 +199,13 @@ class DesktopPet(QObject):
         self.recommendedInstallingKind = ''
         self.recommendedImportId = ''
         self.recommendedStatus = ''
+        self.recommendedProgressText = ''
+        self.recommendedProgressPercent = -1
         self._repo_busy = False
         self._repo_error = ''
         self.catalogFinished.connect(self._catalog_finished)
         self.catalogUpdated.connect(self._catalog_updated)
+        self.catalogProgressUpdated.connect(self._catalog_progress_flushed, Qt.QueuedConnection)
         self.repoOpFinished.connect(self._repo_op_finished)
         self.imported.connect(self.finish_import)
         self.changed.connect(self.skinCatalogChanged)
@@ -244,24 +262,70 @@ class DesktopPet(QObject):
     def setAssistantCaptionActive(self, active):
         self._assistant_caption_active = active
 
-    def play_event(self, name, caption=False):
+    def _forget_auto_clip(self):
+        self._auto_clip_pending = False
+
+    def _clip_started(self, text, duration):
+        if self._auto_clip_pending:
+            self._last_auto_speech_at = time.monotonic()
+            self._auto_clip_pending = False
+
+    @Slot(result=bool)
+    def isClipReaction(self):
+        return self._emitting_clip_caption
+
+    def play_event(self, name, caption=False, *, interrupt=True, auto=False):
         # QML owns the bubble lifetime, including decoding and the reading pause.
-        if not caption and self._assistant_caption_active:
-            return
+        self._last_play_event_reason = ''
+        if not caption and (self._assistant_caption_active or self.awaitingSpeech()):
+            self._last_play_event_reason = 'assistant'
+            return False
+        if auto:
+            # These guards must happen before reaction.emit(). QML clears an existing
+            # caption and stops its audio when it receives a new reaction.
+            if self._assistant_caption_active or self.awaitingSpeech():
+                self._last_play_event_reason = 'assistant'
+                return False
+            if self._voice.is_busy():
+                self._last_play_event_reason = 'busy'
+                return False
+            now = time.monotonic()
+            if (self._last_auto_speech_at is not None
+                    and now - self._last_auto_speech_at < self.AUTO_SPEECH_COOLDOWN_SEC):
+                self._last_play_event_reason = 'cooldown'
+                return False
+        elif not interrupt and self._voice.is_busy():
+            self._last_play_event_reason = 'busy'
+            return False
         pack = self.active_voice_pack()
         if not pack:
-            return
+            self._last_play_event_reason = 'no_pack'
+            return False
         item = pack.select(category=name)
         if not item and name == 'boot':
             item = next(iter(pack.items.values()))
-        if item:
-            if caption or name in (*STATES, 'rareIdle', 'tap', 'hover', 'drag',
-                                    'waiting_approval', 'waiting_network_retry', 'subagent_working'):
+        if not item:
+            self._last_play_event_reason = 'no_item'
+            return False
+        self._sync_voice_volume()
+        scheduled = self._voice.play_clip(item, item['cn'], [])
+        if scheduled is None:
+            self._last_play_event_reason = 'unscheduled'
+            return False
+        # Only a successful decoder completion starts the cooldown. Aborting
+        # a queued clip (including a failed decode) clears its pending marker.
+        self._auto_clip_pending = auto
+        if caption or name in (*STATES, 'rareIdle', 'tap', 'hover', 'drag',
+                               'waiting_approval', 'waiting_network_retry', 'subagent_working'):
+            self._emitting_clip_caption = True
+            try:
                 if caption:
                     self.reaction.emit('')
                 self.reaction.emit(item['cn'])
-            self._sync_voice_volume()
-            self._voice.play_clip(item, item['cn'], [])
+            finally:
+                self._emitting_clip_caption = False
+        self._last_play_event_reason = 'played'
+        return True
 
     def _resolve_live_bundle(self, pack_dir: Path, pack_data: dict, builtin_yanami: bool = False):
         """Load data-only 2.0 Live2D/2.5D rig metadata for either built-in Yanami or an imported 2.0 pack."""
@@ -528,8 +592,17 @@ class DesktopPet(QObject):
     @Slot(str, result=str)
     def enqueue_assistant_speech(self, text):
         if not text:
-            self.stopSpeechSound()
-            self.assistantSpeech.emit('')
+            has_assistant = bool(
+                self._speech_playing is not None
+                or self._speech_queue
+                or self._speech_synth_active is not None
+                or self._assistant_caption_active
+            )
+            if has_assistant or not self._voice.is_busy():
+                self.stopSpeechSound()
+                self.assistantSpeech.emit('')
+            else:
+                self.clear_speech_queue()
             return 'shown'
         return self.enqueue_assistant_bubbles([text])
 
@@ -706,7 +779,8 @@ class DesktopPet(QObject):
             if pack:
                 self._sync_voice_volume()
                 item = pack.select(text) or pack.select(category='done') or next(iter(pack.items.values()))
-                return self._voice.play_clip(item, text, boundaries)
+                timeline = self._voice.play_clip(item, text, boundaries)
+                return timeline if timeline is not None else []
             cfg = self._config
             options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                            intervalMs=cfg['speechIntervalMs'])
@@ -1198,25 +1272,55 @@ class DesktopPet(QObject):
     @Slot(str)
     def interact(self, kind):
         now = time.monotonic()
-        if not self.running or kind == self._last_interaction_kind and now - self._last_interaction < .4:
+        if not self.running:
+            return
+        pack = self.active_voice_pack()
+        if pack:
+            cooldowns = {
+                'hover': self.HOVER_COOLDOWN_SEC,
+                'tap': self.TAP_COOLDOWN_SEC,
+                'drag': .4,
+            }
+            cooldown = cooldowns.get(kind, .4)
+            if now - self._interaction_times.get(kind, -float('inf')) < cooldown:
+                return
+            self._interaction_times[kind] = now
+        elif kind == self._last_interaction_kind and now - self._last_interaction < .4:
             return
         self._last_interaction = now
         self._last_interaction_kind = kind
         if self._rare_idle:
             self._rare_idle = False
             self.changed.emit()
-        if not self.active_voice_pack():
+        if not pack:
             self._speak(kind)
-        if kind in ('tap', 'hover', 'drag'):
-            self.voice_bridge.event(kind)
-            if kind != 'hover' or self.motion.target == 'idle':
-                self.motion.interact('done' if kind == 'tap' else 'waiting', self._config['minimumStateMs'] / 1000)
-                if self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']):
-                    self.changed.emit()
+            if kind in ('tap', 'hover', 'drag'):
+                self.voice_bridge.event(kind)
+        elif kind == 'hover':
+            # Hover voice is ambient and must not snap the motion state to waiting.
+            self.play_event(kind, auto=True)
+            return
+        elif kind == 'tap':
+            self.play_event(kind, interrupt=True)
+        elif kind == 'drag':
+            # Drag return is announced once from notifyDragReturn after a clean drop.
+            pass
+        if kind in ('tap', 'drag') or (not pack and kind == 'hover' and self.motion.target == 'idle'):
+            self.motion.interact('done' if kind == 'tap' else 'waiting', self._config['minimumStateMs'] / 1000)
+            if self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']):
+                self.changed.emit()
 
     @Slot()
     def notifyDragReturn(self):
-        self.voice_bridge.notify_drag_return()
+        pack = self.active_voice_pack()
+        if not pack:
+            self.voice_bridge.notify_drag_return()
+            return
+        now = time.monotonic()
+        if now - self._interaction_times.get('drag_return', -float('inf')) < self.DRAG_RETURN_COOLDOWN_SEC:
+            return
+        self._interaction_times['drag_return'] = now
+        self.play_event('interact_drag_return', interrupt=True)
 
     @Slot()
     def idleCycle(self):
@@ -1451,6 +1555,8 @@ class DesktopPet(QObject):
             'loading': self.recommendedLoading,
             'error': self.recommendedError,
             'status': self.recommendedStatus,
+            'progressText': self.recommendedProgressText,
+            'progressPercent': self.recommendedProgressPercent,
             'repoBusy': self._repo_busy,
             'repoError': self._repo_error,
             'categories': list(self.recommendedCategories),
@@ -1477,6 +1583,8 @@ class DesktopPet(QObject):
                     recommendedInstallingKind=self.recommendedInstallingKind,
                     recommendedImportId=self.recommendedImportId,
                     recommendedStatus=self.recommendedStatus,
+                    recommendedProgressText=self.recommendedProgressText,
+                    recommendedProgressPercent=self.recommendedProgressPercent,
                     activeSkinRepository=active_repo,
                     skinRepositories=self.catalog.repositories())
 
@@ -1494,6 +1602,9 @@ class DesktopPet(QObject):
         self.recommendedLoading = True
         self.recommendedStatus = ''
         self.recommendedError = ''
+        self.recommendedProgressText = ''
+        self.recommendedProgressPercent = -1
+        self._catalog_progress_cancel = self._refresh_cancel
         self.skinCatalogChanged.emit()
         repo = self.catalog.active_repository()
         self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel, repo['id'])
@@ -1516,8 +1627,14 @@ class DesktopPet(QObject):
             self.recommendedInstallingKind = 'pet'
             self.recommendedImportId = uuid.uuid4().hex
             self.recommendedStatus = '正在安装 ' + row.get('name', identifier) + '…'
+            self.recommendedProgressText = self.recommendedStatus
+            self.recommendedProgressPercent = -1
+            self._catalog_progress_cancel = self._install_cancel
             self.importing = True
-            self._future = self._executor.submit(self.catalog.install, row, self._install_cancel, repo_id)
+            report = self._catalog_progress_report(self._install_cancel)
+            self._future = self._executor.submit(
+                self.catalog.install, row, self._install_cancel, repo_id,
+                report, report)
             self._future.add_done_callback(self._install_done)
             self.changed.emit()
             return
@@ -1535,9 +1652,14 @@ class DesktopPet(QObject):
         self.recommendedInstallingKind = 'character'
         self.recommendedImportId = uuid.uuid4().hex
         self.recommendedStatus = '正在安装 ' + row.get('name', identifier) + '…'
+        self.recommendedProgressText = self.recommendedStatus
+        self.recommendedProgressPercent = -1
+        self._catalog_progress_cancel = self._install_cancel
         self.importing = True
+        report = self._catalog_progress_report(self._install_cancel)
         self._future = self._executor.submit(
-            self.catalog.stage_character, row, self._install_cancel, characters_dir, repo_id
+            self.catalog.stage_character, row, self._install_cancel, characters_dir, repo_id,
+            report, report
         )
         self._future.add_done_callback(self._install_done)
         self.changed.emit()
@@ -1585,6 +1707,9 @@ class DesktopPet(QObject):
         self.recommendedLoading = True
         self.recommendedStatus = ''
         self.recommendedError = ''
+        self.recommendedProgressText = ''
+        self.recommendedProgressPercent = -1
+        self._catalog_progress_cancel = self._refresh_cancel
         self.skinCatalogChanged.emit()
         self._catalog_worker.submit(self._refresh_catalog, self._refresh_cancel, repo_id)
 
@@ -1597,11 +1722,16 @@ class DesktopPet(QObject):
         self._repo_cancel.set()
         self._repo_cancel = Event()
         cancel = self._repo_cancel
+        self._catalog_progress_cancel = cancel
+        self.recommendedProgressText = ''
+        self.recommendedProgressPercent = -1
         self.skinCatalogChanged.emit()
 
         def worker():
             try:
-                spec, parsed = self.catalog.add_repository(url, name, cancel)
+                report = self._catalog_progress_report(cancel)
+                spec, parsed = self.catalog.add_repository(
+                    url, name, cancel, progress=report, progress_detail=report)
                 return ('add', cancel, spec, parsed, '')
             except Exception as exc:
                 return ('add', cancel, None, None, str(exc) or '皮肤仓库校验失败')
@@ -1644,6 +1774,10 @@ class DesktopPet(QObject):
         if self.closed or cancel.is_set():
             return
         self._repo_busy = False
+        if self._catalog_progress_cancel is cancel:
+            self.recommendedProgressText = ''
+            self.recommendedProgressPercent = -1
+            self._catalog_progress_cancel = None
         if err or not spec or not parsed:
             self._repo_error = err or '皮肤仓库校验失败'
             self.skinCatalogChanged.emit()
@@ -1651,15 +1785,54 @@ class DesktopPet(QObject):
         self._repo_error = ''
         self._refresh_cancel.set()
         self._refresh_cancel = Event()
+        self._catalog_progress_cancel = self._refresh_cancel
         self._apply_catalog_payload(self._refresh_cancel, parsed, False, spec)
 
+    def _catalog_progress_report(self, cancel):
+        def report(text='', percent=-1):
+            if isinstance(text, dict):
+                percent = text.get('percent', -1)
+                text = text.get('stage_text', '')
+            try:
+                percent = int(percent)
+            except (TypeError, ValueError):
+                percent = -1
+            self._queue_catalog_progress(cancel, str(text), percent)
+        return report
+
+    def _queue_catalog_progress(self, cancel, text, percent=-1):
+        with self._catalog_progress_lock:
+            notify = self._catalog_progress_pending is None
+            self._catalog_progress_pending = (cancel, text, percent)
+        if notify:
+            try:
+                self.catalogProgressUpdated.emit()
+            except RuntimeError:
+                pass
+
+    def _catalog_progress_flushed(self):
+        with self._catalog_progress_lock:
+            payload = self._catalog_progress_pending
+            self._catalog_progress_pending = None
+        if not payload:
+            return
+        cancel, text, percent = payload
+        if self.closed or cancel is not self._catalog_progress_cancel or cancel.is_set():
+            return
+        self.recommendedProgressText = str(text)
+        self.recommendedProgressPercent = max(-1, min(100, int(percent)))
+        self.skinCatalogChanged.emit()
+
     def _refresh_catalog(self, cancel, repo_id=None):
+        report = self._catalog_progress_report(cancel)
         try:
             if hasattr(self.catalog, 'refresh_unified'):
-                parsed, offline, repo = self.catalog.refresh_unified(cancel, repo_id)
+                parsed, offline, repo = self.catalog.refresh_unified(
+                    cancel, repo_id, progress=report, progress_detail=report)
                 payload = (cancel, parsed, offline, repo)
             else:
-                rows, categories, offline = self.catalog.refresh(cancel)
+                rows, categories, offline = self.catalog.refresh(
+                    cancel, progress=report, progress_detail=report)
                 payload = (cancel, {'pets': rows, 'mainCharacters': [], 'categories': categories, 'collections': []}, offline, None)
         except Exception:
             payload = (cancel, None, False, None)
@@ -1674,9 +1847,15 @@ class DesktopPet(QObject):
         if self.closed or cancel.is_set():
             return
         try:
-            url = self.catalog.preview(row, cancel, repo_id) if repo_id else self.catalog.preview(row, cancel)
+            report = self._catalog_progress_report(cancel)
+            url = self.catalog.preview(row, cancel, repo_id, progress=report,
+                                       progress_detail=report) if repo_id else self.catalog.preview(
+                                           row, cancel, progress=report,
+                                           progress_detail=report)
         except (ValueError, OSError, RuntimeError):
             return
+        finally:
+            self._queue_catalog_progress(cancel, '', -1)
         if self.closed or cancel.is_set():
             return
         try:
@@ -1689,9 +1868,13 @@ class DesktopPet(QObject):
         if self.closed or cancel.is_set():
             return
         try:
-            urls = self.catalog.fetch_previews_batch(rows, cancel, repo_id)
+            report = self._catalog_progress_report(cancel)
+            urls = self.catalog.fetch_previews_batch(
+                rows, cancel, repo_id, progress=report, progress_detail=report)
         except Exception:
             return
+        finally:
+            self._queue_catalog_progress(cancel, '', -1)
         if self.closed or cancel.is_set():
             return
         for key, url in urls.items():
@@ -1703,6 +1886,9 @@ class DesktopPet(QObject):
 
     def _apply_catalog_payload(self, cancel, parsed, offline, repo):
         self.recommendedLoading = False
+        if self._catalog_progress_cancel is cancel:
+            self.recommendedProgressText = ''
+            self.recommendedProgressPercent = -1
         if parsed is None:
             self.recommendedError = '推荐目录加载失败'
             self.skinCatalogChanged.emit()
@@ -1794,13 +1980,22 @@ class DesktopPet(QObject):
                 with suppress(OSError, ValueError):
                     with open(diagnostics, 'a', encoding='utf8') as stream:
                         stream.write(f'RECOMMENDED_PET_INSTALL_FAILED:{failed_id}:{reason}\n')
+        installed_id = self.recommendedInstallingId
         self.importing = False
         self.recommendedInstallingId = self.recommendedInstallingKind = self.recommendedImportId = ''
         self.recommendedStatus = ('安装成功' if success else
                                   '已取消' if self._install_cancel.is_set() else '下载或校验失败')
+        self.recommendedProgressText = ''
+        self.recommendedProgressPercent = -1
+        self._catalog_progress_cancel = None
         if not self.closed:
             if success and kind == 'pet':
                 self.load_packs()
+                if installed_id in self._voice_packs:
+                    try:
+                        self.configure({'appearance': installed_id})
+                    except ValueError as exc:
+                        self.last_error = str(exc)
             self.changed.emit()
             self.skinCatalogChanged.emit()
 

@@ -243,12 +243,20 @@ class VoiceTests(unittest.TestCase):
         pet.reaction.emit('private')
         pet.changed.emit()
         pet._rare_idle = False
-        self.assertEqual(events, ['tap', 'hover', 'drag', 'rareIdle'])
+        self.assertEqual(events, ['tap', 'hover', 'drag'])
         events.clear()
+        pet.play_event = lambda name, **kwargs: events.append(name)
         for state in ('thinking', 'working', 'waiting', 'done', 'error', 'idle'):
             pet._activity['state'] = state
             pet.changed.emit()
-        self.assertEqual(events, ['thinking', 'working', 'waiting', 'done', 'error', 'idle'])
+        self.assertEqual(events, ['done', 'error'])
+        events.clear()
+        pet._activity['state'] = 'done'
+        pet.changed.emit()
+        events.clear()
+        pet._activity['state'] = 'idle'
+        pet.changed.emit()
+        self.assertEqual(events, [])
         events.clear()
         record = Mock(busy=True, approval='private', network_retry=True)
         with patch.object(pet.b, '_pool', Mock(records={'a': record}), create=True):
@@ -258,7 +266,7 @@ class VoiceTests(unittest.TestCase):
             pet.voice_bridge.sync()
             record.network_retry = False
             pet.voice_bridge.sync()
-        self.assertEqual(events, ['waiting_approval', 'waiting_network_retry', 'subagent_working'])
+        self.assertEqual(events, ['waiting_approval', 'waiting_network_retry'])
         events.clear()
         pet.reminderPresented.emit([{'title': 'private'}])
         pet.reminderPresented.emit([{'overdue': True}])
@@ -271,6 +279,282 @@ class VoiceTests(unittest.TestCase):
         pet.voice_bridge.notify_drag_return()
         self.assertEqual(events, ['umeko_reminder', 'reminder_overdue', 'reminder_completed',
                                   'open_main_window', 'work_report', 'file_dropped', 'interact_drag_return'])
+
+    def _voice_event_pack(self, item=None):
+        pack = Mock()
+        pack.select.return_value = item or {'cn': '测试语音', 'duration_sec': .1, 'envelope': []}
+        return pack
+
+    def test_auto_pacing_guards_reaction_and_records_only_started_clips(self):
+        pet = self.pet
+        pet.start()
+        pack = self._voice_event_pack()
+        captions = []
+        pet.reaction.connect(captions.append)
+        clock = [100.0]
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch.object(pet._voice, 'play_clip', return_value=[]), \
+                patch('app.desktop_pet.time.monotonic', side_effect=lambda: clock[0]):
+            self.assertTrue(pet.play_event('done', auto=True))
+            self.assertEqual(captions, ['测试语音'])
+            self.assertIsNone(pet._last_auto_speech_at)
+            pet._voice.started.emit('测试语音', 100)
+            clock[0] = 119.9
+            self.assertFalse(pet.play_event('done', auto=True))
+            self.assertEqual(captions, ['测试语音'])
+            clock[0] = 120.0
+            self.assertTrue(pet.play_event('done', auto=True))
+            pet.setAssistantCaptionActive(True)
+            clock[0] = 200.0
+            self.assertFalse(pet.play_event('done', auto=True))
+            pet.setAssistantCaptionActive(False)
+            with patch.object(pet._voice, 'is_busy', return_value=True):
+                self.assertFalse(pet.play_event('done', auto=True))
+
+    def test_auto_pacing_does_not_charge_unavailable_or_unscheduled_clip(self):
+        pet = self.pet
+        pet.start()
+        pack = self._voice_event_pack()
+        captions = []
+        pet.reaction.connect(captions.append)
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch('app.pet_voice.decoder_available', return_value=False), \
+                patch('app.desktop_pet.time.monotonic', return_value=100.0):
+            self.assertFalse(pet.play_event('done', auto=True))
+            self.assertIsNone(pet._last_auto_speech_at)
+            self.assertEqual(captions, [])
+        pack.select.return_value = None
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch.object(pet._voice, 'play_clip', return_value=None), \
+                patch('app.desktop_pet.time.monotonic', return_value=100.0):
+            self.assertFalse(pet.play_event('done', auto=True))
+            self.assertIsNone(pet._last_auto_speech_at)
+            self.assertEqual(captions, [])
+
+    def test_persistent_waiting_speech_retries_while_active_and_drops_when_cleared(self):
+        pet = self.pet
+        pet.start()
+        pack = self._voice_event_pack()
+        clock = [10.0]
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch.object(pet._voice, 'play_clip', return_value=[]), \
+                patch('app.desktop_pet.time.monotonic', side_effect=lambda: clock[0]), \
+                patch.object(pet.b, '_pool', Mock(records={'a': Mock(busy=True, approval='private', network_retry=False)}), create=True):
+            pet._last_auto_speech_at = 0.0
+            pet._activity['state'] = 'waiting'
+            pet.voice_bridge.sync()
+            self.assertEqual(pet.voice_bridge._pending_persistent, 'waiting_approval')
+            clock[0] = 21.0
+            pet.voice_bridge.sync()
+            self.assertIsNone(pet.voice_bridge._pending_persistent)
+            pet._voice.started.emit('测试语音', 100)
+            pet.b._pool.records['a'].approval = None
+            pet.voice_bridge.sync()
+            self.assertEqual(pet._last_auto_speech_at, 21.0)
+
+        pet = self.pet
+        pet.start()
+        pack = self._voice_event_pack()
+        clock = [10.0]
+        record = Mock(busy=True, approval='private', network_retry=False)
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch.object(pet._voice, 'play_clip', return_value=[]), \
+                patch('app.desktop_pet.time.monotonic', side_effect=lambda: clock[0]), \
+                patch.object(pet.b, '_pool', Mock(records={'a': record}), create=True):
+            pet._last_auto_speech_at = 0.0
+            pet._activity['state'] = 'waiting'
+            pet.voice_bridge.sync()
+            record.approval = None
+            pet._activity['state'] = 'idle'
+            clock[0] = 21.0
+            pet.voice_bridge.sync()
+            self.assertIsNone(pet.voice_bridge._pending_persistent)
+
+    def test_decoded_clip_is_busy_until_gui_delivery(self):
+        from concurrent.futures import Future
+
+        voice = self.pet._voice
+        voice._pending = Future()
+        voice._pending.set_result(None)
+        self.assertTrue(voice.is_busy())
+        voice._pending = None
+        self.assertFalse(voice.is_busy())
+
+    def test_sink_state_change_clears_busy_for_idle_and_stopped(self):
+        from PySide6.QtMultimedia import QAudio
+
+        voice = self.pet._voice
+        finished = []
+        voice.finished.connect(lambda: finished.append(True))
+        prev_sink, prev_buf = voice._sink, voice._buffer
+        try:
+            voice._sink = Mock()
+            for terminal in (QAudio.State.IdleState, QAudio.State.StoppedState):
+                voice._buffer = Mock(atEnd=Mock(return_value=True))
+                voice._playing_active = True
+                self.assertTrue(voice.is_busy())
+                voice._sink.state.return_value = QAudio.State.ActiveState
+                voice._on_sink_state_changed()
+                self.assertTrue(voice.is_busy())
+                voice._sink.state.return_value = terminal
+                voice._on_sink_state_changed()
+                self.assertFalse(voice.is_busy())
+            self.assertEqual(len(finished), 2)
+        finally:
+            voice._sink = prev_sink
+            voice._buffer = prev_buf
+            voice._playing_active = False
+
+    def test_open_registers_qaudio_state_for_state_changed_signal(self):
+        import subprocess
+        import sys
+
+        script = (
+            "from PySide6.QtCore import QCoreApplication, QTimer\n"
+            "from app.pet_voice import PetVoice\n"
+            "app = QCoreApplication([])\n"
+            "v = PetVoice(None)\n"
+            "v.set_volume(0.0)\n"
+            "v._open()\n"
+            "assert v._audio_state_enum is not None\n"
+            "if v._sink is not None and v._format is not None:\n"
+            "    rate, ch, (_, sample_bytes) = v._format\n"
+            "    pcm = b'\\x00' * max(64, (rate * ch * sample_bytes) // 10)\n"
+            "    done = []\n"
+            "    v.finished.connect(lambda: (done.append(True), app.quit()))\n"
+            "    assert v.play_pcm('t', pcm, 100, [])\n"
+            "    QTimer.singleShot(2500, app.quit)\n"
+            "    app.exec()\n"
+            "    assert done and not v.is_busy(), f'done={done} busy={v.is_busy()} state={v._sink.state()}'\n"
+            "print('OK')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertNotIn('TypeError', proc.stderr)
+        self.assertIn('OK', proc.stdout)
+
+    def test_builtin_hover_keeps_active_motion(self):
+        pet = self.pet
+        pet.start()
+        self.assertIsNone(pet.active_voice_pack())
+        for state in ('thinking', 'working'):
+            pet._last_interaction_kind = ''
+            pet.motion.state = pet.motion.target = state
+            pet.interact('hover')
+            self.assertEqual(pet.motion.target, state)
+
+    def install_catalog_zip(self, path, identifier, version):
+        import hashlib
+        import shutil
+
+        pet = self.pet
+        pet.assistant.close()
+        pet.assistant = None
+        pet.start()
+        pet._voice._sink = Mock()
+        pet._voice._format = (48000, 1, (0, 2))
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        samples, events, starts, banner = [], [], [], []
+        pet._voice.started.connect(lambda text, duration: starts.append(text))
+        pet.skinCatalogChanged.connect(lambda: banner.append(pet.skinCatalogState['progressPercent']))
+        pet.reaction.connect(events.append)
+        pet._entries[identifier] = {
+            'id': identifier, 'version': version, 'download': 'dist/pet.zip',
+            'bytes': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        queue = pet._queue_catalog_progress
+
+        def observe(cancel, text, percent):
+            samples.append((text, percent))
+            queue(cancel, text, percent)
+
+        def fetch(repo, relative, dest, *args, **kwargs):
+            shutil.copyfile(path, dest)
+
+        with patch.object(pet.catalog, '_fetch_from_repo', fetch), \
+                patch.object(pet, '_queue_catalog_progress', observe), \
+                patch.object(pet, 'play_event', wraps=pet.play_event) as play:
+            loop = QEventLoop()
+            timer = QTimer(loop)
+            timer.setSingleShot(True)
+            timer.timeout.connect(loop.quit)
+            pet.skinCatalogChanged.connect(lambda: None if pet.importing else loop.quit())
+            pet.installSkin('pet', identifier)
+            timer.start(180000)
+            loop.exec()
+            self.assertFalse(pet.importing, 'catalog installation timed out')
+            pet._future.result()
+            self.wait(lambda: bool(starts))
+            self.assertEqual(starts, list(filter(bool, events)))
+            if samples:
+                self.assertTrue(any(value >= 0 for value in banner), banner)
+            self.assertEqual(pet.config['appearance'], identifier)
+            self.assertIsNotNone(pet.active_voice_pack())
+            play.assert_called_once_with('boot', caption=True)
+            self.assertEqual(len(list(filter(bool, events))), 1)
+            events.clear()
+            pet.voice_bridge.previous = 'done'
+            pet._activity['state'] = 'idle'
+            pet.voice_bridge.sync()
+            self.assertEqual(events, [])
+            self.assertEqual(play.call_count, 1)
+        return samples
+
+    def test_voice_catalog_install_switches_and_greets(self):
+        self.install_catalog_zip(self.archive(), self.data['id'], '1.0.0')
+
+    @unittest.skipUnless(os.environ.get('UMEKO_SAKIKO_ZIP'), 'needs local Sakiko archive')
+    def test_sakiko_catalog_opus_progress_and_greeting(self):
+        from app.pet_voice import decoder_available
+
+        self.assertTrue(decoder_available())
+        path = Path(os.environ['UMEKO_SAKIKO_ZIP'])
+        with zipfile.ZipFile(path) as archive:
+            data = json.loads(archive.read('pet.json'))
+        samples = self.install_catalog_zip(path, data['id'], data.get('packVersion', '1.0.0'))
+        self.assertEqual(samples, [(f'正在校验语音 ({i} / 88)', i * 100 // 88) for i in range(1, 89)])
+
+    def test_interaction_cooldowns_are_per_kind_and_hover_keeps_motion(self):
+        pet = self.pet
+        pet.start()
+        clock = [0.0]
+        pack = self._voice_event_pack()
+        with patch.object(pet, 'active_voice_pack', return_value=pack), \
+                patch.object(pet, 'play_event') as play, \
+                patch('app.desktop_pet.time.monotonic', side_effect=lambda: clock[0]):
+            pet.motion.target = 'working'
+            pet.motion.state = 'working'
+            pet.interact('hover')
+            self.assertEqual(pet.motion.target, 'working')
+            clock[0] = 10.0
+            pet.interact('hover')
+            clock[0] = 15.0
+            pet.interact('hover')
+            self.assertEqual([c.args[0] for c in play.call_args_list], ['hover', 'hover'])
+            clock[0] = 0.0
+            pet.interact('tap')
+            clock[0] = 1.0
+            pet.interact('tap')
+            clock[0] = 1.5
+            pet.interact('tap')
+            self.assertEqual([c.args[0] for c in play.call_args_list].count('tap'), 2)
+            before_drag = play.call_count
+            pet.interact('drag')
+            self.assertEqual(play.call_count, before_drag)
+            pet.notifyDragReturn()
+            clock[0] = 6.4
+            pet.notifyDragReturn()
+            clock[0] = 6.5
+            pet.notifyDragReturn()
+            self.assertEqual([c.args[0] for c in play.call_args_list].count('interact_drag_return'), 2)
 
     def test_pcm_envelope_and_late_completion(self):
         pack = VoicePack(self.folder, self.spec)
@@ -293,6 +577,7 @@ class VoiceTests(unittest.TestCase):
 
     def test_gui_selects_only_own_import_once(self):
         subprocess.run([sys.executable, '-c', GUI, str(self.meta)], cwd=Path(__file__).resolve().parents[1],
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                        env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), check=True, timeout=30)
 
 

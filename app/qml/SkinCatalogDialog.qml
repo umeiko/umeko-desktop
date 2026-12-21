@@ -25,6 +25,8 @@ PidPopup {
     readonly property bool loading: !!catalogState.loading
     readonly property string catalogError: catalogState.error || ""
     readonly property string catalogStatus: catalogState.status || ""
+    readonly property string catalogProgressText: catalogState.progressText || ""
+    readonly property int catalogProgressPercent: Number(catalogState.progressPercent === undefined ? -1 : catalogState.progressPercent)
     readonly property string installingKey: catalogState.installingKey || ""
     readonly property bool importing: !!catalogState.importing
 
@@ -552,7 +554,7 @@ PidPopup {
 
         // 5. Status / Error Banner
         Rectangle {
-            visible: root.loading || root.catalogError.length > 0 || root.catalogStatus.length > 0
+            visible: root.loading || root.catalogError.length > 0 || root.catalogStatus.length > 0 || root.catalogProgressText.length > 0
             Layout.fillWidth: true
             implicitHeight: noticeRow.implicitHeight + 14
             radius: 9
@@ -581,9 +583,27 @@ PidPopup {
                     color: root.catalogError.length > 0 && root.filteredItems.length === 0 ? Theme.danger : Theme.ink
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    text: root.loading ? I18n.t("正在从皮肤仓库同步目录…")
+                    text: root.catalogProgressText.length > 0 ? I18n.t(root.catalogProgressText)
+                        : root.loading ? I18n.t("正在从皮肤仓库同步目录…")
                         : root.catalogStatus.length > 0 ? I18n.t(root.catalogStatus)
                         : I18n.t(root.catalogError)
+                }
+                ProgressBar {
+                    id: catalogProgress
+                    objectName: "skinCatalogProgressBar"
+                    Layout.fillWidth: true
+                    visible: root.catalogProgressText.length > 0 || root.loading
+                    from: 0
+                    to: 100
+                    indeterminate: root.catalogProgressPercent < 0
+                    value: root.catalogProgressPercent >= 0 ? root.catalogProgressPercent : 0
+                }
+                Text {
+                    visible: root.catalogProgressPercent >= 0
+                    text: root.catalogProgressPercent + "%"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(10, visible)
                 }
             }
         }

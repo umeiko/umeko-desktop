@@ -306,13 +306,17 @@ def _kill_process(process: subprocess.Popen) -> None:
         return
     try:
         if os.name == "nt":
-            subprocess.run(
-                [str(Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"), "/PID", str(process.pid), "/T", "/F"],
+            system_root = os.environ["SystemRoot"]
+            result = subprocess.run(
+                [str(Path(system_root) / "System32/taskkill.exe"), "/PID", str(process.pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if result.returncode != 0 or process.poll() is None:
+                process.kill()
+                process.wait(timeout=2)
         else:
             os.killpg(process.pid, signal.SIGTERM)
             try:
@@ -321,10 +325,11 @@ def _kill_process(process: subprocess.Popen) -> None:
                 pass
             finally:
                 os.killpg(process.pid, signal.SIGKILL)
-    except (OSError, subprocess.TimeoutExpired):
+    except (KeyError, OSError, subprocess.TimeoutExpired):
         try:
             process.kill()
-        except OSError:
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
 
@@ -433,11 +438,92 @@ def _staging_size(root: Path) -> int:
     return total
 
 
+_GIT_PROGRESS_PHASE_RE = re.compile(
+    r"^(Enumerating objects|Counting objects|Compressing objects|Receiving objects|"
+    r"Resolving deltas|Updating files|Checking out files|Filtering content)\s*:\s*(.*)$"
+)
+_GIT_PROGRESS_BODY_RE = re.compile(
+    r"^(?:(?P<count>\d{1,9})|(?P<percent>\d{1,3})%"
+    r"(?: \((?P<done>\d{1,9})/(?P<total>\d{1,9})\))?)"
+    r"(?:, (?P<size>\d{1,6}(?:\.\d{1,3})?\s*(?:bytes?|KiB|MiB|GiB|kB|MB|GB)"
+    r"(?: \| \d{1,6}(?:\.\d{1,3})?\s*(?:bytes?|KiB|MiB|GiB|kB|MB|GB)/s)?))?"
+    r"(?:, (?P<terminal>done\.?|completed(?: with \d{1,9} local objects?\.?)?))?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_git_progress_frame(frame: bytes | str) -> tuple[str, int] | None:
+    """Parse one Git progress frame without ever returning untrusted stderr.
+
+    Git writes progress to stderr and may prefix network-side messages with
+    ``remote:``.  The latter are deliberately ignored.  Only the fixed set of
+    phases and bounded numeric fields are copied into the callback payload.
+    """
+    text = frame.decode("ascii", "replace") if isinstance(frame, bytes) else frame
+    # Git may erase the remainder of the terminal line after a progress update.
+    text = text.removesuffix("\x1b[K").strip(" ")
+    if not text.isascii() or not text.isprintable():
+        return None
+    match = _GIT_PROGRESS_PHASE_RE.match(text)
+    if not match:
+        return None
+    phase, rest = match.groups()
+    body = _GIT_PROGRESS_BODY_RE.fullmatch(rest)
+    if not body:
+        return None
+    fields = body.groupdict()
+    percent = -1
+    if fields["percent"] is not None:
+        value = int(fields["percent"])
+        if value > 100:
+            return None
+        percent = value
+    count_text = fields["count"] or ""
+    if fields["done"] is not None:
+        done, total = int(fields["done"]), int(fields["total"])
+        if total <= 0 or done > total:
+            return None
+        count_text = f"{done} / {total}"
+        if percent < 0:
+            percent = int(done * 100 / total)
+    rate_text = ""
+    if fields["size"] is not None:
+        rate_text = fields["size"]
+    # Keep the stage text deterministic and bounded.  Never echo the rest of
+    # stderr, which can contain remotes, URLs, or credential-bearing strings.
+    suffix = ", ".join(value for value in (count_text, rate_text) if value)
+    stage = f"{phase}: {suffix}" if suffix else phase
+    return stage[:256], percent
+
+
+def _close_process_pipes(process, reader):
+    # BufferedReader.close takes the same lock as read1. A descendant may
+    # still own the write end even after Git exits, so bound that wait too.
+    def close_pipes():
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+
+    if reader is not None and reader.is_alive():
+        threading.Thread(target=close_pipes, daemon=True).start()
+        reader.join(timeout=1)
+    else:
+        close_pipes()
+
+
 def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: Path,
-             cancel, timeout: float, progress: Callable[[str], None]) -> str:
+             cancel, timeout: float, progress: Callable[[str], None],
+             progress_detail=None) -> str:
     if _cancelled(cancel):
         raise GitInstallCancelled("Git 安装已取消。")
-    command = _command(git, hooks, args)
+    streaming = bool(args and args[0] in {"fetch", "checkout"})
+    command_args = list(args)
+    if streaming and "--progress" not in command_args:
+        command_args.insert(1, "--progress")
+    command = _command(git, hooks, command_args)
     # _environment strips inherited Git variables. Only the test transport
     # injects an SSH adapter after isolation.
     if env.get("GIT_SSH_COMMAND"):
@@ -445,25 +531,84 @@ def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: P
     process = subprocess.Popen(
         command, cwd=str(cwd), env=env,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL if streaming else subprocess.PIPE,
+        stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         start_new_session=(os.name != "nt"),
     )
     assign_subprocess(process)
+    staging = _staging_root(cwd)
+    stdout = b""
+    latest_progress: list[tuple[str, int] | None] = [None]
+    progress_lock = threading.Lock()
+
+    def publish_progress(value: tuple[str, int]) -> None:
+        with progress_lock:
+            latest_progress[0] = value
+
+    def drain_progress() -> None:
+        with progress_lock:
+            value = latest_progress[0]
+            latest_progress[0] = None
+        if value is not None:
+            if progress_detail is not None:
+                progress_detail(*value)
+            elif progress is not None:
+                progress(value[0])
+
+    def read_progress() -> None:
+        stream = getattr(process, "stderr", None)
+        frame = bytearray()
+        oversized = False
+        try:
+            while True:
+                read1 = getattr(stream, "read1", None)
+                if read1 is None:
+                    break
+                try:
+                    chunk = read1(4096)
+                except (OSError, ValueError):
+                    break
+                if not chunk:
+                    break
+                for byte in chunk:
+                    if byte in (10, 13):
+                        if not oversized and frame:
+                            parsed = _parse_git_progress_frame(bytes(frame))
+                            if parsed:
+                                publish_progress(parsed)
+                        frame.clear()
+                        oversized = False
+                        continue
+                    if oversized:
+                        continue
+                    if len(frame) >= 2048:
+                        frame.clear()
+                        oversized = True
+                    else:
+                        frame.append(byte)
+            if not oversized and frame:
+                parsed = _parse_git_progress_frame(bytes(frame))
+                if parsed:
+                    publish_progress(parsed)
+        except (OSError, ValueError):
+            return
+
+    reader = None
+    if streaming and getattr(process, "stderr", None) is not None:
+        reader = threading.Thread(target=read_progress, name="umeko-git-progress", daemon=True)
+        reader.start()
+
     def abort(error):
         _kill_process(process)
-        try:
-            process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        _close_process_pipes(process, reader)
         raise error
 
-    staging = _staging_root(cwd)
-    stdout = stderr = b""
     next_scan = 0.0
     while True:
         if _cancelled(cancel):
             abort(GitInstallCancelled("Git 安装已取消。"))
+        drain_progress()
         now = time.monotonic()
         if now > timeout:
             abort(GitInstallTimeout("Git 操作超时，请检查网络后重试。"))
@@ -472,10 +617,18 @@ def _run_git(git: str, hooks: Path, args: list[str], env: dict[str, str], cwd: P
                 abort(GitInstallError("Git 临时目录超过磁盘空间上限，已终止操作。"))
             next_scan = now + 0.5
         try:
-            stdout, stderr = process.communicate(timeout=0.1)
-            break
+            if not streaming:
+                stdout, _ = process.communicate(timeout=0.1)
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
         except subprocess.TimeoutExpired:
             continue
+    if reader is not None:
+        reader.join(timeout=1)
+        _close_process_pipes(process, reader)
+    drain_progress()
     if staging is not None and _staging_size(staging) > 2 * MAX_WORKTREE_BYTES:
         raise GitInstallError("Git 临时目录超过磁盘空间上限，已终止操作。")
     if process.returncode:
@@ -597,6 +750,7 @@ def _check_index_for_symlinks(output: str) -> None:
 
 def clone_git_source(source: str | GitSource, *, cancel=None,
                      progress: Optional[Callable[[str], None]] = None,
+                     progress_detail=None,
                      parent: str | os.PathLike | None = None,
                      timeout: float = 180) -> tuple[str, str, str, str]:
     """Fetch one shallow Git revision into a disposable, data-only staging tree."""
@@ -620,19 +774,19 @@ def clone_git_source(source: str | GitSource, *, cancel=None,
         progress("准备 Git 环境")
         env = _environment(parsed.url, isolated_config, hooks)
         _run_git(git, hooks, ["init", "--quiet", "--", str(repo)], env, staging,
-                 cancel, timeout, progress)
+                 cancel, timeout, progress, progress_detail)
         progress("正在获取 Git 仓库")
         wanted = parsed.ref or "HEAD"
         _run_git(git, hooks, ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
-                 env, repo, cancel, timeout, progress)
+                 env, repo, cancel, timeout, progress, progress_detail)
         progress("正在检出 Git 内容")
         index = _run_git(git, hooks, ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD"], env,
-                         repo, cancel, timeout, progress)
+                         repo, cancel, timeout, progress, progress_detail)
         _check_index_for_symlinks(index)
         _run_git(git, hooks, ["checkout", "--detach", "--force", "FETCH_HEAD"], env, repo,
-                 cancel, timeout, progress)
+                 cancel, timeout, progress, progress_detail)
         resolved = _run_git(git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], env,
-                            repo, cancel, timeout, progress).strip().splitlines()[-1]
+                            repo, cancel, timeout, progress, progress_detail).strip().splitlines()[-1]
         if not _HEX_RE.fullmatch(resolved):
             raise GitInstallError("Git 未返回有效提交。")
         _check_tree(repo)
@@ -700,6 +854,7 @@ def fetch_skin_repo_files(
     *,
     cancel=None,
     progress: Optional[Callable[[str], None]] = None,
+    progress_detail=None,
     parent: str | os.PathLike | None = None,
     timeout: float = 180,
 ) -> tuple[str, set[str]]:
@@ -744,7 +899,7 @@ def fetch_skin_repo_files(
         progress("准备 Git 环境")
         env = _environment(parsed.url, isolated_config, hooks)
         _run_git(git, hooks, ["init", "--quiet", "--", str(repo)], env, staging,
-                 cancel, deadline, progress)
+                 cancel, deadline, progress, progress_detail)
         progress("正在连接皮肤仓库")
         wanted = parsed.ref or "HEAD"
         # Prefer blobless partial clone so huge art/ directories are never downloaded.
@@ -752,7 +907,7 @@ def fetch_skin_repo_files(
             _run_git(
                 git, hooks,
                 ["fetch", "--depth", "1", "--filter=blob:none", "--no-tags", "--", parsed.url, wanted],
-                env, repo, cancel, deadline, progress,
+                env, repo, cancel, deadline, progress, progress_detail,
             )
         except GitInstallError:
             if _cancelled(cancel):
@@ -761,11 +916,11 @@ def fetch_skin_repo_files(
             _run_git(
                 git, hooks,
                 ["fetch", "--depth", "1", "--no-tags", "--", parsed.url, wanted],
-                env, repo, cancel, deadline, progress,
+                env, repo, cancel, deadline, progress, progress_detail,
             )
         resolved = _run_git(
             git, hooks, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-            env, repo, cancel, deadline, progress,
+            env, repo, cancel, deadline, progress, progress_detail,
         ).strip().splitlines()[-1]
         if not _HEX_RE.fullmatch(resolved):
             raise GitInstallError("Git 未返回有效提交。")
@@ -773,22 +928,22 @@ def fetch_skin_repo_files(
         repo_paths = sorted(expected_limits)
         index = _run_git(
             git, hooks, ["ls-tree", "-z", "-r", "-l", "--full-tree", "FETCH_HEAD", "--", *repo_paths],
-            env, repo, cancel, deadline, progress,
+            env, repo, cancel, deadline, progress, progress_detail,
         )
         present_repo_paths = _check_sparse_index(index, expected_limits)
         if not present_repo_paths:
             raise FileNotFoundError("ENOENT")
 
         progress("正在拉取皮肤文件")
-        _run_git(git, hooks, ["sparse-checkout", "init", "--no-cone"], env, repo, cancel, deadline, progress)
+        _run_git(git, hooks, ["sparse-checkout", "init", "--no-cone"], env, repo, cancel, deadline, progress, progress_detail)
         _run_git(
             git, hooks,
             ["sparse-checkout", "set", "--no-cone", "--", *[f"/{p}" for p in sorted(present_repo_paths)]],
-            env, repo, cancel, deadline, progress,
+            env, repo, cancel, deadline, progress, progress_detail,
         )
         _run_git(
             git, hooks, ["checkout", "--detach", "--force", "FETCH_HEAD"],
-            env, repo, cancel, deadline, progress,
+            env, repo, cancel, deadline, progress, progress_detail,
         )
 
         fetched: set[str] = set()
