@@ -90,10 +90,19 @@ Column {
 
             Text { font.family: Theme.fontFamily; Layout.fillWidth: true; visible: !!root.about.installation.message; text: I18n.t(root.about.installation.message); color: root.about.installation.state === "error" ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
             InlineScrollView {
+                id: notesView
+                scrollOnHover: true
                 visible: root.releaseNotes !== ""
                 Layout.fillWidth: true; Layout.preferredHeight: 160; clip: true
                 TextArea {
                     objectName: "appReleaseNotes"
+                    Keys.onPressed: event => {
+                        if (event.modifiers !== Qt.NoModifier) return
+                        if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
+                            const direction = event.key === Qt.Key_PageDown ? 1 : -1
+                            event.accepted = notesView.scrollBy(direction * notesView.availableHeight)
+                        }
+                    }
                     text: Markdown.forQt(root.releaseNotes)
                     textFormat: TextEdit.MarkdownText
                     readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap

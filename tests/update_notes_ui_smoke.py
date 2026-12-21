@@ -13,7 +13,8 @@ os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import Q_ARG, QMetaObject
+from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtQuick import QQuickTextDocument
 from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
@@ -34,7 +35,17 @@ def find(name):
     raise AssertionError(name)
 
 
+def wheel(view, steps):
+    pos = view.mapToScene(view.boundingRect().center())
+    event = QWheelEvent(pos, QPointF(window.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, 120 * steps),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    app.sendEvent(window, event)
+    QTest.qWait(50)
+
+
 try:
+    window.resize(1060, 700)
+    backend.setFontScale(1.5)
     about = backend.appAbout
     window.setProperty("page", "settings")
     window.setProperty("settingsTab", 6)
@@ -54,6 +65,28 @@ try:
     while flick is not None and flick.property("contentY") is None:
         flick = flick.parentItem()
     assert flick is not None and flick.property("contentHeight") > flick.height()
+    # The read-only notes must scroll before the user clicks inside them.
+    outer = find("settingsScroll").property("contentItem")
+    offset = flick.mapToItem(outer, QPointF()).y() - (outer.height() - flick.height()) / 2
+    outer.setProperty("contentY", outer.property("contentY") + offset)
+    QTest.qWait(100)
+    page_y = outer.property("contentY")
+    wheel(flick, -1)
+    assert flick.property("contentY") > 0, "Wheel scrolled past the notes"
+    for _ in range(30):
+        if flick.property("atYEnd"):
+            break
+        wheel(flick, -10)
+    assert flick.property("atYEnd") and outer.property("contentY") == page_y
+    editor.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key_PageUp)
+    assert not flick.property("atYEnd")
+    QTest.keyClick(window, Qt.Key_PageDown)
+    assert flick.property("atYEnd")
+    wheel(flick, -1)
+    assert outer.property("contentY") > page_y, "Wheel did not leave the notes at the bottom"
+    wheel(flick, 1)
+    assert not flick.property("atYEnd"), "Wheel could not reverse at the bottom"
     start = plain.index("Stable selection")
     assert QMetaObject.invokeMethod(editor, "select", Q_ARG(int, start), Q_ARG(int, start + len("Stable selection")))
     flick.setProperty("contentY", 120)
@@ -84,6 +117,10 @@ try:
     QTest.qWait(50)
     assert "New release" in document.toPlainText() and "Change 29" not in document.toPlainText()
     assert changed.count() > 0
+    assert flick.property("contentHeight") <= flick.height()
+    page_y = outer.property("contentY")
+    wheel(flick, -1)
+    assert outer.property("contentY") > page_y, "Short notes trapped the settings wheel"
     about._release = {**about._release, "notes": ""}
     about.changed.emit()
     QTest.qWait(30)
