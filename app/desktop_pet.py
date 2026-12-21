@@ -25,11 +25,12 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, Property, QTimer, QUrl, Qt, Signal, Slot, QTextBoundaryFinder
 from PySide6.QtGui import QWindow
 
+from .pet_desk import DeskInput
 from .pet_input import PetInputMask
 from threading import Event
 from .characters import BUILTINS as BUILTIN_CHARACTERS
 from .pet_catalog import Catalog, safe_reason
-from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative
+from .pet_packs import BUILTIN_APPEARANCES, STATES, import_pack, read_pack, relative, validate_desk
 from .pet_soul import DEFAULT_SOUL_PERSONA, persona_preset_ids, persona_presets_meta
 from .pet_soul_hooks import validate_hhmm
 from .pet_voice import PetVoice, envelope_reveal_times, prepare_wav_for_sink
@@ -190,6 +191,8 @@ class DesktopPet(QObject):
         self.catalogUpdated.connect(self._catalog_updated)
         self.repoOpFinished.connect(self._repo_op_finished)
         self.imported.connect(self.finish_import)
+        self._desk = DeskInput(self)
+        self.changed.connect(self._sync_desk)
         self.changed.connect(self.skinCatalogChanged)
         if hasattr(self.b, 'characterCatalogChanged'):
             self.b.characterCatalogChanged.connect(self.skinCatalogChanged)
@@ -286,10 +289,15 @@ class DesktopPet(QObject):
             rig_obj = json.loads(rig_text)
             if not isinstance(rig_obj, dict) or rig_obj.get('format') != 'umeko-live25d':
                 return None
+            desk = None
+            if 'desk' in rig_obj:
+                ids = {layer['id'] for layer in rig_obj.get('layers', []) if isinstance(layer, dict) and 'id' in layer}
+                desk = validate_desk(rig_obj['desk'], ids)
             top = rig_obj.get('contentTop', 0.072)
             top = top if type(top) in (int, float) and 0 <= top <= 1 else 0.072
             return {
                 'rig_text': rig_text,
+                'desk': desk,
                 'dir_url': QUrl.fromLocalFile(str(rig_path.parent)).toString() + '/',
                 'atlas_url': QUrl.fromLocalFile(str(atlas_path)).toString(),
                 'hit_url': QUrl.fromLocalFile(str(hit_path)).toString() if hit_path and hit_path.is_file() else '',
@@ -298,6 +306,14 @@ class DesktopPet(QObject):
             }
         except (OSError, UnicodeError, ValueError, TypeError):
             return None
+
+    @Property(QObject, constant=True)
+    def deskInput(self):
+        return self._desk
+
+    def _sync_desk(self):
+        active = self.visible and not self._config['paused']
+        self._desk.bind(self._current_live().get('desk') if active else None)
 
     def _current_pack(self):
         return self._packs.get(self._config['appearance']) or self._packs.get('yanami', {})
@@ -1840,6 +1856,7 @@ class DesktopPet(QObject):
         # mouse events while the pet itself is moving.
         from PySide6.QtGui import QCursor
         point = QCursor.pos()
+        self._desk.move(point)
         return {'x': point.x(), 'y': point.y()}
 
     @Slot(int, int)

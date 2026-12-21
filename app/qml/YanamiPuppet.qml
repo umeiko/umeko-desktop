@@ -58,6 +58,7 @@ Item {
         : (appearanceId !== "" && appearanceId !== "yanami" && hasLayer("mouth_open"))
     readonly property bool ready: rig !== null && atlasImg.status === Image.Ready
     property var rig: null
+    property var deskPose: null
     property var byId: ({})
     property var rigState: Live.createState()
     property var pose: Live.step(Live.createState(), 0.016, { face: "smile", action: "idle" })
@@ -248,6 +249,9 @@ Item {
         width: info.rect[2]
         height: info.rect[3]
         visible: puppet.ready && puppet.hasLayer(partId) && opacity > 0.004
+            && !(puppet.deskPose && puppet.rig.desk &&
+                 ((puppet.deskPose.left && partId === puppet.rig.desk.rest[0]) ||
+                  (puppet.deskPose.right && partId === puppet.rig.desk.rest[1])))
         transform: [
             Scale { origin.x: wl.pivX; origin.y: wl.pivY; xScale: wl.sclX; yScale: wl.sclY },
             Rotation { origin.x: wl.pivX; origin.y: wl.pivY; angle: wl.rotDeg }
@@ -649,6 +653,9 @@ Item {
                 shiftY: -puppet.pose.breath * 4.0
             }
 
+            WarpLayer { partId: puppet.deskPose && puppet.deskPose.left || "" }
+            WarpLayer { partId: puppet.deskPose && puppet.deskPose.right || "" }
+
             // === HEAD 2.5D GROUP (Full XYZ Parallax + Masked Jelly Eyes + Translucent Hair-Through Brows!) ===
             Item {
                 id: headGroup
@@ -996,6 +1003,7 @@ Item {
         repeat: true
         onTriggered: {
             if (puppet.tracking) {
+                if (puppet.rig && puppet.rig.desk && puppet.cursorSampler) puppet.cursorSampler()
                 Live.setGlobalCursor(puppet.rigState, puppet.gazeTarget.x * 460, puppet.gazeTarget.y * 360,
                                      puppet.gazeTarget.x * 460, puppet.gazeTarget.y * 360)
             } else if (puppet.cursorSampler) {

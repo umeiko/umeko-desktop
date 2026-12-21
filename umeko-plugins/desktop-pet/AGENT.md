@@ -118,6 +118,19 @@
 - `live.rig` 与 `live.atlas` 必填；`live.hit` 可省略（导入时宿主自动从静息轮廓合成 `320×320` 透明掩码 `hit.png`）；`live.faces` 可选；2.0 包的 `states` 与 `rareIdle` 均为可选。
 - `rig.json` 必填字段：`format: "umeko-live25d"`、`version: 1`、`canvas: [w, h]`（256–2048）、`atlas: [aw, ah]`（须与 `atlas.png` 尺寸一致）、`layers`（1–96 项，每项含 `id`、`rect`、`atlasRect`、`uv`、`pivot`、`mode` 0–5、`anchorY` 0–1、`mesh` [1–32, 1–32]）。可选 `contentTop`、`useAtlasOpenMouth`、`pivots: {head, ground, held, mouth, tearL, tearR}`。若含 `iris_l/r` 则须同时含 `sclera_l/r`。
 - **标准图层 ID**：核心层为 `hair_back`、`leg_l/r`、`arm_l/r`、`torso_blouse`、`neck`、`face_base`、`sclera_l/r`、`iris_l/r`、`highlight_l/r`、`lash_upper_l/r`、`lash_lower_l/r`、`eye_shut_l/r`、`eye_happy_l/r`、`brow_l/r`、`mouth_closed/open/wide/oh`、`hair_side_l/r`、`hair_bangs`；可选层（角色无此特征直接省略，引擎自动跳过）为 `skirt`、`sleeve_l/r`、`ribbon_bow`、`ear_l/r`、`hair_ahoge`、`bangs_shadow`、`blush_rosy/marks`、`mouth_cat/tongue/pout`、`eye_star_l/r`、`fx_sparkle/music/heart/sweat/question/anger`。
+- **可选键鼠姿势**：在 `rig.json` 中添加 `desk`。示例中的所有非空图层都须已在 `layers` 声明。旧版只显示常规图层，请把静止造型保留在标准层。
+  ```json
+  {
+    "desk": {
+      "rest": ["torso_blouse", "neck"],
+      "pointer": ["desk_grip", "desk_click"],
+      "keys": {"A": ["", "desk_a"], "J": ["desk_j", "desk_j_alt"], "Space": ["desk_l", "desk_r"]}
+    }
+  }
+  ```
+  - `rest` 依次为左右静止层。其他姿势必须使用 `desk_` 前缀，按画布坐标绘制在头部下方，暂时替代对应静止层，不进入自动生成的静止点击蒙版。
+  - `pointer` 为移动和按下时的左侧姿势。沿用跟眼的光标采样，停止移动、松开后 800 ms 恢复。点击、按键只来自 Umeko 的焦点窗口，无后台监听。请勿在公开演示中输入敏感信息。
+  - `keys` 使用 Qt 逻辑键 A–Z、0–9、Space、Minus、Equal、Comma、Period、Slash、Semicolon、Quote、LeftBracket、RightBracket、Backslash 的任意非空子集。每项为左右姿势，左为空时直接用右，握鼠时也用右。空格交替。仅显示最近一次按爪，短触至少 90 ms。忽略自动重复、Ctrl/Alt/Meta 组合和 Qt 标记为隐藏或敏感的输入框。
 - **AI 生图制作 2.0 皮套关键提示词约束（防翻车铁律）**：
   1. 先生成并让用户确认 1 张 1024×1024 或 1254×1254 透明背景全身基准原画 `reference.png`；
   2. **同画布锁定剥离（Same-Canvas Peel & Inpaint）**：每次分层生图必须传入 `reference.png`，明确要求 `Keep the EXACT same 1:1 canvas framing, scale, (x, y) placement, lighting direction, and delicate hand-drawn line weight; DO NOT zoom in or rescale to fill the canvas`；禁止孤立放大重画零件，禁止代码/SVG 硬画五官，禁止对 3/4 视角左右肢体与眼睛暴力镜像；

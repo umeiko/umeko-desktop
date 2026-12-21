@@ -105,6 +105,39 @@ def inspect_live_texture(path: Path, max_edge: int, label: str) -> dict:
     return {'width': size.width(), 'height': size.height()}
 
 
+DESK_KEYS = {ord(c): c for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'}
+DESK_KEYS.update(zip(map(ord, " -=,./;'[]\\"), (
+    'Space', 'Minus', 'Equal', 'Comma', 'Period', 'Slash', 'Semicolon',
+    'Quote', 'LeftBracket', 'RightBracket', 'Backslash',
+)))
+
+
+def validate_desk(desk, ids):
+    """Require two named rest layers and local overlay references only."""
+    if not isinstance(desk, dict) or set(desk) != {'rest', 'pointer', 'keys'}:
+        raise ValueError('Invalid desk manifest')
+
+    def pair(value, rest=False, optional_left=False):
+        if not isinstance(value, list) or len(value) != 2:
+            raise ValueError('Invalid desk pair')
+        for index, name in enumerate(value):
+            if optional_left and index == 0 and name == '':
+                continue
+            if not isinstance(name, str) or name not in ids or name.startswith('desk_') == rest:
+                raise ValueError('Invalid desk layer')
+        if value[0] == value[1]:
+            raise ValueError('Duplicate desk layer')
+
+    pair(desk['rest'], rest=True)
+    pair(desk['pointer'])
+    keys = desk['keys']
+    if not isinstance(keys, dict) or not keys or not keys.keys() <= set(DESK_KEYS.values()):
+        raise ValueError('Invalid desk keys')
+    for value in keys.values():
+        pair(value, optional_left=True)
+    return desk
+
+
 def inspect_live_rig(path: Path, atlas_size: tuple[int, int]) -> dict:
     if path.suffix.lower() != '.json' or not path.is_file() or path.stat().st_size > MAX_RIG_BYTES:
         raise ValueError('2.0 rig.json 不存在或超过 256 KiB：' + path.name)
@@ -180,6 +213,8 @@ def inspect_live_rig(path: Path, atlas_size: tuple[int, int]) -> dict:
         if (not isinstance(mesh, list) or len(mesh) != 2
                 or any(type(v) is not int or not 1 <= v <= 32 for v in mesh)):
             raise ValueError(f'2.0 图层 {lid} 的 mesh 必须是 [mx, my]（1–32 整数）')
+    if 'desk' in rig:
+        validate_desk(rig['desk'], seen_ids)
     if 'iris_l' in seen_ids and 'sclera_l' not in seen_ids:
         raise ValueError('2.0 rig.json 包含 iris_l 时必须同时提供 sclera_l 眼白蒙版图层')
     if 'iris_r' in seen_ids and 'sclera_r' not in seen_ids:
@@ -195,7 +230,7 @@ def _generate_live_hit_mask(folder: Path, rig: dict, atlas_rel: str, hit_rel: st
     atlas = Image.open(folder / atlas_rel).convert('RGBA')
     comp_alpha = Image.new('L', (cw, ch), 0)
     for layer in rig['layers']:
-        if layer['id'] in _HIT_MASK_SKIP:
+        if layer['id'] in _HIT_MASK_SKIP or ('desk' in rig and layer['id'].startswith('desk_')):
             continue
         ax, ay, aw, ah = layer['atlasRect']
         rx, ry, rw, rh = [int(round(v)) for v in layer['rect']]

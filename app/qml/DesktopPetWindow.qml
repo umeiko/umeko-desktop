@@ -509,6 +509,7 @@ Window {
                         tracking: pointer.containsMouse && !pointer.pressed && !paused
                         gazeTarget: tracking ? Qt.point(pointer.mouseX / pointer.width - .48,
                             (pointer.mouseY - pointer.height) / pointer.width + .52) : Qt.point(0,0)
+                        deskPose: !paused && !dragging && rig && rig.desk ? root.pet.deskInput.pose : null
                         cursorSampler: () => root.pet.cursorPosition()
                         amplitudeSampler: () => root.pet.speechAmplitude()
                         windowOrigin: Qt.point(root.x + art.x, root.y + art.y)
