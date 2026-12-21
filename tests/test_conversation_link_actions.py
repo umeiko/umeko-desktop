@@ -41,8 +41,14 @@ def offscreen_suite():
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickWindow  # Register the window Python wrapper.
     from PySide6.QtWidgets import QApplication
+    from app import native_core
+    from app.conversation_state import ConversationState
     from app.syntax_highlight import register_text_types
+    from app.text_links import resolve_spans
     import shiboken6
+
+    if not native_core.available():
+        raise AssertionError("The native text engine must be available for these tests")
 
     application = QApplication.instance() or QApplication([])
     if os.name == "nt":
@@ -99,6 +105,10 @@ def offscreen_suite():
             self.changed.emit()
             settle()
 
+        @Slot(str, bool, int, result=str)
+        def renderMarkdownHtml(self, text, dark, base_px):
+            return native_core.render_markdown_html(text, dark, base_px) or ""
+
         @Slot(str)
         def openConversationUrl(self, url):
             self.calls.append(("url", url))
@@ -117,6 +127,8 @@ import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 900; height: 680; visible: true; color: Umeko.Theme.bg
     title: "Conversation link fixture"
+    property string earlierText: ""
+    function usesRichText(editor) { return editor.textFormat === TextEdit.RichText }
     function linkAtOffset(editor, offset) {
         const r = editor.positionToRectangle(offset)
         return editor.conversationLinkAt(r.x + 1, r.y + r.height / 2)
@@ -131,6 +143,14 @@ ApplicationWindow {
                color: Umeko.Theme.ink; font.pixelSize: 21; font.family: Umeko.Theme.fontFamily }
         Text { text: backend.language === "zh" ? "测试对话" : "Test conversation"
                color: Umeko.Theme.muted; font.pixelSize: 12; font.family: Umeko.Theme.fontFamily }
+        Loader {
+            width: parent.width
+            active: earlierText.length > 0
+            sourceComponent: Umeko.MessageBody {
+                width: parent.width; messageIndex: 2
+                selectionController: selection; text: earlierText
+            }
+        }
         Umeko.MessageBody {
             objectName: "assistantBody"; width: parent.width; messageIndex: 0
             selectionController: selection; text: backend.messageText
@@ -189,7 +209,10 @@ ApplicationWindow {
             raise AssertionError("Missing QML object: " + name)
 
         def prose(self):
-            return self.find("selectText_0_0")
+            editor = self.find("selectText_0_0")
+            if not qml_call(self.window, "usesRichText", editor):
+                raise AssertionError("Expected the real Markdown renderer to produce RichText")
+            return editor
 
         @staticmethod
         def document(editor):
@@ -238,6 +261,88 @@ ApplicationWindow {
         def tearDown(self):
             self.assertEqual(self.h.warnings, [], "\n".join(self.h.warnings))
 
+        def shown_conversation(self):
+            state = ConversationState(self.h.backend)
+            self.addCleanup(state.close)
+            self.h.find("chatSelection").setProperty("dataSource", state)
+            return state
+
+        def set_conversation_busy(self, state, busy):
+            state.busy_value = busy
+            state.update([])
+
+        def test_streaming_subagent_scans_once_when_it_finishes(self):
+            h = self.h
+            state = self.shown_conversation()
+            self.set_conversation_busy(state, True)
+            url = "https://example.com/new"
+            with patch("app.text_links.resolve_spans", wraps=resolve_spans) as scan:
+                h.backend.update(messageText="First " + url)
+                h.anchors(h.prose())
+                h.backend.update(messageText="First " + url + " and more text")
+                h.anchors(h.prose())
+                self.assertEqual(scan.call_count, 0)
+
+                self.set_conversation_busy(state, False)
+                self.assertEqual(h.anchors(h.prose())[0]["info"]["target"], url)
+                self.assertEqual(scan.call_count, 1)
+
+        def test_subagent_keeps_earlier_links_while_deferring_new_links(self):
+            h = self.h
+            state = self.shown_conversation()
+            old_url = "https://example.com/earlier"
+            h.window.setProperty("earlierText", old_url)
+            earlier = h.find("selectText_2_0")
+            old_link = h.anchors(earlier)[0]
+            self.assertEqual(old_link["info"]["target"], old_url)
+
+            self.set_conversation_busy(state, True)
+            h.backend.update(messageText="New reply https://example.com/later")
+            self.assertEqual(h.anchors(earlier)[0]["info"]["target"], old_url)
+            h.activate(earlier, old_link, Qt.LeftButton)
+            self.assertIn(("url", old_url), h.backend.calls)
+            self.assertTrue(all(not row["info"] for row in h.anchors(h.prose())))
+
+        def test_idle_subagent_links_work_when_parent_is_busy(self):
+            h = self.h
+            self.shown_conversation()
+            url = "https://example.com/finished"
+            h.backend.update(busy=True, messageText="See " + url)
+            editor = h.prose()
+            links = [row for row in h.anchors(editor) if row["info"]]
+            self.assertEqual([row["info"]["target"] for row in links], [url])
+            h.activate(editor, links[0], Qt.LeftButton)
+            self.assertIn(("url", url), h.backend.calls)
+
+        def test_switch_from_streaming_subagent_to_finished_and_back(self):
+            h = self.h
+            state = self.shown_conversation()
+            streaming_url = "https://example.com/live"
+            finished_url = "https://example.com/done"
+
+            def show(key, busy, url):
+                state.switch_to(key)
+                self.set_conversation_busy(state, busy)
+                h.backend.update(messageText="See " + url)
+                return [row["info"]["target"] for row in h.anchors(h.prose()) if row["info"]]
+
+            self.assertEqual(show("live", True, streaming_url), [])
+            self.assertEqual(show("done", False, finished_url), [finished_url])
+            self.assertEqual(show("live", True, streaming_url), [])
+
+        def test_conversation_state_idle_notification_resumes_links(self):
+            h = self.h
+            state = self.shown_conversation()
+            self.set_conversation_busy(state, True)
+            url = "https://example.com/conversation"
+            h.backend.update(busy=True, messageText="See " + url)
+            editor = h.prose()
+            self.assertTrue(all(not row["info"] for row in h.anchors(editor)))
+
+            self.set_conversation_busy(state, False)
+            targets = [row["info"]["target"] for row in h.anchors(editor) if row["info"]]
+            self.assertEqual(targets, [url])
+
         def test_paths_and_bare_domains_stay_plain_in_replies_and_tool_output(self):
             h = self.h
             values = ("a/b", "1/2", "and/or", "src/app.py:12", r"C:\x\y",
@@ -251,12 +356,9 @@ ApplicationWindow {
                 with self.subTest(editor=editor.objectName()):
                     self.assertTrue(all(value in h.document(editor).toPlainText() for value in values))
                     anchors = h.anchors(editor)
-                    # Qt's Markdown importer supplies http for reply www
-                    # anchors; plain tool-output scanning supplies https.
-                    www_target = ("http://www.example.org/guide" if editor.objectName() == "selectText_0_0"
-                                  else "https://www.example.org/guide")
+                    # Bare www links use HTTPS in native Markdown and plain tool output.
                     self.assertEqual([row["info"]["target"] for row in anchors], [
-                        "http://example.com/http", "https://example.com/https", www_target])
+                        "http://example.com/http", "https://example.com/https", "https://www.example.org/guide"])
                     self.assertEqual([row["info"]["kind"] for row in anchors], ["url"] * 3)
 
         def test_assistant_web_inline_code_and_fenced_code(self):
@@ -274,14 +376,15 @@ ApplicationWindow {
         def test_markdown_web_anchors_remain_and_local_unsafe_targets_are_stripped(self):
             h = self.h
             h.backend.update(messageText=("[HTTP](http://example.com/http) [HTTPS](https://example.com/https) "
-                "[WWW](www.example.org/guide) [Local](src/app.py:12) [File](file:///tmp/readme) "
+                "[WWW](https://www.example.org/guide) [Relative](www.example.org/guide) "
+                "[Local](src/app.py:12) [File](file:///tmp/readme) "
                 "[Unsafe](javascript:alert) [Bare](example.com)"))
             editor = h.prose()
             anchors = h.anchors(editor)
             self.assertEqual([row["info"]["target"] for row in anchors], [
                 "http://example.com/http", "https://example.com/https", "https://www.example.org/guide"])
             self.assertEqual([row["text"] for row in anchors], ["HTTP", "HTTPS", "WWW"])
-            for label in ("Local", "File", "Unsafe", "Bare"):
+            for label in ("Relative", "Local", "File", "Unsafe", "Bare"):
                 self.assertIn(label, h.document(editor).toPlainText())
 
         def test_left_and_context_web_actions_use_recorders(self):
@@ -344,9 +447,7 @@ ApplicationWindow {
                     fonts.append((font.families(), font.pointSizeF(), font.pixelSize(), font.weight(), font.italic()))
                 return document.toPlainText(), document.blockCount(), fonts
             before = appearance()
-            # Qt's Markdown importer may already expose native HTTP anchors.
-            # Streaming suppresses the conversation decorator, preserving that
-            # existing importer behavior and the original rendered document.
+            # The bare URL gets its conversation anchor after the stream.
             streaming_anchors = h.anchors(editor)
             self.assertTrue(all(not row["info"] for row in streaming_anchors))
             self.assertFalse(any(row["href"].startswith("umeko-conversation:")
