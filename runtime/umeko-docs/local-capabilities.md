@@ -21,6 +21,7 @@
 - Haidass ASR、Umeko Local TTS 和 Haidass 生图可在各自的详情页安装供应商。安装会准备必需组件、配置本地账号、刷新模型并选中该功能。卸载移除本地能力管理配置的账号，共用同一插件的其他账号可继续使用。已下载的资产可复用。
 - Umeko Desktop 启动后会在后台准备当前平台支持的 Haidass ASR 和 Umeko Local TTS。资产齐备且任务空闲时会部署供应商。没有选定供应商的语音功能会自动启用本地供应商，已选择的供应商和开关设置会保留。
 - 手动卸载语音供应商或删除其必需组件后，Umeko 会暂停该能力的启动自动部署，直到你再次安装或启用对应供应商。
+- [远程工作区](remote-environments.md)开启时，桌面端会在后台逐个下载并校验不同目标服务器的引擎（`remote-engine`）。已就绪或手动删除的组件会跳过。下载失败可在引擎详情重试，或等下次启动时自动重试。
 - Umeko Local TTS 默认准备女声旁白。其他音色按需下载，点击「部署」后可在供应商里选用。已有可用音色时会保留当前选择。
 - HTML 演示模板随 Umeko 提供。Linux x64 的内嵌网页预览可安装 Qt WebEngine，重启应用后加载。视频渲染的 HyperFrames 是 Windows x64 的可选下载，运行时还需要本机 Chrome 或 Edge 与 FFmpeg。
 - 历史版本已配置的 PDF 翻译、HyperFrames 和供应商自定义路径可继续使用。也可用 `localCapabilities.import` 把官方原始发布文件纳入统一目录。下载和导入使用同一校验。

@@ -312,6 +312,7 @@ class PreferencesMixin:
                         pool.write(record, {'type':'desktop_settings', 'webview':policy})
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
+            self.localCapabilities.remote_workspace_changed(value['remoteWorkspaceEnabled'])
         if (old.get('externalPiEnabled') != value.get('externalPiEnabled')
                 or old.get('externalPiPath') != value.get('externalPiPath')):
             if hasattr(self, 'refreshExternalPi') and (

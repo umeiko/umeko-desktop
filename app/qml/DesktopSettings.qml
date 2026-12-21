@@ -612,14 +612,28 @@ Column {
         RowLayout {
             width: parent.width
             spacing: 12
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: I18n.t("远程工作区设置")
-                color: Theme.ink
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(14)
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("远程工作区设置")
+                    color: Theme.ink
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(14)
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "remoteEngineStartupHint"
+                    Layout.fillWidth: true
+                    visible: root.remoteWorkspaceEnabled
+                    text: I18n.t("启动后在后台下载远程引擎到本机。仅在连接时部署到服务器。")
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12)
+                    wrapMode: Text.Wrap
+                }
             }
             ActionButton {
                 objectName: "openRemoteEngineCapabilities"
@@ -1159,12 +1173,17 @@ Column {
                             spacing: 8
                             ActionButton {
                                 objectName: "remoteEnvironmentDownloadEngine_" + modelData.name
+                                readonly property string engineId: modelData.missingEngine ? modelData.missingEngine.assetId : ""
+                                readonly property bool downloading: !!engineId && (backend.localCapabilities.downloads.active === engineId
+                                    || backend.localCapabilities.downloads.queued.includes(engineId))
+                                readonly property bool ready: !!engineId && backend.localCapabilities.rows.some(
+                                    row => row.id === engineId && (row.state === "installed" || row.state === "bundled"))
                                 height: Theme.control(28)
                                 primary: true
-                                text: I18n.t("立即下载引擎")
+                                enabled: !!engineId && !downloading && !ready
+                                text: ready ? I18n.t("已就绪") : downloading ? I18n.t("下载中…") : I18n.t("立即下载引擎")
                                 onClicked: {
-                                    if (backend.localCapabilities && modelData.missingEngine && modelData.missingEngine.assetId)
-                                        backend.localCapabilities.perform("download", modelData.missingEngine.assetId, "")
+                                    backend.localCapabilities.perform("download", engineId, "")
                                 }
                             }
                             ActionButton {

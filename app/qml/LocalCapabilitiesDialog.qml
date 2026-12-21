@@ -784,7 +784,7 @@ PidPopup {
                 visible: componentEntry.index === 0 || (componentEntry.index === root.currentPackage?.required.length
                     && componentEntry.modelData.optional)
                 text: I18n.t(componentEntry.modelData.optional ? "可选音色"
-                    : root.packageId === "remote-engine" ? "目标服务器平台组件（按需下载）" : "必需组件")
+                    : root.packageId === "remote-engine" ? "目标服务器平台组件" : "必需组件")
                 color: Theme.muted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.font(12)

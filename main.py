@@ -287,7 +287,7 @@ if __name__ == "__main__":
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
         if instance_lock is not None and '--cli-host' not in sys.argv:
-            controller.localCapabilities.start_automatic_speech()
+            controller.localCapabilities.start_automatic_assets()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))

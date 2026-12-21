@@ -55,7 +55,10 @@ Popup {
     property bool addAuthPassphraseNeeded: false
     property string addAuthHint: ""
     property string awaitingEngineId: ""
-    onClosed: resetAddAuthState()
+    onClosed: {
+        awaitingEngineId = ""
+        resetAddAuthState()
+    }
 
     property string typedPath: ""
     property bool browserOpen: false
@@ -300,6 +303,7 @@ Popup {
     }
 
     function resetRemoteBrowseState() {
+        awaitingEngineId = ""
         typedPath = ""
         pathInput.text = ""
         currentBrowsePath = ""
@@ -810,8 +814,12 @@ Popup {
             if (reqId !== root.homeReqId) return
             root.homeLoading = false
             root.homeReqId = ""
+            root.awaitingEngineId = ""
             if (!result.ok) {
                 if (result.code === "REMOTE_ENGINE_REQUIRED" || root.missingEngine) {
+                    // A startup download can finish without a click on the download button.
+                    if (root.visible && root.activeTab === "remote" && root.missingEngine)
+                        root.awaitingEngineId = root.missingEngine.assetId
                     root.browserOpen = false
                     root.browserError = ""
                 } else {

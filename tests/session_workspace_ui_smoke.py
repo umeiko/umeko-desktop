@@ -64,6 +64,7 @@ def test():
 
             assert backend.setWorkspace(first.as_uri()) and backend.setWorkspace(second.as_uri())
             existing_view = backend._view
+            target = backend._remote_environments.add('test-host', 'test-host', 'linux')
             click('newChatButton')
             wait(lambda: find('workspaceRecentLocal'), 'recent folders')
             assert find('localPathInput').property('text') == str(second)
@@ -72,6 +73,27 @@ def test():
             assert find('workspaceTabRemote').isVisible()
             click('workspaceTabRemote')
             wait(lambda: find('remoteHostCombo'), 'remote host picker')
+            # The home request can fail while a startup download is already running.
+            assets = backend.localCapabilities
+            wait(lambda: not assets.busy, 'asset catalog')
+            key = 'remote-engine-linux-x64'
+            with patch.object(backend, '_start_remote_op', return_value='test-home') as remote:
+                click('remoteHomeButton')
+                remote.assert_called_once()
+                assets._download_active = key
+                assets.downloadsChanged.emit()
+                backend._remote_environments.observe('test', dict(target, state='error', missingEngine={
+                    'assetId': key, 'label': 'Linux x64'}))
+                backend.remoteHomeFinished.emit('test-home', {'ok': False, 'code': 'REMOTE_ENGINE_REQUIRED'})
+                wait(lambda: find('remotePickerDownloadEngineButton'), 'in-progress remote download')
+                assert not find('remotePickerDownloadEngineButton').isEnabled()
+                assets._download_active = ''
+                assets.downloadsChanged.emit()
+                assets._rows[key] = {'id': key, 'capability': 'remote-engine', 'state': 'installed'}
+                assets.assetsChanged.emit()
+                wait(lambda: remote.call_count == 2, 'resume opening the selected home once the engine is ready')
+                assets.assetsChanged.emit()
+                assert remote.call_count == 2 and remote.call_args.args[0] == 'home'
             assert backend.saveDesktopSettings('{"remoteWorkspaceEnabled":false}')
             wait(lambda: find('workspaceRecentLocal') and not find('workspaceTabRemote'), 'local-only picker after disabling remote')
             chooser = find('workspaceRecentLocal')
