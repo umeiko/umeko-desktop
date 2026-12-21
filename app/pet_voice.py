@@ -575,6 +575,7 @@ class PetVoice(QObject):
         self._pending = None
         self.decoded.connect(self._start_clip)
         self._sink = None
+        self._audio_state_enum = None
         self._volume = 0.7
         self._buffer = None
         self._format = None
@@ -587,9 +588,11 @@ class PetVoice(QObject):
 
     def _open(self):
         try:
-            from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+            from PySide6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
         except (ImportError, OSError):
             return
+        # Touch QAudio.State before connecting stateChanged so Shiboken registers QAudio::State.
+        self._audio_state_enum = QAudio.State
         output = QMediaDevices.defaultAudioOutput()
         if output.isNull():
             return
@@ -616,10 +619,11 @@ class PetVoice(QObject):
     def _on_sink_state_changed(self):
         # PySide 6.10 cannot always marshal QAudio::State. Read it from the sink
         # so the next bubble need not wait for the caption timeout.
-        if (self._playing_active and self._buffer is not None and self._sink is not None
-                and self._sink.state().name == 'IdleState' and self._buffer.atEnd()):
-            self._playing_active = False
-            self.finished.emit()
+        if self._playing_active and self._buffer is not None and self._sink is not None:
+            state_name = getattr(self._sink.state(), 'name', '')
+            if state_name == 'StoppedState' or (state_name == 'IdleState' and self._buffer.atEnd()):
+                self._playing_active = False
+                self.finished.emit()
 
     def _on_media_status_changed(self, status):
         try:
@@ -636,6 +640,20 @@ class PetVoice(QObject):
             self._sink.setVolume(self._volume)
         if self._output is not None:
             self._output.setVolume(self._volume)
+
+    def is_busy(self):
+        """Return whether decoding or playback would be interrupted by a new clip."""
+        if self._pending is not None:
+            return True
+        if (self._playing_active and self._sink is not None and self._buffer is not None
+                and self._clock.isValid() and self._clock.elapsed() >= 500):
+            try:
+                state_name = getattr(self._sink.state(), 'name', '')
+                if state_name == 'StoppedState' or (state_name == 'IdleState' and self._buffer.atEnd()):
+                    self._playing_active = False
+            except Exception:
+                pass
+        return bool(self._playing_active)
 
     def gen_voice(self, content, options, boundaries):
         return self.play(content, boundaries, options['voice'], options['pitch'], options['intervalMs'])
@@ -684,11 +702,11 @@ class PetVoice(QObject):
     def play_clip(self, item, text, boundaries):
         self.stop()
         if not decoder_available():
-            return []
+            return None
         if self._sink is None:
             self._open()
         if self._sink is None:
-            return []
+            return None
         generation = self._generation
         rate, channels, (encoding, _) = self._format
         duration = round(item['duration_sec'] * 1000)

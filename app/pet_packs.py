@@ -388,7 +388,21 @@ def _copy_declared_file(source: Path, stage: Path, name: str) -> None:
     shutil.copyfile(source_file, target)
 
 
-def import_pack(source, destination, *, overwrite=False):
+def _import_cancelled(cancel) -> bool:
+    if cancel is None:
+        return False
+    if callable(cancel):
+        return bool(cancel())
+    checker = getattr(cancel, 'is_set', None)
+    return bool(checker()) if callable(checker) else bool(cancel)
+
+
+def _check_import_cancel(cancel) -> None:
+    if _import_cancelled(cancel):
+        raise ValueError('已取消')
+
+
+def import_pack(source, destination, *, overwrite=False, progress=None, cancel=None):
     source, destination = Path(source).expanduser(), Path(destination)
     if not source.is_file() and not source.is_dir():
         raise ValueError('请选择本机形象目录、ZIP、pet.json 或动画文件')
@@ -397,6 +411,7 @@ def import_pack(source, destination, *, overwrite=False):
     if _is_link_or_junction(destination):
         raise ValueError('形象安装目录不能是链接或目录联接')
     source = source.resolve()
+    _check_import_cancel(cancel)
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.import-', dir=destination) as temporary:
         stage = Path(temporary) / 'pack'
@@ -430,6 +445,7 @@ def import_pack(source, destination, *, overwrite=False):
                     raise ValueError('普通形象最多包含 96 个文件')
                 extracted = 0
                 for entry, name in names:
+                    _check_import_cancel(cancel)
                     if entry.is_dir():
                         continue
                     if not name.startswith(prefix):
@@ -442,6 +458,7 @@ def import_pack(source, destination, *, overwrite=False):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(entry) as src, target.open('xb') as out:
                         while chunk := src.read(65536):
+                            _check_import_cancel(cancel)
                             extracted += len(chunk)
                             if extracted > MAX_BYTES:
                                 raise ValueError('形象解压后不能超过 128 MiB')
@@ -454,6 +471,7 @@ def import_pack(source, destination, *, overwrite=False):
             value = read_pack(source)
             shutil.copyfile(manifest, stage / 'pet.json')
             for name in dict.fromkeys([*image_files(value), *live_files(value), *voice_files(source, value)]):
+                _check_import_cancel(cancel)
                 _copy_declared_file(source, stage, name)
         elif source.name.lower() == 'pet.json':
             value = read_pack(source.parent)
@@ -462,16 +480,19 @@ def import_pack(source, destination, *, overwrite=False):
                 raise ValueError('形象文件过多')
             (stage / 'pet.json').write_bytes(source.read_bytes())
             for name in names:
+                _check_import_cancel(cancel)
                 target = stage / relative(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(_safe_pack_path(source.parent, name), target)
         else:
+            _check_import_cancel(cancel)
             inspect_image(source)
             name = 'animation' + source.suffix.lower()
             shutil.copyfile(source, stage / name)
             value = {'format': 'umeko-pet', 'version': 1, 'id': 'custom-' + uuid.uuid4().hex[:12], 'name': source.stem[:48], 'states': {'idle': name}}
             (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
+        _check_import_cancel(cancel)
         value = read_pack(stage, check=True)
         if value['id'] in BUILTIN_APPEARANCES or ((destination / value['id']).exists() and not overwrite):
             raise ValueError('该形象 id 已存在，请修改 pet.json 中的 id 后再导入')
@@ -494,7 +515,7 @@ def import_pack(source, destination, *, overwrite=False):
             from .pet_voice_pack import VoicePack
             voice = VoicePack(stage, value['voice'])
             keep.update(voice.files)
-            voice.verify_opus()
+            voice.verify_opus(progress=progress, cancel=cancel)
         if any(Path(n).suffix.lower() not in ('.json', '.webp', '.png', '.gif', '.ogg', '.wav') for n in keep):
             raise ValueError('不支持的形象资源')
         for path in list(stage.rglob('*')):
@@ -508,6 +529,10 @@ def import_pack(source, destination, *, overwrite=False):
         (stage / 'pet.json').write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
         target = destination / value['id']
         backup = None
+        # This is the last cancellation point before any rename can replace a
+        # user's existing appearance.  Keep the two renames in one commit-like
+        # section so a cancellation can never leave the old pack displaced.
+        _check_import_cancel(cancel)
         if _is_link_or_junction(target):
             raise ValueError('该形象目标不能是链接或目录联接')
         if target.exists():

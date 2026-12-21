@@ -167,8 +167,10 @@ class DesktopPetGitRepoTests(unittest.TestCase):
             self.assertEqual(state["activeRepo"]["name"], "内网统一皮肤仓库")
             self.assertEqual(state["pets"][0]["id"], "intranet-cat")
             self.wait(lambda: "pet:intranet-cat" in self.pet.skinCatalogState["previews"])
+            previous = self.pet.config["appearance"]
             self.pet.installSkin("pet", "intranet-cat")
             self.wait(lambda: not self.pet.importing)
+            self.assertEqual(self.pet.config["appearance"], previous)
             self.assertIn("intranet-cat", {row["id"] for row in self.pet.appearances})
 
     def test_directory_import_rejects_non_regular_special_file(self):

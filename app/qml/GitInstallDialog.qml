@@ -50,6 +50,7 @@ Popup {
         close()
     }
     function confirmImport() {
+        inspecting = false
         confirming = manager.confirmGitPlugin(token)
         if (!confirming) errorText = I18n.t("Git 插件安装失败")
     }
@@ -78,7 +79,27 @@ Popup {
         TextField { id: urlField; objectName: "gitPluginUrlField"; Layout.fillWidth: true; placeholderText: "https://example.org/team/repo.git#main:plugins/demo"; placeholderTextColor: Theme.muted; visible: !root.preview.id; enabled: !root.inspecting && !root.preview.id; color: Theme.ink; selectByMouse: true; onAccepted: root.begin(); background: Rectangle { radius: 8; color: Theme.bg; border.color: urlField.activeFocus ? Theme.accent : Theme.line } }
         Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !root.preview.id; text: I18n.t("支持 https://、ssh://、git@，可追加 #分支 与子目录"); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
         BusyIndicator { Layout.alignment: Qt.AlignHCenter; visible: root.inspecting || root.confirming; running: visible }
-        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.inspecting || root.confirming; text: root.manager && root.manager.status ? I18n.t(root.manager.status) : (root.confirming ? I18n.t("正在安装 Git 插件…") : I18n.t("正在检查 Git 插件…")); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.inspecting || root.confirming; text: root.inspecting && root.manager && root.manager.gitProgressToken === root.token && root.manager.gitProgressText ? I18n.t(root.manager.gitProgressText) : (root.confirming ? I18n.t("正在安装 Git 插件…") : I18n.t("正在检查 Git 插件…")); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+        ProgressBar {
+            id: gitProgress
+            objectName: "gitInstallProgressBar"
+            Layout.fillWidth: true
+            visible: root.inspecting
+            from: 0
+            to: 100
+            indeterminate: root.manager && root.manager.gitProgressToken === root.token && Number(root.manager.gitProgressPercent) < 0
+            value: root.manager && root.manager.gitProgressToken === root.token && Number(root.manager.gitProgressPercent) >= 0 ? Number(root.manager.gitProgressPercent) : 0
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: root.inspecting && root.manager && root.manager.gitProgressToken === root.token && Number(root.manager.gitProgressPercent) >= 0
+            textFormat: Text.PlainText
+            text: root.manager ? Number(root.manager.gitProgressPercent) + "%" : ""
+            color: Theme.muted
+            horizontalAlignment: Text.AlignRight
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(10, visible)
+        }
         ScrollView {
             id: details
             Layout.fillWidth: true

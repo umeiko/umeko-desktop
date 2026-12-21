@@ -16,6 +16,23 @@ sys.path.insert(0, str(ROOT))
 from app import git_install
 
 
+class _EmptyPipe:
+    raw = None
+    def read1(self, _size):
+        return b""
+    def close(self):
+        return None
+
+
+class _RunningStreamingProcess:
+    pid = 123
+    returncode = None
+    stdout = None
+    stderr = _EmptyPipe()
+    def poll(self):
+        return self.returncode
+
+
 def _git(*args, input=None):
     return subprocess.run(
         ["git", *args], input=input, check=True, stdout=subprocess.PIPE,
@@ -77,20 +94,20 @@ class GitGuardTests(unittest.TestCase):
         pack = self.root / "repo/.git/objects/pack/temp"
         pack.parent.mkdir(parents=True)
         pack.write_bytes(b"x" * 21)
-        with patch.object(git_install, "MAX_WORKTREE_BYTES", 10), patch.object(subprocess, "Popen") as spawn, \
+        process = _RunningStreamingProcess()
+        with patch.object(git_install, "MAX_WORKTREE_BYTES", 10), patch.object(subprocess, "Popen", return_value=process) as spawn, \
                 patch.object(git_install, "_kill_process") as kill:
-            spawn.return_value.communicate.return_value = (b"", b"")
             with self.assertRaisesRegex(git_install.GitInstallError, "磁盘空间"):
                 self.run_fake(time.monotonic() + 2)
-            kill.assert_called_once_with(spawn.return_value)
+            kill.assert_called_once_with(process)
 
     def test_job_and_kill_timeout(self):
-        with patch.object(subprocess, "Popen") as spawn, patch.object(git_install, "_kill_process"), \
+        process = _RunningStreamingProcess()
+        with patch.object(subprocess, "Popen", return_value=process) as spawn, patch.object(git_install, "_kill_process"), \
                 patch.object(git_install, "assign_subprocess", create=True) as assign:
-            spawn.return_value.communicate.side_effect = subprocess.TimeoutExpired("git", 5)
             with self.assertRaises(git_install.GitInstallTimeout):
                 self.run_fake(0)
-            assign.assert_called_once_with(spawn.return_value)
+            assign.assert_called_once_with(process)
             self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
 
     def test_readonly_retries_original_operation(self):
@@ -146,6 +163,98 @@ class GitGuardTests(unittest.TestCase):
         self.assertEqual(git_install.sanitize_git_url("https://user:secret@[2001:db8::1]:8443/o/r.git"),
                          "https://***@[2001:db8::1]:8443/o/r.git")
         git_install.parse_git_source("git@[2001:db8::1]:o/r.git")
+
+    def test_progress_allowlist_and_framing(self):
+        accepted = git_install._parse_git_progress_frame(
+            b"Receiving objects: 100% (2/2), 12.4 MiB | 1.8 MiB/s, done."
+        )
+        self.assertEqual(accepted[1], 100)
+        self.assertIn("Receiving objects", accepted[0])
+        for frame in (
+            "remote: https://user:secret@example.invalid/repo",
+            "Receiving objects: 101% (2/2), done.",
+            "Receiving objects: 50% (1/2), https://user:secret@example.invalid",
+            "Unknown phase: 100% (1/1), done.",
+            "Receiving objects: 50% (1/2), \x1b[31munsafe\x1b[0m",
+        ):
+            with self.subTest(frame=frame):
+                self.assertIsNone(git_install._parse_git_progress_frame(frame))
+
+    def test_streaming_progress_reads_chunk_boundaries_and_discards_oversized(self):
+        class Pipe:
+            def __init__(self, chunks):
+                self.chunks = iter(chunks)
+            def read1(self, _size):
+                return next(self.chunks, b"")
+            def close(self):
+                return None
+
+        class Process:
+            def __init__(self):
+                self.stderr = Pipe([
+                    b"Enumerating objects: 1",
+                    b"00% (2/2), done.\r", b"\nremote: https://u:p@example.invalid\n",
+                    b"x" * 2050 + b"\n",
+                    b"Receiving objects: 50% (1/2), 1.2 MiB | 2.3 MiB/s, done.",
+                ])
+                self.stdout = None
+                self.returncode = 0
+                self.pid = 123
+            def poll(self):
+                return self.returncode
+
+        process = Process()
+        details = []
+        with patch.object(subprocess, "Popen", return_value=process) as spawn:
+            git_install._run_git(
+                "git", self.root, ["fetch", "--", "https://example.invalid/repo", "HEAD"],
+                {}, self.root, None, time.monotonic() + 5, lambda _stage: None,
+                lambda stage, percent: details.append((stage, percent)),
+            )
+        command = spawn.call_args.args[0]
+        self.assertIn("--progress", command)
+        self.assertEqual(details[-1][1], 50)
+        self.assertTrue(all("example.invalid" not in stage and "u:p" not in stage for stage, _ in details))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process-tree cancellation")
+    def test_cancel_with_inherited_stderr(self):
+        # Launch a real child inheriting stderr and keep both processes alive
+        # until the progress callback requests cancellation.
+        program = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                         stderr=sys.stderr, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+print("Receiving objects: 50% (1/2)", file=sys.stderr, flush=True)
+child.wait()
+"""
+        cancel = threading.Event()
+        start = time.monotonic()
+        with patch.object(git_install, "_command", return_value=[sys.executable, "-c", program]), \
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as spawn:
+            with self.assertRaises(git_install.GitInstallCancelled):
+                git_install._run_git("git", self.root, ["fetch"], os.environ.copy(), self.root,
+                                     cancel, start + 10, None, lambda *_: cancel.set())
+        self.assertLess(time.monotonic() - start, 10)
+        for call in spawn.call_args_list:
+            self.assertEqual(call.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    def test_progress_is_not_added_to_non_streaming_commands(self):
+        class Process:
+            returncode = 0
+            pid = 123
+            stdout = None
+            stderr = None
+            def communicate(self, timeout=None):
+                return b"abc\n", b""
+            def poll(self):
+                return self.returncode
+        process = Process()
+        with patch.object(subprocess, "Popen", return_value=process) as spawn:
+            self.assertEqual(
+                git_install._run_git("git", self.root, ["rev-parse", "HEAD"], {}, self.root,
+                                     None, time.monotonic() + 5, lambda _stage: None), "abc"
+            )
+        self.assertNotIn("--progress", spawn.call_args.args[0])
 
 
 class GitSourceParserTests(unittest.TestCase):
@@ -225,8 +334,7 @@ class GitFetchTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _clone(self, ref, subdir="", cancel=None, parent=None, delay="", pid_marker=None, timeout=20):
-        source = git_install.GitSource("ssh://git@umeko-test/source.git", ref, subdir)
+    def _local_transport(self, delay="", pid_marker=None):
         real_environment = git_install._environment
 
         def test_environment(url, global_config, template_dir):
@@ -240,7 +348,29 @@ class GitFetchTests(unittest.TestCase):
                 environment["UMEKO_TEST_SSH_PID_MARKER"] = str(pid_marker)
             return environment
 
-        with patch.object(git_install, "_environment", side_effect=test_environment):
+        return patch.object(git_install, "_environment", side_effect=test_environment)
+
+    def test_skin_fetch_reports_real_git_percentages(self):
+        (self.work / "catalog.json").write_text("{}", encoding="utf-8")
+        _git("-C", str(self.work), "add", "catalog.json")
+        _git("-C", str(self.work), "commit", "-qm", "skin catalog")
+        _git("clone", "--bare", str(self.work), str(self.base / "skins.git"))
+        self.source = self.base / "skins.git"
+        target = self.base / "catalog.json"
+        samples = []
+        source = git_install.GitSource("ssh://git@umeko-test/source.git", "main", "")
+        with self._local_transport():
+            _, fetched = git_install.fetch_skin_repo_files(
+                source, {"catalog.json": (target, 1024)},
+                progress_detail=lambda text, percent: samples.append((text, percent)),
+            )
+        self.assertIn("catalog.json", fetched)
+        self.assertEqual(target.read_text(), "{}")
+        self.assertTrue(any(0 <= percent <= 100 for _, percent in samples), samples)
+
+    def _clone(self, ref, subdir="", cancel=None, parent=None, delay="", pid_marker=None, timeout=20):
+        source = git_install.GitSource("ssh://git@umeko-test/source.git", ref, subdir)
+        with self._local_transport(delay, pid_marker):
             return git_install.clone_git_source(source, timeout=timeout, cancel=cancel, parent=parent)
 
     def test_shallow_branch_tag_sha_and_subdirectory(self):
@@ -339,7 +469,7 @@ class GitFetchTests(unittest.TestCase):
             marker_for_shell = "/" + marker_for_shell[0].lower() + marker_for_shell[2:]
         real_run = git_install._run_git
 
-        def install_malicious_hook(git, hooks, args, environment, cwd, cancel, timeout, progress):
+        def install_malicious_hook(git, hooks, args, environment, cwd, cancel, timeout, progress, progress_detail=None):
             output = real_run(git, hooks, args, environment, cwd, cancel, timeout, progress)
             if args and args[0] == "fetch":
                 hook = Path(cwd) / ".git" / "hooks" / "post-checkout"

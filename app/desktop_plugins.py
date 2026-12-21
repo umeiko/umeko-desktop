@@ -30,6 +30,7 @@ class DesktopPlugins(QObject):
     gitPluginPreview=Signal("QVariantMap")
     gitPreviewChanged=Signal()
     gitPluginFinished=Signal(str,bool,str)
+    gitProgressChanged=Signal()
     event=Signal(str,"QVariantMap")
     hostResponse=Signal(str,str,"QVariantMap")
     serverNoticesChanged=Signal()
@@ -75,6 +76,12 @@ class DesktopPlugins(QObject):
         self._git_jobs={}
         self._git_previews={}
         self._git_preview={}
+        self._git_progress_token=''
+        self._git_progress_percent=-1
+        self._git_progress_text=''
+        self._git_progress_lock=threading.Lock()
+        self._git_progress_pending={}
+        self._git_progress_queued=set()
         self._cleanup_git_staging()
         # A tiny import may complete before begin_import returns its token.
         # Deliver after call_for has registered that token's pending request.
@@ -388,6 +395,12 @@ class DesktopPlugins(QObject):
     def status(self):return self._status
     @Property('QVariantMap',notify=gitPreviewChanged)
     def gitPreview(self):return dict(self._git_preview)
+    @Property(int,notify=gitProgressChanged)
+    def gitProgressPercent(self):return int(self._git_progress_percent)
+    @Property(str,notify=gitProgressChanged)
+    def gitProgressText(self):return self._git_progress_text
+    @Property(str,notify=gitProgressChanged)
+    def gitProgressToken(self):return self._git_progress_token
     @Slot(str,result='QVariantMap')
     def details(self,identifier):
         if identifier not in self.entries:return {}
@@ -974,7 +987,7 @@ class DesktopPlugins(QObject):
             try:
                 subprocess.run([str(Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/taskkill.exe'),
                     '/PID',str(process.processId()),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                    timeout=3,creationflags=subprocess.CREATE_NO_WINDOW)
+                    timeout=3,creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except (OSError, subprocess.TimeoutExpired):pass
         process.kill()
         process.waitForFinished(1000)
@@ -1023,11 +1036,46 @@ class DesktopPlugins(QObject):
         if self._git_preview.get('token') == token:
             self._git_preview = {}
             self.gitPreviewChanged.emit()
+        if self._git_progress_token == token and token not in self._git_jobs:
+            with self._git_progress_lock:
+                self._git_progress_pending.pop(token, None)
+                self._git_progress_queued.discard(token)
+            self._git_progress_token = ''
+            self._git_progress_percent = -1
+            self._git_progress_text = ''
+            self.gitProgressChanged.emit()
 
-    def _set_git_progress(self, token, text):
-        if token in self._git_jobs:
-            self._status = str(text)[:1000]
+    def _set_git_progress(self, token, text, percent=-1):
+        # The token check prevents a queued callback from a cancelled install
+        # changing the next install's progress bar.
+        job = self._git_jobs.get(token)
+        if job and token == self._git_progress_token and not job['cancel'].is_set():
+            self._git_progress_text = str(text)[:1000]
+            try:
+                value = int(percent)
+            except (TypeError, ValueError):
+                value = -1
+            self._git_progress_percent = max(-1, min(100, value))
+            self._status = self._git_progress_text
+            self.gitProgressChanged.emit()
             self.changed.emit()
+
+    def _queue_git_progress(self, token, text, percent, post):
+        """Coalesce a burst of Git stderr frames before crossing into Qt."""
+        if token not in self._git_jobs:
+            return
+        with self._git_progress_lock:
+            self._git_progress_pending[token] = (text, percent)
+            if token in self._git_progress_queued:
+                return
+            self._git_progress_queued.add(token)
+        def deliver():
+            with self._git_progress_lock:
+                self._git_progress_queued.discard(token)
+                value = self._git_progress_pending.pop(token, None)
+            if value is not None:
+                self._set_git_progress(token, *value)
+        post(deliver)
 
     def _git_clone_finished(self, token, result, error):
         job = self._git_jobs.get(token)
@@ -1116,6 +1164,10 @@ class DesktopPlugins(QObject):
         display_url = sanitize_git_url(str(url))
         self._git_jobs[token] = {'cancel': cancel, 'root': str(root), 'source': source,
                                  'display_url': display_url}
+        self._git_progress_token = token
+        self._git_progress_percent = -1
+        self._git_progress_text = '正在从 Git 获取插件…'
+        self.gitProgressChanged.emit()
         self._busy = True;self._status = '正在从 Git 获取插件…';self.changed.emit()
         def post(callback):
             try:
@@ -1124,8 +1176,11 @@ class DesktopPlugins(QObject):
                 cancel.set()
         def run():
             try:
+                def progress_detail(text, percent=-1):
+                    self._queue_git_progress(token, text, percent, post)
                 result = clone_git_source(source, parent=root, cancel=cancel,
-                                         progress=lambda text: post(lambda:self._set_git_progress(token,text)))
+                                         progress=lambda text: progress_detail(text, -1),
+                                         progress_detail=progress_detail)
                 error = None
             except Exception as caught:
                 result = None;error = caught

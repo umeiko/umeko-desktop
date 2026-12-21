@@ -49,12 +49,31 @@ class VoicePack:
             self.pools.setdefault(item['category'], []).append(item)
             self.lines[item['cn']] = self.lines[item['jp']] = item
 
-    def verify_opus(self):
+    def verify_opus(self, progress=None, cancel=None):
+        """Decode every declared Ogg/Opus clip before an import is committed.
+
+        Verification is deliberately bounded and reports completed clips rather
+        than submission order.  ``progress`` receives ``(stage_text, percent)``
+        and ``cancel`` may be a callable or an object exposing ``is_set``.
+        """
         # Only during installation, never during startup or on the GUI thread.
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         from .pet_voice import decode_audio, decoder_available
 
+        def cancelled():
+            if cancel is None:
+                return False
+            if callable(cancel):
+                return bool(cancel())
+            checker = getattr(cancel, 'is_set', None)
+            return bool(checker()) if callable(checker) else bool(cancel)
+
+        def check_cancelled():
+            if cancelled():
+                raise ValueError('已取消')
+
         paths = [item['path'] for item in self.items.values() if item['path'].suffix.lower() == '.ogg']
+        check_cancelled()
         if not paths or not decoder_available():
             return
 
@@ -62,9 +81,27 @@ class VoicePack:
             # Retain only the result, not a pack's worth of decoded samples.
             return bool(decode_audio(path.read_bytes()))
 
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='pet-import-opus') as workers:
-            if not all(workers.map(valid, paths)):
-                raise ValueError('无法解码 Ogg/Opus 语音文件')
+        workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='pet-import-opus')
+        futures = []
+        try:
+            for path in paths:
+                check_cancelled()
+                futures.append(workers.submit(valid, path))
+            total = len(futures)
+            done = 0
+            for future in as_completed(futures):
+                check_cancelled()
+                if not future.result():
+                    raise ValueError('无法解码 Ogg/Opus 语音文件')
+                done += 1
+                if progress is not None:
+                    progress(f'正在校验语音 ({done} / {total})', int(done * 100 / total))
+        finally:
+            # Running decoders cannot be forcefully interrupted, but queued
+            # futures are cancelled and the executor is always released.
+            for future in futures:
+                future.cancel()
+            workers.shutdown(wait=True)
 
     def select(self, content='', *, item_id='', category='', style=''):
         explicit = item_id or category or style
