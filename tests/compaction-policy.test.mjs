@@ -35,6 +35,23 @@ test('repair by occurrence before conversion and check wire read only',()=>{
  assert.throws(()=>validateWire({messages:body.messages.slice(1)}));
 });
 
+test('interrupted batches own their results but never replay them or placeholders',()=>{
+ for(const stopReason of ['aborted','error']){
+  const interrupted={...assistant('shared','unfinished'),stopReason};
+  const history=[user,assistant('shared'),interrupted,result('shared','stale'),user,
+    assistant('shared','other'),result('other','second'),result('shared','first')];
+  const before=structuredClone(history);
+  const clean=project(history,{window:128000});
+  assert.equal(clean[2].isError,true);
+  assert.equal(clean[2].toolCallId,clean[1].content[0].id);
+  assert.deepEqual(clean.map(m=>m.role),['user','assistant','toolResult','user','assistant','toolResult','toolResult']);
+  assert.deepEqual(clean.slice(5).map(m=>m.content[0].text),['first','second']);
+  assert.deepEqual(clean.slice(5).map(m=>m.toolCallId),clean[4].content.map(c=>c.id));
+  assert.deepEqual(heal(clean),clean);
+  assert.deepEqual(history,before);
+ }
+});
+
 test('restore is ephemeral, bounded, latest only and never stacks',async()=>{
  const history=[];
  for(let i=0;i<7;i++)history.push({role:'assistant',content:[{...call(String(i)),arguments:{path:'file'+i}}]},result(String(i),'x'.repeat(30000)));

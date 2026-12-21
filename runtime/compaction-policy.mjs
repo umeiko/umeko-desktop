@@ -67,6 +67,10 @@ export function heal(messages) {
   let suffix = 0;
   for (const m of messages) {
     if (m.role === "toolResult") continue;
+    // Pi drops interrupted assistant messages during provider conversion.
+    // Keep their IDs as pairing boundaries above, but never emit their results
+    // (real or synthetic) without the corresponding calls.
+    if (m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error")) continue;
     const batch = calls(m);
     if (!batch.length) { output.push(m); continue; }
     const ids = new Map();
