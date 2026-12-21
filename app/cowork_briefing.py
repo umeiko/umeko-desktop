@@ -16,11 +16,14 @@ BRIEFING_ACTIONS = {
     'quick_flash': ('极速速览', 'Quick flash'),
     'oss_radar': ('开源雷达', 'OSS radar'),
 }
+BRIEFING_STUDIO_ACTIONS = {**BRIEFING_ACTIONS, 'video_briefing': ('视频早报', 'Video briefing')}
+BRIEFING_VIDEO_LENGTHS = {'brief': (30, 60), 'standard': (60, 120), 'detailed': (120, 240)}
 BRIEFING_OPTIONS = {
     'daily_broadsheet': {'window': (24, 48, 168), 'density': ('brief', 'standard', 'detailed')},
     'deep_briefing': {'depth': ('standard', 'extended'), 'scope': ('web', 'sources')},
     'quick_flash': {'window': (24, 48, 168), 'count': (5, 8, 10)},
     'oss_radar': {'window': (24, 48, 168), 'comparison': ('charts', 'standard')},
+    'video_briefing': {'window': (24, 48, 168), 'length': tuple(BRIEFING_VIDEO_LENGTHS)},
 }
 CUSTOM_SOURCE_KINDS = {'prompt', 'rss', 'github_repo', 'web_extract'}
 GITHUB_REPO_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
@@ -448,14 +451,16 @@ def briefing_task_prompt(
     references: list[str],
     skill_path: str,
     ui_language: str = 'zh',
+    video_script: Path | None = None,
 ) -> str:
-    lang_code = settings['language'] if settings['language'] in ('zh', 'en') else ('en' if ui_language == 'en' else 'zh')
+    languages = ('zh', 'en', 'ja') if video_script is not None else ('zh', 'en')
+    lang_code = settings['language'] if settings['language'] in languages else ('en' if ui_language == 'en' else 'zh')
     hours = int(settings.get('window') or 48)
     skill_dir = str(Path(skill_path).parent)
     fetch_script = str(Path(skill_dir) / 'scripts' / 'fetch_briefing.py')
     render_script = str(Path(skill_dir) / 'scripts' / 'render_html.py')
     work_dir = str(sources_path.parent)
-    raw_feed = str(sources_path.parent / 'raw_feed.json')
+    raw_feed = str(video_script.with_name('raw_feed.json') if video_script else sources_path.parent / 'raw_feed.json')
     edition_json = str(sources_path.parent / 'edition.json')
     media_dir = str(sources_path.parent / 'briefing_media')
 
@@ -481,6 +486,10 @@ def briefing_task_prompt(
             'Spotlight recent umeiko/umeko-desktop new features, breakout GitHub AI repositories, and developer/engineering tools. '
             'Include structured metrics strips and horizontal comparison bar charts ("chart" field) on key stories.'
         ),
+        'video_briefing': (
+            'Mode: Umeko DAILY video briefing. Select a few timely, verified stories, lead with the most important update, '
+            'and explain why it matters in a concise spoken broadcast.'
+        ),
     }[kind]
 
     structured_sources = [s for s in enabled_sources if s.get('kind') != 'prompt']
@@ -497,7 +506,6 @@ def briefing_task_prompt(
         'promptSources': [{'id': s['id'], 'name': s['name'], 'prompt': s.get('prompt') or s.get('description') or '', 'category': s['category']} for s in prompt_sources],
         'localReferences': references,
         'rawFeedPath': raw_feed,
-        'editionJsonPath': edition_json,
         'mediaDir': media_dir,
         'outputPath': str(output_path),
     }
@@ -508,17 +516,39 @@ def briefing_task_prompt(
         '- Wave 2 (after `raw_feed.json` is ready): Pick the top candidate stories and, if multiple articles need deep reading via `web_fetch`, fan out up to 2–3 `researcher` subagents in parallel (split by section/topic, e.g. Models & Agents vs. Open Source & Tooling; plus 1 dedicated researcher for `deep_research` when mode is `deep_briefing`). Collect results via `get_subagent_result` before synthesizing.\n'
     )
 
+    if video_script is not None:
+        target_min, target_max = BRIEFING_VIDEO_LENGTHS[settings['length']]
+        details['videoScriptPath'] = str(video_script)
+        delivery = (
+            f'2. Read `{raw_feed}`, collect the subagent findings, and verify the selected stories against their sources.\n'
+            f'3. Write a UTF-8 JSON video script to {json.dumps(str(video_script), ensure_ascii=False)}. '
+            'Use {"segments":[{"headline":"Short on-screen title","caption":"One complete spoken sentence"}]}. '
+            f'Write the captions and headlines in language `{lang_code}` using only verified facts. '
+            f'Aim for {target_min}–{target_max} seconds of spoken narration. Lead with the most important stories and use only as much of the time as the verified material warrants. '
+            'Use up to 20 segments, with a headline of at most 100 characters and one caption of at most 140 characters per segment. '
+            'Each caption is read verbatim by the selected Umeko voice, so use natural spoken text without markdown or URLs. '
+            'Use relevant source images when available. Save them under briefing_media/ and set "image" to each local workspace-relative path.\n'
+            '4. Finish with a short summary and source links. The video script is the only required file from the agent. '
+            f'Umeko will run its managed HyperFrames renderer to create the narrated, subtitled MP4 at `{output_path}` and show it in Artifacts. '
+            'Do not install packages, run HyperFrames or synthesize audio yourself.\n'
+        )
+    else:
+        details['editionJsonPath'] = edition_json
+        delivery = (
+            f'2. Read `{raw_feed}`, collect subagent findings (`get_subagent_result`), optionally fan out 2 parallel `researcher` subagents to deep-read the top selected URLs, and compose a complete curated `{edition_json}` in language `{lang_code}` '
+            f'(title="Umeko DAILY", 1 lead story + 3–4 themed sections + concise recent-only umeko_spotlight, clickable tldr with story_id, rich multi-paragraph body, key_points, why_it_matters, and metrics/chart visuals).\n'
+            f'3. Run `{fetch_script} enrich-images --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(edition_json, ensure_ascii=False)} --assets-dir {json.dumps(media_dir, ensure_ascii=False)}` so stories get real inline cover visuals.\n'
+            f'4. Run `{render_script} --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(str(output_path), ensure_ascii=False)} --lang {lang_code}`.\n'
+            f'5. Deliver `{output_path}` with submit_to_chatbox and provide a concise 3–5 sentence summary in the user’s language.\n'
+        )
+
     return (
         f'First read the morning-briefing Skill at {json.dumps(skill_path, ensure_ascii=False)}.\n'
         f'{mode_instructions}\n\n'
         f'{subagent_guidance}\n'
         f'Workflow:\n'
         f'1. Launch Wave 1 in parallel: run `{fetch_script} --config {json.dumps(str(sources_path), ensure_ascii=False)} fetch --hours {hours} --limit 10 --out {json.dumps(raw_feed, ensure_ascii=False)}` for structured feeds, while delegating enabled `promptSources` (one-sentence natural-language sources) to parallel `researcher` subagents using `web_search` + `web_fetch`.\n'
-        f'2. Read `{raw_feed}`, collect subagent findings (`get_subagent_result`), optionally fan out 2 parallel `researcher` subagents to deep-read the top selected URLs, and compose a complete curated `{edition_json}` in language `{lang_code}` '
-        f'(title="Umeko DAILY", 1 lead story + 3–4 themed sections + concise recent-only umeko_spotlight, clickable tldr with story_id, rich multi-paragraph body, key_points, why_it_matters, and metrics/chart visuals).\n'
-        f'3. Run `{fetch_script} enrich-images --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(edition_json, ensure_ascii=False)} --assets-dir {json.dumps(media_dir, ensure_ascii=False)}` so stories get real inline cover visuals.\n'
-        f'4. Run `{render_script} --input {json.dumps(edition_json, ensure_ascii=False)} --output {json.dumps(str(output_path), ensure_ascii=False)} --lang {lang_code}`.\n'
-        f'5. Deliver `{output_path}` with submit_to_chatbox and provide a concise 3–5 sentence summary in the user’s language.\n'
+        f'{delivery}'
         f'Never fabricate facts, URLs, or release features; report any unavailable sources honestly.\n\n'
         f'Working directory: {json.dumps(work_dir, ensure_ascii=False)}\n'
         f'Task details: {json.dumps(details, ensure_ascii=False)}'
@@ -527,5 +557,6 @@ def briefing_task_prompt(
 
 def briefing_output_name(kind: str) -> str:
     stamp = datetime.now().strftime('%Y-%m-%d')
-    suffix = {'daily_broadsheet': '', 'deep_briefing': '-DeepDive', 'quick_flash': '-Flash', 'oss_radar': '-Radar'}.get(kind, '')
-    return f'Umeko-DAILY-{stamp}{suffix}-{uuid4().hex[:6]}.html'
+    suffix = {'deep_briefing': '-DeepDive', 'quick_flash': '-Flash', 'oss_radar': '-Radar', 'video_briefing': '-Video'}.get(kind, '')
+    extension = 'mp4' if kind == 'video_briefing' else 'html'
+    return f'Umeko-DAILY-{stamp}{suffix}-{uuid4().hex[:6]}.{extension}'

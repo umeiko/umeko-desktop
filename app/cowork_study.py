@@ -18,9 +18,10 @@ from uuid import uuid4
 from PySide6.QtCore import QFile, QObject, Property, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
+from .briefing_video import local_video_tools, narrators, render_video
 from .document_preview import DocumentPreview, document_kind
 from .cowork_briefing import (
-    BRIEFING_ACTIONS, BRIEFING_SKILL, add_briefing_source, briefing_output_name,
+    BRIEFING_ACTIONS, BRIEFING_SKILL, BRIEFING_STUDIO_ACTIONS, BRIEFING_VIDEO_LENGTHS, add_briefing_source, briefing_output_name,
     briefing_task_prompt, build_scheduled_wake_message, ensure_sources_file,
     get_briefing_schedule, list_briefing_sources, remove_briefing_source,
     save_briefing_schedule, schedule_spec_payload, toggle_briefing_source,
@@ -36,6 +37,7 @@ from .study_quiz import QUESTION_TYPES, answer_matches, explain_prompt, read_qui
 from .study_slides import PROJECT_TYPES, build_presentation, project_directory
 from .study_skill_packages import HYPERFRAMES_VERSION, hyperframes_supported, installed_hyperframes
 from .study_images import StudyImages
+from .voice_cloning import QWEN_LANGUAGES
 from .webview import configuration
 
 
@@ -146,6 +148,7 @@ def valid_options(kind, options):
 class CoworkStudy(QObject):
     changed = Signal()
     imageRequest = Signal(object)
+    briefingPhaseChanged = Signal(str, str)
 
     def __init__(self, cowork):
         super().__init__(cowork)
@@ -174,6 +177,8 @@ class CoworkStudy(QObject):
         self.b.jobDone.connect(self._on_import)
         self.b.jobDone.connect(self._on_refresh)
         self.b.jobDone.connect(self._on_presentation)
+        self.b.jobDone.connect(self._on_briefing_video)
+        self.briefingPhaseChanged.connect(self._set_briefing_phase, Qt.QueuedConnection)
         self.b._pool.event.connect(self._on_agent_event)
 
     def _text(self, zh, en):
@@ -190,6 +195,34 @@ class CoworkStudy(QObject):
     @Property(str, notify=changed)
     def workspaceType(self):
         return self.cowork.profiles.get(self.instanceId, {}).get('typeId', '')
+
+    @Slot(result='QVariantMap')
+    def briefingVideoOptions(self):
+        tools = local_video_tools()
+        return {'voices': narrators(self.b.store.data), 'supported': hyperframes_supported(),
+                'hasEncoder': bool(tools['ffmpeg'] and tools['ffprobe']), 'hasBrowser': bool(tools['browser']),
+                'installed': bool(self.b.localCapabilities.paths('hyperframes'))}
+
+    @Property(bool, notify=changed)
+    def renderingBriefingVideo(self):
+        return bool(self._document_turns.get(self.instanceId, {}).get('rendering'))
+
+    @Property(str, notify=changed)
+    def briefingVideoPhase(self):
+        return self._document_turns.get(self.instanceId, {}).get('phase', '')
+
+    @Slot(str, str)
+    def _set_briefing_phase(self, identifier, phase):
+        turn = self._document_turns.get(identifier)
+        if turn and turn.get('rendering'):
+            turn['phase'] = phase
+            self.changed.emit()
+
+    @Slot()
+    def cancelBriefingVideo(self):
+        turn = self._document_turns.get(self.instanceId, {})
+        if turn.get('rendering'):
+            turn['video']['cancelled'].set()
 
     @Property('QVariantMap', notify=changed)
     def workspaceRole(self):
@@ -497,12 +530,21 @@ class CoworkStudy(QObject):
             return self._scopes[key]
 
     def _hyperframes(self, paths=None):
-        paths = paths or self.b.localCapabilities.paths('hyperframes')
-        if not paths:
-            return installed_hyperframes(self._skill_library)
+        if paths is None:
+            paths = self.b.localCapabilities.paths('hyperframes')
+            if not paths:
+                return installed_hyperframes(self._skill_library)
         return {'installed': True, 'version': HYPERFRAMES_VERSION, 'launcher': paths['launcher'],
                 'skills': [paths[key] for key in ('skill', 'cliSkill', 'registrySkill')],
                 'cacheDir': str(self.b.store.directory / 'cache/hyperframes')}
+
+    def _prepare_hyperframes(self):
+        # Only launch the managed package for host renders. Legacy Study skill
+        # folders are user-editable and stay scoped to the Study tool.
+        network = self.cowork.webNetwork
+        prepared = self.b.localCapabilities.prepare('hyperframes', route=lambda url: network.route(
+            {'scope': network.scope, 'url': url}))
+        return self._hyperframes(prepared['assets'][0]['paths'])
 
     def installed_skill_paths(self):
         return self._hyperframes().get('skills', [])
@@ -534,9 +576,7 @@ class CoworkStudy(QObject):
             if action == 'skill' and skills_enabled and isinstance(args, dict) and args.get('package') == 'hyperframes':
                 result = self._hyperframes() or {'installed': False}
                 if args.get('action') == 'install' and not result['installed']:
-                    prepared = self.b.localCapabilities.prepare('hyperframes', route=lambda url: self.cowork.webNetwork.route(
-                        {'scope': self.cowork.webNetwork.scope, 'url': url}))
-                    result = self._hyperframes(prepared['assets'][0]['paths'])
+                    result = self._prepare_hyperframes()
                 elif args.get('action') not in ('install', 'status'):
                     raise ValueError('Unknown installation action')
                 if result['installed']:
@@ -1012,7 +1052,7 @@ class CoworkStudy(QObject):
         if (not identifier or identifier in self._pending or identifier in self._document_turns or record.busy
                 or self.importing or self.refreshing or record.history_only):
             return False
-        if self.workspaceType == 'briefing' and kind in BRIEFING_ACTIONS:
+        if self.workspaceType == 'briefing' and kind in BRIEFING_STUDIO_ACTIONS:
             return bool(self._current(lambda workspace: self._generate_briefing(workspace, record, kind, options)))
         if self.workspaceType != 'study':
             if kind != 'note' and kind not in DOCUMENT_ROLES.get(self.workspaceType, ()):
@@ -1035,18 +1075,37 @@ class CoworkStudy(QObject):
             self._notify('请在每日早报角色设置中启用 morning-briefing Skill',
                          'Enable the morning-briefing Skill in Morning Briefing settings')
             return False
+        options = options if isinstance(options, dict) else {}
+        video = None
+        if kind == 'video_briefing':
+            if not hyperframes_supported():
+                self._notify('HyperFrames 视频早报目前支持 Windows x64', 'HyperFrames video briefings require Windows x64')
+                return False
+            voice_key = options.get('briefingVideoVoice')
+            voice = next((row for row in narrators(self.b.store.data) if row['key'] == voice_key), None)
+            if not voice:
+                self._notify('请选择已部署的 Umeko TTS 播音员', 'Choose an installed Umeko TTS narrator')
+                return False
+            tools = local_video_tools()
+            if not tools['ffmpeg'] or not tools['ffprobe']:
+                self._notify('视频导出需要 FFmpeg 和 ffprobe', 'Video export requires FFmpeg and ffprobe on your PATH')
+                return False
+            if not tools['browser']:
+                self._notify('HyperFrames 需要 Chrome 或 Edge', 'HyperFrames requires Chrome or Edge')
+                return False
+            video = {'voice': voice, 'tools': tools, 'cancelled': Event()}
         try:
-            settings = valid_briefing_options(kind, options if isinstance(options, dict) else {})
-            source_ids = options.get('sourceIds', []) if isinstance(options, dict) else []
+            settings = valid_briefing_options(kind, options)
+            source_ids = options.get('sourceIds', [])
             if not isinstance(source_ids, list) or any(not isinstance(key, str) for key in source_ids):
                 raise ValueError('Invalid references')
             files = [self._path(workspace, row) for row in self._state(workspace)['sources']
                      if row['id'] in source_ids]
-            files.extend(self._local_files(options.get('attachmentUrls', []) if isinstance(options, dict) else []))
+            files.extend(self._local_files(options.get('attachmentUrls', [])))
             files = list(dict.fromkeys(files))
             sources_path = ensure_sources_file(workspace, self.b.root)
             all_feeds = list_briefing_sources(workspace, self.b.root)
-            feed_ids = options.get('briefingSourceIds') if isinstance(options, dict) else None
+            feed_ids = options.get('briefingSourceIds')
             if isinstance(feed_ids, list) and feed_ids:
                 enabled_feeds = [row for row in all_feeds if row['id'] in set(feed_ids)]
             else:
@@ -1060,6 +1119,13 @@ class CoworkStudy(QObject):
                 return False
             output_dir = folder(workspace, 'output')
             output_path = output_dir / briefing_output_name(kind)
+            request_dir = folder(folder(workspace, '.requests'), uuid4().hex)
+            if video:
+                if settings['language'] == 'auto':
+                    settings['language'] = self.b.language
+                _, max_seconds = BRIEFING_VIDEO_LENGTHS[settings['length']]
+                video.update(script=request_dir / 'video-script.json', path=output_path, workspace=workspace,
+                             language=settings['language'], max_seconds=max_seconds)
         except (OSError, TypeError, ValueError, RuntimeError):
             self._notify('请检查早报设置与信息源配置', 'Check the briefing settings and sources')
             return False
@@ -1072,12 +1138,15 @@ class CoworkStudy(QObject):
             references=[str(path) for path in files],
             skill_path=skill,
             ui_language=self.b.store.data['ui'].get('language', 'zh'),
+            video_script=video['script'] if video else None,
         )
-        job_id = uuid4().hex
-        request_dir = folder(folder(workspace, '.requests'), job_id)
         request_file = request_dir / self._text('早报制作要求.md', 'Briefing requirements.md')
-        request_file.write_text(prompt_body, encoding='utf-8')
-        label = self._text(*BRIEFING_ACTIONS[kind])
+        try:
+            request_file.write_text(prompt_body, encoding='utf-8')
+        except OSError:
+            self._notify('无法保存早报制作要求', 'Could not save the briefing requirements')
+            return False
+        label = self._text(*BRIEFING_STUDIO_ACTIONS[kind])
         topic_hint = f'（主题：{settings["topic"][:60]}）' if settings['topic'] else ''
         en_topic_hint = f' (topic: {settings["topic"][:60]})' if settings['topic'] else ''
         message = self._text(
@@ -1086,7 +1155,7 @@ class CoworkStudy(QObject):
         )
         prompt = attachment_prompt(message, [{'kind': 'file', 'path': str(request_file)}])
         identifier = record.cowork
-        self._document_turns[identifier] = {'record': record, 'kind': kind, 'deployment': False}
+        self._document_turns[identifier] = {'record': record, 'kind': kind, 'deployment': False, 'video': video}
         if not self.b._send(prompt, use_composer=False):
             self._document_turns.pop(identifier, None)
             return False
@@ -1315,6 +1384,12 @@ class CoworkStudy(QObject):
             return
         document_turn = self._document_turns.get(identifier)
         if document_turn and document_turn['record'] is record:
+            if document_turn.get('rendering'):
+                return
+            if (document_turn.get('video') and event_type == 'done' and not record.cancelled and not record.failed
+                    and not self.b._closing and identifier in self.cowork.profiles):
+                self._start_briefing_video(identifier, document_turn)
+                return
             del self._document_turns[identifier]
             self._refresh_after_turn(record)
             self.changed.emit()
@@ -1379,6 +1454,49 @@ class CoworkStudy(QObject):
         job = self._pending.get(identifier)
         if job and job.get('finishing'):
             self._finish_generation(identifier, job, result['value'] if result['ok'] else None, report_failure=True)
+
+    def _start_briefing_video(self, identifier, turn):
+        turn['rendering'] = True
+        turn['phase'] = 'prepare'
+        video = turn['video']
+        voice = video['voice']
+        parameters = {'voice': voice['id'], 'format': 'wav'}
+        if voice['capability'] == 'speech-qwen3':
+            parameters['language'] = QWEN_LANGUAGES[video['language']]
+        self._refresh_after_turn(turn['record'])
+        self.changed.emit()
+
+        def synthesize(text):
+            if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
+                raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
+            items = self.b.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text, parameters)
+            return items[0]['data'] if isinstance(items, list) and len(items) == 1 else None
+
+        self.b._job('briefing-video:' + identifier, lambda: render_video(
+            video['script'], video['path'], video['workspace'], video['tools'], synthesize, video['cancelled'],
+            max_seconds=video['max_seconds'], language=video['language'], prepare=self._prepare_hyperframes,
+            template=self.b.root / 'cowork-skills' / BRIEFING_SKILL / 'assets/video.html',
+            progress=lambda phase: self.briefingPhaseChanged.emit(identifier, phase)))
+
+    def _on_briefing_video(self, name, result):
+        prefix = 'briefing-video:'
+        if self.b._closing or not name.startswith(prefix):
+            return
+        identifier = name.removeprefix(prefix)
+        turn = self._document_turns.get(identifier)
+        if not turn or not turn.get('rendering'):
+            return
+        del self._document_turns[identifier]
+        self._refresh_after_turn(turn['record'])
+        self.changed.emit()
+        if identifier == self.instanceId:
+            if result['ok']:
+                self._notify('视频早报已加入产物', 'The briefing video is ready in Artifacts')
+            elif turn['video']['cancelled'].is_set():
+                self._notify('已取消视频早报导出', 'Briefing video export cancelled')
+            else:
+                reason = result['value']
+                self._notify(f'视频早报导出失败：{reason}', f'Briefing video export failed: {reason}')
 
     def _finish_generation(self, identifier, job, result=None, report_failure=False):
         del self._pending[identifier]
@@ -1490,6 +1608,9 @@ class CoworkStudy(QObject):
 
     def close(self):
         self._pending.clear()
+        for turn in self._document_turns.values():
+            if turn.get('video'):
+                turn['video']['cancelled'].set()
         self._document_turns.clear()
         self._imports.clear()
         self._refreshes.clear()
