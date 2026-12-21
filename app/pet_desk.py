@@ -14,7 +14,8 @@ class DeskInput(QObject):
         self._desk = self._window = self._point = self._held = None
         self._pose = {}
         self._buttons = Qt.NoButton
-        self._space_right = self._released = False
+        self._active_key = None
+        self._space_right = False
         self._grip = QTimer(self, singleShot=True, interval=800)
         self._grip.timeout.connect(self._update)
         self._tap = QTimer(self, singleShot=True, interval=90)
@@ -61,12 +62,13 @@ class DeskInput(QObject):
         return False
 
     def _clear_key(self):
+        self._active_key = None
         self._held = None
         self._tap.stop()
         self._update()
 
     def _finish_tap(self):
-        if self._released:
+        if self._active_key is None:
             self._clear_key()
 
     def move(self, point):
@@ -107,8 +109,8 @@ class DeskInput(QObject):
             if not pair:
                 return False
             if kind == QEvent.KeyRelease:
-                if self._held and self._held[1] == pair[1]:
-                    self._released = True
+                if self._active_key == name:
+                    self._active_key = None
                     if not self._tap.isActive():
                         self._clear_key()
                 return False
@@ -117,7 +119,7 @@ class DeskInput(QObject):
                 if self._space_right or self._buttons or self._grip.isActive():
                     self._held = ['', pair[1]]
                 self._space_right = not self._space_right
-            self._released = False
+            self._active_key = name
             self._tap.start()
             self._update()
         return False

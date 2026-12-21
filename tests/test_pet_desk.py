@@ -62,6 +62,20 @@ if __name__ == '__main__':
         QTest.keyRelease(win, key)
         assert not poses.pose
     assert app.focusObject().property('text') == 'aja  '
+    # Logical keys can share the same right-hand fallback layer.
+    shared = desk()
+    shared['keys']['J'][1] = shared['keys']['A'][1]
+    poses.bind(shared)
+    QTest.keyPress(win, Qt.Key_A)
+    QTest.keyPress(win, Qt.Key_J)
+    assert poses.pose == {'left': 'desk_j'}
+    QTest.keyRelease(win, Qt.Key_A)
+    QTest.qWait(130)
+    assert poses.pose == {'left': 'desk_j'}
+    QTest.keyRelease(win, Qt.Key_J)
+    assert not poses.pose
+    poses.bind(desk())
+
     QTest.keyClick(win, Qt.Key_A, Qt.ControlModifier)
     assert not poses.pose
     win.setProperty('hiddenField', True)
