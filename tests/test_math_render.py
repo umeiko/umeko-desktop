@@ -57,6 +57,15 @@ class FormulaMarkupTests(unittest.TestCase):
         self.assertEqual(self.spans('价格 $5 和 $10，合计 $15。'), [])
         self.assertEqual(self.spans('code `$x$` and $y$'), [('y', False)])
 
+    def test_numeric_inline_formulas_do_not_consume_prices(self):
+        text = r'总数 $8! = 40320$，减去（$2!\times 7! = 10080$），故 $\frac{23040}{2} = 11520$。'
+        self.assertEqual(self.spans(text), [('8! = 40320', False), (r'2!\times 7! = 10080', False),
+                                            (r'\frac{23040}{2} = 11520', False)])
+        self.assertEqual(self.images(text), [(False, '总数 #，减去（#），故 #。', INLINE)])
+        self.assertEqual(self.spans(r'价格 $5 至 $10，求 $\frac{1}{2}$'), [(r'\frac{1}{2}', False)])
+        self.assertEqual(self.spans(r'价格 $5，最低价！今天活动=$\frac{1}{2}$'), [(r'\frac{1}{2}', False)])
+        self.assertEqual(self.spans('USD $9.99 + $2.50; `$2!$` and $2x$'), [('2x', False)])
+
     def test_display_formula_in_list_is_its_own_paragraph_without_a_marker(self):
         text = '- **示例**：坐标：  \n  \\[\n  x = 3\n  \\]\n- **下一项**'
         self.assertEqual(self.images(text), [(True, '示例：坐标：', 0), (False, '#', DISPLAY), (True, '下一项', 0)])

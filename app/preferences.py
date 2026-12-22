@@ -191,7 +191,7 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw, *, background=False):
-        from .multimodal_settings import DEFAULTS, default_speech_voice, normalize, provider_models, speech_options, validate
+        from .multimodal_settings import DEFAULTS, default_speech_voice, is_gemini_chat_provider, normalize, provider_models, speech_options, validate
         from .generation import capabilities, generation_config, multimodal_tools_config
         old = self.store.data['multimodal']
         try:
@@ -230,7 +230,7 @@ class PreferencesMixin:
                     raise ValueError('请输入模型 ID')
                 if kind == 'transcription' and row['model'] not in provider_models(provider, kind):
                     raise ValueError('请选择已配置的语音转写模型')
-                if kind == 'image' and provider.get('api') == 'image':
+                if kind == 'image' and (provider.get('api') == 'image' or is_gemini_chat_provider(provider)):
                     from .image_providers import parameters
                     try:
                         parameters(provider, row['model'], row)

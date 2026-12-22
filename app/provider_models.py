@@ -32,7 +32,7 @@ def classify_model_kind(model_id: str) -> str:
         return "embedding"
     if "decision" in name:
         return "decision"
-    if re.search(r"gpt-image|dall-e|imagen|seedream|qwen-image|-image(?:-|$)", name):
+    if re.search(r"gpt-image|dall-e|imagen|seedream|qwen-image|nano-banana|-image(?:-|$)", name):
         return "image"
     if re.search(r"sora|veo|wanx-video|seedance", name):
         return "video"

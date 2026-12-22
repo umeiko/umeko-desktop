@@ -1,6 +1,7 @@
 """Offline account and protocol contracts for the built-in image providers."""
 import base64
 import copy
+import io
 import json
 import os
 import tempfile
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QCoreApplication
+from PIL import Image
 from app.controller import Controller
 from app.gateway import Gateway
 from app.generation import generation_config
@@ -192,6 +194,7 @@ class ImageProviderProtocolTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.calls = []; self.mode = 'normal'
+        self.inline = PNG
         fixture = self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_): pass
@@ -202,7 +205,12 @@ class ImageProviderProtocolTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 fixture.calls.append((self.path, dict(self.headers), body))
                 url = f'http://127.0.0.1:{self.server.server_port}/result.png'
-                if fixture.mode == 'error': value = {'code': 'QuotaExceeded', 'message': 'fixture-image-secret quota exhausted'}
+                if self.path.endswith(':generateContent'):
+                    parts = [{'text': 'Done'}, {'thought': True, 'inlineData': {'data': 'ignore'}},
+                             {'inlineData': {'mimeType': 'image/png', 'data': base64.b64encode(fixture.inline).decode()}}]
+                    value = ({'promptFeedback': {'blockReason': 'SAFETY'}} if fixture.mode == 'blocked'
+                             else {'candidates': [{'content': {'parts': parts}}]})
+                elif fixture.mode == 'error': value = {'code': 'QuotaExceeded', 'message': 'fixture-image-secret quota exhausted'}
                 elif fixture.mode == 'malformed': value = {'output': {'choices': [{'message': {'content': 'bad'}}]}}
                 elif 'multimodal-generation' in self.path: value = {'output': {'choices': [{'message': {'content': [{'text': 'Done'}, {'image': url}]}}]}}
                 else: value = {'data': [{'url': url}]} if fixture.mode != 'b64' else {'data': [{'b64_json': base64.b64encode(PNG).decode()}]}
@@ -225,6 +233,56 @@ class ImageProviderProtocolTests(unittest.TestCase):
         store = SimpleNamespace(directory=Path(self.temp.name), data={'providers': [provider],
             'multimodal': {'image': {'providerId': 'fixture', 'model': model or preset.get('models', ['custom-image'])[0]}}})
         return Gateway(store, None)
+
+    def test_nano_banana_uses_native_api_for_image_and_chat_accounts(self):
+        for reused in (False, True):
+            with self.subTest(reused=reused):
+                gateway = self.gateway('gemini-image', 'gemini-nano-banana-3')
+                provider = gateway.provider('fixture')
+                if reused:
+                    provider.update(api='openai', presetId='gemini', baseUrl=provider['baseUrl'] + '/openai')
+                    del provider['imageProtocol']
+                result = gateway.generate({'kind': 'image', 'prompt': 'a cat', 'size': '16:9 2K',
+                                           'seed': 0, 'automaticSeed': True})
+                self.assertEqual(base64.b64decode(result['items'][0]['data']), PNG)
+                self.assertNotIn('seedOmitted', result)
+                path, headers, body = self.calls[-1]
+                self.assertEqual(path, '/api/models/gemini-nano-banana-3:generateContent')
+                self.assertEqual(headers['X-Goog-Api-Key'], 'fixture-image-secret')
+                self.assertNotIn('Authorization', headers)
+                self.assertEqual(body, {'contents': [{'role': 'user', 'parts': [{'text': 'a cat'}]}],
+                                        'generationConfig': {'responseModalities': ['IMAGE'], 'seed': 0,
+                                                             'imageConfig': {'aspectRatio': '16:9', 'imageSize': '2K'}}})
+                self.assertEqual(generation_config(gateway.store.data)['image']['maxCount'], 1)
+        self.mode = 'blocked'
+        with self.assertRaisesRegex(RequestFailure, 'SAFETY'):
+            gateway.generate({'kind': 'image', 'prompt': 'a cat'})
+
+    def test_nano_banana_local_export_uses_bytes_not_mime_hint_and_never_regenerates(self):
+        gateway = self.gateway('gemini-image', 'gemini-3.1-flash-lite-image')
+        buf = io.BytesIO()
+        Image.new('RGB', (48, 64), 'orange').save(buf, 'JPEG')
+        self.inline = buf.getvalue()
+        for fmt, expected, ext in [('', 'jpeg', 'jpg'), ('jpeg', 'jpeg', 'jpg'),
+                                   ('png', 'png', 'png'), ('webp', 'webp', 'webp')]:
+            with self.subTest(fmt=fmt):
+                self.calls.clear()
+                result = gateway.generate({'kind': 'image', 'size': '3:4', 'prompt': 'poster', 'format': fmt})
+                self.assertEqual(len(self.calls), 1)
+                item = result['items'][0]
+                self.assertEqual((item['mimeType'], item['extension']), ('image/' + expected, ext))
+                raw = base64.b64decode(item['data'])
+                if expected == 'jpeg':
+                    self.assertEqual(raw, self.inline)
+                with Image.open(io.BytesIO(raw)) as im:
+                    im.load()
+                    self.assertEqual((im.format.lower(), im.size), (expected, (48, 64)))
+        with patch('PIL.Image.Image.save', side_effect=OSError('encoder unavailable')):
+            self.calls.clear()
+            result = gateway.generate({'kind': 'image', 'prompt': 'poster', 'format': 'png'})
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(base64.b64decode(result['items'][0]['data']), self.inline)
+            self.assertEqual(result['items'][0]['extension'], 'jpg')
 
     def test_dashscope_request_normalizes_dimensions_and_downloads_without_credentials(self):
         gateway = self.gateway('qwen-image')
@@ -274,8 +332,16 @@ class ImageProviderProtocolTests(unittest.TestCase):
                     count = min(3, limits['maxCount'])
                     size = limits['sizeTiers'][-1] if limits['sizeTiers'] else '1024x1024'
                     gateway.generate({'kind': 'image', 'prompt': 'a cat', 'size': size, 'count': count, 'format': limits['formats'][0]})
-                    body = self.calls[-2][2]
-                    self.assertEqual(body['model'], model)
+                    if preset['protocol'] == 'gemini':
+                        from app.provider_models import classify_model_kind
+                        self.assertEqual(classify_model_kind('models/' + model), 'image')
+                        path, _, body = self.calls[-1]
+                        self.assertEqual(path, f'/api/models/{model}:generateContent')
+                        expected = {'imageSize': size} if limits['sizeTiers'] else {'aspectRatio': '1:1'}
+                        self.assertEqual(body['generationConfig']['imageConfig'], expected)
+                    else:
+                        body = self.calls[-2][2]
+                        self.assertEqual(body['model'], model)
                     if preset['protocol'] == 'ark':
                         self.assertNotIn('n', body)
                         if count > 1:

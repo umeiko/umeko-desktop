@@ -1,5 +1,6 @@
 """Real settings and Pi image_gen through native and custom protocols on loopback."""
 import base64
+import io
 import json
 import os
 import sys
@@ -16,6 +17,7 @@ os.environ.update(UMEKO_DATA_DIR=str(base/'profile'), PI_CODING_AGENT_DIR=str(ba
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen'); os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Qt
 from PySide6.QtTest import QTest
+from PIL import Image
 from app.storage import Store
 from main import create_application
 
@@ -50,7 +52,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'id': 'fixture', 'model': 'text-fixture', 'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop' if done else 'tool_calls'}], 'usage': {'prompt_tokens': 10, 'completion_tokens': 10}})
         calls.append((self.path, dict(self.headers), body))
         url = f'http://127.0.0.1:{self.server.server_port}/result.png'
-        if 'multimodal-generation' in self.path:
+        if self.path.endswith(':generateContent'):
+            # The tool asked for generated.png but the native endpoint chose JPEG.
+            buf = io.BytesIO()
+            Image.new('RGB', (896, 1200), 'orange').save(buf, 'JPEG')
+            inline = {'mimeType': 'image/jpeg', 'data': base64.b64encode(buf.getvalue()).decode()}
+            self.reply({'candidates': [{'content': {'parts': [{'inlineData': inline}]}}]})
+        elif 'multimodal-generation' in self.path:
             self.reply({'output': {'choices': [{'message': {'content': [{'image': url}]}}]}})
         else:
             self.reply({'data': [{'url': url}]})
@@ -120,11 +128,15 @@ try:
         QTest.qWait(60)
 
     open_providers()
-    for preset_id, name in [('volcengine-image', '火山方舟'), ('qwen-image', '阿里云百炼')]:
+    for preset_id, name in [('gemini-image', 'Gemini · Nano Banana'), ('volcengine-image', '火山方舟'), ('qwen-image', '阿里云百炼')]:
         assert find('imageProviderName_'+preset_id).property('text') == name
         wait(lambda: find('imageProviderLogo_'+preset_id).property('progress') == 1., 'Platform logo did not load')
     window.grabWindow().save(str(output/'providers-zh.png'))
-    for index, (preset_id, path) in enumerate([('qwen-image', '/api/services/aigc/multimodal-generation/generation'), ('volcengine-image', '/api/images/generations'), ('openai-image', '/api/images/generations')]):
+    for index, (preset_id, path) in enumerate([
+        ('gemini-image', '/api/models/gemini-3.1-flash-lite-image:generateContent'),
+        ('qwen-image', '/api/services/aigc/multimodal-generation/generation'),
+        ('volcengine-image', '/api/images/generations'), ('openai-image', '/api/images/generations')
+    ]):
         if index:
             open_providers()
         click('imageProvider_'+preset_id)
@@ -138,7 +150,9 @@ try:
                 find('newGenerationModel').setProperty('text', model)
                 click('addGenerationModel')
         else:
-            assert link.startswith('https://') and ('bailian.console.aliyun.com' in link if preset_id == 'qwen-image' else 'ark.volcengine.com' in link)
+            domain = {'gemini-image': 'aistudio.google.com', 'qwen-image': 'bailian.console.aliyun.com',
+                      'volcengine-image': 'ark.volcengine.com'}[preset_id]
+            assert link.startswith('https://' + domain + '/')
         window.grabWindow().save(str(output/(preset_id+'-key.png')))
         key.setProperty('text', 'fixture-image-key')
         assert key.property('displayText') != 'fixture-image-key'
@@ -149,7 +163,7 @@ try:
         wait(lambda: not find('imageProviderDialog').property('visible'), 'Saving did not close the dialog')
         assert b.multimodalPreferences['image'] == old_selection
         provider = next(p for p in b.store.data['providers'] if p.get('presetId') == preset_id)
-        select_default(provider)
+        select_default(provider, 'gemini-3.1-flash-lite-image' if preset_id == 'gemini-image' else None)
         selection = b.multimodalPreferences['image']
         assert selection['providerId'] == provider['id'] and find('imageGenerationModel').property('currentIndex') > 0
         if preset_id == 'qwen-image':
@@ -190,8 +204,15 @@ try:
         assert not approvals, approvals
         native = [call for call in calls if call[2] is not None][-1]
         assert native[0] == path, calls
-        assert native[1]['Authorization'] == 'Bearer fixture-image-key'
-        image_seed = native[2].get('parameters', native[2])['seed']
+        if preset_id == 'gemini-image':
+            assert len(calls) == 1 and native[1]['X-Goog-Api-Key'] == 'fixture-image-key'
+            image_seed = native[2]['generationConfig']['seed']
+            with Image.open(work/'generated.png') as saved:
+                assert saved.format == 'PNG' and saved.size == (896, 1200)
+                saved.verify()
+        else:
+            assert native[1]['Authorization'] == 'Bearer fixture-image-key'
+            image_seed = native[2].get('parameters', native[2])['seed']
         assert type(image_seed) is int and 0 <= image_seed < 2**31
         assert any('seed' in tool['function']['parameters']['properties']
                    for tool in chat_requests[-1]['tools'] if tool['function']['name'] == 'image_gen')
@@ -252,10 +273,12 @@ try:
     assert not b.store.data['multimodal']['image']['providerId']
     ark_id = next(p['id'] for p in b.imageProviders if p['presetId'] == 'volcengine-image')
     click('editGenerationProvider_'+ark_id); click('removeImageProvider')
+    gemini_id = next(p['id'] for p in b.imageProviders if p['presetId'] == 'gemini-image')
+    click('editGenerationProvider_'+gemini_id); click('removeImageProvider')
     assert not b.imageProviders and not b.store.data['multimodal']['image']['providerId']
     assert b.store.data['sessionMeta']['history-999']['draft'] == 'Preserved draft 999'
     assert not warnings, '\n'.join(warnings)
-    print('IMAGE_PROVIDERS_UI_OK: platform logos, separate model catalog, native and custom accounts, hidden keys, draft preservation, bilingual scaling, automatic generation and all three image transports into chat')
+    print('IMAGE_PROVIDERS_UI_OK: platform logos, separate model catalog, native and custom accounts, hidden keys, draft preservation, bilingual scaling, single-request JPEG to PNG export and all four image transports into chat')
 finally:
     if b: b.close()
     if engine:

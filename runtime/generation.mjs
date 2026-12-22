@@ -104,7 +104,7 @@ async function generationDirectory(cwd, folder) {
   return output;
 }
 
-function checkResult(item, kind) {
+function checkResult(item, kind, suppliedExtension) {
   const extensions = mimeExtensions.get(item?.mimeType);
   const extension = String(item?.extension || "").replace(/^\./, "").toLowerCase();
   const expectedMedia = kind === "image" ? item?.mimeType?.startsWith("image/") : kind === "video" ? item?.mimeType === "video/mp4" :
@@ -114,7 +114,12 @@ function checkResult(item, kind) {
   if (typeof item.data !== "string" || !item.data.length || item.data.length > 90 * 1024 * 1024 ||
       item.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(item.data))
     throw new Error("Generation gateway returned invalid or oversized media data");
-  return {data: Buffer.from(item.data, "base64"), extension, extensions};
+  // Never discard a paid image when local conversion was unavailable. Use
+  // the verified native extension, keeping aliases such as .jpeg when valid.
+  if (kind !== "image" && suppliedExtension && !extensions.includes(suppliedExtension))
+    throw new Error("output_filename extension does not match the generated media format");
+  return {data: Buffer.from(item.data, "base64"),
+    extension: extensions.includes(suppliedExtension) ? suppliedExtension : extension};
 }
 
 function videoProgress(event, language) {
@@ -272,6 +277,9 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
       const hasImageGuide = kind === "image" && !!selection.promptInstructions;
       const toolParameters = hasImageLimits ? Type.Object({
         ...parameters.properties,
+        ...(Array.isArray(selection.sizeTiers) && {size: Type.Optional(Type.String({maxLength: 64,
+          description: "Optional aspect ratio such as 16:9 or 1:1." + (selection.sizeTiers.length
+            ? " Optional resolution " + selection.sizeTiers.join(", ") + ". Separate ratio and resolution with a space." : "")}))}),
         count: Type.Optional(Type.Integer({minimum: 1, maximum: selection.maxCount})),
         format: formats(selection.formats),
       }) : parameters;
@@ -372,9 +380,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
           signal?.throwIfAborted();
           if (!Array.isArray(result?.items) || !result.items.length || result.items.length > (kind === "image" ? 10 : 1))
             throw new Error("Generation gateway returned no valid media items");
-          const decoded = result.items.map(item => checkResult(item, kind));
-          if (suppliedExtension && decoded.some(item => !item.extensions.includes(suppliedExtension)))
-            throw new Error("output_filename extension does not match the generated media format");
+          const decoded = result.items.map(item => checkResult(item, kind, suppliedExtension));
           const stem = output_filename ? basename(output_filename, extname(output_filename)) : `${kind === "image" ? "image" : kind === "video" ? "video" : "voice"}-${Date.now()}`;
           const paths = [], items = [];
           if (remoteFs) {
@@ -382,7 +388,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             try {
               for (const item of decoded) {
                 signal?.throwIfAborted();
-                const extension = suppliedExtension || item.extension;
+                const extension = item.extension;
                 let target;
                 for (let suffix = 0; suffix < 10000 && !target; suffix++) {
                   const candidate = joinRemotePath(output, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`, remotePlatform);
@@ -417,7 +423,7 @@ export function createGenerationExtension({getConfig, fetchImpl = globalThis.fet
             if (folder) await generationDirectory(cwd, folder);
             for (const item of decoded) {
               signal?.throwIfAborted();
-              const extension = suppliedExtension || item.extension;
+              const extension = item.extension;
               let path, handle;
               for (let suffix = 0; suffix < 10000; suffix++) {
                 path = join(output, `${stem}${suffix ? `-${suffix + 1}` : ""}.${extension}`);

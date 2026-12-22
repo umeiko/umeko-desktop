@@ -17,6 +17,15 @@ OPENAI_IMAGE_MODEL_IDS = (
     'gpt-image-1',
     'dall-e-3',
 )
+# Published image models only. Preview aliases are duplicates of these models.
+GEMINI_IMAGE_CATALOG = {
+    'gemini-nano-banana-3': ('Nano Banana 3', ('1K', '2K', '4K', '8K')),
+    'gemini-nano-banana-2.1': ('Nano Banana 2.1', ('1K', '2K', '4K')),
+    'gemini-3.1-flash-image': ('Nano Banana 2', ('512', '1K', '2K', '4K')),
+    'gemini-3.1-flash-lite-image': ('Nano Banana 2 Lite', ('1K',)),
+    'gemini-3-pro-image': ('Nano Banana Pro', ('1K', '2K', '4K')),
+    'gemini-2.5-flash-image': ('Nano Banana', ()),
+}
 GEMINI_DECISION_MODEL_IDS = ('gemini-decision-2', 'gemini-decision-1')
 OPENAI_EMBEDDING_MODEL_IDS = ('text-embedding-3-large', 'text-embedding-3-small')
 GEMINI_EMBEDDING_MODEL_IDS = ('gemini-embedding-001',)
@@ -131,6 +140,8 @@ def provider_models(provider, kind):
         return [model['upstream'] for model in provider.get('models', [])]
     if kind == 'image' and is_openai_chat_provider(provider):
         return list(OPENAI_IMAGE_MODEL_IDS)
+    if kind == 'image' and is_gemini_chat_provider(provider):
+        return list(GEMINI_IMAGE_CATALOG)
     if kind == 'decision' and is_gemini_chat_provider(provider):
         return list(GEMINI_DECISION_MODEL_IDS)
     if kind == 'embedding':

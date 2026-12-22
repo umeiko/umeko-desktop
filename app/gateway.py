@@ -59,6 +59,18 @@ from umeko_provider_sdk.streaming import normalize_openai_events
 from .project_info import VERSION
 
 
+def _gemini_thinking_config(model, effort):
+    """Match Google's OpenAI effort mapping when requesting thought summaries."""
+    if effort not in ('minimal', 'low', 'medium', 'high', 'xhigh'):
+        return None
+    if model.startswith('gemini-2.5-'):
+        budget = {'minimal': 1024, 'low': 1024, 'medium': 8192, 'high': 24576}.get(effort)
+        return {'thinking_budget': budget, 'include_thoughts': True} if budget else None
+    if re.match(r'^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))', model):
+        return {'thinking_level': effort, 'include_thoughts': True}
+    return None
+
+
 def validate_base_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
@@ -490,7 +502,11 @@ class Gateway:
     def _completion(events):
         data = collect_openai(events)
         msg, usage = data["choices"][0]["message"], data.get("usage", {})
-        calls = [{"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])} for c in msg.get("tool_calls") or []]
+        calls = [
+            {"id": c["id"], "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"]),
+             **({"extra_content": c["extra_content"]} if "extra_content" in c else {})}
+            for c in msg.get("tool_calls") or []
+        ]
         return Completion(msg.get("content") or "", calls, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), data["choices"][0]["finish_reason"], msg.get("reasoning_content") or "")
 
     def events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None, *, group=False, first_packet_timeout=None, title=False):
@@ -651,6 +667,13 @@ class Gateway:
         else:
             url = base + "/chat/completions"
             body = {**parameters, "model": model, "messages": chat_completion_messages(messages), "stream": parameters.get('stream', True)}
+            if (private_intent and not probe_override and is_gemini_chat_provider(p)
+                    and 'extra_body' not in body and 'reasoning_effort' in body):
+                # The compatibility endpoint rejects requests containing both.
+                config = _gemini_thinking_config(model, body['reasoning_effort'])
+                if config:
+                    del body['reasoning_effort']
+                    body['extra_body'] = {'google': {'thinking_config': config}}
             if 'max_completion_tokens' not in body:
                 body.setdefault('max_tokens', max_tokens)
             if tools:
@@ -1135,7 +1158,12 @@ def openai_response(result, model):
     if result.thinking:
         msg["reasoning_content"] = result.thinking
     if result.tool_calls:
-        msg["tool_calls"] = [{"id": t["id"], "type": "function", "function": {"name": t["name"], "arguments": json.dumps(t["arguments"])}} for t in result.tool_calls]
+        msg["tool_calls"] = [
+            {"id": t["id"], "type": "function",
+             "function": {"name": t["name"], "arguments": json.dumps(t["arguments"])},
+             **({"extra_content": t["extra_content"]} if "extra_content" in t else {})}
+            for t in result.tool_calls
+        ]
     return {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion", "created": int(time.time()), "model": model,
             "choices": [{"index": 0, "message": msg, "finish_reason": "length" if result.finish_reason == "length" else "tool_calls" if result.tool_calls else result.finish_reason}],
             "usage": {"prompt_tokens": result.input_tokens, "completion_tokens": result.output_tokens, "total_tokens": result.input_tokens + result.output_tokens}}

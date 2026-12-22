@@ -998,6 +998,8 @@ class PiControllerMixin:
             if not record.messages or (record.messages[-1]["role"] != "assistant" or record.messages[-1].get("customType") == "umeko-compaction"):
                 record.messages.append({"role": "assistant", "text": "", "error": False})
             field = "thinking" if kind == "thinking_delta" else "text"
+            if kind == "thinking_delta" and event.get("thinkingSummary"):
+                record.messages[-1]["thinkingSummary"] = True
             record.messages[-1][field] = record.messages[-1].get(field, "") + event["text"]
             record.tail_characters += len(event['text'])
             transcript = True
@@ -1114,6 +1116,8 @@ class PiControllerMixin:
                 if event.get("timestamp"): record.messages[-1]["timestamp"] = event["timestamp"]
                 if "thinking" in event:
                     record.messages[-1]["thinking"] = event["thinking"]
+                    if event.get("thinkingSummary"):
+                        record.messages[-1]["thinkingSummary"] = True
                 transcript = True
         elif kind == "tool":
             record.pet_activity = 'working'
