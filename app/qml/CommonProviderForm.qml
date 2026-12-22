@@ -10,12 +10,33 @@ ColumnLayout {
     readonly property bool useInternational: !!(selected && selected.international && site.currentIndex === 1)
     readonly property var effectivePreset: useInternational ? selected.international : selected
     property bool submitting: false
+    readonly property bool kimi: selected?.id === "kimi"
+    readonly property string keyIssue: backend.providerKeyIssue("", apiKey.text)
+    property string pendingCatalog: ""
+    property var catalog: []
+    property string catalogError: ""
+    Connections {
+        target: backend
+        function onCommonCatalogPreviewReady(name, result) {
+            if (!root.pendingCatalog || name !== root.pendingCatalog) return
+            root.pendingCatalog = ""
+            root.catalog = result.rows || []
+            root.catalogError = result.error || ""
+        }
+    }
+    function clearCatalog() {
+        pendingCatalog = ""
+        catalog = []
+        catalogError = ""
+    }
     signal returnToTop()
     signal cancelled()
     signal added()
     spacing: 20
 
     function reset() {
+        clearCatalog()
+        syncModelsCheckbox.checked = true
         selected = null
         site.currentIndex = 0
         apiKey.clear()
@@ -36,7 +57,7 @@ ColumnLayout {
         const address = preset.siteUrl.replace(/^https?:\/\//, "").replace(/\/$/, "")
         return address + I18n.t(international ? "（国际）" : "（中国大陆）")
     }
-    function choose(preset) { apiKey.clear(); accountAlias.clear(); site.currentIndex = 0; selected = preset; returnToTop(); apiKey.forceActiveFocus() }
+    function choose(preset) { clearCatalog(); syncModelsCheckbox.checked = true; apiKey.clear(); accountAlias.clear(); site.currentIndex = 0; selected = preset; returnToTop(); apiKey.forceActiveFocus() }
     RowLayout {
         Layout.fillWidth: true; spacing: 10
         ActionButton {
@@ -118,7 +139,17 @@ ColumnLayout {
         ColumnLayout {
             Layout.fillWidth: true; spacing: 7
             Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-            InputField { id: apiKey; objectName: "commonProviderKey"; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: I18n.t("输入 API Key"); onAccepted: if (addButton.enabled) addButton.clicked() }
+            InputField { id: apiKey; objectName: "commonProviderKey"; onTextChanged: root.clearCatalog(); Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: I18n.t("输入 API Key"); onAccepted: if (addButton.enabled) addButton.clicked() }
+            Text {
+                objectName: "commonProviderKeyIssue"
+                Layout.fillWidth: true
+                visible: !!root.keyIssue
+                text: I18n.t(root.keyIssue)
+                wrapMode: Text.Wrap
+                color: Theme.danger
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12, visible)
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true; spacing: 7
@@ -126,13 +157,49 @@ ColumnLayout {
             InputField { id: accountAlias; objectName: "commonProviderAlias"; Layout.fillWidth: true; maximumLength: 60; placeholderText: I18n.t("例如：工作号"); onAccepted: if (addButton.enabled) addButton.clicked() }
         }
         Text { font.family: Theme.fontFamily; objectName: "commonProviderNamePreview"; visible: accountAlias.text.trim().length > 0; Layout.fillWidth: true; text: root.effectivePreset ? root.effectivePreset.name + (accountAlias.text.trim() ? "(" + accountAlias.text.trim() + ")" : "") : ""; color: Theme.muted; font.pixelSize: Theme.font(11, visible); elide: Text.ElideRight }
+        ColumnLayout {
+            visible: root.kimi
+            Layout.fillWidth: true
+            spacing: 6
+            RowLayout {
+                Layout.fillWidth: true
+                ActionButton {
+                    objectName: "previewKimiModels"
+                    text: I18n.t(root.pendingCatalog ? "正在刷新…" : "刷新模型 ID")
+                    glyph: "refresh"
+                    enabled: !root.keyIssue && !root.pendingCatalog && !!apiKey.text.trim()
+                    onClicked: {
+                        root.clearCatalog()
+                        root.pendingCatalog = backend.previewKimiModels(apiKey.text)
+                    }
+                }
+                Text {
+                    visible: root.catalog.length > 0
+                    text: I18n.modelCount(root.catalog.length)
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12, visible)
+                }
+            }
+            Text {
+                objectName: "kimiCatalogPreview"
+                Layout.fillWidth: true
+                visible: !!text
+                textFormat: Text.PlainText
+                text: root.catalogError ? I18n.t(root.catalogError) : root.catalog.map(row => row.upstream).join("  ·  ")
+                wrapMode: Text.Wrap
+                color: root.catalogError ? Theme.danger : Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12, visible)
+            }
+        }
         RowLayout {
             Layout.fillWidth: true; spacing: 8
             CheckBox {
                 id: syncModelsCheckbox
                 objectName: "commonProviderSyncModels"
                 checked: true
-                text: I18n.t("自动从官方接口同步可用模型（失败时使用预置）")
+                text: I18n.t(root.kimi ? "添加时同步模型 ID，以后每天自动刷新" : "自动从官方接口同步可用模型（失败时使用预置）")
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
             }
         }
@@ -142,13 +209,13 @@ ColumnLayout {
             ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.cancelled() }
             ActionButton {
                 id: addButton; objectName: "confirmCommonProvider"; text: I18n.t("添加并使用"); primary: true
-                enabled: !root.submitting && !!root.selected && apiKey.text.trim().length > 0
+                enabled: !root.submitting && !root.pendingCatalog && !root.keyIssue && !!root.selected && apiKey.text.trim().length > 0
                 onClicked: {
                     if (root.submitting) return
                     root.submitting = true
                     try {
-                        if (backend.addCommonProvider(root.selected.id, apiKey.text, accountAlias.text, root.useInternational ? "international" : "cn")) {
-                            if (syncModelsCheckbox.checked) backend.syncCommonProviderModelsAsync(backend.config.selectedProvider)
+                        if (backend.addCommonProviderFromForm(root.selected.id, apiKey.text, accountAlias.text,
+                                root.useInternational ? "international" : "cn", syncModelsCheckbox.checked, root.catalog)) {
                             root.added()
                         }
                     }

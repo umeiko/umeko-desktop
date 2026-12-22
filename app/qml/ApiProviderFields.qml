@@ -7,6 +7,7 @@ ColumnLayout {
     objectName: "providerEditor"
     property string providerId: ""
     property bool compact: false
+    readonly property string keyIssue: backend.providerKeyIssue(providerId, providerKey.text)
     signal addingModel()
     spacing: 14
 
@@ -20,6 +21,10 @@ ColumnLayout {
         providerProtocol.currentIndex = provider && provider.api === "anthropic" ? 1 : 0
     }
     function save() {
+        if (keyIssue) {
+            providerKey.forceActiveFocus()
+            return false
+        }
         return backend.saveProvider(providerId, providerName.text, providerProtocol.currentIndex === 0 ? "openai" : "anthropic",
                                     providerUrl.text, providerKey.text, providerModels.json())
     }
@@ -70,6 +75,16 @@ ColumnLayout {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Theme.icon(16); height: width
             }
+        }
+        Text {
+            objectName: "providerKeyIssue"
+            visible: !!root.keyIssue
+            Layout.fillWidth: true
+            text: I18n.t(root.keyIssue)
+            color: Theme.danger
+            wrapMode: Text.Wrap
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(12, visible)
         }
     }
     Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; implicitHeight: 1; color: Theme.line }

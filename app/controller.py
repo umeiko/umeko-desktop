@@ -373,6 +373,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     widgetDocumentRequested = Signal(str, str, str, str)
     taskFinished = Signal(str, str, bool, bool)
     jobDone = Signal(str, object)
+    commonCatalogPreviewReady = Signal(str, 'QVariantMap')
     gitBashChecked = Signal(int, "QVariantMap")
     jobStarted = Signal(str)
     piCommandStarted = Signal(object, str)
@@ -690,6 +691,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
+        self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
         from .composer_assist import ComposerAssist
@@ -3651,9 +3653,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             existing = self.gateway.provider(provider_id) if provider_id else None
             if existing and existing["api"] not in ("openai", "anthropic"):
                 raise ValueError("请在对应供应商卡片中配置")
-            kept_key = key or (existing or {}).get("key", "")
+            kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
+            if issue := self.providerKeyIssue(provider_id, kept_key):
+                raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
             models = self._validate_model_mappings(rows, (existing or {}).get("models", []), taken)
@@ -4020,6 +4024,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _on_job_done(self, name, result):
         if self._closing:
+            return
+        if name.startswith('common-catalog:'):
+            return self._finish_catalog(name.split(':', 1)[1], result)
+        if name.startswith('common-preview:'):
+            preview = result['value'] if result['ok'] else {'error': '获取模型列表失败，请检查网络和供应商设置。'}
+            self.commonCatalogPreviewReady.emit(name, preview)
             return
         if name == 'import-completion-sound':
             return self._finish_completion_sound_import(result)

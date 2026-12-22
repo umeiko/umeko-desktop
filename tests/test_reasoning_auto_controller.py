@@ -231,6 +231,9 @@ class ReasoningAutoControllerTests(unittest.TestCase):
                     parameters={'_umeko_reasoning_effort': payload['reasoningEffort']}))
 
         record = controller._view
+        # The simulated running process must already be bound to a project.
+        # Otherwise the first prompt on macOS/Windows retires it to change cwd.
+        record.workspace = self.temp.name
         record.process = SimpleNamespace(state=lambda: QProcess.Running, write=write_pi)
         record.ready = True
         try:

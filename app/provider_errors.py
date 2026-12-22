@@ -2,6 +2,11 @@
 import re
 from umeko_provider_sdk.errors import MAX_ERROR_LENGTH, format_http_error, safe_text
 
+from .request_headers import KEY_ERRORS
+
+AUTH_FAILURE = '供应商认证失败（HTTP 401）。请检查 API Key 是否正确、已过期或与当前服务地址不匹配。'
+OLD_KEY_FAILURE = 'API Key 或请求头格式有误。请检查是否多粘贴了标点、换行或说明文字。'
+
 _TIMEOUT_OR_STREAM_SUMMARY_PATTERNS = (
     r'发出请求后等待响应头超时，请检查网络或在供应商的网络设置中调大流式空闲超时',
     r'收到响应头后等待首条模型输出超时，请检查网络或在供应商的网络设置中调大流式空闲超时',
@@ -15,6 +20,14 @@ _TIMEOUT_OR_STREAM_SUMMARY_PATTERNS = (
 
 def diagnostic_notice(message):
     """Remove Pi's transport wrapper and report marker, retaining the summary."""
+    # Only copy known safe summaries. Raw request errors may contain secrets.
+    for safe in (*KEY_ERRORS.values(), AUTH_FAILURE, OLD_KEY_FAILURE):
+        if safe in message:
+            return safe
+    if '展开密钥后的请求头值无效或超过 4096 字符' in message:
+        return OLD_KEY_FAILURE
+    if '供应商返回 HTTP 401' in message:
+        return AUTH_FAILURE
     for pattern in (
         r'模型组中的可用模型均请求失败.*?(?=\s*\[Umeko:|$)',
         r'供应商返回 HTTP \d+：.*?(?=\s*\[Umeko:|$)',

@@ -5,6 +5,18 @@ from app.chat_model import ChatModel
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_auth_error_is_actionable_and_survives_repeated_formatting(self):
+        from app.provider_errors import diagnostic_notice, AUTH_FAILURE, OLD_KEY_FAILURE
+        marker = ' [Umeko:12345678-1234-1234-1234-123456789abc]'
+        for message, expected in [('供应商返回 HTTP 401：invalid key echoed-secret', AUTH_FAILURE),
+                                  ('展开密钥后的请求头值无效或超过 4096 字符', OLD_KEY_FAILURE)]:
+            for detail in [message, diagnostic_notice(message)]:
+                row = ChatModel.project([{'role':'assistant', 'text':'', 'error':True,
+                                          'errorMessage': detail + marker}])[0]
+                self.assertEqual(row['activity'][0]['text'], expected)
+                self.assertNotIn('echoed-secret', row['activity'][0]['text'])
+                self.assertFalse(row.get('stagedContinueAvailable'))
+
     def test_partial_response_keeps_failure_separate_and_request_details_discoverable(self):
         identifier = '12345678-1234-1234-1234-123456789abc'
         failure = 'Provider failed [Umeko:' + identifier + ']'

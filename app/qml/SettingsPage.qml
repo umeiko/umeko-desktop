@@ -102,6 +102,8 @@ Item {
     property string mappingProviderId: ""
     property string loadedMappingProviderId: ""
     property bool mappingDirty: false
+    readonly property bool catalogEditing: visible && (editingProvider || mappingDirty)
+    onCatalogEditingChanged: backend.setCatalogEditing(catalogEditing)
     property var mappingDrafts: ({})
     readonly property var apiProviders: visible && tab === 0 ? backend.apiProviderSettings : []
     readonly property var mappingProviders: visible && tab === 1 ? backend.config.providers.filter(p =>
@@ -699,6 +701,35 @@ Item {
                                 }
                             }
                             ColumnLayout { visible: !!root.mappingAccount; Layout.fillWidth: true; spacing: 20
+                            RowLayout {
+                                visible: root.mappingAccount?.presetId === "kimi"
+                                    && root.mappingAccount?.baseUrl === "https://api.kimi.com/coding/v1"
+                                Layout.fillWidth: true
+                                CheckBox {
+                                    objectName: "dailyKimiModelSync"
+                                    text: I18n.t("每天自动刷新模型 ID")
+                                    checked: root.mappingAccount?.dailyModelSync !== false
+                                    onToggled: backend.setDailyModelSync(root.mappingProviderId, checked)
+                                }
+                                Item { Layout.fillWidth: true }
+                                ActionButton {
+                                    id: refreshKimi; objectName: "refreshKimiModelIds"
+                                    glyph: "refresh"
+                                    property string pending: ""
+                                    text: I18n.t(pending ? "正在刷新…" : "刷新模型 ID")
+                                    enabled: !root.mappingDirty && !pending
+                                    Connections {
+                                        target: backend
+                                        function onJobStarted(name) {
+                                            if (name === "common-catalog:" + root.mappingProviderId) refreshKimi.pending = name
+                                        }
+                                        function onJobDone(name, result) {
+                                            if (name === refreshKimi.pending) refreshKimi.pending = ""
+                                        }
+                                    }
+                                    onClicked: backend.syncCommonProviderModelsAsync(root.mappingProviderId)
+                                }
+                            }
                             RowLayout { Layout.fillWidth: true; spacing: 14
                                 Text { font.family: Theme.fontFamily; text: I18n.t("原始模型名称"); color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; Layout.preferredWidth: 1 }
                                 Item { Layout.preferredWidth: 24 }
@@ -978,7 +1009,7 @@ Item {
                 id: providerFooter; Layout.fillWidth: true; spacing: 10
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "cancelProviderButton"; text: I18n.t("取消"); onClicked: providerPopup.close() }
-                ActionButton { objectName: "saveProviderButton"; text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditor.save()) providerPopup.close() } }
+                ActionButton { objectName: "saveProviderButton"; enabled: !providerEditor.keyIssue; text: I18n.t("保存供应商"); primary: true; onClicked: { if (providerEditor.save()) providerPopup.close() } }
             }
         }
     }

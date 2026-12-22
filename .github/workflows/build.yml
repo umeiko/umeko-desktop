@@ -26,6 +26,10 @@ on:
         description: Add macOS Apple Silicon to Windows x64 (already included in all_platforms)
         type: boolean
         default: false
+      macos_26:
+        description: Use the macOS 26 runner for Apple Silicon when macOS 15 is unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -400,7 +404,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.packages == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.platform == 'macos-arm64' && inputs.macos_26 && 'macos-26' || matrix.runner }}
     timeout-minutes: ${{ startsWith(matrix.platform, 'windows-') && 45 || 35 }}
     strategy:
       fail-fast: false

@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -125,7 +126,23 @@ try:
         click('commonProviderBack')
     click('commonProvider_kimi')
     assert not find('confirmCommonProvider').property('enabled')
-    find('commonProviderKey').setProperty('text', 'fixture-key')
+    key = find('commonProviderKey')
+    key.setProperty('text', 'fixture-key；附注')
+    assert find('commonProviderKeyIssue').isVisible()
+    assert '中文分号' in find('commonProviderKeyIssue').property('text')
+    assert not find('confirmCommonProvider').isEnabled() and not find('previewKimiModels').isEnabled()
+    key.setProperty('text', 'fixture-key')
+    assert not find('commonProviderKeyIssue').isVisible()
+    preview = find('kimiCatalogPreview')
+    with patch('app.common_providers.fetch_available_models', return_value=[{'upstream':'k3.2-flash'}]) as query:
+        click('previewKimiModels')
+        for _ in range(80):
+            if preview.isVisible(): break
+            QTest.qWait(20)
+        query.assert_called_once()
+        assert preview.property('text') == 'k3.2-flash', (preview.property('text'), warnings[-3:])
+    key.setProperty('text', 'fixture-key-2')
+    assert not preview.isVisible()
     find('commonProviderAlias').setProperty('text', 'Work')
     assert find('commonProviderNamePreview').property('text') == 'Kimi(Work)'
     assert window.grabWindow().save(str(out/'common-provider-key.png'))
@@ -145,6 +162,10 @@ try:
     assert within(find('providerEditor'), editor_popup.property('contentItem'))
     assert find('providerKey').property('text') == ''
     assert find('providerName').property('text') == 'OpenAI'
+    find('providerKey').setProperty('text', 'fixture-key；附注')
+    assert find('providerKeyIssue').isVisible() and not find('saveProviderButton').isEnabled()
+    find('providerKey').setProperty('text', 'fixture-key')
+    assert not find('providerKeyIssue').isVisible() and find('saveProviderButton').isEnabled()
     click('closeProviderEditorButton'); QTest.qWait(350)
     click('addCommonProviderButton'); click('commonProvider_codex')
     find('commonProviderKey').setProperty('text', 'fixture-key-2'); click('confirmCommonProvider')
@@ -190,7 +211,38 @@ try:
     assert len(backend.commonProviders) == 7
     click('addCommonProviderButton'); click('commonProvider_kimi')
     assert not find('commonProviderRegion').isVisible()
-    click('commonProviderBack'); click('commonProvider_glm')
+    find('commonProviderKey').setProperty('text', 'fixture-key')
+    with patch('app.common_providers.fetch_available_models', side_effect=ValueError('HTTP 401 fixture-key')):
+        click('previewKimiModels')
+        for _ in range(80):
+            if find('kimiCatalogPreview').isVisible(): break
+            QTest.qWait(20)
+        error = find('kimiCatalogPreview').property('text')
+        assert 'HTTP 401' in error and 'fixture-key' not in error
+    with patch('app.common_providers.fetch_available_models', return_value=[{'upstream':'k3.2-flash'}]) as query:
+        click('previewKimiModels')
+        for _ in range(80):
+            if find('confirmCommonProvider').isEnabled(): break
+            QTest.qWait(20)
+        click('confirmCommonProvider')
+        query.assert_called_once()
+    kimi = backend.store.data['providers'][-1]
+    assert [m['upstream'] for m in kimi['models']] == ['k3.2-flash'] and kimi['dailyModelSync']
+    window.setProperty('settingsTab', 1)
+    QTest.qWait(250)
+    click('mappingProvider_' + kimi['id'])
+    assert find('dailyKimiModelSync').isVisible()
+    click('dailyKimiModelSync')
+    assert not kimi['dailyModelSync']
+    with patch('app.common_providers.fetch_available_models', return_value=[{'upstream':'k3'}]):
+        click('refreshKimiModelIds')
+        for _ in range(80):
+            if len(kimi['models']) > 1: break
+            QTest.qWait(20)
+        assert kimi['models'][-1]['upstream'] == 'k3'
+    window.setProperty('settingsTab', 0)
+    QTest.qWait(250)
+    click('addCommonProviderButton'); click('commonProvider_glm')
     choose_international(); click('commonProviderBack'); click('commonProvider_glm')
     assert find('commonProviderRegion').property('currentIndex') == 0
     dialog.close()

@@ -127,6 +127,25 @@ class RequestHeaderTests(unittest.TestCase):
                     self.assertEqual(headers['user-agent'],'My-Client/1.0')
                     self.assertEqual(headers['x-custom-auth'],'Bearer fixture-key')
 
+    def test_key_format_errors_reach_chat_without_disclosing_the_key_or_sending_a_request(self):
+        from app.chat_model import ChatModel
+        from app.provider_errors import diagnostic_notice
+        from app.request_headers import KEY_ERRORS
+        for problem, key in [('semicolon', 'fixture-key；附注'), ('prefix', 'Bearer fixture-key'),
+                             ('spaces', 'fixture-key\nextra'), ('characters', 'fixture-key\u200b')]:
+            self.provider['key'] = key
+            with self.subTest(problem=problem), self.assertRaises(ValueError) as caught:
+                self.call()
+            error = str(caught.exception)
+            self.assertNotIn('fixture-key', error)
+            self.assertEqual(diagnostic_notice(error), KEY_ERRORS[problem])
+            row = ChatModel.project([{'role':'assistant', 'error':True, 'errorMessage':error, 'text':''}])[0]
+            self.assertTrue(row['diagnosticId'])
+            self.assertEqual(row['activity'][0]['text'], KEY_ERRORS[problem])
+        self.assertFalse(self.calls)
+        for report in (Path(self.temp.name)/'request-errors').glob('*.json'):
+            self.assertNotIn('fixture-key', report.read_text())
+
     def test_echoed_custom_header_values_are_redacted(self):
         self.store.data['requestHeaders'] = self.policy(); self.fail = True
         with self.assertRaises(ValueError) as caught: self.call()
