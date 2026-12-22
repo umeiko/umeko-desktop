@@ -19,6 +19,7 @@ Rectangle {
     signal studyAttachFile(string path)
     readonly property bool sideInputFocused: !!sideSurface.item && sideSurface.item.inputFocused
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
+                                               || !!databaseSurface.item && databaseSurface.item.activeFocus
                                                || !!studySurface.item && studySurface.item.activeFocus
     property string documentPath: ""
     // A remote preview is a local copy of a server file: show where it came from.
@@ -59,6 +60,7 @@ Rectangle {
     function openBrowser() {
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
+        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePage()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "web"; opened = true
@@ -89,11 +91,19 @@ Rectangle {
         if (agent?.mode === "side") backend.sideChat.open()
         else if (agent?.mode === "subagent" && agent.id) backend.subagents.open(agent.id)
         else if (agent?.mode === "study" && backend.cowork.study.instanceId) showStudyBuddy()
-        else if (source && backend.desktopPlugins.page.id === source) { backend.documentPreview.cancel(); mode = "plugin"; previewWidget = "" }
+        else if (source && backend.desktopPlugins.page.id === source) { backend.documentPreview.cancel(); mode = source === "database" ? "database" : "plugin"; previewWidget = "" }
         else dismiss()
     }
     function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
     function showPlugin() {
+        if (backend.desktopPlugins.page.id === "database" && backend.desktopPlugins.page.builtin) {
+            previewWidget = ""; previewConversation = null
+            if (mode === "subagent") backend.subagents.closeView()
+            if (mode === "side") backend.sideChat.closeView()
+            backend.documentPreview.cancel()
+            mode = "database"; opened = true
+            return
+        }
         if (backend.desktopPlugins.page.id === "web-browser" && backend.desktopPlugins.page.builtin) {
             openBrowser()
             if (!browser.current) browser.addTab()
@@ -123,7 +133,7 @@ Rectangle {
     Rectangle { width: 1; height: parent.height; color: Theme.line }
     Item {
         id: heading
-        visible: pane.mode !== "subagent" && pane.mode !== "side" && pane.mode !== "study"
+        visible: pane.mode !== "subagent" && pane.mode !== "side" && pane.mode !== "study" && pane.mode !== "database"
         width: parent.width; height: Theme.control(pane.mode === "plugin" ? 35 : 44)
         WidgetIcon {objectName:"webPaneWidgetIcon";visible:pane.mode==="plugin" && !backToStudy.visible;plugin:backend.desktopPlugins.page;x:16;anchors.verticalCenter:parent.verticalCenter;width:Theme.icon(15);height:width}
         ActionButton { id: backToStudy; objectName:"backPluginToStudyButton";visible:pane.mode==="plugin" && !!backend.cowork.study.instanceId;x:8;anchors.verticalCenter:parent.verticalCenter;width:Theme.control(70);height:Theme.control(30);quiet:true;glyph:"arrow-left";text:I18n.t("返回");hint:I18n.t("返回协同办公侧栏");onClicked:pane.showStudyBuddy() }
@@ -192,12 +202,26 @@ Rectangle {
     Loader {
         id: pluginSurface; objectName: "desktopPluginSurfaceLoader"
         x: 1; y: heading.height; width: Math.max(0,pane.contentWidth-1); height: parent.height-y
-        active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget)
+        active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget && pane.previewWidget !== "database")
         visible: pane.mode === "plugin"
         source: active ? "DesktopPluginSurface.qml" : ""
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "plugin" })
     }
-    Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "web") pane.opened = false } }
+    Loader {
+        id: databaseSurface; objectName: "databaseSurfaceLoader"
+        x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height
+        active: pane.opened && (pane.mode === "database" || (pane.mode === "document" && pane.previewWidget === "database"))
+        visible: pane.mode === "database"
+        source: active ? "DatabasePane.qml" : ""
+        onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "database" })
+    }
+    Connections {
+        target: databaseSurface.item
+        function onOpenSettingsRequested() { window.openDatabaseSettings() }
+        function onPreviewCsv(path) { pane.showDocument({path: path, kind: "file"}, "database") }
+        function onClosed() { pane.dismiss() }
+    }
+    Connections { target: backend.desktopPlugins; function onDismissed() { if (pane.mode === "plugin" || pane.mode === "database" || pane.mode === "web") pane.opened = false } }
     Loader {
         id: studySurface
         x: 1; y: 0; width: Math.max(0, pane.contentWidth - 1); height: parent.height

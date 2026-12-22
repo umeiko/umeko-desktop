@@ -174,6 +174,12 @@ export async function deleteSession({ profile, session }) {
   for (const key of [hash(session.id + '\0' + (file || 'live'), 32), hash(session.id + ':live\0live', 32)])
     for (const suffix of ['.txt', '.json', '.json.tmp']) await fs.rm(await owned(join(cache, key + suffix), profile), { force: true });
   if (file) await fs.rm(file, { force: true });
+  // SQL traces are sidecars of the transcript. Remove the primary sidecar and
+  // all branch sidecars so a deleted conversation cannot leave query history.
+  for (const source of related.length ? related : (file ? [file] : [])) {
+    const stem = source.toLowerCase().endsWith('.jsonl') ? source.slice(0, -'.jsonl'.length) : source.replace(/\.json$/i, '');
+    await fs.rm(await owned(stem + '.database-traces.json', root), { force: true });
+  }
   return { id: session.id, files: related };
 }
 

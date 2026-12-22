@@ -39,6 +39,7 @@ Item {
             multimodalSettings.kind = kind || ""
         })
     }
+    function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
     function openTranscriptionSettings() {
         openMultimodalCategory("transcription")
     }
@@ -431,6 +432,7 @@ Item {
                                 { id: 0,  title: I18n.t("模型与供应商") },
                                 { id: 13, title: I18n.t("多模态能力") },
                                 { id: 14, title: I18n.t("长期记忆（QuoteMem）") },
+                                { id: 15, title: I18n.t("Database") },
                                 { id: 11, title: I18n.t("本地能力与环境") },
                                 { id: 1,  title: I18n.t("API 代理服务") },
                                 { id: 3,  title: I18n.t("权限与工具") },
@@ -766,6 +768,14 @@ Item {
                         section: "general"
                         onRequestHeadersRequested: root.openRequestHeaders()
                     }
+                }
+
+                Loader {
+                    objectName: "databaseTabLoader"
+                    width: parent.width
+                    active: root.tab === 15
+                    visible: active
+                    sourceComponent: DatabaseSettings { width: parent ? parent.width : 0 }
                 }
 
                 Loader {

@@ -339,15 +339,38 @@ export async function validateSkillDocuments(documents) {
 }
 
 export async function sessionSkillOptions(Pi, input, nativeSettings) {
+  const databaseSkillPath = join(dirname(fileURLToPath(import.meta.url)), "skills", "database", "SKILL.md");
+  const databaseSetting = input.databaseSkill || {};
+  const databaseEnabled = () => {
+    const live = input.databaseSkill || databaseSetting;
+    return live.enabled === true || (live.enabled === undefined && input.databaseEnabled === true);
+  };
+  const withDatabaseSkill = result => {
+    let skills = result.skills.filter(skill => !sameSkill(skill.filePath, databaseSkillPath));
+    const diagnostics = [...result.diagnostics];
+    if (databaseEnabled()) {
+      const loaded = Pi.loadSkills({ cwd: input.cwd, agentDir: input.agentDir,
+        skillPaths: [databaseSkillPath], includeDefaults: false });
+      diagnostics.push(...loaded.diagnostics);
+      const database = loaded.skills.find(skill => sameSkill(skill.filePath, databaseSkillPath));
+      if (database) skills = [database, ...skills.filter(skill => skill.name !== database.name)];
+    }
+    return { ...result, diagnostics, skills };
+  };
+  if (input.agent?.safeMode || input.globalCoordinator) return {
+    noSkills: true,
+    skillsOverride: result => ({ ...result, skills: [] }),
+  };
   // Keep native files and +/- settings intact. The override also filters skills
   // contributed by extension hooks after startup, including on /reload.
   if (input.skillsEnabled === false) return {
     noSkills: true,
-    skillsOverride: result => ({ ...result, skills: [] }),
+    skillsOverride: result => withDatabaseSkill({ ...result, skills: [] }),
   };
-  if (input.agent?.safeMode || input.globalCoordinator) return {};
   const overrides = input.sessionSkills;
-  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return {};
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return {
+    skillsOverride: withDatabaseSkill,
+  };
   const rows = await discoverSkills(Pi, input, nativeSettings);
   // Server Skills are not local paths; they reach Pi through remote-project-resources.mjs.
   const selected = rows.filter(row => overrides[row.path] === true && !row.remote);
@@ -377,7 +400,11 @@ export async function sessionSkillOptions(Pi, input, nativeSettings) {
           skill: row.sourceInfo ? { ...skill, sourceInfo: row.sourceInfo } : skill });
       }
       const forced = selected.map(row => candidates.find(candidate => key(candidate.path) === key(row.path))).filter(Boolean);
-      return { ...result, diagnostics, skills: effectiveSkills([...forced, ...candidates], input).map(row => row.skill) };
+      const selectedSkills = effectiveSkills([...forced, ...candidates], input).map(row => row.skill);
+      // Preserve the established per-chat selection exactly when Database is
+      // disabled. The built-in skill is appended only for the enabled case.
+      if (!databaseEnabled()) return { ...result, diagnostics, skills: selectedSkills };
+      return withDatabaseSkill({ ...result, diagnostics, skills: selectedSkills });
     },
   };
 }

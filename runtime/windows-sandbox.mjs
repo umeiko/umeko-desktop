@@ -158,6 +158,7 @@ export function sandboxCommand({ file, args, cwd, env = process.env, workspace, 
   return {
     file: launcher,
     args: ['run', policy.home, policy.temp, root, directory, level, allowNetwork ? 'allow' : 'block',
+      ...(policy.denyRead ? ['--deny-read', policy.denyRead] : []),
       ...(stdinOpen ? ['--stdin-open'] : []), file, ...args],
     env,
     level,

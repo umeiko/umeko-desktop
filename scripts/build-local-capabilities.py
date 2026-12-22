@@ -17,3 +17,6 @@ subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', st
                 '--target-dir', str(target)], check=True, cwd=root)
 output.mkdir(parents=True, exist_ok=True)
 shutil.copy2(target / 'release' / binary, output / binary)
+
+if sys.platform == "win32":
+    shutil.copy2(target / "release/umeko-data-launcher.exe", output / "umeko-data-launcher.exe")

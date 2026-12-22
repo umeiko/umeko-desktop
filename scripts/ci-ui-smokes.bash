@@ -220,6 +220,7 @@ smokes=(
   tests/composer_running_ui_smoke.py
   tests/quotemem_settings_ui_smoke.py
   tests/local_capabilities_ui_smoke.py
+  tests/database_ui_offscreen.py
 )
 
 selected=()

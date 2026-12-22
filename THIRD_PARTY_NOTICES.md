@@ -176,3 +176,202 @@ Study Buddy includes visual design references from [Frontend Slides](https://git
 ## CLI activity animation
 
 The CLI uses the Braille and moon activity frames and frame scheduling from [Kimi Code at 1c684ee](https://github.com/MoonshotAI/kimi-code/tree/1c684ee2b34c316cc6f67080ceca46d804da934c/apps/kimi-code/src/tui), copyright 2026 Moonshot AI (MIT). See `licenses/kimi-code-MIT.txt`.
+
+## Database optional assets
+
+[RubikSQL v0.3.0](https://github.com/umekolab/umeko-rubiksql/releases/tag/v0.3.0) (MIT), revision 1de74da91801408f3f0a6fda7f4cb79a366628a8. [Publisher inventory including individual file records](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/inventory.json). Missing fields are unspecified by the publisher.
+
+- [data-qa-engine 0.3.0](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/rubik-0.3.0-windows-x64.zip) SHA-256 9c41baf40d29c41a6a47b860513a3a9ad6c8b637aad40d77212ce51bbebf5bb7
+- [data-qa-bge-base-zh 1.0.0](https://github.com/umekolab/umeko-rubiksql/releases/download/weights-bge-base-zh-v1.5-r1/bge-base-zh-v1.5-r1.zip) SHA-256 620da20987342cc62002a375c391eb378bbd966ad9e08e76fbd6b174cc7ffa33
+
+The engine archive includes CPython and its packaged Python and native dependencies. The embedding archive contains the BAAI bge-base-zh-v1.5 tokenizer and ONNX weights distributed via Xenova. The [release inventory](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.3.0/inventory.json) lists component versions, sources, licenses and file-level records.
+
+Packages in the publisher inventory:
+
+- Authlib 1.8.0 (BSD-3-Clause)
+- PyJWT 2.14.0 (MIT)
+- PyPika 0.51.1 (Apache License Version 2.0)
+- PyYAML 6.0.3 (MIT)
+- Pygments 2.21.0 (BSD-2-Clause)
+- SQLAlchemy 2.1.0rc2 (MIT)
+- aiofile 3.12.3 (Apache-2.0)
+- aiohappyeyeballs 2.7.1 (PSF-2.0)
+- aiohttp 3.14.3 (Apache-2.0 AND MIT)
+- aiosignal 1.4.0 (Apache 2.0)
+- annotated-doc 0.0.5 (MIT)
+- annotated-types 0.8.0 (MIT)
+- anthropic 1.5.0 (MIT)
+- anyio 4.16.0 (MIT)
+- attrs 26.1.0 (MIT)
+- backports.tarfile 1.2.0 (MIT License)
+- backports.zstd 1.7.0 (PSF-2.0)
+- bcrypt 5.0.0 (Apache-2.0)
+- beartype 0.23.0rc0 (MIT)
+- cachetools 7.1.8 (MIT)
+- caio 0.12.4 (Apache-2.0)
+- certifi 2026.7.22 (MPL-2.0)
+- cffi 2.1.1 (MIT-0)
+- charset-normalizer 3.5.1 (MIT)
+- chromadb 1.5.9 (Apache Software License)
+- click 8.5.0 (BSD-3-Clause)
+- cloudpickle 3.1.2 (BSD-3-Clause)
+- colorama 0.4.6 (BSD License)
+- cryptography 50.0.1 (Apache-2.0 OR BSD-3-Clause)
+- dnspython 2.8.0 (ISC)
+- docstring_parser 0.18.0 (MIT)
+- email-validator 2.3.0 (Unlicense)
+- et_xmlfile 2.0.0 (MIT)
+- exceptiongroup 1.3.1 (MIT License)
+- fastapi 0.168.1 (MIT)
+- fastmcp 4.0.3 (Apache-2.0)
+- fastmcp-slim 4.0.3 (Apache-2.0)
+- filelock 4.6.1 (MIT)
+- flatbuffers 25.12.19 (Apache 2.0)
+- frozenlist 1.8.0 (Apache-2.0)
+- fsspec 2026.7.0 (BSD-3-Clause)
+- googleapis-common-protos 1.75.3 (Apache-2.0)
+- griffelib 2.3.0 (ISC)
+- grpcio 1.84.0rc2 (Apache-2.0)
+- h11 0.16.0 (MIT)
+- heavenbase 0.1.2.3 (MIT)
+- httpcore 1.0.9 (BSD-3-Clause)
+- httpcore2 2.18.1 (BSD-3-Clause)
+- httptools 0.8.0 (MIT)
+- httpx 0.29.0 (BSD-3-Clause)
+- httpx2 2.18.1 (BSD-3-Clause)
+- idna 3.19 (BSD-3-Clause)
+- importlib_resources 7.1.0 (Apache-2.0)
+- jiter 0.16.0 (MIT)
+- joserfc 1.7.5 (BSD-3-Clause)
+- jsonref 1.1.0 (MIT)
+- jsonschema 4.26.0 (MIT)
+- jsonschema-path 0.5.0 (Apache-2.0)
+- jsonschema-specifications 2025.9.1 (MIT)
+- lz4 4.4.5 (BSD License)
+- markdown-it-py 4.2.0 (MIT License)
+- mcp 2.2.0 (MIT)
+- mcp-types 2.2.0 (MIT)
+- mdurl 0.1.2 (MIT License)
+- mmh3 5.3.0 (MIT License
+
+Copyright (c) 2011-2026 Hajime Senuma
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.)
+- multidict 6.8.0 (Apache License 2.0)
+- numpy 2.4.6 (BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0)
+- omegaconf 2.4.0.dev15 (BSD License)
+- onnxruntime 1.30.0 (MIT License)
+- openai 3.13.0 (Apache-2.0)
+- openapi-pydantic 0.5.1 (MIT)
+- openpyxl 3.1.5 (MIT)
+- opentelemetry-api 1.44.0 (Apache-2.0)
+- opentelemetry-exporter-otlp-proto-common 1.44.0 (Apache-2.0)
+- opentelemetry-exporter-otlp-proto-grpc 1.44.0 (Apache-2.0)
+- opentelemetry-proto 1.44.0 (Apache-2.0)
+- opentelemetry-sdk 1.44.0 (Apache-2.0)
+- opentelemetry-semantic-conventions 0.65b0 (Apache-2.0)
+- orjson 3.12.0 (MPL-2.0 AND (Apache-2.0 OR MIT))
+- overrides 7.7.0 (Apache License, Version 2.0)
+- packaging 26.3 (Apache-2.0 OR BSD-2-Clause)
+- pandas 3.0.5 (BSD 3-Clause License
+
+ Copyright (c) 2008-2011, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team
+ All rights reserved.
+
+ Copyright (c) 2011-2026, Open source contributors.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+)
+- pathable 0.6.0 (Apache-2.0)
+- platformdirs 4.11.8 (MIT)
+- prompt_toolkit 3.0.53 (BSD License)
+- propcache 0.5.2 (Apache-2.0)
+- protobuf 7.36.1 (3-Clause BSD License)
+- psutil 7.2.2 (BSD-3-Clause)
+- py-key-value-aio 0.4.5 (Apache-2.0)
+- pybase64 1.5.0 (BSD-2-Clause)
+- pydantic 2.14.4 (MIT)
+- pydantic-settings 2.15.0 (MIT)
+- pydantic_core 2.50.5 (MIT)
+- pyinstaller 6.22.2 (GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones))
+- pyinstaller-hooks-contrib 2026.11 (Apache Software License, GNU General Public License v2 (GPLv2))
+- python-dateutil 2.9.0.post0 (Dual License)
+- python-dotenv 1.2.3 (BSD-3-Clause)
+- python-multipart 0.0.32 (Apache-2.0)
+- pywin32 312 (PSF)
+- referencing 0.37.0 (MIT)
+- requests 2.34.2 (Apache-2.0)
+- rich 15.0.0 (MIT)
+- rpds-py 2026.6.3 (MIT)
+- shellingham 1.5.4 (ISC License)
+- six 1.17.0 (MIT)
+- sniffio 1.3.1 (MIT OR Apache-2.0)
+- socksio 1.0.0 (UNKNOWN)
+- sqlglot 30.18.0 (MIT)
+- sse-starlette 3.4.11 (BSD-3-Clause)
+- starlette 1.10.0 (BSD-3-Clause)
+- tenacity 9.1.4 (Apache 2.0)
+- tokenizers 0.23.2 (Apache Software License)
+- tqdm 4.70.1 (MPL-2.0 AND MIT)
+- truststore 0.10.4 (MIT)
+- typer 0.27.2 (MIT)
+- typing-inspection 0.4.4 (MIT)
+- typing_extensions 4.16.0 (PSF-2.0)
+- tzdata 2026.3 (Apache-2.0)
+- uncalled-for 0.4.0 (# Released under MIT License
+
+Copyright (c) 2025 Chris Guidry.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.)
+- urllib3 2.7.0 (MIT)
+- uvicorn 0.57.0 (BSD-3-Clause)
+- watchfiles 1.2.0 (MIT)
+- wcwidth 0.8.3 (MIT)
+- websockets 17.1 (BSD-3-Clause)
+- xlrd 2.0.2 (BSD)
+- yarl 1.24.5 (Apache-2.0)
+- zipp 4.1.0 (MIT)
+- zstandard 0.25.0 (BSD-3-Clause)
