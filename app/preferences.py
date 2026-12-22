@@ -329,6 +329,8 @@ class PreferencesMixin:
                 sound.set_volume(vol)
             if (plugins := getattr(self, 'desktopPlugins', None)) is not None and getattr(plugins, 'pet', None) is not None:
                 plugins.pet._voice.set_volume(vol)
+                if bridge := getattr(plugins.pet, 'external_bridge', None):
+                    bridge.refresh()
         if sys.platform == 'win32':
             power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
             if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):

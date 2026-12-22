@@ -110,6 +110,13 @@ class DesktopPet(QObject):
     reminderCardChanged = Signal()
     reminderPresented = Signal(object)
     taskAttachmentsChanged = Signal()
+    # Hosted Live2D companion state is deliberately separate from ``visible``.
+    # The native QML window remains loaded while this flag only controls which
+    # renderer is shown.
+    externalActiveChanged = Signal()
+    externalAnchorChanged = Signal()
+    externalComposerRequested = Signal()
+    externalCaptionSync = Signal(object)
 
     def __init__(self, manager):
         super().__init__(manager)
@@ -127,6 +134,9 @@ class DesktopPet(QObject):
         self.importing = False
         self.last_import_id = self.last_imported_id = ''
         self._voice_packs = {}
+        self._external_voice_pack = None
+        self._external_active = False
+        self._external_anchor = {}
         self.import_id = ''
         self.import_progress = ''
         self.import_result = {}
@@ -140,7 +150,6 @@ class DesktopPet(QObject):
         self._emitting_clip_caption = False
         self._voice.aborted.connect(self._forget_auto_clip)
         self._voice.started.connect(self._clip_started)
-        self._voice.started.connect(self.speechClipStarted)
         self._voice.finished.connect(self._on_voice_finished)
         self._activity = {'state': 'idle', 'activeChats': 0, 'activeSubagents': 0}
         self._observed = {}
@@ -150,6 +159,12 @@ class DesktopPet(QObject):
         self._interaction_times = {}
         self._last_auto_speech_at = None
         self._last_play_event_reason = ''
+        self._event_beep = False
+        self._presentation_seq = 0
+        self._presentation_active = None
+        self._presentation_timer = QTimer(self)
+        self._presentation_timer.setInterval(250)
+        self._presentation_timer.timeout.connect(self._sync_external_presentation)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pet-import')
         self._input_mask = PetInputMask(self)
         self._future = None
@@ -236,6 +251,8 @@ class DesktopPet(QObject):
         auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
         if auto_enable_soul:
             stored['soulEnabled'] = True
+        from .external_pet_bridge import ExternalPetBridge
+        self.external_bridge = ExternalPetBridge(self)
         try:
             self.configure(stored, persist=auto_enable_soul or migrated_appearance)
         except ValueError:
@@ -243,9 +260,120 @@ class DesktopPet(QObject):
             self.configure(DEFAULTS, persist=False)
 
         self.voice_bridge = PetVoiceEventBridge(self)
+        self._external_tracking = False
+        self.changed.connect(self.external_bridge.refresh)
+        self.soulChanged.connect(self.external_bridge.refresh)
+        self.reminderCardChanged.connect(self.external_bridge.refresh)
+        self._voice.aborted.connect(self._cancel_external_presentation)
+
+    @Slot(bool)
+    def setExternalTracking(self, enabled):
+        self._external_tracking = enabled
+        self.external_bridge.refresh()
 
     def register_pet_voice_pack(self, appearance_id, folder, spec):
         self._voice_packs[appearance_id] = VoicePack(folder, spec)
+
+    def register_external_voice_pack(self, root):
+        """Load the trusted Sakiko studio manifest without making it an appearance.
+
+        The root comes from the host-only companion configuration and is never
+        accepted through the Widget Agent ``configure`` RPC.
+        """
+        root = Path(root).expanduser().resolve()
+        manifest = root / 'bundled_assets' / 'voice_pack' / 'sakiko_studio' / 'manifest.json'
+        if not manifest.is_file():
+            raise ValueError('external companion voice manifest is missing')
+        spec = {
+            'format': 'umeko-pet-voice', 'version': 1, 'fallback': 'default',
+            'manifest': 'bundled_assets/voice_pack/sakiko_studio/manifest.json',
+        }
+        self._external_voice_pack = VoicePack(root, spec)
+        return self._external_voice_pack
+
+    def clear_external_voice_pack(self):
+        self._external_voice_pack = None
+
+    def event_voice_pack(self):
+        if self._external_active:
+            if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] == 'follow_pack':
+                return self._external_voice_pack
+            return None
+        return self.active_voice_pack()
+
+    def assistant_voice_engine(self):
+        """Return the free-form assistant route, independent of event clips."""
+        if not self.visible or not self._config['speechSoundEnabled'] or self._config['speechVoiceMode'] == 'off':
+            return None
+        if self.externalActive and self._config['speechVoiceMode'] == 'default_beep':
+            return 'bibibobo'
+        return self._config['speechEngine']
+
+    @Property(bool, notify=externalActiveChanged)
+    def externalActive(self):
+        return self._external_active
+
+    @Property('QVariantMap', notify=externalAnchorChanged)
+    def externalAnchor(self):
+        return dict(self._external_anchor)
+
+    @Slot(bool)
+    def _set_external_active(self, active):
+        active = bool(active)
+        if active == self._external_active:
+            return
+        self._external_active = active
+        if not active:
+            self._presentation_timer.stop()
+            self._presentation_active = None
+        elif self._voice.current_presentation()['active']:
+            self._project_audio()
+        self.externalActiveChanged.emit()
+        self.changed.emit()
+
+    @Slot('QVariantMap')
+    def _set_external_anchor(self, anchor):
+        value = dict(anchor) if isinstance(anchor, dict) else {}
+        if value == self._external_anchor:
+            return
+        self._external_anchor = value
+        self.externalAnchorChanged.emit()
+
+    def external_snapshot(self):
+        """Stable JSON-friendly state payload for the hosted companion."""
+        state_map = {
+            'idle': 'auto', 'thinking': 'thinking', 'working': 'working',
+            'waiting': 'waiting', 'done': 'done', 'error': 'error',
+        }
+        return {
+            'action': state_map.get(self.motion.state, 'auto'),
+            'activity': copy.deepcopy(self._activity),
+            'paused': bool(self._config['paused']),
+            'alwaysOnTop': bool(self._config['alwaysOnTop']),
+            'visible': bool(self.visible),
+            'soundEnabled': bool(self._config['speechSoundEnabled']),
+            'voiceMode': self._config['speechVoiceMode'],
+            'volumePercent': int(round(getattr(self._voice, '_volume', 0.7) * 100)),
+            'soulEnabled': bool(self._config.get('soulEnabled', False)),
+            'soulPersona': str(self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)),
+            'soulExpressionEnabled': bool(self.external_bridge.config.get('soulExpressionEnabled', True)),
+            'remindersDue': len(self.reminderCard),
+            'volume': getattr(self._voice, '_volume', 0.7),
+            'assistantBound': bool(self.assistantStatus.get('bound')),
+            'trackGeometry': self._external_tracking or bool(self.reminderCard),
+            'soul': self.soulState.get('state', {}),
+            'remindersSummary': self.reminders.summary(),
+            'width': self._external_anchor.get('width', 420),
+        }
+
+    def audition_clip(self, item_id):
+        pack = self.event_voice_pack()
+        if pack is None:
+            return False
+        item = pack.select(item_id=str(item_id))
+        if item is None:
+            return False
+        return self.play_event(item['id'], caption=True)
 
     def unregister_pet_voice_pack(self, appearance_id):
         if self._voice_packs.pop(appearance_id, None) and appearance_id == self._config['appearance']:
@@ -266,9 +394,69 @@ class DesktopPet(QObject):
         self._auto_clip_pending = False
 
     def _clip_started(self, text, duration):
+        if self._voice.item_id:
+            self.speechClipStarted.emit(text, duration)
         if self._auto_clip_pending:
             self._last_auto_speech_at = time.monotonic()
             self._auto_clip_pending = False
+        if self.externalActive:
+            self._project_audio()
+
+    def _project_audio(self):
+        info = self._voice.current_presentation()
+        item_id = info['itemId']
+        if item_id:
+            source = 'studio'
+        elif self._voice.source == 'bibibobo':
+            source = 'bibibobo'
+        else:
+            source = 'tts'
+        item = self._external_voice_pack.items.get(item_id, {}) if item_id and self._external_voice_pack else {}
+        self._begin_presentation(source, info['text'], info['durationMs'],
+                                 assistant=not item_id and not self._event_beep,
+                                 positionMs=info['positionMs'], itemId=item_id,
+                                 expression=item.get('expression', ''),
+                                 **({} if item_id else dict(envelope=info['envelope'], hopMs=info['hopMs'])))
+        self._presentation_timer.start()
+
+    def _begin_presentation(self, source, text, duration, **details):
+        self._cancel_external_presentation()
+        self._presentation_seq += 1
+        self._presentation_active = self._presentation_seq
+        self._presentation_source = source
+        self._send_external_presentation('start', utteranceId=self._presentation_active,
+                                         text=text, source=source, durationMs=duration, **details)
+
+    def _sync_external_presentation(self):
+        if self.externalActive and self._presentation_active is not None:
+            self._send_external_presentation('sync', utteranceId=self._presentation_active,
+                                             positionMs=self._voice.elapsed())
+
+    def _send_external_presentation(self, phase, **fields):
+        self.externalCaptionSync.emit(dict(phase=phase, **fields))
+        self.external_bridge.send('presentation', phase=phase, **fields)
+
+    @Slot(str, 'QVariantMap')
+    def project_external_caption(self, phase, payload):
+        """QML owns silent captions. Audio is projected by PetVoice callbacks."""
+        if not self.externalActive:
+            return
+        if phase == 'start':
+            if not self._voice.is_busy():
+                self._begin_presentation('silent', payload['text'], payload['durationMs'],
+                                         assistant=payload['assistant'], positionMs=0)
+        elif self._presentation_active is not None and self._presentation_source == 'silent':
+            self._finish_presentation(phase)
+
+    def _finish_presentation(self, phase):
+        if self._presentation_active is not None:
+            self._presentation_timer.stop()
+            identifier, self._presentation_active = self._presentation_active, None
+            self._send_external_presentation(phase, utteranceId=identifier,
+                                             positionMs=self._voice.elapsed())
+
+    def _cancel_external_presentation(self):
+        self._finish_presentation('cancel')
 
     @Slot(result=bool)
     def isClipReaction(self):
@@ -277,7 +465,8 @@ class DesktopPet(QObject):
     def play_event(self, name, caption=False, *, interrupt=True, auto=False):
         # QML owns the bubble lifetime, including decoding and the reading pause.
         self._last_play_event_reason = ''
-        if not caption and (self._assistant_caption_active or self.awaitingSpeech()):
+        if ((not caption or self.externalActive) and (self._assistant_caption_active or self.awaitingSpeech()
+                or (self.externalActive and self._speech_playing is not None))):
             self._last_play_event_reason = 'assistant'
             return False
         if auto:
@@ -297,8 +486,30 @@ class DesktopPet(QObject):
         elif not interrupt and self._voice.is_busy():
             self._last_play_event_reason = 'busy'
             return False
-        pack = self.active_voice_pack()
+        # Fixed interaction/state events use Sakiko's studio pack in hosted
+        # mode.  Free-form assistant replies are routed separately below.
+        pack = self.event_voice_pack()
         if not pack:
+            if (self._external_active and self._config['speechVoiceMode'] == 'default_beep'
+                    and self._config['speechSoundEnabled'] and self.visible):
+                self._sync_voice_volume()
+                item = self._external_voice_pack.select(category=name) if self._external_voice_pack else None
+                if not item:
+                    return False
+                text = item['cn']
+                self._event_beep = True
+                try:
+                    self._voice.gen_voice(text, {
+                        'voice': self._config['speechVoice'],
+                        'pitch': self._config['speechPitch'],
+                        'intervalMs': self._config['speechIntervalMs'],
+                    }, self.speechBoundaries(text))
+                finally:
+                    self._event_beep = False
+                if auto:
+                    self._last_auto_speech_at = time.monotonic()
+                self._last_play_event_reason = 'played'
+                return True
             self._last_play_event_reason = 'no_pack'
             return False
         item = pack.select(category=name)
@@ -573,11 +784,8 @@ class DesktopPet(QObject):
         return boundaries
 
     def _uses_async_tts(self):
-        return (self.visible
-                and bool(self._config['speechSoundEnabled'])
-                and self._config['speechVoiceMode'] != 'off'
-                and self.active_voice_pack() is None
-                and self._config['speechEngine'] != 'bibibobo')
+        return (self.assistant_voice_engine() not in (None, 'bibibobo')
+                and (self.externalActive or self.active_voice_pack() is None))
 
     @Slot(result=bool)
     def usesAsyncTts(self):
@@ -623,7 +831,7 @@ class DesktopPet(QObject):
 
     def _start_synthesis(self, item):
         cfg = self._config
-        options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
+        options = dict(engine=self.assistant_voice_engine(), voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                        intervalMs=cfg['speechIntervalMs'])
         if options['engine'] == 'umeko':
             settings = item['preview'] or cfg
@@ -742,6 +950,7 @@ class DesktopPet(QObject):
         self._speech_advance_timer.start(self.speechDuration(text))
 
     def _on_voice_finished(self):
+        self._finish_presentation('end')
         if self._speech_playing is None or self._speech_playing.get('timed'):
             return
         self._speech_audio_done = True
@@ -774,15 +983,18 @@ class DesktopPet(QObject):
     @Slot(str, 'QVariantList', result='QVariantList')
     def speakReply(self, text, boundaries):
         if self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
+            self._cancel_external_presentation()
             self._voice.stop()
-            pack = self.active_voice_pack()
+            # A studio event pack must never hijack an assistant reply.  The
+            # assistant always uses the configured TTS or Bibibobo engine.
+            pack = None if self._external_active else self.active_voice_pack()
             if pack:
                 self._sync_voice_volume()
                 item = pack.select(text) or pack.select(category='done') or next(iter(pack.items.values()))
                 timeline = self._voice.play_clip(item, text, boundaries)
                 return timeline if timeline is not None else []
             cfg = self._config
-            options = dict(engine=cfg['speechEngine'], voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
+            options = dict(engine=self.assistant_voice_engine(), voice=cfg['speechVoice'], pitch=cfg['speechPitch'],
                            intervalMs=cfg['speechIntervalMs'])
             if options['engine'] == 'bibibobo':
                 self._sync_voice_volume()
@@ -838,6 +1050,7 @@ class DesktopPet(QObject):
     @Slot()
     def stopSpeechSound(self):
         self.clear_speech_queue()
+        self._cancel_external_presentation()
         self._voice.stop()
 
     @Property('QVariantList', notify=changed)
@@ -879,6 +1092,8 @@ class DesktopPet(QObject):
         if self.running or self.closed:
             return
         self.running = True
+        if self.visible:
+            self.external_bridge.start()
         self.timer.start(self._config['sampleIntervalMs'])
         self.sample()
         self._reminders_changed()
@@ -887,6 +1102,8 @@ class DesktopPet(QObject):
 
     def stop(self):
         self.running = False
+        if not self.closed:
+            self.external_bridge.close()
         self.stopSpeechSound()
         self._rare_idle = False
         self.reaction.emit('')
@@ -897,6 +1114,7 @@ class DesktopPet(QObject):
 
     def close(self):
         self.closed = True
+        self.external_bridge.close()
         if self._git_cancel is not None:
             self._git_cancel.set()
         future = self._future
@@ -998,8 +1216,13 @@ class DesktopPet(QObject):
                 or value['speechEngine'] != self._config['speechEngine']
                 or not value['visible'] or value['speechSoundEnabled'] != self._config['speechSoundEnabled']):
             self.stopSpeechSound()
+        became_visible = value['visible'] and not self._config['visible']
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
+        if not value['visible']:
+            self._external_tracking = False
+        elif became_visible and self.running:
+            self.external_bridge.start()
         if (self.assistant and 'soulPersona' in patch
                 and value['soulPersona'] != previous_soul_persona):
             self.assistant.apply_soul_persona(value['soulPersona'], previous_persona=previous_soul_persona)
@@ -1055,7 +1278,7 @@ class DesktopPet(QObject):
                 self.reaction.emit('')
             changed = True
         changed = self.motion.step(self._config['minimumStateMs'] / 1000, self._config['paused']) or changed
-        if announce and not self.active_voice_pack():
+        if announce and not self.externalActive and not self.active_voice_pack():
             self._speak(target)
         if changed:
             self.changed.emit()
@@ -1167,6 +1390,7 @@ class DesktopPet(QObject):
 
     def status(self):
         return {**self.recommendations(),
+                'externalCompanion': self.external_bridge.status(),
                 'speechEngines': [{'id': k, 'name': v, 'builtin': k in BUILTINS} for k, v in self._engines.names.items()],
                 'umekoSpeech': self._umeko_speech_info(),
                 'speechPending': self._speech_synth_active is not None,
@@ -1274,7 +1498,7 @@ class DesktopPet(QObject):
         now = time.monotonic()
         if not self.running:
             return
-        pack = self.active_voice_pack()
+        pack = self.externalActive or self.active_voice_pack()
         if pack:
             cooldowns = {
                 'hover': self.HOVER_COOLDOWN_SEC,
@@ -1314,8 +1538,8 @@ class DesktopPet(QObject):
 
     @Slot()
     def notifyDragReturn(self):
-        pack = self.active_voice_pack()
-        if not pack:
+        pack = self.event_voice_pack()
+        if not pack and not self.externalActive:
             self.voice_bridge.notify_drag_return()
             return
         now = time.monotonic()
@@ -1362,7 +1586,13 @@ class DesktopPet(QObject):
             self.changed.emit()
             return {'ok': False, 'error': str(error)}
 
+    def configure_external_companion(self, args):
+        self.external_bridge.configure_ui(args)
+        return self.status()
+
     def handle(self, method, args):
+        if method == 'configureExternalCompanion':
+            return self.configure_external_companion(args)
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'installSpeechPlugin':
@@ -1406,7 +1636,7 @@ class DesktopPet(QObject):
                 sample = QWEN_SAMPLES.get(settings['speechLanguage'], QWEN_SAMPLES['chinese'])
                 self.enqueue_assistant_bubbles([sample], preview=settings)
                 return self.status()
-            if self.active_voice_pack():
+            if self.event_voice_pack():
                 self.play_event('boot', caption=True)
             elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
                 self.enqueue_assistant_speech('你好，我是桌面伴侣。')

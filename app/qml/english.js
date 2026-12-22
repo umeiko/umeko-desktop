@@ -1,5 +1,19 @@
 .pragma library
 var strings = {
+  "丰川祥子": "Sakiko Togawa",
+  "原作气口 · 清冷体面 · 嘴硬克制但暗自挂念": "Canon voice · Poised & proud · Cool exterior with quiet care",
+  "独立 Live2D 伴侣": "Standalone Live2D Companion",
+  "启动中…": "Starting…",
+  "连接异常，已回退内置形象": "Connection failed; using built-in companion",
+  "启用外部 Live2D 伴侣": "Enable external Live2D companion",
+  "保留原版 60 FPS Live2D 动作、换装、面具与视线交互，同时复用 Umeko 的悬浮对话、提醒与统一语音设置。": "Keeps native 60 FPS Live2D motion, outfits, mask, and gaze while reusing Umeko's floating chat, reminders, and unified voice settings.",
+  "Live2D 窗口宽度": "Live2D window width",
+  "人格情绪联动 Live2D 表情与互动": "Drive Live2D expressions from Persona mood",
+  "开启后，会根据当前人格的心情、精力、默契与厌恶防备状态微调待机神态和摸头反应；关闭后立即恢复原版表现。": "Subtly adjusts idle mood, breathing, and petting reactions from Persona state; turning this off restores original behavior immediately.",
+  "切换人格为「丰川祥子」": "Switch persona to Sakiko Togawa",
+  "启用外部 Live2D 伴侣不会强行更改现有对话人格，需要时可手动切换。": "Enabling the external Live2D companion does not change your active persona; switch manually whenever you like.",
+  "未检测到外部伴侣配置。可将 external-companion.json 放入用户配置目录后开启。": "No external companion config found. Place external-companion.json in the user config directory to enable.",
+
   "请为记忆提炼与审核选择供应商和模型 ID 后重新启用": "Choose a provider and model ID for memory extraction and review, then turn memory back on.",
   "选择模型 ID": "Choose a model ID",
   "没有匹配的模型": "No matching models",
@@ -2307,7 +2321,7 @@ var strings = {
   "已隐藏": "Hidden",
   "当前启用": "Enabled",
   "按需调用": "On demand",
-  "未启用": "Disabled",
+  "未启用": "Off",
   "MCP 资源": "MCP resources",
   "其他会话": "Other conversations",
   "来啦？今天想先做点什么？": "You're here! What shall we start with?",

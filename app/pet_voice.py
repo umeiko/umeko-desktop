@@ -13,7 +13,7 @@ from pathlib import Path
 import threading
 import wave
 
-from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QElapsedTimer, QIODevice, QObject, QTimer, QUrl, Signal, Slot
 
 from . import native_diagnostics
 
@@ -566,6 +566,12 @@ class PetVoice(QObject):
     started = Signal(str, int)
     finished = Signal()
     decoded = Signal(int, object)
+    # These signals carry the stable identity used by the hosted companion.
+    # The legacy started/finished/aborted signals above remain unchanged for QML
+    # and existing built-in pet integrations.
+    utteranceStarted = Signal(int, object)
+    utteranceFinished = Signal(int)
+    utteranceAborted = Signal(int)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -575,6 +581,7 @@ class PetVoice(QObject):
         self._pending = None
         self.decoded.connect(self._start_clip)
         self._sink = None
+        self._device_sink = None
         self._audio_state_enum = None
         self._volume = 0.7
         self._buffer = None
@@ -585,8 +592,94 @@ class PetVoice(QObject):
         self._reading_ms = 0
         self._envelope: list[float] = []
         self._envelope_hop_ms = 33
+        self._item_id = ''
+        self.source = 'tts'
+        self._utterance_id = 0
+        self._virtual_timer = QTimer(self, singleShot=True)
+        self._virtual_timer.timeout.connect(self._on_virtual_finished)
+
+    @staticmethod
+    def _test_mute() -> bool:
+        """Return the process-wide test mute switch without touching audio hardware."""
+        return os.environ.get('UMEKO_PET_TEST_MUTE') == '1'
+
+    def _virtual_output(self) -> bool:
+        """Use the silent clock unless a test explicitly supplied a sink double.
+
+        A few legacy fixture tests inject ``_sink = Mock()`` to observe the
+        normal QAudio scheduling path. That object is not an OS output device,
+        so honoring it preserves those assertions while production mute mode
+        still never creates or queries a real sink.
+        """
+        return self._test_mute() and (self._sink is None or self._sink is self._device_sink)
+
+    @property
+    def utterance_id(self):
+        return self._utterance_id
+
+    @property
+    def item_id(self):
+        return self._item_id
+
+    @property
+    def envelope(self):
+        return tuple(self._envelope)
+
+    @property
+    def hop_ms(self):
+        return self._envelope_hop_ms
+
+    @property
+    def duration_ms(self):
+        return self._reading_ms
+
+    @property
+    def elapsed_ms(self):
+        return self.elapsed()
+
+    def current_presentation(self):
+        """Return a serialisable snapshot for an external presentation track."""
+        return {
+            'utteranceId': self._utterance_id,
+            'itemId': self._item_id,
+            'text': self._text,
+            'durationMs': self._reading_ms,
+            'positionMs': self.elapsed(),
+            'envelope': list(self._envelope),
+            'hopMs': self._envelope_hop_ms,
+            'active': bool(self._playing_active),
+        }
+
+    def _begin_utterance(self):
+        self._utterance_id += 1
+        payload = self.current_presentation()
+        self.started.emit(self._text, self._reading_ms)
+        self.utteranceStarted.emit(self._utterance_id, payload)
+
+    def _finish_playback(self):
+        if not self._playing_active:
+            return
+        self._playing_active = False
+        self._virtual_timer.stop()
+        identifier = self._utterance_id
+        self.finished.emit()
+        if identifier:
+            self.utteranceFinished.emit(identifier)
+
+    def _on_virtual_finished(self):
+        self._finish_playback()
 
     def _open(self):
+        if self._test_mute():
+            # Importing the enum keeps old diagnostics/tests working. No output
+            # device is queried and no QAudioSink is constructed on this path.
+            try:
+                from PySide6.QtMultimedia import QAudio
+                self._audio_state_enum = QAudio.State
+            except (ImportError, OSError):
+                self._audio_state_enum = None
+            self._format = (48000, 1, ENCODINGS['Int16'])
+            return
         try:
             from PySide6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
         except (ImportError, OSError):
@@ -605,7 +698,7 @@ class PetVoice(QObject):
         if encoding is None:
             return
         self._format = fmt.sampleRate(), fmt.channelCount(), encoding
-        self._sink = QAudioSink(output, fmt, self)
+        self._sink = self._device_sink = QAudioSink(output, fmt, self)
         self._sink.setBufferSize(fmt.bytesForDuration(75_000))
         self._sink.setVolume(self._volume)
         self._sink.stateChanged.connect(self._on_sink_state_changed)
@@ -622,8 +715,7 @@ class PetVoice(QObject):
         if self._playing_active and self._buffer is not None and self._sink is not None:
             state_name = getattr(self._sink.state(), 'name', '')
             if state_name == 'StoppedState' or (state_name == 'IdleState' and self._buffer.atEnd()):
-                self._playing_active = False
-                self.finished.emit()
+                self._finish_playback()
 
     def _on_media_status_changed(self, status):
         try:
@@ -631,8 +723,7 @@ class PetVoice(QObject):
         except (ImportError, OSError):
             return
         if status == QMediaPlayer.MediaStatus.EndOfMedia and self._playing_active and self._wav is not None:
-            self._playing_active = False
-            self.finished.emit()
+            self._finish_playback()
 
     def set_volume(self, volume):
         self._volume = max(0.0, min(1.0, float(volume)))
@@ -650,7 +741,7 @@ class PetVoice(QObject):
             try:
                 state_name = getattr(self._sink.state(), 'name', '')
                 if state_name == 'StoppedState' or (state_name == 'IdleState' and self._buffer.atEnd()):
-                    self._playing_active = False
+                    self._finish_playback()
             except Exception:
                 pass
         return bool(self._playing_active)
@@ -659,28 +750,45 @@ class PetVoice(QObject):
         return self.play(content, boundaries, options['voice'], options['pitch'], options['intervalMs'])
 
     def play_pcm(self, text, pcm, duration_ms, envelope, hop_ms=33):
-        """Zero-latency hardware-clocked PCM playback via QAudioSink."""
+        """Play PCM, using a silent monotonic timer when test mute is enabled."""
         self.stop()
         if not pcm:
             return False
         if self._sink is None:
             self._open()
-        if self._sink is None:
+        if self._sink is None and not self._test_mute():
             return False
-        self._buffer = QBuffer(self)
-        self._buffer.setData(pcm)
-        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self._text = text
+        self._item_id = ''
         self._reading_ms = max(1, int(duration_ms))
         self._envelope = envelope or []
         self._envelope_hop_ms = hop_ms
         self._playing_active = True
+        self._clock.start()
+        if self._virtual_output():
+            self._begin_utterance()
+            self._virtual_timer.start(self._reading_ms)
+            return True
+        self._buffer = QBuffer(self)
+        self._buffer.setData(pcm)
+        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self._sink.setVolume(self._volume)
         self._sink.start(self._buffer)
-        self._clock.start()
+        self._begin_utterance()
         return True
 
     def play_wav(self, text, result, filename='reply.wav'):
+        if self._test_mute():
+            self.stop()
+            self._wav, self._reading_ms, self._envelope = result
+            self._envelope_hop_ms = 33
+            self._item_id = ''
+            self._text = text
+            self._playing_active = True
+            self._clock.start()
+            self._begin_utterance()
+            self._virtual_timer.start(max(1, int(self._reading_ms)))
+            return True
         from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
         self.stop()
         if self._player is None:
@@ -692,12 +800,14 @@ class PetVoice(QObject):
         # while a read is in flight. The worker prepares a private local file.
         self._wav, self._reading_ms, self._envelope = result
         self._envelope_hop_ms = 33
+        self._item_id = ''
         self._playing_active = True
         self._output.setVolume(self._volume)
         self._player.setSource(QUrl.fromLocalFile(str(Path(self._wav.name) / filename)))
         self._text = text
         self._clock.start()
         self._player.play()
+        self._begin_utterance()
 
     def play_clip(self, item, text, boundaries):
         self.stop()
@@ -705,12 +815,13 @@ class PetVoice(QObject):
             return None
         if self._sink is None:
             self._open()
-        if self._sink is None:
+        if self._sink is None and not self._test_mute():
             return None
         generation = self._generation
         rate, channels, (encoding, _) = self._format
         duration = round(item['duration_sec'] * 1000)
         self._text, self._reading_ms = text, duration
+        self._item_id = str(item.get('id', item.get('itemId', '')) or '')
         self._envelope = [frame['open'] for frame in item['envelope']]
         self._envelope_hop_ms = 1000 / 60
 
@@ -732,9 +843,15 @@ class PetVoice(QObject):
     def _start_clip(self, generation, audio):
         if generation != self._generation:
             return
-        self._pending = None
         if not audio:
             self.stop()
+            return
+        self._pending = None
+        if self._virtual_output():
+            self._playing_active = True
+            self._clock.start()
+            self._begin_utterance()
+            self._virtual_timer.start(max(1, int(self._reading_ms)))
             return
         self._buffer = QBuffer(self)
         self._buffer.setData(audio)
@@ -743,7 +860,7 @@ class PetVoice(QObject):
         self._sink.setVolume(self._volume)
         self._sink.start(self._buffer)
         self._clock.start()
-        self.started.emit(self._text, self._reading_ms)
+        self._begin_utterance()
 
     def close(self):
         self.stop()
@@ -755,7 +872,7 @@ class PetVoice(QObject):
             return []
         if self._sink is None:
             self._open()
-        if self._sink is None:
+        if self._sink is None and not self._test_mute():
             return []
         rate, channels, (encoding, sample_bytes) = self._format
         audio, cues = _render(text, voice, interval_ms, pitch, rate, channels, encoding)
@@ -767,16 +884,25 @@ class PetVoice(QObject):
         self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
         self._envelope_hop_ms = 33
         self._text = text
+        self.source = 'bibibobo'
+        self._item_id = ''
         self._envelope = _build_envelope(audio, rate, channels, encoding, sample_bytes, self._envelope_hop_ms)
         self._reading_ms = max(timeline[-1] + 900, round(len(audio) * 1000 / (rate * channels * sample_bytes)))
         self._playing_active = True
+        self._clock.start()
+        if self._virtual_output():
+            self._begin_utterance()
+            self._virtual_timer.start(max(1, int(self._reading_ms)))
+            return timeline
         self._sink.setVolume(self._volume)
         self._sink.start(self._buffer)
-        self._clock.start()
+        self._begin_utterance()
         return timeline
 
     def elapsed(self):
         wall = self._clock.elapsed() if self._clock.isValid() else 0
+        if self._virtual_output():
+            return min(wall, self._reading_ms) if self._reading_ms else wall
         if self._sink is not None and self._buffer is not None:
             try:
                 us = self._sink.processedUSecs()
@@ -815,24 +941,35 @@ class PetVoice(QObject):
         return self._reading_ms if self._text == text else 0
 
     def stop(self):
+        self.source = 'tts'
+        was_active = bool(self._playing_active or self._pending is not None)
+        identifier = self._utterance_id if self._playing_active else 0
         self._playing_active = False
-        if self._text or self._pending is not None:
+        self._virtual_timer.stop()
+        if was_active:
             self.aborted.emit()
+            if identifier:
+                self.utteranceAborted.emit(identifier)
         self._generation += 1
         if self._pending is not None:
             self._pending.cancel()
             self._pending = None
         if self._wav is not None:
-            self._player.stop()
-            self._player.setSource(QUrl())
-            self._wav.cleanup()
+            if self._player is not None:
+                self._player.stop()
+                self._player.setSource(QUrl())
+            cleanup = getattr(self._wav, 'cleanup', None)
+            if cleanup is not None:
+                cleanup()
             self._wav = None
         self._clock.invalidate()
         self._text = ''
         self._reading_ms = 0
         self._envelope = []
         if self._buffer is not None:
-            self._sink.reset()
+            if self._sink is not None:
+                self._sink.reset()
             self._buffer.close()
             self._buffer.deleteLater()
             self._buffer = None
+        self._item_id = ''

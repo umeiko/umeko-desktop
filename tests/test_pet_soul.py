@@ -107,6 +107,20 @@ class PetSoulIntegrationTests(unittest.TestCase):
         snap = self.pet.soulAction('snapshot', {})['result']
         self.assertGreaterEqual(len(snap['memories']), 1)
 
+    def test_sakiko_isolated_opt_in(self):
+        self.bind()
+        self.pet.handle('configureExternalCompanion', {'enabled': True})
+        self.assertEqual(self.pet.config['soulPersona'], 'yanami')
+        self.pet.handle('configure', {'soulPersona': 'sakiko'})
+        snap = self.pet.soulAction('snapshot', {})['result']
+        self.assertTrue(any(row['id'] == 'sakiko' for row in snap['presets']))
+        self.assertEqual(snap['soul_md'], pet_soul.SAKIKO_SOUL_MD)
+        folders = self.pet.directory / 'soul/personas'
+        self.assertTrue((folders / 'sakiko/SOUL.md').is_file())
+        self.pet.configure({'soulPersona': 'yanami'})
+        self.assertIn('八奈见杏菜', self.pet.soulAction('snapshot', {})['result']['soul_md'])
+        self.assertTrue((folders / 'yanami/SOUL.md').is_file())
+
     def test_default_persona_is_yanami_and_presets_switch_cleanly(self):
         _, record = self.bind()
         snap = self.pet.soulAction('snapshot', {})['result']
