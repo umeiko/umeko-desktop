@@ -227,6 +227,14 @@ class PiControllerMixin:
         metadata.setdefault(session_id, {})['ungroupedImport'] = True
         return True
 
+    def _compaction_model(self, record):
+        if not record.id or record.id.startswith("pending-"):
+            return record.draft_compaction_model
+        selection = self.store.data["sessionMeta"].get(record.id, {}).get("compactionModel")
+        if isinstance(selection, dict) and all(isinstance(selection.get(k), str) and selection[k] for k in ("provider", "alias")):
+            return {"provider": selection["provider"], "alias": selection["alias"]}
+        return {}
+
     def _record_info(self, record, info):
         if record.global_agent:
             record.id=info["id"]; record.file=info.get("file") or record.file
@@ -252,6 +260,13 @@ class PiControllerMixin:
             metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
             self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
+        if record.draft_compaction_model:
+            self.store.data["sessionMeta"][record.id]["compactionModel"] = record.draft_compaction_model
+            record.draft_compaction_model = {}
+            try:
+                self.store.save()
+            except (OSError, RuntimeError) as exc:
+                self.toast.emit("压缩模型设置保存失败：" + str(exc))
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -352,6 +367,7 @@ class PiControllerMixin:
         action = payload["type"]
         remote_engine_paths = getattr(self.localCapabilities, 'remote_engine_paths', None)
         payload.update(gateway=f"http://127.0.0.1:{self.private_server.port}/", token=self.private_token,
+            compactionModel=None if plugin_policy or record.global_agent else self._compaction_model(record) or None,
             workspace=record.workspace, defaultCwd=str(default_cwd),
             agentDir=agent.get("agentDir") or str(Path.home() / ".pi/agent"),
             sessionDir=str(self.store.directory / "pi/sessions"), sessionFile=record.file,

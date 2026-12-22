@@ -753,6 +753,17 @@ async function bindSession(session) {
   session.agent.onPayload = configurePayload;
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    summaryModel: () => {
+      const pin = config.compactionModel;
+      if (!pin || sideWorker || config.pluginSessionPolicy || config.globalCoordinator) return session.model;
+      // The local gateway routes by alias. Do not silently send history to a
+      // different provider if the pinned alias was deleted or reassigned.
+      const route = config.models.find(m => m.id === pin.alias);
+      const model = modelRuntime.getModel("umeko", pin.alias);
+      if (!model || route?.providerID !== pin.provider)
+        throw new Error("压缩模型不可用，请重新选择压缩模型或跟随主会话");
+      return model;
+    },
     interactive:!sideWorker && !config.globalCoordinator && !config.pluginSessionPolicy,
     jobs:()=>[
       ...[...activeBackgroundJobs.keys()].map(id=>({kind:"background",id})),
@@ -1957,6 +1968,12 @@ async function execute(input) {
     return;
   }
   if (input.type === "subagent-admission-reply") { subagentAdmission.reply(input); return; }
+  if (input.type === "compaction_model") {
+    if (config) config.compactionModel = input.selection;
+    // Let visible work finish, but don't reuse a speculative checkpoint from the old model.
+    activeAsyncCompaction?.discardStaged();
+    return;
+  }
   if (input.type === "compaction_settings") {
     if (config?.agent) config.agent.compaction=input.settings;
     policyFor(runtime?.session)?.resetSettings();

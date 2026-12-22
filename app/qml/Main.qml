@@ -560,6 +560,7 @@ ApplicationWindow {
             else if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (window.page === "settings") window.page = "chat"
+            else if (composer.contextMenu.menuOpen) composer.contextMenu.back()
             else if (modelPopup.visible) modelPopup.close()
             else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
         }
@@ -2500,7 +2501,13 @@ ApplicationWindow {
         onDismissed: Qt.callLater(function() { if (window.page === "chat" && !modelPopup.desiredOpen && !window.mediaOverlayActive) composer.focusInput() })
     }
     SubagentMatrix { id: subagentMatrix; parent: Overlay.overlay }
-    Connections { target: backend; function onViewChanged() { subagentMatrix.close() } }
+    Connections {
+        target: backend
+        function onViewChanged() {
+            subagentMatrix.close()
+            composer.contextMenu.dismissMenu()
+        }
+    }
     ApprovalDialog { parent: Overlay.overlay }
     ApprovalDialog {
         objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay

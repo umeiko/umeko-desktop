@@ -68,6 +68,7 @@ class SessionState:
     model: str = ""
     provider: str = ""
     pending_selection: tuple[str, str] | None = None
+    draft_compaction_model: dict = field(default_factory=dict)
     pending_reasoning_effort: str | None = None
     title: str = "新会话"
     initial_title: str = ""

@@ -342,7 +342,7 @@ export function boundedPreparation(api, branch, prep, window, force, report) {
   return selected;
 }
 
-export function registerPolicy(session, {api, config, jobs=()=>[], interactive=true, refresh=()=>{}}) {
+export function registerPolicy(session, {api, config, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}}) {
   const {agent,sessionManager:manager}=session;
   const id=manager.getSessionId();
   const settings=()=>config()?.agent?.compaction ?? {};
@@ -398,7 +398,9 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
     const projectFile=session.resourceLoader?.getAgentsFiles?.().agentsFiles?.find(f=>dirname(resolve(f.path))===resolve(cwd));
     const focus=[cfg.projectFocus!==false && projectFile && focusSection(projectFile.content),customInstructions]
       .filter(Boolean).join("\n");
-    const request=await session._getSummarizationRequestAuth(model,signal);
+    // Trigger thresholds and retained history still belong to the chat model.
+    const target=summaryModel();
+    const request=await session._getSummarizationRequestAuth(target,signal);
     const currentUser=branch.findLast(e=>e.type==="message" && e.message.role==="user");
     if (currentUser && frontier!==currentUser.id) {
       reset();
@@ -450,7 +452,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
           if (tail>=0 && size(copy[tail])>2000) {
             copy[tail]={...copy[tail],content:[{type:"text",text:"[Oversized historical tool output omitted]"}]};
           }
-          const max=Math.max(512,Math.floor(window/2));
+          const max=Math.max(512,Math.floor(Math.min(window,target.contextWindow ?? window)/2));
           let bytes=copy.reduce((n,m)=>n+size(m),0);
           while (copy.length>1 && bytes>max) {
             bytes-=size(copy.shift());
@@ -466,7 +468,8 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
     // An old payload must not stand in for unseen user input.
     const covered=valid && (!latest || branch.indexOf(latest)<=branch.findIndex(e=>e.id===current.leaf)) &&
       !branch.slice(branch.findIndex(e=>e.id===current.leaf)+1,cut).some(e=>e.type==="message");
-    const replay=valid && covered && cfg.reusePrefix!==false && ["automatic","gateway"].includes(routeInfo?.prefixCacheMode) &&
+    // A cached wire payload includes the chat model and its provider options.
+    const replay=target.id===model.id && valid && covered && cfg.reusePrefix!==false && ["automatic","gateway"].includes(routeInfo?.prefixCacheMode) &&
       (!routeInfo.cacheTtlSec || Date.now()-current.at<routeInfo.cacheTtlSec*1000-dispatchMargin);
     const value=await summarize({payload:replay ? current.body : null,focus,signal,send,fallback,report,window});
     signal.throwIfAborted();

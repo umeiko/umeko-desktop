@@ -81,7 +81,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
       {type:"custom",customType:"umeko-compaction",id:"old-receipt",parentId:"old-user",timestamp:stamp,data:{version:1,mode:"manual",before:200,after:100,afterEstimated:true}}];
     writeFileSync(init.sessionFile,entries.map(JSON.stringify).join("\n")+"\n");
   }
-  return {calls,command,init,restart:async()=>{await stop();start();}};
+  return {calls,command,send,init,restart:async()=>{await stop();start();}};
 }
 
 function lifecycle(events, mode, terminal) {
@@ -181,6 +181,45 @@ test("desktop public hook replays the exact healed OpenAI prefix and output limi
   assert.deepEqual(summary.tools,prior.tools);
   assert.equal(summary.max_tokens,prior.max_tokens);
   assert.match(JSON.stringify(summary.messages.at(-1)),/KEEP_HANDOFF/);
+});
+
+test("live compaction selection bypasses the main wire cache and resetting restores it", async t=>{
+  const f=await fixture(t);
+  Object.assign(f.init.models[0],{providerID:"chat",prefixCacheMode:"automatic"});
+  f.init.models[1].providerID="summary";
+  await f.command(f.init);
+  for (const selection of [{provider:"summary",alias:"small"}, null]) {
+    await f.command({type:"prompt",text:"earlier ".repeat(1000)});
+    await f.command({type:"prompt",text:"latest ".repeat(80)});
+    assert.equal(f.calls.at(-1).model,"wide");
+    f.send({type:"compaction_model",selection});
+    lifecycle(await f.command({type:"compact"}),"manual","success");
+    assert.equal(f.calls.at(-1).model,selection ? "small" : "wide");
+    assert.equal(!!f.calls.at(-1).tools?.length,!selection);
+  }
+});
+
+test("automatic compaction uses the stored selection but the main model threshold", async t=>{
+  const f=await fixture(t,{autoCompaction:true});
+  f.init.models[0].providerID="summary";
+  f.init.compactionModel={provider:"summary",alias:"wide"};
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older history ".repeat(1000)});
+  const result=await f.command({type:"prompt",model:"small",text:"recent history ".repeat(80)});
+  lifecycle(result,"auto","success");
+  assert.deepEqual(f.calls.map(c=>c.model),["wide","small","wide"]);
+});
+
+test("a missing pinned provider never reroutes the summary to a reused alias", async t=>{
+  const f=await fixture(t);
+  f.init.compactionModel={provider:"removed",alias:"small"};
+  f.init.models[1].providerID="other";
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"recent ".repeat(80)});
+  const [,result]=lifecycle(await f.command({type:"compact"},{errors:true}),"manual","failure");
+  assert.match(result.error,/压缩模型不可用/);
+  assert.equal(f.calls.length,2);
 });
 
 test("a wide session starts a real checkpoint at settlement with async disabled", async t=>{
