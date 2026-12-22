@@ -66,6 +66,8 @@ class StubAssistant:
 
 try:
     # Keep the fixture independent of the global-agent service and provider.
+    pet.reminders.changed.disconnect(pet.assistant.schedule_reminders)
+    pet.assistant.reminder_timer.stop()
     pet.assistant = StubAssistant()
     pet.ui("show", {})
     wait(lambda: main.findChild(QObject, "desktopPetWindow") is not None,
@@ -105,12 +107,43 @@ try:
          "external drop_files did not create a task attachment")
     assert composer.property("opened")
 
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    pet.reminders.clock = lambda: now
+    pet.handle("createItem", {"title": "fixture", "dueAt": (now + timedelta(minutes=2)).isoformat()})
+    now += timedelta(minutes=3)
+    pet.reminders.check()
+    notice = window.findChild(QObject, "desktopPetExternalReminderWindow")
+    wait(lambda: notice and notice.isVisible(), "external reminder missing")
+    assert notice.y() + notice.height() <= anchor["headTop"]
+    assert notice.findChild(QObject, "desktopPetReminderUnreadDot").isVisible()
+    assert notice.findChild(QObject, "desktopPetReminderCardTitle").property("text") == "fixture"
+    for head in (10, 600):
+        pet._set_external_anchor(dict(anchor, headTop=head, y=head-20, height=300))
+        QTest.qWait(80)
+        assert task_window.isVisible() and not task_window.geometry().intersects(notice.geometry())
+        assert (notice.y() > head) == (head == 10)
+    evaluate(notice.findChild(QObject, "desktopPetReminderView"), "clicked()")
+    wait(lambda: not notice.isVisible() and not pet.reminderCard, "view did not dismiss reminder")
+
     # Returning to the built-in renderer shows the same QML object and keeps
     # the draft/composer state available for the user.
     pet._set_external_active(False)
     wait(lambda: bool(window.property("visible")),
          "native sprite window did not restore after external disconnect")
     assert composer.property("opened")
+    main.setProperty("settingsTab", 7)
+    main.setProperty("page", "settings")
+    QTest.qWait(150)
+    main.findChild(QObject, "desktopPluginsPage").setProperty("selectedId", "desktop-pet")
+    wait(lambda: main.findChild(QObject, "desktopPetExternalEnabledSwitch"), "settings missing")
+    settings = main.findChild(QObject, "desktopPetSettings")
+    wait(lambda: evaluate(settings, 'snapshot.soulPresets && snapshot.soulPresets.some(p => p.id === "sakiko")'),
+         "preset absent from live settings")
+    evaluate(settings, 'call("configureExternalCompanion", {width: 500})')
+    wait(lambda: evaluate(settings, 'ext.width === 500'), "settings RPC did not update width")
+    for name in ("ExternalWidthSlider", "ExternalSoulExprSwitch", "SwitchSakikoPersonaButton"):
+        assert settings.findChild(QObject, "desktopPet" + name) is not None
 finally:
     pet.ui("hide", {})
     for identifier in list(backend.desktopPlugins.workers):

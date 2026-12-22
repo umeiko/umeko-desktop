@@ -144,3 +144,55 @@ def test_shutdown(launch, tmp_path, mode):
                 assert api('WaitForSingleObject', dword, handle, dword)(child, 1000) == 0
             finally:
                 close_handle(child)
+
+
+def test_ui_preferences_volume_and_preview(tmp_path, monkeypatch):
+    app = QCoreApplication.instance() or QCoreApplication([])
+    manager = DesktopPlugins(Host(tmp_path))
+    manager.reminders.start()
+    pet = manager.pet
+    try:
+        pet.start()
+        bridge = pet.external_bridge
+        method = 'configureExternalCompanion'
+        assert not manager.call_for('desktop-pet', method, '{}', agent=True)
+        for bad in ({'python': 'x'}, {'root': 'x'}, {'width': True}, {'enabled': 1},
+                    {'soulExpressionEnabled': 'false'}):
+            with pytest.raises(ValueError):
+                pet.handle(method, bad)
+        prefs = dict(root=str(tmp_path), python=sys.executable, profile='lively',
+                     autoMask=True, outfit='fixture', timeofday='evening')
+        bridge.path.parent.mkdir(parents=True, exist_ok=True)
+        bridge.path.write_text(json.dumps(prefs), encoding='utf8')
+        size = pet.config['size']
+        for value, expected in ((23, 240), (900, 760)):
+            ext = pet.handle(method, {'width': value, 'soulExpressionEnabled': False})['externalCompanion']
+            assert ext['width'] == expected and pet.config['size'] == size
+            assert 'python' not in ext and 'root' not in ext
+            assert not pet.external_snapshot()['soulExpressionEnabled']
+        pet.handle(method, {'soulExpressionEnabled': True})
+        assert pet.external_snapshot()['soulExpressionEnabled']
+        assert json.loads(bridge.path.read_text()) == dict(prefs, width=760, soulExpressionEnabled=True)
+        pet.configure({'visible': False})
+        pet.handle(method, {'enabled': True})
+        assert bridge.phase == 'closed' and not bridge.last_error
+        pet.configure({'visible': True})
+        assert bridge.phase == 'closed' and bridge.last_error and not pet.externalActive
+        assert str(tmp_path) not in json.dumps(bridge.status())
+        pet.handle(method, {'enabled': False})
+        assert not bridge.status()['enabled']
+        saved = []
+        monkeypatch.setattr(pet.b, 'saveDesktopSettings', saved.append, raising=False)
+        for pct in (True, -1, 101, 30):
+            bridge._action(dict(kind='set_volume', volume=pct))
+        assert list(map(json.loads, saved)) == [{'soundVolume': 30}]
+        pet.configure(dict(visible=True, speechSoundEnabled=True, speechVoiceMode='follow_pack'))
+        pet._set_external_active(True)
+        pet._external_voice_pack = object()
+        monkeypatch.setattr(pet, 'active_voice_pack', lambda: None)
+        events = []
+        monkeypatch.setattr(pet, 'play_event', lambda name, **kw: events.append(name))
+        pet.handle('previewSpeech', {})
+        assert events == ['boot']
+    finally:
+        manager.close()

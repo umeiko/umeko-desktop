@@ -251,6 +251,8 @@ class DesktopPet(QObject):
         auto_enable_soul = is_new_user and effective_appearance == 'yanami' and 'soulEnabled' not in stored
         if auto_enable_soul:
             stored['soulEnabled'] = True
+        from .external_pet_bridge import ExternalPetBridge
+        self.external_bridge = ExternalPetBridge(self)
         try:
             self.configure(stored, persist=auto_enable_soul or migrated_appearance)
         except ValueError:
@@ -258,8 +260,6 @@ class DesktopPet(QObject):
             self.configure(DEFAULTS, persist=False)
 
         self.voice_bridge = PetVoiceEventBridge(self)
-        from .external_pet_bridge import ExternalPetBridge
-        self.external_bridge = ExternalPetBridge(self)
         self._external_tracking = False
         self.changed.connect(self.external_bridge.refresh)
         self.soulChanged.connect(self.external_bridge.refresh)
@@ -353,6 +353,11 @@ class DesktopPet(QObject):
             'visible': bool(self.visible),
             'soundEnabled': bool(self._config['speechSoundEnabled']),
             'voiceMode': self._config['speechVoiceMode'],
+            'volumePercent': int(round(getattr(self._voice, '_volume', 0.7) * 100)),
+            'soulEnabled': bool(self._config.get('soulEnabled', False)),
+            'soulPersona': str(self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)),
+            'soulExpressionEnabled': bool(self.external_bridge.config.get('soulExpressionEnabled', True)),
+            'remindersDue': len(self.reminderCard),
             'volume': getattr(self._voice, '_volume', 0.7),
             'assistantBound': bool(self.assistantStatus.get('bound')),
             'trackGeometry': self._external_tracking or bool(self.reminderCard),
@@ -1210,10 +1215,13 @@ class DesktopPet(QObject):
                 or value['speechEngine'] != self._config['speechEngine']
                 or not value['visible'] or value['speechSoundEnabled'] != self._config['speechSoundEnabled']):
             self.stopSpeechSound()
+        became_visible = value['visible'] and not self._config['visible']
         previous_soul_persona = self._config.get('soulPersona', DEFAULT_SOUL_PERSONA)
         self._config = value
         if not value['visible']:
             self._external_tracking = False
+        elif became_visible and self.running:
+            self.external_bridge.start()
         if (self.assistant and 'soulPersona' in patch
                 and value['soulPersona'] != previous_soul_persona):
             self.assistant.apply_soul_persona(value['soulPersona'], previous_persona=previous_soul_persona)
@@ -1381,6 +1389,7 @@ class DesktopPet(QObject):
 
     def status(self):
         return {**self.recommendations(),
+                'externalCompanion': self.external_bridge.status(),
                 'speechEngines': [{'id': k, 'name': v, 'builtin': k in BUILTINS} for k, v in self._engines.names.items()],
                 'umekoSpeech': self._umeko_speech_info(),
                 'speechPending': self._speech_synth_active is not None,
@@ -1576,7 +1585,13 @@ class DesktopPet(QObject):
             self.changed.emit()
             return {'ok': False, 'error': str(error)}
 
+    def configure_external_companion(self, args):
+        self.external_bridge.configure_ui(args)
+        return self.status()
+
     def handle(self, method, args):
+        if method == 'configureExternalCompanion':
+            return self.configure_external_companion(args)
         if method=='resolveReminderTime':return self.reminders.resolve_local_time(args)
         if method=='clearCompleted':return self.reminders.handle(method,args)
         if method == 'installSpeechPlugin':
@@ -1620,7 +1635,7 @@ class DesktopPet(QObject):
                 sample = QWEN_SAMPLES.get(settings['speechLanguage'], QWEN_SAMPLES['chinese'])
                 self.enqueue_assistant_bubbles([sample], preview=settings)
                 return self.status()
-            if self.active_voice_pack():
+            if self.event_voice_pack():
                 self.play_event('boot', caption=True)
             elif self.visible and self._config['speechSoundEnabled'] and self._config['speechVoiceMode'] != 'off':
                 self.enqueue_assistant_speech('你好，我是桌面伴侣。')

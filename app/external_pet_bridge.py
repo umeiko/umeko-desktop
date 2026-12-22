@@ -46,6 +46,7 @@ class ExternalPetBridge(QObject):
         self.pet = pet
         self.path = pet.directory / 'external-companion.json'
         self.config = DEFAULTS.copy()
+        self._ui_enabled = None
         self.root = Path()
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.UserAccessOption)
@@ -64,27 +65,74 @@ class ExternalPetBridge(QObject):
         data = json.loads(self.path.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict):
             raise ValueError('Invalid external-companion.json')
-        return _preferences(data, DEFAULTS)
+        return data
+
+    def _settings(self):
+        cfg = {**DEFAULTS, **_preferences(self._local(), DEFAULTS)}
+        for key in ('enabled', 'python', 'root'):
+            value = os.getenv('UMEKO_EXTERNAL_PET_' + key.upper())
+            if value is not None and (key != 'enabled' or self._ui_enabled is None):
+                cfg[key] = value == '1' if key == 'enabled' else value
+        return cfg
+
+    @staticmethod
+    def _launcher(cfg):
+        root = Path(cfg['root']).resolve()
+        script = root / 'run_pet.py'
+        if not cfg['root'] or not script.is_file():
+            raise ValueError('Missing external pet root/run_pet.py')
+        python = cfg['python'] or next((str(p) for base in (root, root.parent)
+                                        if (p := base / '.venv/Scripts/python.exe').is_file()), '')
+        if not python or not Path(python).is_file():
+            raise ValueError('Missing external pet interpreter')
+        return root, script, python
+
+    def status(self):
+        configured = False
+        cfg = self.config
+        try:
+            if self.phase == 'closed':
+                cfg = self._settings()
+            self._launcher(cfg)
+            configured = True
+        except (OSError, ValueError):
+            pass
+        return dict(configured=configured, enabled=cfg['enabled'], active=self.phase == 'active',
+                    phase=self.phase, lastError='Connection failed' if self.last_error else '',
+                    width=cfg['width'], soulExpressionEnabled=cfg['soulExpressionEnabled'])
+
+    def _save(self, prefs):
+        data = {**self._local(), **prefs}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix('.json.tmp')
+        temp.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        temp.replace(self.path)
+        self.config.update(prefs)
+
+    def configure_ui(self, patch):
+        allowed = {k: DEFAULTS[k] for k in ('enabled', 'width', 'soulExpressionEnabled')}
+        prefs = _preferences(patch, allowed) if isinstance(patch, dict) else None
+        if prefs is None or len(prefs) != len(patch):
+            raise ValueError('Invalid companion settings')
+        self._save(prefs)
+        if 'enabled' in patch:
+            self._ui_enabled = patch['enabled']
+            if not self._ui_enabled:
+                self.close()
+                self.last_error = ''
+            elif self.pet.visible:
+                self.start()
+        self.refresh()
 
     def start(self):
         if self.phase != 'closed':
             return
         try:
-            self.config = cfg = {**DEFAULTS, **self._local()}
-            for key in ('enabled', 'python', 'root'):
-                value = os.getenv('UMEKO_EXTERNAL_PET_' + key.upper())
-                if value is not None:
-                    cfg[key] = value == '1' if key == 'enabled' else value
+            self.config = cfg = self._settings()
             if not cfg['enabled']:
                 return
-            self.root = root = Path(cfg['root']).resolve()
-            script = root / 'run_pet.py'
-            if not cfg['root'] or not script.is_file():
-                raise ValueError('Missing external pet root/run_pet.py')
-            python = cfg['python'] or next((str(p) for base in (root, root.parent)
-                                            if (p := base / '.venv/Scripts/python.exe').is_file()), '')
-            if not python or not Path(python).is_file():
-                raise ValueError('Missing external pet interpreter')
+            self.root, script, python = self._launcher(cfg)
+            root = self.root
             self.last_error = ''
             self.session = secrets.token_hex(16)
             self._token = secrets.token_hex(32)
@@ -226,6 +274,15 @@ class ExternalPetBridge(QObject):
             pet.completeReminder(msg['id'], msg['revision'])
         elif kind == 'hide':
             pet.configure({'visible': False})
+        elif kind == 'set_volume':
+            pct = msg.get('volume')
+            if type(pct) is not int or not 0 <= pct <= 100:
+                return
+            if hasattr(pet.b, 'saveDesktopSettings'):
+                pet.b.saveDesktopSettings(json.dumps({'soundVolume': pct}))
+            else:
+                pet._voice.set_volume(pct / 100.0)
+            self.refresh()
         elif kind == 'configure':
             patch = msg['patch']
             if isinstance(patch, dict) and patch.keys() <= {
@@ -242,12 +299,7 @@ class ExternalPetBridge(QObject):
         elif kind == 'local_pref':
             prefs = _preferences(msg['patch'], PREFERENCES)
             if prefs:
-                data = {**self._local(), **prefs}
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temp = self.path.with_suffix('.json.tmp')
-                temp.write_text(json.dumps(data, indent=2), encoding='utf-8')
-                temp.replace(self.path)
-                self.config.update(prefs)
+                self._save(prefs)
                 self.refresh()
 
     def _fail(self, reason):

@@ -23,6 +23,7 @@ ColumnLayout {
         {id:"yanami",name:root.sdk.t("八奈见杏菜（默认）"),description:root.sdk.t("原作气口 · 嘴硬护短 · 鲜明好恶与真实嫌弃边界")},
         {id:"komari",name:root.sdk.t("小鞠知花"),description:root.sdk.t("原作气口 · 社恐别扭 · 细心惦记与冷淡防线")},
         {id:"tiara",name:root.sdk.t("马剃天爱星"),description:root.sdk.t("原作气口 · 认真较真 · 嘴硬易害羞但极其可靠")},
+        {id:"sakiko",name:root.sdk.t("丰川祥子"),description:root.sdk.t("原作气口 · 清冷体面 · 嘴硬克制但暗自挂念")},
         {id:"companion",name:root.sdk.t("自然桌面伙伴"),description:root.sdk.t("通用原味 · 克制自然 · 不抢戏且有独立边界")},
         {id:"custom",name:root.sdk.t("自定义人格"),description:root.sdk.t("自由编辑 SOUL.md，完全按你的设定运行")}
     ]
@@ -509,6 +510,73 @@ ColumnLayout {
         Label {objectName:"desktopPetAssistantBinding";text:root.sdk.t((root.snapshot.assistant || {}).bound?"已绑定":"显示桌面伴侣并启用全局智能体后自动绑定");wrapMode:Text.Wrap;Layout.maximumWidth:300*root.sdk.scale;color:root.sdk.colors.muted;font.pixelSize:12*root.sdk.scale}
     }
     Label {Layout.fillWidth:true;visible:!!text;text:(root.snapshot.assistant || {}).error || "";wrapMode:Text.Wrap;color:root.sdk.colors.danger}
+    readonly property var ext: snapshot.externalCompanion || ({})
+    Rectangle {
+        Layout.fillWidth:true
+        radius:10
+        color:root.sdk.colors.surface
+        border.color:root.ext.enabled ? root.sdk.colors.accent : root.sdk.colors.line
+        implicitHeight:externalColumn.implicitHeight + 20
+        ColumnLayout {
+            id:externalColumn
+            anchors.fill:parent
+            anchors.margins:10
+            spacing:8
+            RowLayout {
+                Label {Layout.fillWidth:true;text:root.sdk.t("独立 Live2D 伴侣");font.bold:true;color:root.sdk.colors.ink}
+                Label {
+                    padding:4
+                    color:root.ext.lastError ? root.sdk.colors.danger : root.sdk.colors.accent
+                    background:Rectangle {radius:8;color:root.sdk.colors.accentBg}
+                    text:root.sdk.t(root.ext.active ? "已连接" : root.ext.lastError ? "连接异常，已回退内置形象" :
+                                    ["hello","loading"].includes(root.ext.phase) ? "启动中…" : "未启用")
+                }
+            }
+            RowLayout {
+                Label {Layout.fillWidth:true;text:root.sdk.t("启用外部 Live2D 伴侣");color:root.sdk.colors.ink}
+                Switch {
+                    objectName:"desktopPetExternalEnabledSwitch"
+                    enabled:root.sdk.active && !!root.ext.configured
+                    checked:!!root.ext.enabled
+                    onToggled:root.call("configureExternalCompanion",{enabled:checked})
+                }
+            }
+            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;text:root.sdk.t(root.ext.configured ? "保留原版 60 FPS Live2D 动作、换装、面具与视线交互，同时复用 Umeko 的悬浮对话、提醒与统一语音设置。" : "未检测到外部伴侣配置。可将 external-companion.json 放入用户配置目录后开启。")}
+            RowLayout {
+                Label {text:root.sdk.t("Live2D 窗口宽度");color:root.sdk.colors.ink}
+                PetSlider {
+                    id:externalWidth
+                    objectName:"desktopPetExternalWidthSlider"
+                    Layout.fillWidth:true
+                    from:240;to:760;stepSize:10;value:root.ext.width || 420
+                    enabled:root.sdk.active
+                    function save(){if(!pressed)root.call("configureExternalCompanion",{width:Math.round(value)})}
+                    onPressedChanged:save()
+                    onMoved:save()
+                }
+                Label {text:Math.round(externalWidth.value)+" px";color:root.sdk.colors.muted}
+            }
+            RowLayout {
+                Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:root.sdk.t("人格情绪联动 Live2D 表情与互动");color:root.sdk.colors.ink}
+                Label {padding:4;text:root.sdk.t("实验性");color:root.sdk.colors.accent;background:Rectangle {radius:8;color:root.sdk.colors.accentBg}}
+                Switch {
+                    objectName:"desktopPetExternalSoulExprSwitch"
+                    enabled:root.sdk.active
+                    checked:root.ext.soulExpressionEnabled !== false
+                    onToggled:root.call("configureExternalCompanion",{soulExpressionEnabled:checked})
+                }
+            }
+            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;text:root.sdk.t("开启后，会根据当前人格的心情、精力、默契与厌恶防备状态微调待机神态和摸头反应；关闭后立即恢复原版表现。")}
+            PetButton {
+                id:switchPersona
+                objectName:"desktopPetSwitchSakikoPersonaButton"
+                visible:!!root.ext.enabled && root.selectedSoulPersona !== "sakiko"
+                text:root.sdk.t("切换人格为「丰川祥子」")
+                onClicked:root.call("configure",{soulPersona:"sakiko"})
+            }
+            Label {visible:switchPersona.visible;Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;text:root.sdk.t("启用外部 Live2D 伴侣不会强行更改现有对话人格，需要时可手动切换。")}
+        }
+    }
     Rectangle {
         Layout.fillWidth:true
         radius:10

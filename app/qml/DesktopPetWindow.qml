@@ -495,44 +495,20 @@ Window {
             }
         }
     }
-    Window {
+    PetDueCard {
+        id: reminder
+        host: root
+        visible: !root.externalActive && root.reminderCard.length > 0
+        y: Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
+    }
+    ExternalPetReminderWindow {
         id: reminderWindow
-        transientParent: null
-        flags: Qt.Tool | Qt.FramelessWindowHint | (root.config.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
-        color: "transparent"
-        visible: root.externalActive && root.pet.visible && root.reminderCard.length > 0
-        width: reminder.width
-        height: reminder.height + 4
-        readonly property rect area: root.effectiveBounds()
-        x: Math.max(area.x, Math.min(area.x + area.width - width,
-                    root.effectivePetFrame.x + (root.effectivePetFrame.width - width) / 2))
-        y: Math.max(area.y, root.effectiveHeadTop - height - 8)
-    }
-    Rectangle {
-        parent: root.externalActive ? reminderWindow.contentItem : root.contentItem
-        id:reminder;objectName:"desktopPetReminderCard";z:4;anchors.horizontalCenter:parent.horizontalCenter
-        y:root.externalActive ? 4 : Math.max(4,art.y+art.height-(art.item?art.item.paintedHeight:art.height)*(1-(root.state.contentTop || 0))-height-8)
-        width:root.width;height:reminderContents.implicitHeight+20;radius:12
-        color:Theme.surface;border.color:Theme.line;visible:root.reminderCard.length>0
-        ColumnLayout {
-            id:reminderContents;anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:10;spacing:6
-            Text { font.family: Theme.fontFamily;Layout.fillWidth:true;text:root.reminderCard.length===1?I18n.t("提醒到期"):I18n.t("有 {count} 项提醒已到期").replace("{count}",root.reminderCard.length);textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.ink;font.bold:true;font.pixelSize: Theme.font(11, visible)}
-            Text { font.family: Theme.fontFamily;objectName:"desktopPetReminderCardTitle";Layout.fillWidth:true;text:root.reminderCard.length?root.reminderCard[0].title:"";textFormat:Text.PlainText;wrapMode:Text.Wrap;maximumLineCount:3;elide:Text.ElideRight;color:Theme.ink;font.pixelSize: Theme.font(11, visible)}
-            Text { font.family: Theme.fontFamily;Layout.fillWidth:true;visible:root.reminderCard.length===1;text:root.reminderCard.length?root.localTime(root.reminderCard[0].dueAt):"";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.muted;font.pixelSize: Theme.font(10, visible)}
-            Flow {
-                Layout.fillWidth:true;spacing:4
-                ReminderButton {objectName:"desktopPetReminderView";text:I18n.t(root.reminderCard.length===1?"查看":"查看待办");font.pixelSize: Theme.font(10, visible);onClicked:root.viewReminderCard()}
-            }
-        }
-    }
-    Rectangle {
-        objectName:"desktopPetReminderUnreadDot";z:6
-        width:10*Theme.fontScale;height:width;radius:width/2;color:Theme.danger
-        visible:root.reminderCard.length>0
-        parent: reminder.parent
-        x:Math.min(root.width-width-2,reminder.x+reminder.width-width-2);y:Math.max(2,reminder.y-3)
-        border.width:2;border.color:Theme.surface
-        TapHandler {onTapped:root.viewReminderCard()}
+        objectName: "desktopPetExternalReminderWindow"
+        host: root
+        composerHeight: taskWindow.visible ? taskComposer.height : 0
+        onYChanged: taskWindow.scheduleFit()
+        onHeightChanged: taskWindow.scheduleFit()
+        onVisibleChanged: taskWindow.scheduleFit()
     }
     Loader {
         id:art;objectName:"desktopPetAnimationLoader"
@@ -733,12 +709,12 @@ Window {
             const top = (root.externalActive ? (reminderWindow.visible ? reminderWindow.y : headTop) : frame.y + headTop) - h - 8
             const minimum = area.y + 8
             const maximum = area.y + area.height - h - 8
-            const below = frame.y + noticeBottom + 8
+            const below = reminderWindow.visible ? reminderWindow.y + reminderWindow.height + 8 : frame.y + noticeBottom + 8
             const aboveFits = top >= minimum && top <= maximum
             const belowFits = below >= minimum && below <= maximum
             // Prefer above the notice; use below near the top edge. Only
             // hide the capsule if neither placement can leave it readable.
-            const preferred = notice && !aboveFits && belowFits ? below : top
+            const preferred = (notice || reminderWindow.visible) && !aboveFits && belowFits ? below : top
             const tx = Math.round(Math.max(area.x + 8, Math.min(area.x + area.width - w - 8, left)))
             const ty = Math.round(Math.max(minimum, Math.min(maximum, preferred)))
             taskComposer.notificationBlocked = !!notice && !aboveFits && !belowFits
