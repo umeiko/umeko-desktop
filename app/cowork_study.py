@@ -800,7 +800,7 @@ class CoworkStudy(QObject):
 
     @Slot(str)
     def addArtifactToReferences(self, key):
-        if self.importing or self.refreshing:
+        if self.workspaceType == 'briefing' or self.importing or self.refreshing:
             return
 
         def add(workspace):

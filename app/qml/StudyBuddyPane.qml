@@ -198,7 +198,7 @@ FocusScope {
         ContextAction {
             objectName: "studyAddArtifactReference"
             text: root.tr("添加到参考资料", "Add to references"); glyph: "plus"
-            visible: fileMenu.folder === "output"
+            visible: fileMenu.folder === "output" && !root.briefingMode
             enabled: !root.study.importing && !root.study.refreshing
             onTriggered: root.study.addArtifactToReferences(fileMenu.target.id)
         }

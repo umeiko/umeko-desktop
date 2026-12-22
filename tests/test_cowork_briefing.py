@@ -622,6 +622,31 @@ class CoworkBriefingTests(unittest.TestCase):
         remaining_ids = {row['id'] for row in self.cowork.instances}
         self.assertEqual(remaining_ids, {active_id})
 
+    def test_briefing_artifact_context_menu_hides_add_to_references(self):
+        record = self.backend._view
+        record.cowork = 'briefing'
+        record.workspace = str(self.root)
+        self.cowork.profiles['briefing'] = self.cowork._instance('briefing', 'briefing', ('早报', 'Briefing'), record.workspace)
+        self.cowork._open_role = 'briefing'
+        study = self.cowork.study
+        output_dir = Path(study.workspacePath) / 'output'
+        output_dir.mkdir(parents=True, exist_ok=True)
+        artifact = output_dir / 'daily-2026-12-22.html'
+        artifact.write_text('<h1>Daily</h1>', encoding='utf-8')
+        study.refreshFiles('output')
+        import time as _time
+        deadline = _time.monotonic() + 5.0
+        while _time.monotonic() < deadline and (study.refreshing or not study.artifacts):
+            QCoreApplication.processEvents()
+            _time.sleep(0.02)
+        self.assertEqual(study.workspaceType, 'briefing')
+        self.assertTrue(study.artifacts)
+        with patch.object(study, '_start_import') as start_import:
+            study.addArtifactToReferences(study.artifacts[0]['id'])
+            start_import.assert_not_called()
+        pane_qml = (ROOT / 'app/qml/StudyBuddyPane.qml').read_text(encoding='utf-8')
+        self.assertIn('visible: fileMenu.folder === "output" && !root.briefingMode', pane_qml)
+
 
 if __name__ == '__main__':
     unittest.main()
