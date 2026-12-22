@@ -317,6 +317,17 @@ def present(entries, cwd, active_compactions=()):
                 tool = data.get("tool")
                 if isinstance(tool, dict) and tool.get("name") == "subagent" and isinstance(tool.get("id"), str) and isinstance(tool.get("subagent"), dict):
                     subagents.append((data, previous_assistant))
+            elif entry.get("type") == "custom" and entry.get("customType") == "umeko-write-interrupted" and isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("name"), str) and data["name"]:
+                raw_args = data.get("args") if isinstance(data.get("args"), dict) else {}
+                if data.get("path") and isinstance(data["path"], str) and not raw_args.get("path"):
+                    raw_args = {**raw_args, "path": data["path"]}
+                result_text = data.get("result") if isinstance(data.get("result"), str) else ""
+                tool_id = data.get("id") if isinstance(data.get("id"), str) and data["id"] else entry["id"]
+                tool = tool_view(tool_id, data["name"], raw_args, cwd, {"isError": True, "content": [{"type": "text", "text": result_text}]})
+                row = {"role": "assistant", "text": "", "error": False, "entryId": entry["id"],
+                       "timestamp": data.get("timestamp") or entry.get("timestamp"), "tools": [tool]}
+                messages.append(row)
+                previous_assistant = row
             continue
         raw_message = entry.get("message")
         message = raw_message if isinstance(raw_message, dict) else {}

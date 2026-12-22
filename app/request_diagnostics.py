@@ -195,7 +195,7 @@ class RequestDiagnostics(QObject):
         failure.http_retry_managed = managed
         failure.tls_code = code
         failure.gateway_timeout = failure.retryable and (
-            status == 504 or (
+            status in (504, 524) or (
                 phase in ('waiting_first_sse', 'stream_idle')
                 and (isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError))
             )

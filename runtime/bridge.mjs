@@ -9,7 +9,17 @@ import { prepareNativeSettings, sessionResourceSettings, sessionExtensionPaths, 
 import { sessionSkillOptions, manageSkills } from "./skills.mjs";
 import { createRemoteProjectSession, localGlobalContextFile } from "./remote-project-resources.mjs";
 import { chatboxExtension, chatboxItems, CHATBOX_TOOL } from "./chatbox.mjs";
-import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, GATEWAY_TIMEOUT_MARKER, NETWORK_RETRY, buildStagedContinuation, normalizeStreamMaxRetries, retryOmissions } from "./network-retry.mjs";
+import {
+  GATEWAY_HTTP_IDLE_TIMEOUT_MS,
+  GATEWAY_TIMEOUT_MARKER,
+  NETWORK_RETRY,
+  buildLargeWriteRecoveryMessage,
+  buildStagedContinuation,
+  extractWritePath,
+  isWriteToolCall,
+  normalizeStreamMaxRetries,
+  retryOmissions,
+} from "./network-retry.mjs";
 import { createGatewayRecovery } from "./http-retry-boundary.mjs";
 import { DESKTOP_PI_PROMPT, addMcpFromInput, removeMcpFromInput, checkMergedMcp, createPiCommandController, piCommandsEnabled, redactMcpDiagnostic } from "./pi-commands.mjs";
 import { SUPER_AGENT, UMEKO_TOOL, SEND_TO_USER, SOUL_NOTE, REMINDER, REPLY_TO_GROUPCHAT, UMEKO_PROMPT, createUmekoControl, configureUmekoDocs, coordinatorExtension, coordinatorNativeTools } from "./umeko-control.mjs";
@@ -1042,8 +1052,27 @@ function exposeNativeTools(session) {
 
 function outputContinuationExtension(pi) {
   let attempts = 0;
+  const streamedWrites = new Map();
   pi.on("message_start", event => {
     if (event.message.role === "user") attempts = 0;
+    if (event.message.role === "user" || event.message.role === "assistant") streamedWrites.clear();
+  });
+  pi.on("message_update", event => {
+    const update = event.assistantMessageEvent ?? {};
+    const { type, contentIndex, partial, toolCall, delta } = update;
+    if (!["toolcall_start", "toolcall_delta", "toolcall_end"].includes(type) ||
+        !Number.isSafeInteger(contentIndex) || contentIndex < 0) return;
+    if (streamedWrites.size >= 32 && !streamedWrites.has(contentIndex)) return;
+    const block = toolCall ?? partial?.content?.[contentIndex];
+    const entry = streamedWrites.get(contentIndex) || { id: "", name: "", rawBytes: 0, rawPrefix: "", path: "" };
+    if (typeof block?.id === "string" && block.id) entry.id = block.id;
+    if (typeof block?.name === "string" && block.name) entry.name = block.name;
+    if (typeof delta === "string" && delta) {
+      entry.rawBytes += Buffer.byteLength(delta, "utf8");
+      if (entry.rawPrefix.length < 4096) entry.rawPrefix += delta.slice(0, 4096 - entry.rawPrefix.length);
+    }
+    if (!entry.path && entry.name) entry.path = extractWritePath(entry.name, block?.arguments, entry.rawPrefix);
+    streamedWrites.set(contentIndex, entry);
   });
   pi.on("turn_end", (event, ctx) => {
     if (event.message.role !== "assistant" || event.message.stopReason !== "length" ||
@@ -1059,6 +1088,23 @@ function outputContinuationExtension(pi) {
       return;
     }
     attempts++;
+    const streamedList = [...streamedWrites.values()];
+    streamedWrites.clear();
+    const truncatedWrites = content.filter(block => block?.type === "toolCall" && isWriteToolCall(block.name, block.arguments));
+    if (truncatedWrites.length) {
+      const primary = truncatedWrites[0];
+      const tracked = streamedList.find(item => (primary.id && item.id === primary.id) || item.name === primary.name);
+      let bytes = tracked?.rawBytes || 0;
+      if (!bytes) {
+        try { bytes = Buffer.byteLength(JSON.stringify(primary.arguments ?? {}), "utf8"); } catch {}
+      }
+      const path = tracked?.path || extractWritePath(primary.name, primary.arguments, tracked?.rawPrefix || "");
+      emit({ type: "status", text: "单次写入超出输出上限，正在切换分段写入" });
+      return { continue: true, entries: [{ type: "custom_message",
+        customType: "umeko-output-continuation", display: false,
+        content: buildLargeWriteRecoveryMessage({ name: primary.name, path, bytes, reason: "length", attempt: attempts, maxAttempts: 5 }),
+        details: { version: 1, attempt: attempts, maxAttempts: 5, truncatedWrite: { tool: primary.name, path, bytes } } }] };
+    }
     emit({ type: "status", text: "达到输出上限，正在自动接续" });
     // Use Pi's turn boundary, rather than injecting a user prompt or restarting
     // the task. Its loop keeps completed tools and rejects truncated tool args.
@@ -1418,7 +1464,6 @@ async function init(input) {
               setMcpNetwork(mcpEntries);
             }), true)
             : trackMcpTools(sandboxMcp.extension) }] : []),
-          { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },
         ],
       },
     });
@@ -1514,6 +1559,7 @@ async function state() {
   const candidates = branch.flatMap(e => {
     if (e.type === "message" && !omittedRetries.has(e.id) && ["user", "assistant", "bashExecution"].includes(e.message.role)) return [e];
     if (automaticVisionView(e) || backgroundResultView(e) || (e.type === "custom_message" && widgetMessageView(e))) return [e];
+    if (e.type === "custom" && e.customType === "umeko-write-interrupted" && e.data?.version === 1 && typeof e.data.name === "string") return [e];
     if (e.type !== "custom" || e.customType !== "umeko-compaction" || ![1, 2].includes(e.data?.version)) return [];
     if (e.data.version === 1) return [e];
     if (compactions.has(e.data.eventId)) {
@@ -1532,6 +1578,27 @@ async function state() {
     if (e.customType === backgroundResultType) return backgroundResultView(e);
     if (e.type === "custom_message")
       return {...widgetMessageView(e), entryId:e.id, timestamp:e.timestamp};
+    if (e.type === "custom" && e.customType === "umeko-write-interrupted") {
+      const args = e.data.args && typeof e.data.args === "object" ? e.data.args : {};
+      const rawPath = e.data.path || args.path || "";
+      const resolvedPath = rawPath && typeof rawPath === "string" && !rawPath.includes("://")
+        ? canonicalPath(resolve(manager.getCwd(), rawPath.replace(/^~(?=[/\\]|$)/, homedir())))
+        : "";
+      return {
+        role: "assistant",
+        text: "",
+        entryId: e.id,
+        timestamp: e.data.timestamp || e.timestamp,
+        tools: [{
+          id: e.data.id || e.id,
+          name: e.data.name,
+          arguments: args,
+          path: resolvedPath,
+          state: "error",
+          result: String(e.data.result || "").slice(0, 8192),
+        }],
+      };
+    }
     if (e.type === "custom") return { role: "assistant", text: e.data.version === 1 ? compactionText(e.data) : "", customType: e.customType,
       compaction: e.data, entryId: e.id, timestamp: e.timestamp };
     const message = e.message;
