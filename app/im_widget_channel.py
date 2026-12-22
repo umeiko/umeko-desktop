@@ -91,6 +91,20 @@ class ImWidgetChannel:
     def owns(self, record):
         return record is not None and record.key in self.active
 
+    def is_external(self, record):
+        if getattr(record, 'im_channel', ''):
+            return True
+        run = self.active.get(getattr(record, 'key', None))
+        return bool(run and run.record is record and not self.is_direct(record))
+
+    def turn_metadata(self, run):
+        direct = self.is_direct(run.record)
+        fields = dict(imTurn=run.id, imExternal=not direct, imInteractive=run.interactive,
+                      imWidget=run.widget, imDirectReply=direct)
+        if direct:
+            fields['directImPrompt'] = self.system_prompt(run.record)
+        return fields
+
     def is_direct(self, record):
         # Channel identity comes from the host, never from the sender or message text.
         run = self.active.get(record.key)
@@ -123,7 +137,7 @@ class ImWidgetChannel:
                         'Deliver the result to the original user now using IM_reply.')
         notification['message'] = (instruction + '\n' + notification['message'])[:8000]
         if not self.agents.b._command_pi('widget-notify', run.record, notification=notification,
-                                         imTurn=run.id, directImPrompt=self.system_prompt(run.record)):
+                                         **self.turn_metadata(run)):
             raise ValueError('派活结果未能交回原 IM 会话')
         run.delegations.remove(notification['requestId'])
         run.waiting = False
@@ -365,7 +379,7 @@ class ImWidgetChannel:
                     record.stale = True
                 service.start_direct_turn(record, content, im_turn=request_id, im_images=images)
             else:
-                service.start_direct_turn(record, content)
+                service.start_direct_turn(record, content, im_turn=request_id)
         except (OSError, ValueError):
             self.finish(run, 'failed', '全局智能体未能启动，请在桌面检查配置。')
         return run.result()

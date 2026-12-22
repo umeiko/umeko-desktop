@@ -171,6 +171,7 @@ jobs:
             tests/pi-commands.test.mjs \
             tests/pi-commands-integration.test.mjs \
             tests/umeko-control.test.mjs \
+            tests/im-isolation.test.mjs \
             tests/global-agents.test.mjs \
             tests/umeko-documents.test.mjs \
             tests/im-bot.test.mjs \

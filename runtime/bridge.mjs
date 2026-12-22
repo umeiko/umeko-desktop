@@ -178,8 +178,9 @@ const groupChatSessions = new WeakSet();
 let stopWork, currentRun;
 // Stop ends the wait for the remote project files before a prompt (see promptWithInterrupts).
 let remoteWaitStop = new AbortController();
+const isExternalImTurn = () => Boolean(config?.imChannel || (executing && !currentRun?.cancelled && currentRun?.imExternal));
 const activeChannelTurn = tool => {
-  if (!executing || currentRun?.cancelled || !currentRun?.imTurn) return "";
+  if (!executing || currentRun?.cancelled || !currentRun?.imTurn || !currentRun.imInteractive) return "";
   if (tool && (tool.name === "IM_reply") !== Boolean(currentRun.directImPrompt)) return "";
   return currentRun.imTurn;
 };
@@ -1036,6 +1037,10 @@ function exposeNativeTools(session) {
   // Use Pi's registry, schemas and execution. Deferred/codemode tools remain reachable
   // through the native discovery tools; explicitly hidden tools stay hidden.
   const blocked = new Set([...desktopBlockedTools(), ...blockedToolNames(config?.blockedTools), ...inactiveCoworkDelegation(config)]);
+  if (isExternalImTurn()) {
+    for (const name of [UMEKO_TOOL, SUPER_AGENT, REPLY_TO_GROUPCHAT, SEND_TO_USER, SOUL_NOTE, REMINDER]) blocked.add(name);
+    for (const tool of config.boundWidgetTools || []) if (tool.scope === "private") blocked.add(tool.name);
+  }
   if (sideWorker) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     session.setActiveToolsByName([...new Set([...config.sideTools, SPEC_MAIN_CHAT])]
@@ -1350,7 +1355,7 @@ async function init(input) {
     }, { projectTrusted: !input.agent?.safeMode });
     if (remoteProject) settings.setProjectTrusted(false);
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
-    const desktopControlPrompt = restrictedCowork
+    const desktopControlPrompt = input.imChannel ? false : restrictedCowork
       ? input.cowork.allowedTools.includes(UMEKO_TOOL)
       : input.globalCoordinator || toolSelection(input.piCapabilities, { name: UMEKO_TOOL, source: "builtin:umeko-control" });
     const piPrompt = desktopControlPrompt && canRunPiCommand() ? DESKTOP_PI_PROMPT + " " : "";
@@ -1427,6 +1432,7 @@ async function init(input) {
           }] : []),
           ...(input.globalCoordinator ? [
             {name:"global-coordinator-boundary",hidden:true,replaceable:false,factory:pi => coordinatorExtension(pi, {
+              isExternalIm: isExternalImTurn,
               petAssistant: Boolean(input.petAssistantBinding), petSoulEnabled: Boolean(input.petAssistantBinding && input.petSoulEnabled), desktopReminders: Boolean(input.reminderBinding),
               skillReader: Boolean(input.coordinatorSkills?.length), nativeTools: coordinatorNativeTools(input.coordinatorTools),
               boundWidgetTools: input.boundWidgetTools || [],
@@ -1459,7 +1465,7 @@ async function init(input) {
           { name: "generation", builtin: true, replaceable: false, factory: pi => { generationExtension(pi); multimodalToolsExtension(pi); } },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
             umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
-              manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
+              manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
@@ -1996,7 +2002,7 @@ async function execute(input) {
   }
   if (input.type === "im-steer") {
     const report = accepted => emit({type: "im_steered", turn: input.turn, messageId: input.messageId, accepted});
-    if (!executing || !input.turn || input.turn !== currentRun?.imTurn || currentRun.cancelled) report(false);
+    if (!executing || !currentRun?.imInteractive || !input.turn || input.turn !== currentRun?.imTurn || currentRun.cancelled) report(false);
     else void inputQueue.submit({...input, type: "native-steer"}).then(() => report(true), () => report(false));
     return;
   }
@@ -2116,6 +2122,8 @@ async function execute(input) {
   }
   executing = true;
   const run = {id:crypto.randomUUID(),cancelled:false,cleanupFailures:[],
+    imExternal: Boolean(input.imExternal), imInteractive: Boolean(input.imInteractive),
+    imWidget: input.imWidget || "", imDirectReply: Boolean(input.imDirectReply),
     directImPrompt: typeof input.directImPrompt === "string" ? input.directImPrompt : "",
     petSoulPrompt: typeof input.petSoulPrompt === "string" ? input.petSoulPrompt : "",
     imTurn: (input.type === "prompt" || (input.type === "widget-notify" && input.directImPrompt &&
@@ -2146,7 +2154,7 @@ async function execute(input) {
       emit({ type: "system_prompt", requestId: input.requestId, result: { ok: true, ...snapshot } });
     }
     else if (input.type === "prompt") {
-      if (run.imTurn) exposeNativeTools(runtime.session);
+      if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       const manager = runtime.session.sessionManager;
       if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28));
       emit({ type: "session", session: sessionInfo(), titleFile: input.titleKey && manager.getSessionFile() });
@@ -2165,7 +2173,7 @@ async function execute(input) {
       }
     }
     else if (input.type === "widget-notify") {
-      if (run.imTurn) exposeNativeTools(runtime.session);
+      if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       await widgetMessages.deliver(input.notification);
     }
     else if (input.type === "background-job-results") {
@@ -2244,8 +2252,12 @@ async function execute(input) {
     trackingTask = false;
     clearOcrRequest();
     if (runtime && groupChatSessions.delete(runtime.session)) exposeNativeTools(runtime.session);
-    if (run.imTurn) {
+    if (run.imTurn || run.imExternal) {
       run.imTurn = "";
+      run.imExternal = false;
+      run.imInteractive = false;
+      run.imWidget = "";
+      run.imDirectReply = false;
       if (runtime) exposeNativeTools(runtime.session);
     }
     executing = false; adoptedRun = false; emit({ type: "done", action: input.type });

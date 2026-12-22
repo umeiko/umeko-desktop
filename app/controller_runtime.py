@@ -408,6 +408,8 @@ class PiControllerMixin:
             ssh_command = os.environ.get('UMEKO_TEST_SSH_COMMAND')
             if ssh_command:
                 payload['remoteTestSshCommand'] = json.loads(ssh_command)
+        if getattr(record, 'im_channel', ''):
+            payload['imChannel'] = True
         if record.provider == GROUP_PROVIDER or record.global_agent:
             group = self.gateway.model_group_descriptor()
             if group is None and record.provider == GROUP_PROVIDER:
