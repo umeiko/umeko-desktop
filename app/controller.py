@@ -62,6 +62,7 @@ from .session_files import SessionFiles
 from .document_preview import DocumentPreview
 from .preferences import PreferencesMixin
 from .common_providers import CommonProvidersMixin
+from .request_headers import key_issue
 from .image_providers import (
     ImageProvidersMixin, PRESETS as IMAGE_PROVIDER_PRESETS, CUSTOM_PRESET as CUSTOM_IMAGE_PROVIDER,
     DECISION_PRESETS, DECISION_CUSTOM_PRESET, EMBEDDING_PRESETS, EMBEDDING_CUSTOM_PRESET,
@@ -3656,7 +3657,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             kept_key = key.strip() if key else (existing or {}).get("key", "")
             if not kept_key:
                 raise ValueError("请输入 API Key")
-            if issue := self.providerKeyIssue(provider_id, kept_key):
+            if issue := key_issue(kept_key):
                 raise ValueError(issue)
             provider_id = provider_id or uuid.uuid4().hex[:12]
             taken = {m["alias"] for p in self.store.data["providers"] if p["id"] != provider_id for m in p["models"]}
