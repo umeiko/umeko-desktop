@@ -54,6 +54,12 @@ PidPopup {
         return order.filter(id => groups.has(id)).map(id => groups.get(id))
             .concat(Array.from(groups.values()).filter(group => !order.includes(group.id)))
     }
+    readonly property var upgrades: manager.availableUpdates
+    readonly property var currentUpdates: upgrades[packageId] || ({})
+    readonly property bool canUpdate: Object.keys(currentUpdates).length > 0
+    readonly property bool updateEnabled: canUpdate && (!providerActivity || providerActivity === "loaded")
+        && !downloadPending(packageId) && !components.some(asset => downloadPending(asset.id))
+    readonly property bool checking: manager.activeOperation === "checkUpdates"
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
     readonly property var activity: visible ? manager.activity : ({ providers: {} })
@@ -80,6 +86,8 @@ PidPopup {
         if (downloads.active && !includes(downloads.active)) return ""
         const name = packageNames[activeGroup?.id] || manager.activeAsset
         const reason = ({
+            checkUpdates: "正在检查…",
+            update: "正在下载并安装 %1，完成后可操作。",
             refresh: "正在刷新资产列表，请稍后操作。",
             setRoot: "正在切换存储位置，请稍后操作。",
             download: "正在下载并安装 %1，完成后可操作。",
@@ -176,7 +184,7 @@ PidPopup {
     function componentTransfer(asset) {
         const downloads = manager.downloads
         if (downloads.progress[asset.id]) return downloads.progress[asset.id]
-        if (ready(asset) || !asset.source) return null
+        if (!asset.source || (ready(asset) && !currentUpdates[asset.id])) return null
         let state = ""
         if (downloads.active === asset.id) state = "preparing"
         else if (downloads.queued.includes(asset.id) || (!asset.optional &&
@@ -193,6 +201,7 @@ PidPopup {
         if (!group?.required) return ""
         const transfer = packageTransfer(group)
         if (transfer) return transferLabel(transfer, false)
+        if (upgrades[group.id]) return I18n.t("有更新")
         if (group.id === "remote-engine") {
             const installed = group.required.filter(root.ready).length
             if (installed === 0) return I18n.t("未安装")
@@ -212,13 +221,24 @@ PidPopup {
         })[state] || "未安装")
     }
 
+    function sizeLabel(bytes) {
+        if (bytes < 1000000) return Math.ceil(bytes / 1000) + " KB"
+        if (bytes >= 1000000000) return (bytes / 1000000000).toFixed(2) + " GB"
+        return (bytes / 1000000).toFixed(bytes < 10000000 ? 2 : 0) + " MB"
+    }
+
     function assetSubtitle(asset) {
         const kind = I18n.t(asset.kind === "engines" ? "引擎" : "权重")
-        const bytes = asset.source?.bytes || 0
-        if (!bytes) return kind
-        const size = bytes >= 1000000000 ? (bytes / 1000000000).toFixed(2) + " GB"
-            : bytes < 1000000 ? Math.ceil(bytes / 1000) + " KB" : Math.round(bytes / 1000000) + " MB"
-        return kind + "  ·  " + size
+        const bytes = asset.installedBytes || asset.source?.bytes || 0
+        return bytes ? kind + "  ·  " + sizeLabel(bytes) : kind
+    }
+
+    function updateSummary() {
+        const items = Object.values(currentUpdates)
+        const versions = items.map(item => "v" + item.current + " → v" + item.version)
+            .filter((value, index, values) => values.indexOf(value) === index).join("  ·  ")
+        const bytes = items.reduce((total, item) => total + (item.bytes || 0), 0)
+        return bytes ? versions + "  ·  " + sizeLabel(bytes) : versions
     }
 
     FolderDialog {
@@ -461,7 +481,9 @@ PidPopup {
             }
             Text {
                 Layout.fillWidth: true
-                text: confirmRemoval.asset ? confirmRemoval.asset.names[backend.language === "en" ? 1 : 0] : ""
+                text: confirmRemoval.asset ? confirmRemoval.asset.names[backend.language === "en" ? 1 : 0]
+                    + (!confirmRemoval.legacyOnly && confirmRemoval.asset.installedVersion
+                        ? "  ·  v" + confirmRemoval.asset.installedVersion : "") : ""
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: Theme.ink
@@ -498,7 +520,11 @@ PidPopup {
                     text: I18n.t(confirmRemoval.legacyOnly ? "删除旧版" : "删除")
                     destructive: true
                     hint: !confirmRemoval.legacyOnly && confirmRemoval.assetRoot !== root.manager.root
-                        ? I18n.t("存储位置已改变，请取消并重新选择组件。") : root.removalReason
+                        ? I18n.t("存储位置已改变，请取消并重新选择组件。")
+                        : !confirmRemoval.legacyOnly && confirmRemoval.asset
+                            && root.components.find(item => item.id === confirmRemoval.asset.id)?.installedVersion
+                                !== confirmRemoval.asset.installedVersion
+                        ? I18n.t("本地组件已变化，请重新选择要删除的版本") : root.removalReason
                     Accessible.description: hint
                     enabled: !hint
                     onClicked: {
@@ -566,6 +592,12 @@ PidPopup {
                 }
             }
             ActionButton {
+                objectName: "checkLocalCapabilityUpdates"
+                text: I18n.t(root.checking ? "正在检查…" : "检查更新")
+                enabled: !root.manager.busy && !root.moving
+                onClicked: root.manager.checkUpdates()
+            }
+            ActionButton {
                 glyph: "refresh"
                 hint: I18n.t("刷新")
                 quiet: true
@@ -591,7 +623,9 @@ PidPopup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: !root.currentPackage ? "" : root.currentProvider
+                text: !root.currentPackage ? "" : root.canUpdate && !root.packageTransfer(root.currentPackage)
+                    ? root.updateSummary()
+                    : root.currentProvider
                     ? root.packageStatus(root.currentPackage) + "  ·  " + root.statusLabel(root.currentProvider.state)
                         + (root.providerActivity ? "  ·  " + root.activityLabel(root.providerActivity) : "")
                     : root.packageStatus(root.currentPackage)
@@ -613,10 +647,18 @@ PidPopup {
                 onClicked: root.manager.cancelDataDownload()
             }
             ActionButton {
+                objectName: "updateLocalCapabilityPackage"
+                visible: root.canUpdate
+                primary: true
+                text: I18n.t("下载更新")
+                enabled: root.updateEnabled
+                onClicked: root.manager.perform("update", root.packageId, "")
+            }
+            ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
                 text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载"
                     : root.packageId === "remote-engine" ? "下载全部组件" : "下载必需组件")
-                visible: !!root.currentPackage
+                visible: !!root.currentPackage && !root.canUpdate
                     && root.currentPackage.required.some(asset => !!asset.source && !root.ready(asset))
                     && !root.currentPackage.required.some(asset => asset.state === "unsupported")
                 enabled: !root.downloadPending(root.packageId)
@@ -626,7 +668,7 @@ PidPopup {
                 objectName: "installLocalCapabilityProvider"
                 text: I18n.t(root.currentProvider?.state === "upgrade" ? "升级供应商"
                     : root.currentProvider?.removable ? "启用" : "安装供应商")
-                visible: !!root.currentProvider?.available
+                visible: !root.canUpdate && !!root.currentProvider?.available
                          && root.currentProvider.state !== "enabled" && root.currentProvider.state !== "legacy"
                 enabled: !root.downloadPending(root.packageId)
                 onClicked: root.manager.perform("installProvider", root.packageId, "")
@@ -672,10 +714,18 @@ PidPopup {
         }
         Text {
             Layout.fillWidth: true
-            visible: root.manager.error.length > 0 || (root.manager.busy && (!root.moving || root.move.state === "waiting")
+            visible: root.manager.error.length > 0 || (root.manager.updatesChecked && !root.manager.busy
+                && (!root.packageId || !root.canUpdate))
+                || (root.manager.busy && (!root.moving || root.move.state === "waiting")
                 && !(root.packageId && root.removalReason && (uninstallProvider.visible || root.components.some(item => item.removable))))
             text: {
                 if (root.manager.error) return I18n.t(root.manager.error)
+                if (root.checking) return I18n.t("正在检查…")
+                if (!root.manager.busy && root.manager.updatesChecked) {
+                    if (root.packageId) return I18n.t("此能力包暂无可用更新")
+                    const count = Object.keys(root.upgrades).length
+                    return count ? I18n.t("%1 个能力包可更新").arg(count) : I18n.t("已安装的本地能力均为最新版本")
+                }
                 const downloads = root.manager.downloads
                 if (downloads.removing.length) return I18n.t("删除或卸载已排队，当前下载结束后执行。")
                 if (!root.activeGroup) return I18n.t("正在处理本地资产…")
@@ -836,6 +886,7 @@ PidPopup {
                 readonly property bool providerSupported: voiceAction && !!root.currentProvider?.available
                                                            && root.currentProvider.state !== "legacy"
                 readonly property bool active: root.manager.busy && root.manager.activeAsset === asset.id
+                readonly property var updateInfo: root.currentUpdates[asset.id]
                 readonly property var transfer: root.componentTransfer(asset)
                 readonly property real fraction: transfer?.total && transfer.state !== "done"
                     ? Math.min(1, (transfer.bytes || 0) / transfer.total) : 0
@@ -871,7 +922,8 @@ PidPopup {
                             font.weight: Font.DemiBold
                         }
                         Text {
-                            text: (!row.ready && !!row.asset.legacyPaths ? I18n.t("可下载版本") + " " : "") + "v" + row.asset.version
+                            text: row.updateInfo ? "v" + (row.asset.installedVersion || row.updateInfo.current)
+                                : (!row.ready && !!row.asset.legacyPaths ? I18n.t("可下载版本") + " " : "") + "v" + row.asset.version
                             color: Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
@@ -880,9 +932,10 @@ PidPopup {
                             objectName: "localComponentStatus_" + row.asset.id
                             text: row.transfer ? root.transferLabel(row.transfer, true)
                                   : row.active ? I18n.t("处理中…")
+                                  : row.updateInfo ? I18n.t("有更新")
                                   : !row.ready && !!row.asset.legacyPaths ? I18n.t("发现旧版文件")
                                   : root.statusLabel(row.asset.state)
-                            color: row.ready || row.transfer ? Theme.accent : Theme.muted
+                            color: row.ready || row.transfer || row.updateInfo ? Theme.accent : Theme.muted
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
                         }
@@ -895,7 +948,7 @@ PidPopup {
                             quiet: true
                             Layout.preferredWidth: Theme.control(28)
                             Layout.preferredHeight: Theme.control(24)
-                            onClicked: backend.openConversationUrl(row.asset.source.url)
+                            onClicked: backend.openConversationUrl(row.updateInfo?.url || row.asset.source.url)
                         }
                     }
                     Text {
@@ -930,7 +983,7 @@ PidPopup {
                             objectName: "downloadAsset_" + row.asset.id
                             text: I18n.t(row.asset.partialBytes > 0 ? "继续下载"
                                 : row.asset.legacyPaths ? "下载新版" : "下载")
-                            visible: (row.voiceAction || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
+                            visible: !row.updateInfo && (row.voiceAction || row.asset.capability === "remote-engine" || !!row.asset.legacyPaths)
                                 && !!row.asset.source && !row.ready
                             enabled: !root.downloadPending(row.asset.id)
                             onClicked: root.manager.perform("download", row.asset.id, "")
@@ -960,14 +1013,27 @@ PidPopup {
                             }
                         }
                         ActionButton {
+                            objectName: "updateLocalAsset_" + row.asset.id
+                            visible: !!row.updateInfo
+                            enabled: root.updateEnabled
+                            text: I18n.t("下载新版")
+                            glyph: "download"
+                            textColor: Theme.accent
+                            glyphColor: Theme.accent
+                            hint: row.updateInfo ? "v" + row.updateInfo.version
+                                + (row.updateInfo.bytes ? "  ·  " + root.sizeLabel(row.updateInfo.bytes) : "") : ""
+                            onClicked: root.manager.perform("update", row.asset.id, "")
+                        }
+                        ActionButton {
                             objectName: "openAssetDirectory_" + row.asset.id
                             text: I18n.t("打开所在路径")
                             visible: !!row.asset.directory || !!row.asset.legacyPaths || row.asset.state === "bundled"
                             onClicked: root.manager.openAssetDirectory(row.asset.id)
                         }
                         ActionButton {
+                            objectName: "verifyLocalAsset_" + row.asset.id
                             text: I18n.t("校验")
-                            visible: row.ready
+                            visible: row.asset.canVerify
                             enabled: !root.manager.busy
                             onClicked: root.manager.perform("verify", row.asset.id, "")
                         }

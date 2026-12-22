@@ -305,6 +305,9 @@ class VoiceTests(unittest.TestCase):
         result = deploy.finish('one', deployment)
         self.assertEqual((result['model'], result['voice']), (QWEN_BASE, 'fujian-xiaoge'))
         self.assertTrue(deploy.weight_deployed(row))
+        account['pluginVersion'] = '0.1.0'
+        self.manager._rows['qwen3-tts-engine'] = dict(engine, version='0.2.0')
+        self.assertTrue(deploy.weight_deployed(row))
         self.b.store.data['multimodal']['speech'].update(providerId='one', model=QWEN_BASE, voice=private['id'])
         self.assertEqual(deploy.finish('one', deployment)['voice'], private['id'])
         lists = account['speechVoiceLists']
@@ -334,6 +337,15 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(pack.read_bytes(), b'public')
                 self.assertFalse(voices_dir(self.path, 'one').exists())
             self.assertFalse(pack.exists())
+        client = SimpleNamespace(supports_managed_gguf_paths=True)
+        with generation.use(QWEN_TTS, '0.2.0', client, {}, dict(voice=voice), managed=True, account_id='one'):
+            self.assertEqual(secrets.get('qwen3_gguf_paths'),
+                             {'talker': str(self.path / 'base.gguf'), 'tokenizer': str(self.path / 'codec.gguf')})
+            self.assertFalse(list(Path(secrets.get('model_directory')).glob('*.gguf')))
+            pack = Path(secrets.get('voices_directory')) / (voice + '.qvoice')
+            self.assertTrue(pack.is_file())
+        self.assertIsNone(secrets.get('qwen3_gguf_paths'))
+        self.assertFalse(pack.exists())
         self.assets.pop(key)
         with self.assertRaisesRegex(ValueError, '福建小哥'):
             with generation.use(QWEN_TTS, '0.1.0', None, {}, dict(voice='fujian-xiaoge'), managed=True, account_id='one'):

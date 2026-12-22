@@ -154,6 +154,11 @@ try:
     settings = main.findChild(QObject, "desktopPetSettings")
     wait(lambda: evaluate(settings, 'snapshot.soulPresets && snapshot.soulPresets.some(p => p.id === "sakiko")'),
          "preset absent from live settings")
+    switch = settings.findChild(QObject, "desktopPetExternalEnabledSwitch")
+    details = settings.findChild(QObject, "desktopPetExternalSettings")
+    assert not switch.isVisible() and not details.isVisible()
+    evaluate(settings, 'snapshot = Object.assign({}, snapshot, {externalCompanion: {configured:true, enabled:false}})')
+    assert switch.isVisible() and not details.isVisible()
     evaluate(settings, 'call("configureExternalCompanion", {width: 500})')
     wait(lambda: evaluate(settings, 'ext.width === 500'), "settings RPC did not update width")
     for name in ("ExternalWidthSlider", "ExternalSoulExprSwitch", "SwitchSakikoPersonaButton"):
@@ -161,11 +166,15 @@ try:
     pet.ui("hide", {})
     evaluate(settings, 'call("configureExternalCompanion", {enabled: true})')
     wait(lambda: evaluate(settings, "ext.enabled"), "external settings disabled")
+    assert switch.isVisible() and details.isVisible()
     assert pet.config["soulPersona"] != "sakiko"
     evaluate(settings.findChild(QObject, "desktopPetSwitchSakikoPersonaButton"), "clicked()")
     wait(lambda: settings.property("selectedSoulPersona") == "sakiko" or settings.property("error"), "switch failed")
     assert not settings.property("error"), settings.property("error")
     assert pet.config["soulPersona"] == "sakiko"
+    evaluate(settings, 'call("configureExternalCompanion", {enabled: false})')
+    wait(lambda: not evaluate(settings, "ext.enabled"), "external settings still enabled")
+    assert not details.isVisible() and switch.isVisible() == bool(evaluate(settings, "ext.configured"))
 finally:
     pet.ui("hide", {})
     for identifier in list(backend.desktopPlugins.workers):

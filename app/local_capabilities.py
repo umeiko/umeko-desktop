@@ -14,6 +14,7 @@ from time import time_ns
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from . import local_capability_updates as updates
 from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
@@ -24,7 +25,7 @@ from .windows_job import assign_subprocess, run_managed
 
 OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
-DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
+DOWNLOAD_OPERATIONS = ('download', 'update', 'installProvider', 'deploy')
 REMOVALS = ('remove', 'removeLegacy', 'uninstallProvider')
 QUICK_OPERATIONS = ('initialize', 'list', 'get')
 REMOTE_ENGINE_PREFIX = 'remote-engine-'
@@ -229,6 +230,9 @@ class LocalCapabilities(QObject):
         self.default_root = backend.store.directory.resolve() / 'local-capabilities'
         self._root, self._disabled_startup = _library_settings(backend.store.directory)
         self._rows = {}
+        self._pins = updates.read_pins(self.config_file)
+        self._online = {}
+        self._checked = False
         self._platform = ''
         self._error = ''
         self._pending = None
@@ -244,6 +248,7 @@ class LocalCapabilities(QObject):
         self._startup_timer.timeout.connect(self._advance_startup_assets)
         self._download_active = ''
         self._download_queue = {}
+        self._queued_removals = {}
         self._import_files = {}
         self._cancel_transfer = None
         self._download_progress = {}
@@ -334,7 +339,7 @@ class LocalCapabilities(QObject):
     def displayAssets(self):
         required = [r for r in self.rows if r['capability'] == 'data-qa']
         supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
-        return [{**row, 'optional': self._deployment.optional(row),
+        return [{**updates.managed_copy(row), 'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
                 for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
@@ -401,7 +406,29 @@ class LocalCapabilities(QObject):
         return {'root': self.root, 'platform': self._platform, 'assets': rows, 'providers': providers,
                 'busy': self.busy, 'activeAsset': self.activeAsset, 'error': self.error}
 
+    @Property('QVariantMap', notify=changed)
+    def availableUpdates(self):
+        return updates.available(self._rows, self.providerRows, self._online)
+
+    @Property(bool, notify=changed)
+    def updatesChecked(self):
+        return self._checked
+
+    @Slot()
+    def checkUpdates(self):
+        if self.busy or self.b._closing:
+            return
+        self._checked = False
+
+        def check(root):
+            proxy = system_proxy('https://raw.githubusercontent.com/')
+            return self._request(root, 'check-updates', systemProxy=proxy, timeout=32)
+
+        self._start('', check, operation='checkUpdates')
+
     def _request(self, root, operation, **arguments):
+        if self._pins:
+            arguments.setdefault('updates', self._pins)
         return request_assets(self.b.root, root, operation, **arguments)
 
     def _catalog_snapshot(self, root):
@@ -465,13 +492,14 @@ class LocalCapabilities(QObject):
             self.assetsChanged.emit()
             self.changed.emit()
 
-    def prepare(self, selector, root=None, route=None, *, publish=True, report=None):
+    def prepare(self, selector, root=None, route=None, *, publish=True, report=None, pins=None):
         """Prepare one capability for the existing synchronous Study tool or the job worker."""
         with self._lock:
             if root is None and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating'):
                 raise ValueError('正在迁移本地能力，请稍后重试')
             root = root or self._root
-            catalog = self._request(root, 'list')
+            overrides = {'updates': pins} if pins else {}
+            catalog = self._request(root, 'list', **overrides)
             rows = [row for row in catalog['assets'] if selector in (row['capability'], row['id'])]
             if not rows:
                 raise ValueError('Unknown local capability or asset')
@@ -517,7 +545,7 @@ class LocalCapabilities(QObject):
                     options.update(systemProxy=proxy, preferDirect=preferred_routes.get(proxy) == 'direct')
                 if report:
                     options['on_progress'] = lambda update: report({identifier: update})
-                asset = self._request(root, 'download', id=identifier, **options)
+                asset = self._request(root, 'download', id=identifier, **overrides, **options)
                 if proxy and asset.get('downloadRoute'):
                     preferred_routes[proxy] = asset['downloadRoute']
                 prepared.append(asset)
@@ -699,6 +727,24 @@ class LocalCapabilities(QObject):
     def enqueue(self, operation, identifier, path=''):
         if self._pending:
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+        if operation == 'update':
+            # A row action targets one asset, but still needs its owning account
+            # for activity checks, pausing, and activation of the verified ZIP.
+            capability = self._rows.get(identifier, {}).get('capability', identifier)
+            plan = self.availableUpdates.get(capability, {})
+            if identifier != capability:
+                plan = {identifier: plan[identifier]} if identifier in plan else {}
+            if not plan:
+                raise ValueError('本地能力版本已变化，请重新检查更新')
+            account = self._managed_accounts().get(capability)
+            if account and self._activity(account) not in ('', 'loaded'):
+                raise ValueError('本地能力正在使用，请等待当前调用结束')
+            self._cancel_startup_speech(capability)
+            for key in (capability, *plan):
+                self._download_failed.pop(key, None)
+            return self._start(identifier, lambda root, report: updates.download(
+                self, root, plan, self._online, report), operation=operation,
+                pause=(account,) if account else ())
         if operation in ('installProvider', 'uninstallProvider', 'deploy'):
             weight = self._rows.get(identifier, {}) if operation == 'deploy' else {}
             capability = weight.get('capability', '') if operation == 'deploy' else identifier
@@ -775,7 +821,7 @@ class LocalCapabilities(QObject):
         if operation == 'download':
             return self._download_asset(identifier)
         if operation == 'remove':
-            row = self._rows.get(identifier, {})
+            row = updates.managed_copy(self._rows.get(identifier, {}))
             finish = self._data_retirement() if row.get('capability') == 'data-qa' else None
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
@@ -793,10 +839,15 @@ class LocalCapabilities(QObject):
             def remove(root):
                 if finish:
                     finish()
-                return {'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}
+                options = {'installedVersion': row['installedVersion']} if row['installedVersion'] else {}
+                return {'asset': self._request(root, 'remove', id=identifier, **options), 'removed': identifier}
             return self._start(identifier, remove, operation=operation,
                 pause=(account,) if account else ())
         arguments = {'id': identifier}
+        if operation == 'verify':
+            installed = updates.managed_copy(self._rows.get(identifier, {}))
+            if installed['installedVersion']:
+                arguments['installedVersion'] = installed['installedVersion']
         if operation == 'import':
             local = local_path(path or self._import_files.pop(identifier, ''))
             if not local.is_file():
@@ -822,7 +873,7 @@ class LocalCapabilities(QObject):
 
     @Slot(str)
     def openAssetDirectory(self, identifier):
-        row = self._rows.get(identifier, {})
+        row = updates.managed_copy(self._rows.get(identifier, {}))
         paths = [row.get('directory'), *row.get('legacyPaths', {}).values()]
         if row.get('state') == 'bundled':
             paths.extend(row.get('paths', {}).values())
@@ -862,6 +913,9 @@ class LocalCapabilities(QObject):
             if self.busy and operation in (*DOWNLOAD_OPERATIONS, *REMOVALS):
                 if identifier != self._download_active and identifier not in self._download_queue:
                     self._download_queue[identifier] = operation
+                    if operation == 'remove':
+                        local = updates.managed_copy(self._rows.get(identifier, {}))
+                        self._queued_removals[identifier] = (self._root, local['installedVersion'])
                     self._download_failed.pop(identifier, None)
                     self.downloadsChanged.emit()
                 return
@@ -885,14 +939,18 @@ class LocalCapabilities(QObject):
             raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
         self._write_settings(target, self._disabled_startup)
 
-    def _write_settings(self, target, disabled):
+    def _write_settings(self, target, disabled, *, pins=None):
         temporary = NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.config_file.parent,
                                       prefix='.local-capabilities-', delete=False)
         staged = Path(temporary.name)
         try:
             with temporary:
                 selected = '' if target == self.default_root else str(target)
-                json.dump({'root': selected, 'disabledStartup': sorted(disabled)}, temporary, ensure_ascii=False)
+                settings = {'root': selected, 'disabledStartup': sorted(disabled)}
+                active = self._pins if pins is None else pins
+                if active:
+                    settings['updates'] = active
+                json.dump(settings, temporary, ensure_ascii=False)
                 temporary.flush()
                 os.fsync(temporary.fileno())
             staged.replace(self.config_file)
@@ -1045,8 +1103,13 @@ class LocalCapabilities(QObject):
             if result['ok']:
                 value = dict(result['value'])
                 snapshot = value.pop('snapshot')
-                self._apply_catalog(snapshot, value.get('selectedRoot'))
                 self._resume_accounts()
+                if 'updates' in value:
+                    self._online = value.pop('updates')
+                    self._checked = True
+                if plan := value.pop('updated', None):
+                    self._activate_update(snapshot, plan, value.pop('pins'))
+                self._apply_catalog(snapshot, value.get('selectedRoot'))
                 if cleanup := value.pop('cleanup', None):
                     self._migration_cleanup = cleanup
                     self.changed.emit()
@@ -1085,6 +1148,28 @@ class LocalCapabilities(QObject):
         self._finish_operation(name, result)
         if snapshot is not None and result['ok']:
             self._scan_legacy_assets(snapshot)
+
+    def _activate_update(self, snapshot, plan, pins):
+        rows = {row['id']: row for row in snapshot['assets']}
+        for key, item in plan.items():
+            row = rows[key]
+            if row.get('state') != 'installed' or row['version'] != item['version']:
+                raise ValueError('本地能力版本已变化，请重新检查更新')
+        if pins:
+            selected = {**self._pins, **pins}
+            self._write_settings(self._root, self._disabled_startup, pins=selected)
+        try:
+            for key, item in plan.items():
+                if item['providerId']:
+                    self._deployment.upgrade(item['capability'], item['providerId'], rows[key])
+        except Exception:
+            if pins:
+                self._write_settings(self._root, self._disabled_startup)
+            raise
+        if pins:
+            self._pins = selected
+            for key in pins:
+                self._online.pop(key, None)
 
     def _apply_catalog(self, snapshot, selected_root):
         if snapshot is None:
@@ -1194,6 +1279,11 @@ class LocalCapabilities(QObject):
             operation = self._download_queue.pop(identifier)
             self.downloadsChanged.emit()
             try:
+                target = self._queued_removals.pop(identifier, None)
+                if operation == 'remove' and target:
+                    local = updates.managed_copy(self._rows.get(identifier, {}))
+                    if target != (self._root, local['installedVersion']):
+                        raise ValueError('本地组件已变化，请重新选择要删除的版本')
                 self.enqueue(operation, identifier)
                 return
             except (ValueError, OSError, RuntimeError) as error:

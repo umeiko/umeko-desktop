@@ -218,7 +218,14 @@ class VoiceTests(unittest.TestCase):
         pet._config['speechSoundEnabled'] = True
         pet._config['speechVoiceMode'] = 'default_beep'
         pet._config['speechEngine'] = 'umeko'
-        pet._voice.target_format = lambda: (rate, 1, (0, 2))
+        first_started = threading.Event()
+        overlap = []
+
+        def device_format():
+            overlap.append(first_started.wait(2.0))
+            return rate, 1, (0, 2)
+
+        pet._voice.target_format = device_format
         pet._voice.play_pcm = Mock(return_value=True)
 
         gate = threading.Event()
@@ -229,6 +236,7 @@ class VoiceTests(unittest.TestCase):
         def fake_gen_voice(text, options, token):
             synthesized.append(text)
             if text == '第一句':
+                first_started.set()
                 gate.wait(2.0)
             return sample_wav, 400, [0.8] * 12
 
@@ -236,6 +244,7 @@ class VoiceTests(unittest.TestCase):
 
         # Rapidly enqueue 3 bubbles (simulating multi-bubble send_to_user calls).
         self.assertEqual(pet.enqueue_assistant_speech('第一句'), 'queued')
+        self.assertEqual(overlap, [True])
         self.assertEqual(pet.enqueue_assistant_speech('第二句'), 'queued')
         self.assertEqual(pet.enqueue_assistant_speech('第三句'), 'queued')
 
@@ -244,12 +253,21 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(prepared, [])
 
         # Release Bubble 1 -> Bubble 1 starts immediately AND Bubble 2 & 3 pre-synthesize while Bubble 1 plays!
+        prefetched = []
+
+        def play_pcm(*args):
+            active = pet._speech_synth_active
+            prefetched.append(active and active['text'])
+            return True
+
+        pet._voice.play_pcm.side_effect = play_pcm
         gate.set()
         deadline = time.monotonic() + 3.0
         while len(synthesized) < 3 and time.monotonic() < deadline:
             QTest.qWait(20)
         self.assertEqual(synthesized, ['第一句', '第二句', '第三句'])
         self.assertEqual([row[0] for row in prepared], ['第一句'])
+        self.assertEqual(prefetched, ['第二句'])
         self.assertTrue(prepared[0][4])
         self.assertEqual(prepared[0][1], prepared[0][2])  # timeline matches boundaries
 

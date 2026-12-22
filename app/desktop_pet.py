@@ -17,7 +17,7 @@ import tempfile
 import uuid
 import shutil
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from contextlib import suppress
 from pathlib import Path
 
@@ -836,7 +836,9 @@ class DesktopPet(QObject):
         if options['engine'] == 'umeko':
             settings = item['preview'] or cfg
             options.update(language=settings['speechLanguage'], instruct=settings['speechInstruct'])
-        target_format = self._voice.target_format()
+        # Only PCM conversion needs the sink format. Let the provider start
+        # while Qt discovers/opens the output device on the GUI thread.
+        target_format = Future()
         item['status'] = 'synthesizing'
         self._speech_synth_active = item
         token = item['token']
@@ -851,7 +853,7 @@ class DesktopPet(QObject):
             try:
                 wav, length, envelope = self._engines.gen_voice(text, options, token)
                 if not token.is_set():
-                    pcm, trimmed_ms, trimmed_env = prepare_wav_for_sink(wav, target_format)
+                    pcm, trimmed_ms, trimmed_env = prepare_wav_for_sink(wav, target_format.result())
                     if pcm:
                         audio = ('pcm', pcm, trimmed_ms, trimmed_env)
                     else:
@@ -871,10 +873,16 @@ class DesktopPet(QObject):
                 self._cleanup_audio_payload(audio)
 
         item['future'] = self._speech_pool.submit(render)
+        try:
+            target_format.set_result(self._voice.target_format())
+        except Exception:
+            # Keep the WAV playback fallback available if the sink cannot open.
+            target_format.set_result(None)
 
     def _pump_speech_pipeline(self):
         if self.closed:
             return
+        ready = None
         # Consumer: show the next ready utterance as soon as nothing is actively speaking
         # (including replacing a finished bubble still idling in its reading tail).
         if ((self._speech_playing is None or self._speech_audio_done)
@@ -888,15 +896,17 @@ class DesktopPet(QObject):
                 self._time_caption(head['text'])
                 return
             if head['status'] in ('ready', 'failed'):
-                self._speech_queue.popleft()
-                self._present_synthesized_utterance(head)
-        # Producer: lookahead pre-synthesize up to 3 utterances ahead while current audio plays.
+                ready = self._speech_queue.popleft()
+        # Start the next synthesis before the sink starts and QML lays out
+        # this caption. Keep at most three utterances ahead of playback.
         if self._speech_synth_active is None:
             ready_count = sum(1 for row in self._speech_queue if row['status'] in ('ready', 'failed'))
             if ready_count < 3:
                 nxt = next((row for row in self._speech_queue if row['status'] == 'pending'), None)
                 if nxt is not None:
                     self._start_synthesis(nxt)
+        if ready is not None:
+            self._present_synthesized_utterance(ready)
 
     def _present_synthesized_utterance(self, item):
         text = item['text']

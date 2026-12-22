@@ -1,6 +1,7 @@
 mod archive;
 mod data_qa;
 mod download;
+mod updates;
 
 use anyhow::{Context, Result, anyhow, bail};
 use archive::{FileInfo, copy_hashed, portable_path};
@@ -31,7 +32,7 @@ struct Catalog {
     image_bf16_model: Option<FileInfo>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     id: String,
     capability: String,
@@ -43,7 +44,7 @@ struct Asset {
     bundled: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Source {
     #[serde(default)]
     mirrors: Vec<String>,
@@ -122,6 +123,10 @@ struct Request {
     anchor: String,
     #[serde(default)]
     paths: Vec<PathBuf>,
+    #[serde(default)]
+    updates: BTreeMap<String, updates::Pin>,
+    #[serde(default)]
+    installed_version: String,
 }
 
 fn supports_cpu_feature(feature: &str) -> bool {
@@ -278,12 +283,19 @@ impl Store<'_> {
             .collect::<Result<Vec<_>>>()?;
         for asset in &catalog.previous_assets {
             // These versions remain usable by existing accounts. They are not
-            // candidates for new downloads, imports, or removals.
+            // candidates for new downloads or imports. Keep management metadata
+            // even for damaged installs so users can still remove those files.
             if let Ok(previous) = self.row(asset)
-                && let Some(paths) = previous.get("paths")
+                && previous["removable"] == true
                 && let Some(current) = rows.iter_mut().find(|row| row["id"] == asset.id)
             {
-                current["previousPaths"][asset.version.as_str()] = paths.clone();
+                if let Some(paths) = previous.get("paths") {
+                    current["previousPaths"][asset.version.as_str()] = paths.clone();
+                }
+                current["previousInstalls"][asset.version.as_str()] = json!({
+                    "directory": previous["directory"], "state": previous["state"],
+                    "bytes": previous["source"]["bytes"]
+                });
             }
         }
         if let Ok(model) = self.bf16_view(catalog, false)
@@ -1046,9 +1058,30 @@ fn download_routes(request: &Request) -> Result<Vec<download::Route>> {
     Ok(vec![route("environment", "环境网络", None)])
 }
 
+impl Catalog {
+    fn resolve(&self, request: &Request) -> Result<&Asset> {
+        let current = self
+            .assets
+            .iter()
+            .find(|a| a.id == request.id)
+            .context("Unknown local asset ID")?;
+        if request.installed_version.is_empty() || current.version == request.installed_version {
+            return Ok(current);
+        }
+        // A stale action must never fall back to removing the latest version.
+        if !matches!(request.operation.as_str(), "verify" | "remove") {
+            bail!("Previous versions can only be verified or removed");
+        }
+        self.previous_assets
+            .iter()
+            .find(|a| a.id == current.id && a.version == request.installed_version)
+            .context("Unknown installed asset version")
+    }
+}
+
 fn run(request: Request) -> Result<Value> {
     absolute_root(&request.root)?;
-    let catalog: Catalog = serde_json::from_str(CATALOG)?;
+    let mut catalog: Catalog = serde_json::from_str(CATALOG)?;
     if catalog.schema != 1 {
         bail!("Unsupported local capability catalog");
     }
@@ -1057,7 +1090,9 @@ fn run(request: Request) -> Result<Value> {
         resources: &request.resources,
         platform: platform(),
     };
+    updates::apply(&store, &mut catalog, &request.updates);
     match request.operation.as_str() {
+        "check-updates" => updates::check(&request, &store, &catalog),
         "initialize" | "list" => {
             if request.operation == "initialize" {
                 for kind in ["engines", "weights"] {
@@ -1100,11 +1135,7 @@ fn run(request: Request) -> Result<Value> {
         "tts-view" => store.tts_view(&catalog, &request.id),
         "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
         "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
-            let asset = catalog
-                .assets
-                .iter()
-                .find(|asset| asset.id == request.id)
-                .context("Unknown local asset ID")?;
+            let asset = catalog.resolve(&request)?;
             match request.operation.as_str() {
                 "get" => store.row(asset),
                 "verify" => store.verify(asset),
@@ -1286,6 +1317,32 @@ mod tests {
         assert_eq!(rows[0]["previousPaths"]["0.1.0"], installed["paths"]);
         fs::write(installed["paths"]["model"].as_str().unwrap(), b"short")?;
         assert!(store.list(&catalog)?[0].get("previousPaths").is_none());
+        assert_eq!(
+            rows[0]["previousInstalls"]["0.1.0"]["directory"],
+            installed["directory"]
+        );
+        assert_eq!(
+            store.list(&catalog)?[0]["previousInstalls"]["0.1.0"]["directory"],
+            installed["directory"]
+        );
+        let new = store.install(&catalog.assets[0], &request)?;
+        let mut manage = request;
+        manage.installed_version = "0.1.0".into();
+        assert!(catalog.resolve(&manage).is_err());
+        manage.operation = "verify".into();
+        assert!(store.verify(catalog.resolve(&manage)?).is_err());
+        fs::write(installed["paths"]["model"].as_str().unwrap(), b"old model")?;
+        assert_eq!(
+            store.verify(catalog.resolve(&manage)?)?["state"],
+            "installed"
+        );
+        manage.operation = "remove".into();
+        manage.installed_version = "9.9.9".into();
+        assert!(catalog.resolve(&manage).is_err());
+        manage.installed_version = "0.1.0".into();
+        store.remove(&catalog, catalog.resolve(&manage)?)?;
+        assert!(!Path::new(installed["directory"].as_str().unwrap()).exists());
+        assert!(Path::new(new["directory"].as_str().unwrap()).exists());
         Ok(())
     }
 
@@ -1359,6 +1416,8 @@ mod tests {
             progress: false,
             anchor: String::new(),
             paths: vec![],
+            updates: BTreeMap::new(),
+            installed_version: String::new(),
         };
         let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
         let source = Source {

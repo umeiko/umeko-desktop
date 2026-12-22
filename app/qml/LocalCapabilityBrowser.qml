@@ -70,6 +70,9 @@ RowLayout {
             { id: "all", title: I18n.t("全部能力"), icon: "grid", rows: all },
             { id: "ready", title: I18n.t("已就绪"), icon: "check", rows: all.filter(row => row.ready) }
         ]
+        const updates = all.filter(row => !!library.upgrades[row.group.id])
+        if (updates.length)
+            menus.push({ id: "updates", title: I18n.t("有更新"), icon: "download", rows: updates })
         for (const section of sections) {
             if (counts[section.id])
                 menus.push({ id: section.id, title: section.title, icon: section.icon, rows: grouped.get(section.id) })
@@ -234,12 +237,12 @@ RowLayout {
                     Text {
                         id: status
                         objectName: "localCapabilityStatus_" + item.group.id
-                        text: !item.transfer && item.group.required.length
+                        text: !item.transfer && !root.library.upgrades[item.group.id] && item.group.required.length
                               && item.group.required.every(asset => asset.state === "missing" && !asset.legacyPaths)
                               ? I18n.t("未安装") : root.library.packageStatus(item.group)
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12)
-                        color: item.transfer || item.modelData.ready ? Theme.accent : Theme.muted
+                        color: item.transfer || item.modelData.ready || root.library.upgrades[item.group.id] ? Theme.accent : Theme.muted
                     }
                     Glyph {
                         name: "chevron-right"

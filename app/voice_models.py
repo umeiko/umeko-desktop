@@ -55,7 +55,7 @@ def _link(source, destination):
 
 
 @contextmanager
-def speech_view(manager, plugin, account_id, voice):
+def speech_view(manager, plugin, account_id, voice, *, direct_gguf=False):
     """Keep downloads immutable. Views disappear even on cancellation."""
     private = voices_dir(manager.b.store.directory, account_id)
     cloned = bool(re.fullmatch(r'clone_[a-f0-9]{16}', voice))
@@ -69,11 +69,16 @@ def speech_view(manager, plugin, account_id, voice):
             talker = 'qwen3-tts-base' if cloned or pack else 'qwen3-tts-custom'
             if band:
                 talker = bangdream.ASSET
+            gguf = {}
             for asset, key in [('qwen3-tts-tokenizer', 'tokenizer'), (talker, 'talker')]:
                 file = manager.paths(asset).get(key)
                 if not file:
                     raise ValueError('请在本地能力管理中安装 ' + asset)
-                _link(file, view / Path(file).name)
+                # A persistent process must not keep Windows mappings of temporary links.
+                if direct_gguf:
+                    gguf[key] = str(file)
+                else:
+                    _link(file, view / Path(file).name)
             if cloned and not (private / (voice + '.qvoice')).is_file():
                 raise ValueError('未找到克隆音色，请重新创建')
             directory = view if band else private
@@ -81,7 +86,10 @@ def speech_view(manager, plugin, account_id, voice):
                 # The Provider resolves <voice>.qvoice. Never copy a public pack into a user's private library.
                 directory = view / 'voices'
                 _link(pack, directory / (voice + '.qvoice'))
-            yield {'model_directory': name, 'voices_directory': str(directory)}
+            paths = {'model_directory': name, 'voices_directory': str(directory)}
+            if direct_gguf:
+                paths['qwen3_gguf_paths'] = gguf
+            yield paths
         else:
             shared = manager.paths('tts-shared').get('models')
             if not shared or not cloned:

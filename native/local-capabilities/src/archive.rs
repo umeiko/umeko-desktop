@@ -11,7 +11,7 @@ use std::{
 const ENTRY_LIMIT: usize = 20_000;
 const UNPACKED_LIMIT: u64 = 12 * 1024 * 1024 * 1024;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
     pub bytes: u64,
     pub sha256: String,

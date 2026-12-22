@@ -641,7 +641,7 @@
     {
       "id": "qwen3-tts-engine",
       "capability": "speech-qwen3",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "kind": "engines",
       "names": [
         "Qwen3-TTS 引擎与供应商",
@@ -650,8 +650,8 @@
       "variants": {
         "windows-x64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-windows-x86_64.zip",
-          "sha256": "253a9a50281539859d37dd94cda4efbcd1b4d515af6311ce9f7f2c8e2cb77033",
-          "bytes": 647398,
+          "sha256": "a3bbe9fa84ec67322f7a2dc4c0534db374a3d5dc695785ca02da67c0e7bfcd3a",
+          "bytes": 686137,
           "format": "file",
           "paths": {
             "package": "haidass-qwen3-tts-windows-x86_64.zip"
@@ -659,8 +659,8 @@
         },
         "linux-x64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-linux-x86_64.zip",
-          "sha256": "ee3fa89253a383df85ac70e09df131afbfcb18392794b186b668dbd585866034",
-          "bytes": 1357066,
+          "sha256": "3ef771c3d6136bfbbe8470b8ef7db7e1ad7a2777f61339ee97183083c8e81596",
+          "bytes": 1410542,
           "format": "file",
           "paths": {
             "package": "haidass-qwen3-tts-linux-x86_64.zip"
@@ -668,8 +668,8 @@
         },
         "macos-arm64": {
           "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-macos-arm64.zip",
-          "sha256": "9e3e7a35f92d3735fd48f4db4c4b688e0e5ca3e01c50ad9611dbb9c2317578d6",
-          "bytes": 703957,
+          "sha256": "267c3a64e324f3fe35cb5bc1154f27478e8be6a4d3b42a76c2caf87e0d092d9d",
+          "bytes": 1534035,
           "format": "file",
           "paths": {
             "package": "haidass-qwen3-tts-macos-arm64.zip"
@@ -1663,6 +1663,45 @@
               "bytes": 666954112,
               "sha256": "deedc2c88b4f0ed0618fef189a7b70e43d29ebbef62a7c7665b9b4d374697fb5"
             }
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-engine",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "engines",
+      "names": [
+        "Qwen3-TTS 引擎与供应商",
+        "Qwen3-TTS engine & provider"
+      ],
+      "variants": {
+        "windows-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-windows-x86_64.zip",
+          "sha256": "253a9a50281539859d37dd94cda4efbcd1b4d515af6311ce9f7f2c8e2cb77033",
+          "bytes": 647398,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-windows-x86_64.zip"
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-linux-x86_64.zip",
+          "sha256": "ee3fa89253a383df85ac70e09df131afbfcb18392794b186b668dbd585866034",
+          "bytes": 1357066,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-linux-x86_64.zip"
+          }
+        },
+        "macos-arm64": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/umeko-provider/haidass-qwen3-tts-macos-arm64.zip",
+          "sha256": "9e3e7a35f92d3735fd48f4db4c4b688e0e5ca3e01c50ad9611dbb9c2317578d6",
+          "bytes": 703957,
+          "format": "file",
+          "paths": {
+            "package": "haidass-qwen3-tts-macos-arm64.zip"
           }
         }
       }

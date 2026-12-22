@@ -125,7 +125,8 @@ class ManagedGeneration:
     def use(self, plugin, version, client, credentials, parameters, *, managed=False, account_id=''):
         voice = str(parameters.get('voice') or '')
         if managed and (plugin == QWEN_TTS or (plugin == TTS and voice.startswith('clone_'))):
-            with speech_view(self.assets, plugin, account_id, voice) as paths:
+            direct = plugin == QWEN_TTS and getattr(client, 'supports_managed_gguf_paths', False) is True
+            with speech_view(self.assets, plugin, account_id, voice, direct_gguf=direct) as paths:
                 token = _tts_paths.set(paths)
                 try:
                     yield

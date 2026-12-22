@@ -511,7 +511,20 @@ ColumnLayout {
     }
     Label {Layout.fillWidth:true;visible:!!text;text:(root.snapshot.assistant || {}).error || "";wrapMode:Text.Wrap;color:root.sdk.colors.danger}
     readonly property var ext: snapshot.externalCompanion || ({})
+    RowLayout {
+        Layout.fillWidth:true
+        visible:!!root.ext.configured || !!root.ext.enabled
+        Label {Layout.fillWidth:true;text:root.sdk.t("启用外部 Live2D 伴侣");color:root.sdk.colors.ink}
+        Switch {
+            objectName:"desktopPetExternalEnabledSwitch"
+            enabled:root.sdk.active
+            checked:!!root.ext.enabled
+            onToggled:root.call("configureExternalCompanion",{enabled:checked})
+        }
+    }
     Rectangle {
+        objectName:"desktopPetExternalSettings"
+        visible:!!root.ext.enabled
         Layout.fillWidth:true
         radius:10
         color:root.sdk.colors.surface
@@ -532,16 +545,7 @@ ColumnLayout {
                                     ["hello","loading"].includes(root.ext.phase) ? "启动中…" : "未启用")
                 }
             }
-            RowLayout {
-                Label {Layout.fillWidth:true;text:root.sdk.t("启用外部 Live2D 伴侣");color:root.sdk.colors.ink}
-                Switch {
-                    objectName:"desktopPetExternalEnabledSwitch"
-                    enabled:root.sdk.active && !!root.ext.configured
-                    checked:!!root.ext.enabled
-                    onToggled:root.call("configureExternalCompanion",{enabled:checked})
-                }
-            }
-            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;text:root.sdk.t(root.ext.configured ? "保留原版 60 FPS Live2D 动作、换装、面具与视线交互，同时复用 Umeko 的悬浮对话、提醒与统一语音设置。" : "未检测到外部伴侣配置。可将 external-companion.json 放入用户配置目录后开启。")}
+            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.sdk.colors.muted;text:root.sdk.t(root.ext.configured ? "保留原版 60 FPS Live2D 动作、换装、面具与视线交互，同时复用 Umeko 的悬浮对话、提醒与统一语音设置。" : "未检测到外部伴侣配置。请检查 external-companion.json 或关闭外部伴侣。")}
             RowLayout {
                 Label {text:root.sdk.t("Live2D 窗口宽度");color:root.sdk.colors.ink}
                 PetSlider {

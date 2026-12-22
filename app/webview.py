@@ -26,8 +26,10 @@ def managed_component(root, profile):
     if profile is None:
         return None
     from .local_capabilities import library_root, request_assets
+    from .local_capability_updates import read_pins
     try:
-        asset = request_assets(root, library_root(profile), 'get', id='html-webview', timeout=2)
+        asset = request_assets(root, library_root(profile), 'get', id='html-webview', timeout=2,
+                               updates=read_pins(profile / 'local-capabilities.json'))
         if asset['state'] == 'installed':
             return Path(asset['directory'])
     except (OSError, ValueError, KeyError, SubprocessError):

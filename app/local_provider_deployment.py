@@ -60,7 +60,7 @@ class LocalProviderDeployment:
 
     @staticmethod
     def can_upgrade(capability, account, version):
-        if capability not in ('image-q8', 'image-bf16', 'speech-output') or not account or not version:
+        if capability not in ('image-q8', 'image-bf16', 'speech-output', 'speech-qwen3') or not account or not version:
             return False
         try:
             return _version(account.get('pluginVersion')) < _version(version)
@@ -217,6 +217,19 @@ class LocalProviderDeployment:
         else:
             version, path = bundled
         return {'deployment': {'capability': capability, 'version': version, 'packagePath': str(path), 'voice': voice}}
+
+    def upgrade(self, capability, identifier, package):
+        # Updating an installed package must not sign in again, switch the active
+        # model, reset the chosen speaker or turn a disabled tool back on.
+        account = self.account(capability)
+        spec = PROVIDERS[capability]
+        if (not account or account['id'] != identifier or spec.package != package['id']
+                or not self.can_upgrade(capability, account, package['version'])):
+            raise ValueError('本地能力版本已变化，请重新检查更新')
+        if not self.plugins._import_zip(
+                Path(package['paths']['package']).as_uri(), spec.kind, expected=(spec.plugin, package['version']),
+                local_capability=capability, upgrade_account=identifier, background=True):
+            raise ValueError(self.plugins.importError.get('message') or '本地供应商安装失败')
 
     def begin(self, deployment, *, automatic=False):
         capability = deployment['capability']
@@ -395,7 +408,9 @@ class LocalProviderDeployment:
         if not account or not account.get('accountLabel'):
             return False
         package = self.manager._rows.get(PROVIDERS[capability].package, {})
-        if self.can_upgrade(capability, account, package.get('version')):
+        # Qwen3 updates only replace the engine ZIP. Existing speakers remain
+        # deployed with the old engine until the user accepts the update.
+        if capability != 'speech-qwen3' and self.can_upgrade(capability, account, package.get('version')):
             return False
         if row['id'] == bangdream.ASSET:
             return (bangdream.MODEL in provider_models(account, 'speech')

@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -100,6 +100,53 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         click('backLocalCapabilityPackages')
         assert browser.property('category') == 'memory' and not search.property('text')
         assert find('moveLocalCapabilitiesRoot').isVisible()
+        click('localCapabilityCategory_all')
+        manager._rows['quick-ocr-engine']['state'] = 'installed'
+        manager._rows['quick-ocr-engine']['version'] = '0.1.0'
+        manager._request = Mock(return_value={'updates': {'quick-ocr-engine': {
+            'version': '0.2.0', 'bytes': 2345, 'url': 'https://github.com/'}}})
+        manager._catalog_snapshot = lambda root: None
+        with patch('app.local_capabilities.system_proxy', return_value=''):
+            click('checkLocalCapabilityUpdates')
+            for _ in range(60):
+                if not manager.busy:
+                    break
+                QTest.qWait(50)
+        assert manager.updatesChecked and manager._rows['quick-ocr-engine']['version'] == '0.1.0'
+        click('localCapabilityCategory_updates')
+        assert results.property('count') == 1
+        click('localCapabilityPackage_quick-ocr')
+        assert find('updateLocalCapabilityPackage').isVisible()
+        assert not find('downloadLocalCapabilityPackage').isVisible()
+        with patch.object(manager, 'enqueue') as enqueue:
+            click('updateLocalCapabilityPackage')
+            enqueue.assert_called_once_with('update', 'quick-ocr', '')
+        with patch.object(manager, 'enqueue') as enqueue:
+            click('updateLocalAsset_quick-ocr-engine')
+            enqueue.assert_called_once_with('update', 'quick-ocr-engine', '')
+        manager._download_active = 'quick-ocr-engine'
+        manager.downloadsChanged.emit()
+        QTest.qWait(100)
+        assert not find('updateLocalCapabilityPackage').isEnabled()
+        assert not find('updateLocalAsset_quick-ocr-engine').isEnabled()
+        manager._download_active = ''
+        manager.downloadsChanged.emit()
+        # Newer desktop catalog, old local installation. The actions must coexist.
+        manager._online = {}
+        manager._rows['quick-ocr-engine'].update(
+            state='missing', version='0.2.0', previousPaths={'0.1.0': {'engine': 'old'}},
+            previousInstalls={'0.1.0': dict(directory=work.name, state='installed', bytes=1024)})
+        manager.changed.emit()
+        QTest.qWait(250)
+        for name in ('updateLocalAsset', 'openAssetDirectory', 'verifyLocalAsset', 'deleteLocalAsset'):
+            button = find(name + '_quick-ocr-engine')
+            assert button.isVisible() and button.isEnabled(), name
+        assert find('updateLocalCapabilityPackage').isVisible()
+        with patch.object(manager, 'enqueue') as enqueue:
+            click('deleteLocalAsset_quick-ocr-engine')
+            QTest.qWait(200)
+            click('confirmDeleteLocalAsset')
+            enqueue.assert_called_once_with('remove', 'quick-ocr-engine', '')
         assert not [error for error in warnings if 'LocalCapabilit' in error], warnings
         print('LOCAL_CAPABILITIES_UI_OK categories, icons, global search, readiness, details, scroll and shortcut')
     finally:
